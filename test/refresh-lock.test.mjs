@@ -338,3 +338,45 @@ test("device login stays current when an older rotation finishes later", async (
     },
   );
 });
+
+test("a request retries with the current key after the profile changes sign-in", async () => {
+  const cfg = mkdtempSync(join(env.dir, "cfg-replaced-login-"));
+  const origin = "http://127.0.0.1:9";
+  const binding = { auth_url: origin, api_url: origin };
+  await withEnv(
+    {
+      AIAND_CONFIG_DIR: cfg,
+      AIAND_HOME: join(cfg, "home"),
+      AIAND_BASE_URL: origin,
+      AIAND_AUTH_URL: origin,
+    },
+    async () => {
+      await config.saveCredential("default", {
+        access_token: "sk-previous",
+        refresh_token: "rt-previous",
+        expires_at: Math.floor(Date.now() / 1000) + 30 * 24 * 3600,
+        origin: "device",
+        bound_to: binding,
+      });
+      const session = await openSession(config.resolveProfile("default"));
+      await config.saveCredential("default", {
+        access_token: "sk-current",
+        origin: "paste",
+        bound_to: binding,
+      });
+      await withFetch(
+        async (url, init) => {
+          assert.equal(new URL(String(url)).pathname, "/api/user");
+          return new Headers(init?.headers).get("Authorization") === "Bearer sk-current"
+            ? Response.json({ email: "current@example.com" })
+            : Response.json({}, { status: 401 });
+        },
+        async () => {
+          const response = await request(session, { path: "/api/user" });
+          assert.equal((await response.json()).email, "current@example.com");
+          assert.equal((await config.loadCredential("default")).access_token, "sk-current");
+        },
+      );
+    },
+  );
+});
