@@ -40,6 +40,7 @@ import {
 
 const { logoutAll } = await import("../dist/auth/logout-all.js");
 const { logout } = await import("../dist/auth/logout.js");
+const { withFileLock } = await import("../dist/filelock.js");
 const { makeOverlayDir, sweepOverlays } = await import("../dist/agents/overlays.js");
 const config = await import("../dist/config.js");
 const snapshot = await import("../dist/agents/snapshot.js");
@@ -509,6 +510,37 @@ describe("logout --all (serial)", { concurrency: 1 }, () => {
     const captured = await runAll({});
     assert.match(cliStdout(captured), /did not exist/);
     assert.ok(!readFileSync(opencodePath(), "utf8").includes("sk-x"));
+  });
+
+  test("reports Pi as unfinished when the config lock is held", { timeout: 20_000 }, async (t) => {
+    await seedMachine();
+    await piAdapter.enable(
+      enableInput({
+        apiKey: "sk-work-minted",
+        catalog: [catalogModel("zai-org/glm-5.3")],
+        baseUrl: "https://api.aiand.com",
+      }),
+    );
+    const ready = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    t.after(() => release.resolve());
+    const held = withFileLock(join(cfg, "locks", "agent-pi"), async () => {
+      ready.resolve();
+      await release.promise;
+    });
+    await ready.promise;
+    try {
+      const captured = await runAll({ json: true });
+      const report = JSON.parse(cliStdout(captured));
+      assert.equal(report.complete, false);
+      assert.match(
+        report.agents.find((agent) => agent.agent === "pi")?.error ?? "",
+        /another aiand run is still changing/i,
+      );
+    } finally {
+      release.resolve();
+      await held;
+    }
   });
 
   test("strips Jouzu like Pi: each agent dir loses ai&'s key and keeps the user's", async () => {

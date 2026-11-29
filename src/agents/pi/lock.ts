@@ -16,18 +16,27 @@ export async function withAgentConfigLock<T>(
 ): Promise<T> {
   const lockPath = join(configDir(), "locks", `agent-${agent.id}`);
   const options = lockWaitMs === undefined ? {} : { acquireTimeoutMs: lockWaitMs };
+  let acquired = false;
   try {
-    return await withFileLock(lockPath, fn, options);
+    return await withFileLock(
+      lockPath,
+      () => {
+        acquired = true;
+        return fn();
+      },
+      options,
+    );
   } catch (error) {
+    if (acquired) throw error;
     const code = (error as NodeJS.ErrnoException).code;
     if (code === FILE_LOCK_TIMEOUT) {
       throw new CliError(`Another aiand run is still changing the ${agent.label} config.`, {
         hint: `Wait for it to finish, then run aiand ${agent.id} off again.`,
       });
     }
-    if (code === "EISDIR" || code === "ENOTDIR") {
+    if (code === "EEXIST" || code === "EISDIR" || code === "ENOTDIR") {
       throw new CliError(`Cannot take the ${agent.label} config lock: ${lockPath} is not a file.`, {
-        hint: `Remove ${lockPath}, then try again.`,
+        hint: "Check that the locks directory and its entries are usable, then try again.",
       });
     }
     throw error;
