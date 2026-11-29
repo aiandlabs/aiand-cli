@@ -72,44 +72,53 @@ export function prebuiltReleaseManifest(directory, version) {
   const root = resolve(directory);
   let entries;
   try {
-    entries = readdirSync(root);
+    if (lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) entries = readdirSync(root);
   } catch (error) {
     throw new Error(`cannot read release directory: ${releaseErrorValue(error.code)}`);
   }
+  if (!entries) throw new Error("release staging path must be a directory, not a link");
   for (const name of entries.sort()) {
     if (!allowed.has(name)) throw new Error(`unexpected release asset: ${releaseErrorValue(name)}`);
   }
-  const previousSums = lstatSync(join(root, "SHA256SUMS"), { throwIfNoEntry: false });
-  if (previousSums && !previousSums.isFile()) {
-    throw new Error("SHA256SUMS is not a regular file");
-  }
+  const previousSums = statReleaseAsset(root, "SHA256SUMS", false);
+  if (previousSums) validateReleaseAsset("SHA256SUMS", previousSums);
 
-  for (const name of inputs) {
-    let stat;
-    try {
-      stat = lstatSync(join(root, name), { bigint: true });
-    } catch (error) {
-      if (error.code === "ENOENT") throw new Error(`missing release asset: ${name}`);
-      throw error;
-    }
-    if (!stat.isFile()) throw new Error(`release asset ${name} is not a regular file`);
-    // A second hard link would let the bytes change through another path after hashing.
-    if (stat.nlink !== 1n) {
-      throw new Error(
-        `release asset ${name} has ${stat.nlink} hard links; stage a copy with exactly one`,
-      );
-    }
-  }
+  for (const name of inputs) validateReleaseAsset(name, statReleaseAsset(root, name));
 
   const sha256sums = inputs
     .map((name) => {
-      const digest = createHash("sha256")
-        .update(readFileSync(join(root, name)))
-        .digest("hex");
+      let bytes;
+      try {
+        bytes = readFileSync(join(root, name));
+      } catch (error) {
+        throw new Error(`cannot read release asset ${name}: ${releaseErrorValue(error.code)}`);
+      }
+      const digest = createHash("sha256").update(bytes).digest("hex");
       return `${digest}  ${name}\n`;
     })
     .join("");
   return { assets, sha256sums };
+}
+
+function statReleaseAsset(root, name, required = true) {
+  try {
+    return lstatSync(join(root, name), { bigint: true });
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      if (!required) return undefined;
+      throw new Error(`missing release asset: ${name}`);
+    }
+    throw new Error(`cannot inspect release asset ${name}: ${releaseErrorValue(error.code)}`);
+  }
+}
+
+function validateReleaseAsset(name, stat) {
+  if (!stat.isFile()) throw new Error(`release asset ${name} is not a regular file`);
+  if (stat.nlink !== 1n) {
+    throw new Error(
+      `release asset ${name} has ${stat.nlink} hard links; stage a copy with exactly one`,
+    );
+  }
 }
 
 /** Read and combine per-change release notes, returning the exact files consumed. */
@@ -310,6 +319,8 @@ function notes(version) {
   console.log(body);
 }
 
+// Capture stdout outside the staging directory. Shell redirection opens the
+// destination before this command can validate existing staging entries.
 function prebuiltSums(directory) {
   if (!directory) fail("usage: release.mjs prebuilt-sums <directory>");
   const { sha256sums } = prebuiltReleaseManifest(directory, readVersion());
@@ -325,6 +336,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     else if (command === "prebuilt-sums") prebuiltSums(arg);
     else fail("usage: release.mjs <prepare <bump>|tag|notes <version>|prebuilt-sums <directory>>");
   } catch (error) {
-    fail(error.message);
+    fail(command === "prebuilt-sums" ? releaseErrorValue(error.message) : error.message);
   }
 }
