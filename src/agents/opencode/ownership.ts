@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { agentHome, isRoutableBaseUrl } from "../../config.js";
 import { notValidJsonError, parseJsonc, readTextIfExists } from "../managed-file.js";
 
@@ -12,6 +13,11 @@ export type OpencodeRecord = {
   previousSmallModel?: string;
   previousMode?: number; // File mode before on locked it to 0600; disable() restores it.
   providerAiand?: unknown;
+  // ^ The provider.aiand block (key stripped) as aiand last wrote it.
+  providerAiandBefore?: unknown;
+  // ^ Set by open's model refresh while its config write is in flight: the
+  // block the file held before it. Either block is ours, so a refresh that
+  // stops between its record and config writes is still recognised.
   permission?: Record<string, unknown>; // The complete permission object written and replaced.
   previousPermission?: Record<string, unknown>;
   created?: boolean;
@@ -70,6 +76,14 @@ export function withoutApiKey(block: unknown): unknown {
     clone.options = rest;
   }
   return clone;
+}
+
+/** Whether `block` is one aiand recorded writing: the current block or the one a refresh was replacing. */
+export function blockIsRecorded(block: unknown, added: OpencodeRecord): boolean {
+  const live = withoutApiKey(block);
+  return [added.providerAiand, added.providerAiandBefore].some(
+    (recorded) => recorded !== undefined && isDeepStrictEqual(live, withoutApiKey(recorded)),
+  );
 }
 
 export async function readOpencodeConfig(): Promise<Record<string, unknown>> {

@@ -8,6 +8,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:http";
 import { dirname, join } from "node:path";
 import test, { beforeEach, describe } from "node:test";
 import {
@@ -1325,13 +1326,15 @@ describe("opencode adapter", () => {
       rmSync(addedJsonPath(), { recursive: true, force: true });
     });
 
-    test("a config that cannot be written puts the record back", {
+    test("a refresh stopped between its record and config writes is still ours", {
       skip: process.platform === "win32" && "directory modes are POSIX-only",
     }, async () => {
       await wire();
       expireApiCache();
-      const record = readFileSync(addedJsonPath(), "utf8");
       const before = readFileSync(configPath(), "utf8");
+      const oldBlock = JSON.parse(readFileSync(addedJsonPath(), "utf8")).providerAiand;
+      // The record write lands and the config write fails: the state a kill
+      // between the two, or a record write that fails after added.json, leaves.
       const dir = dirname(configPath());
       chmodSync(dir, 0o500);
       try {
@@ -1344,18 +1347,64 @@ describe("opencode adapter", () => {
         chmodSync(dir, 0o700);
       }
       assert.equal(readFileSync(configPath(), "utf8"), before);
-      assert.deepEqual(
-        JSON.parse(readFileSync(addedJsonPath(), "utf8")).providerAiand,
-        JSON.parse(record).providerAiand,
-      );
-      // Still in step: the next open refreshes, and off strips cleanly.
+      const stuck = JSON.parse(readFileSync(addedJsonPath(), "utf8"));
+      assert.deepEqual(stuck.providerAiandBefore, oldBlock);
+      assert.ok(stuck.providerAiand.models["moonshotai/kimi-k3"]);
+
+      // The next open finishes the refresh and drops the old block.
       await withFetch(
         async () => servedLater(),
         () => opencodeAdapter.refreshModels(),
       );
       assert.ok(readConfigJson().provider.aiand.models["moonshotai/kimi-k3"]);
+      assert.equal(
+        Object.hasOwn(JSON.parse(readFileSync(addedJsonPath(), "utf8")), "providerAiandBefore"),
+        false,
+      );
+    });
+
+    test("off strips a block left by a refresh stopped between its two writes", {
+      skip: process.platform === "win32" && "directory modes are POSIX-only",
+    }, async () => {
+      await wire();
+      expireApiCache();
+      const dir = dirname(configPath());
+      chmodSync(dir, 0o500);
+      try {
+        await withFetch(
+          async () => servedLater(),
+          () => opencodeAdapter.refreshModels(),
+        );
+      } finally {
+        chmodSync(dir, 0o700);
+      }
       const off = await opencodeAdapter.disable();
       assert.equal(off.notes?.some((n) => /left provider\.aiand/.test(n)) ?? false, false);
+      assert.equal(readConfigJson().provider, undefined);
+    });
+
+    test("a gateway that accepts and never answers cannot hold the launch", async () => {
+      const silent = createServer(() => {});
+      await new Promise((resolve) => silent.listen(0, "127.0.0.1", resolve));
+      const baseUrl = `http://127.0.0.1:${silent.address().port}`;
+      try {
+        rmSync(apiCachePath(), { force: true });
+        writeFileSync(configPath(), JSON.stringify({ theme: "system" }));
+        await withFetch(
+          async () => okApiJson(),
+          () => opencodeAdapter.enable(enableInput({ model: "zai-org/glm-5.3", baseUrl })),
+        );
+        expireApiCache();
+        const before = readFileSync(configPath(), "utf8");
+        const started = Date.now();
+        assert.deepEqual(await opencodeAdapter.refreshModels(), []);
+        const waited = Date.now() - started;
+        assert.ok(waited < 10_000, `refresh waited ${waited} ms`);
+        assert.equal(readFileSync(configPath(), "utf8"), before);
+      } finally {
+        silent.closeAllConnections();
+        silent.close();
+      }
     });
 
     test("an unwired config is not touched", async () => {

@@ -32,6 +32,7 @@ import type {
 import { getApiModels, modelsFromCatalog, type OpencodeModelEntry } from "./models.js";
 import {
   aiandProviderField,
+  blockIsRecorded,
   configIsOurs,
   hasOwnershipMarker,
   INVALID_CONFIG_HINT,
@@ -439,10 +440,9 @@ export const opencodeAdapter: AgentAdapter = {
           ? (provider as Record<string, unknown>)[OPENCODE_PROVIDER_ID]
           : undefined;
       if (currentBlock !== undefined) {
-        const expected = added?.providerAiand;
         const edited =
-          expected !== undefined
-            ? !isDeepStrictEqual(withoutApiKey(currentBlock), withoutApiKey(expected))
+          added?.providerAiand !== undefined
+            ? !blockIsRecorded(currentBlock, added)
             : !configIsOurs(parsed);
         if (edited) {
           notes.push("left provider.aiand because you edited it");

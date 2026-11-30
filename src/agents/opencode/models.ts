@@ -137,11 +137,13 @@ function cleanModelMap(models: Record<string, unknown>): Record<string, Opencode
  * A response without a models map, or with an empty one, counts as a failed
  * fetch, so it can never replace the last good map with an empty one.
  * `preferCache` (open's refresh) serves a cache younger than the catalog TTL
- * without fetching, so launches do not wait on the gateway every time.
+ * without fetching, so launches do not wait on the gateway every time, and
+ * `timeoutMs` bounds the fetch so a gateway or proxy that never answers
+ * cannot hold the launch.
  */
 export async function getApiModels(
   baseUrl: string,
-  { preferCache = false }: { preferCache?: boolean } = {},
+  { preferCache = false, timeoutMs }: { preferCache?: boolean; timeoutMs?: number } = {},
 ): Promise<Record<string, OpencodeModelEntry>> {
   const cachePath = join(configDir(), OPENCODE_API_CACHE_FILE);
   const trimmedBase = trimSlash(baseUrl);
@@ -150,7 +152,10 @@ export async function getApiModels(
     if (fresh) return fresh;
   }
   try {
-    const api = await publicJson<{ opencode?: { models?: unknown } }>(`${trimmedBase}/v1/api.json`);
+    const api = await publicJson<{ opencode?: { models?: unknown } }>(
+      `${trimmedBase}/v1/api.json`,
+      timeoutMs === undefined ? {} : { signal: AbortSignal.timeout(timeoutMs) },
+    );
     const served = asObject(api?.opencode?.models);
     const models = served ? cleanModelMap(served) : {};
     if (Object.keys(models).length === 0) {
