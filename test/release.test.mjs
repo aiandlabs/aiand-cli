@@ -122,6 +122,18 @@ describe("prebuiltReleaseManifest", () => {
       /install\.ps1.*not a regular file/,
     );
 
+    const linked = temporaryDirectory(t);
+    const parent = join(linked, "parent");
+    mkdirSync(parent);
+    const nested = join(parent, "assets");
+    mkdirSync(nested);
+    stagePrebuiltInputs(nested, "1.2.3");
+    symlinkSync(parent, join(linked, "alias"));
+    assert.throws(
+      () => prebuiltReleaseManifest(join(linked, "alias", "assets"), "1.2.3"),
+      /symbolic links/,
+    );
+
     const retry = temporaryDirectory(t);
     stagePrebuiltInputs(retry, "1.2.3");
     const expected = prebuiltReleaseManifest(retry, "1.2.3");
@@ -175,6 +187,15 @@ describe("prebuiltReleaseManifest", () => {
     assert.notEqual(invalid.status, 0);
     assert.equal(invalid.stdout, "");
     assert.match(invalid.stderr, /^release: unexpected release asset: unexpected\.txt/);
+    assert.equal(existsSync(join(directory, "SHA256SUMS")), false);
+
+    rmSync(join(directory, "unexpected.txt"));
+    writeFileSync(join(directory, "##[error]masked"), "invalid staging\n");
+    const escaped = run();
+    assert.notEqual(escaped.status, 0);
+    assert.equal(escaped.stdout, "");
+    assert.equal(escaped.stderr.includes("##["), false);
+    assert.match(escaped.stderr, /\\u0023\\u0023\\u005berror\]masked/);
     assert.equal(existsSync(join(directory, "SHA256SUMS")), false);
   });
 });

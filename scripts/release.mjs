@@ -18,7 +18,14 @@
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -48,7 +55,8 @@ function releaseErrorValue(value) {
       /[\p{Cf}\u0000-\u001f\u007f-\u009f\u2028\u2029\u{e0000}-\u{e007f}]/gu,
       (character) => `\\u${character.codePointAt(0).toString(16).padStart(4, "0")}`,
     )
-    .replaceAll("::", "\\u003a\\u003a");
+    .replaceAll("::", "\\u003a\\u003a")
+    .replaceAll("##[", "\\u0023\\u0023\\u005b");
 }
 
 /** Validate a prebuilt release directory and return its assets and SHA256SUMS body. */
@@ -70,6 +78,15 @@ export function prebuiltReleaseManifest(directory, version) {
   const assets = [...inputs, "SHA256SUMS"];
   const allowed = new Set(assets);
   const root = resolve(directory);
+  let canonicalRoot;
+  try {
+    canonicalRoot = realpathSync(root);
+  } catch (error) {
+    throw new Error(`cannot read release directory: ${releaseErrorValue(error.code)}`);
+  }
+  if (canonicalRoot !== root) {
+    throw new Error("release staging path must not include symbolic links");
+  }
   let entries;
   try {
     if (lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) entries = readdirSync(root);
