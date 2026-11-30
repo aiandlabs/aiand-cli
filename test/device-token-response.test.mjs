@@ -213,6 +213,7 @@ test("validDeviceCodeResponse rejects malformed device-code responses", () => {
     ["zero expires_in", { ...completeDevice, expires_in: 0 }],
     ["negative expires_in", { ...completeDevice, expires_in: -1 }],
     ["missing interval", withoutDeviceField("interval")],
+    ["non-number interval", { ...completeDevice, interval: "0" }],
     ["non-numeric interval", { ...completeDevice, interval: "soon" }],
     ["blank interval", { ...completeDevice, interval: " " }],
     ["NaN interval", { ...completeDevice, interval: Number.NaN }],
