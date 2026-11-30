@@ -51,6 +51,8 @@ import { buildPiProvider, piBaseUrl } from "./provider.js";
  */
 export const PI_MARKER_KEY = "managedBy";
 export const PI_MARKER = "aiand";
+const DISABLE_LOCK_WAIT_MS = 200;
+const REFRESH_LOCK_WAIT_MS = 1;
 /** The stamp as it appears in auth.json text, however it is spaced. */
 const PI_MARKER_RE = new RegExp(`"${PI_MARKER_KEY}"\\s*:\\s*"${PI_MARKER}"`);
 
@@ -632,7 +634,9 @@ export function createPiFamily(spec: PiFamilySpec): PiFamilyCore {
     bakedBaseUrl: async () => (await probeDetail()).baseUrl,
     enableGuard,
     enable: (input) => withAgentConfigLock(spec, () => enableUnlocked(input)),
-    disable: (input) => withAgentConfigLock(spec, disableUnlocked, input?.lockWaitMs),
-    refreshKey: (input) => withAgentConfigLock(spec, () => refreshKeyUnlocked(input)),
+    disable: (input) =>
+      withAgentConfigLock(spec, disableUnlocked, input?.lockWaitMs ?? DISABLE_LOCK_WAIT_MS, true),
+    refreshKey: (input) =>
+      withAgentConfigLock(spec, () => refreshKeyUnlocked(input), REFRESH_LOCK_WAIT_MS, true),
   };
 }

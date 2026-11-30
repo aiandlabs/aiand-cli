@@ -558,6 +558,19 @@ try {
   );
   const piStatus2 = JSON.parse(cli("pi status --json"));
   check("pi status: off after teardown", piStatus2.state === "off", JSON.stringify(piStatus2));
+
+  cli("pi on --json");
+  rmSync(join(cfg, "locks"), { recursive: true, force: true });
+  writeFileSync(join(cfg, "locks"), "occupied\n");
+  cli("pi off --json");
+  check(
+    "pi off restores user files when its lock directory cannot be created",
+    PI_MODELS_BEFORE.equals(readFileSync(piModelsPath)) &&
+      PI_AUTH_BEFORE.equals(readFileSync(piAuthPath)) &&
+      PI_SETTINGS_BEFORE.equals(readFileSync(piSettingsPath)),
+  );
+  rmSync(join(cfg, "locks"), { force: true });
+
   // A foreign providers.aiand block (no managedBy marker in
   // auth.json) is never ours to overwrite: `on` refuses and leaves
   // the file untouched. Unlike codex there is no --force takeover;
