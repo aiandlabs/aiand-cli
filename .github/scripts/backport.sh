@@ -28,28 +28,40 @@ git cat-file -e "$MERGE_SHA^{commit}" 2>/dev/null || git fetch --quiet origin "$
 
 # What GitHub put on main for this pull request:
 #   merge commit       pick it against its first parent
-#   squash             one commit, pick it
-#   rebase, N commits  the last N commits up to the merge sha. A rebase keeps
-#                      each commit's author and author date, so those N match
-#                      the pull request's commits one for one. A squash commit
-#                      is dated when it merged, and its message can be edited
-#                      to anything, so the message proves nothing.
-authors_on_main() {
-  TZ=UTC git log -n "$PR_COMMITS" --reverse --format='%ae %ad' \
-    --date=format-local:'%Y-%m-%dT%H:%M:%SZ' "$MERGE_SHA"
+#   one commit         squash or rebase alike, pick it
+#   rebase, N commits  the last N commits up to the merge sha, each with the
+#                      same patch as the pull request's commit in its place
+#   squash of N        one commit whose patch is the pull request's whole diff
+# Neither the message nor the author and date of a squash prove anything, since
+# both can match a commit of the pull request. The patches are compared
+# instead, and when they match neither shape nothing is picked: the pull
+# request is told to backport by hand.
+patch_id() { git patch-id --stable | cut -d' ' -f1; }
+commit_patches() {
+  local sha
+  for sha in "$@"; do git show --format= "$sha" 2>/dev/null | patch_id | grep . || echo empty; done
 }
+PICK=()
 PARENTS="$(git rev-list --parents -n 1 "$MERGE_SHA" | wc -w | tr -d ' ')"
 if [ "$PARENTS" -ge 3 ]; then
   PICK=(-m 1 "$MERGE_SHA")
-elif [ "$PR_COMMITS" -gt 1 ]; then
-  PR_AUTHORS="$(gh api --paginate "repos/$REPO/pulls/$PR/commits?per_page=100" --jq '.[] | .commit.author.email + " " + .commit.author.date')"
-  if [ "$(authors_on_main)" = "$PR_AUTHORS" ]; then
+elif [ "$PR_COMMITS" -le 1 ]; then
+  PICK=("$MERGE_SHA")
+else
+  git fetch --quiet origin "+refs/pull/$PR/head:refs/backport/pr-head" || true
+  LISTED="$(gh api --paginate "repos/$REPO/pulls/$PR/commits?per_page=100" --jq '.[].sha')"
+  read -r -a PR_SHAS <<< "$(printf '%s' "$LISTED" | tr '\n' ' ')"
+  read -r -a MAIN_SHAS <<< "$(git rev-list --reverse -n "$PR_COMMITS" "$MERGE_SHA" | tr '\n' ' ')"
+  if [ "${#PR_SHAS[@]}" = "$PR_COMMITS" ] && [ "${#MAIN_SHAS[@]}" = "$PR_COMMITS" ] \
+    && [ "$(commit_patches "${PR_SHAS[@]}")" = "$(commit_patches "${MAIN_SHAS[@]}")" ]; then
     PICK=("$MERGE_SHA~$PR_COMMITS..$MERGE_SHA")
   else
-    PICK=("$MERGE_SHA")
+    FORK="$(git merge-base "$MERGE_SHA^" refs/backport/pr-head || true)"
+    if [ -n "$FORK" ] \
+      && [ "$(git diff "$FORK" refs/backport/pr-head | patch_id)" = "$(git diff "$MERGE_SHA^" "$MERGE_SHA" | patch_id)" ]; then
+      PICK=("$MERGE_SHA")
+    fi
   fi
-else
-  PICK=("$MERGE_SHA")
 fi
 
 comment() {
@@ -87,6 +99,11 @@ while IFS= read -r label; do
     continue
   fi
 
+  if [ "${#PICK[@]}" = "0" ]; then
+    comment "$(printf 'Not backported to `%s`: the commits on `main` match neither a rebase nor a squash of this pull request, so which of them to pick is not clear. Cherry-pick its changes onto `%s` by hand and open a pull request there. ([run](%s))' "$TARGET" "$TARGET" "$RUN_URL")"
+    FAILED=1
+    continue
+  fi
   git fetch --quiet origin "$TARGET"
   git switch --quiet -C "$BRANCH" "origin/$TARGET"
   if git cherry-pick -x --empty=drop "${PICK[@]}"; then

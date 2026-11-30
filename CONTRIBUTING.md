@@ -211,7 +211,9 @@ To bring a change on main to `release/1.x`, add the `backport-1.x` label to its
 PR, before or after it merges. `backport.yml` cherry-picks the merge commit
 (or the squashed commit, or each rebased commit) onto a new branch
 `backport/1.x/pr-<number>` and opens a PR into `release/1.x`. It never checks
-out or runs PR code. On a conflict it comments on the original PR with the
+out or runs PR code. For a rebase or a squash it compares patches with the PR's
+commits, and when the commits on main match neither, it picks nothing and
+comments on the original PR. On a conflict it comments there too, with the
 steps to do it by hand. A PR the bot opens starts no workflows, because it was
 opened with `GITHUB_TOKEN`: close and reopen it to start CI.
 
@@ -231,7 +233,9 @@ with admin rights sets them once:
       deployment branches and tags: selected branches, `main` only, no tags.
 - [ ] npm, `@aiand/cli`, Settings, Trusted Publisher: repository
       `aiandlabs/aiand-cli`, workflow `publish.yml`, environment `release`.
-      Then, under Publishing access, choose "Require two-factor
+      Allow direct publishing with `npm publish` on it, as for `next` below:
+      the stable job runs `npm publish`, and an entry made without that
+      choice allows only `npm stage publish`. Then, under Publishing access, choose "Require two-factor
       authentication and disallow tokens", and delete the `NPM_TOKEN` secret.
 - [ ] npm, `@aiand/cli`, a second Trusted Publisher: repository
       `aiandlabs/aiand-cli`, workflow `publish.yml`, environment `next`.
@@ -245,7 +249,10 @@ with admin rights sets them once:
 - [ ] GitHub, Settings, Rules, Rulesets: a tag ruleset on `v*` that restricts
       creation, update, and deletion to the release maintainers and blocks
       force pushes.
-- [ ] A branch rule on `main` that requires a pull request.
+- [ ] A branch rule on `main` that requires a pull request with an approving
+      review from someone other than its author, and CI passing. Set it before
+      the `next` environment: every commit on `main` is published to `next`,
+      so this review is the only one a `next` build gets.
 
 Until they are set, anyone with write access to the repository can publish by
 pushing a commit and a tag, and the installers cannot tell the result from a

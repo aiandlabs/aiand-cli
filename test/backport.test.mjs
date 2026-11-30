@@ -72,7 +72,7 @@ function runBackport(
     action = "closed",
     added = "",
     commits = 1,
-    prAuthors = "",
+    prShas = "",
     openPr = "",
   },
 ) {
@@ -91,7 +91,7 @@ function runBackport(
       // One line per call: a comment body's own lines must not read as calls.
       `printf 'gh %s\\n' "$(printf '%s' "$*" | tr '\\n' ' ')" >> "${log}"`,
       'case "$1 $2" in',
-      '  "api --paginate") printf "%s\\n" "$STUB_PR_AUTHORS" ;;',
+      '  "api --paginate") printf "%s\\n" "$STUB_PR_SHAS" ;;',
       '  "pr list") printf "%s\\n" "$STUB_OPEN_PR" ;;',
       '  "pr create") echo "https://github.example/o/r/pull/99" ;;',
       '  "pr comment")',
@@ -119,7 +119,7 @@ function runBackport(
       ADDED_LABEL: added,
       RUN_URL: "https://github.example/o/r/actions/runs/1",
       LABELS: labels,
-      STUB_PR_AUTHORS: prAuthors,
+      STUB_PR_SHAS: prShas,
       STUB_OPEN_PR: openPr,
     },
   });
@@ -224,62 +224,88 @@ describe("backport.sh", () => {
     assert.ok(r.remoteBranch("backport/1.x/pr-7"));
   });
 
-  // The pull request's commits as the API lists them: author email and date.
-  const PR_COMMITS_OF_A_SQUASH = [
-    "test@example.invalid 2026-01-02T03:04:05Z",
-    "test@example.invalid 2026-01-02T03:04:06Z",
-    "test@example.invalid 2026-01-02T03:04:07Z",
-  ].join("\n");
-  const authorsOnMain = (s, n) =>
-    execFileSync(
-      "git",
-      [
-        "log",
-        "-n",
-        String(n),
-        "--reverse",
-        "--format=%ae %ad",
-        "--date=format-local:%Y-%m-%dT%H:%M:%SZ",
-      ],
-      { cwd: s.seed, env: { ...s.env, TZ: "UTC" }, encoding: "utf8" },
-    ).trim();
+  // A pull request's branch, as GitHub keeps it under refs/pull/7/head, made
+  // of `steps` ([file, body, message, date?]) off the current main. Returns
+  // its commits oldest first, as the API lists them.
+  const openPullRequest = (s, steps) => {
+    s.git(s.seed, "switch", "-q", "-c", "pr");
+    for (const [file, body, message, date] of steps) commitOn(s, file, body, message, date);
+    s.git(s.seed, "push", "-q", "origin", "pr:refs/pull/7/head");
+    const shas = s.git(s.seed, "rev-list", "--reverse", "main..pr");
+    s.git(s.seed, "switch", "-q", "main");
+    return shas;
+  };
+  const commitOn = (s, file, body, message, date) => {
+    writeFileSync(join(s.seed, file), body);
+    s.git(s.seed, "add", file);
+    s.git(s.seed, "commit", "-qm", message, ...(date ? ["--date", date] : []));
+    return s.git(s.seed, "rev-parse", "HEAD");
+  };
+  const D1 = "2026-01-02T03:04:05Z";
+  const D2 = "2026-01-02T03:04:06Z";
 
   test("a squash merge of several commits picks the one squashed commit", (t) => {
     const s = sandbox(t);
+    const prShas = openPullRequest(s, [
+      ["b.txt", "one\n", "First step"],
+      ["b.txt", "two\n", "Second step"],
+      ["b.txt", "squashed\n", "Third step"],
+    ]);
     s.commit("c.txt", "one\n", "Earlier work on main");
     const squash = s.commit("b.txt", "squashed\n", "Fix a thing (#7)");
     s.git(s.seed, "push", "-q", "origin", "main");
-    const r = runBackport(s, { mergeSha: squash, commits: 3, prAuthors: PR_COMMITS_OF_A_SQUASH });
+    const r = runBackport(s, { mergeSha: squash, commits: 3, prShas });
     assert.equal(r.status, 0, r.output);
     assert.equal(r.show("backport/1.x/pr-7", "b.txt"), "squashed");
     assert.throws(() => r.show("backport/1.x/pr-7", "c.txt"), "the commit before it is not picked");
   });
 
-  test("a squash whose message was edited to match the last commit is still one commit", (t) => {
+  test("a squash whose message, author and dates match the pull request's commits is still one commit", (t) => {
     const s = sandbox(t);
-    s.commit("c.txt", "one\n", "Earlier work on main");
-    const squash = s.commit("b.txt", "squashed\n", "Second step");
+    const prShas = openPullRequest(s, [
+      ["b.txt", "first\n", "First step", D1],
+      ["b.txt", "second\n", "Second step", D2],
+    ]);
+    commitOn(s, "c.txt", "unrelated\n", "First step", D1);
+    const squash = commitOn(s, "b.txt", "second\n", "Second step", D2);
     s.git(s.seed, "push", "-q", "origin", "main");
-    const r = runBackport(s, {
-      mergeSha: squash,
-      commits: 2,
-      prAuthors: PR_COMMITS_OF_A_SQUASH.split("\n").slice(0, 2).join("\n"),
-    });
+    const r = runBackport(s, { mergeSha: squash, commits: 2, prShas });
     assert.equal(r.status, 0, r.output);
-    assert.throws(() => r.show("backport/1.x/pr-7", "c.txt"));
+    assert.equal(r.show("backport/1.x/pr-7", "b.txt"), "second");
+    assert.throws(() => r.show("backport/1.x/pr-7", "c.txt"), "the commit before it is not picked");
   });
 
   test("a rebase merge picks each of the pull request's commits", (t) => {
     const s = sandbox(t);
+    const prShas = openPullRequest(s, [
+      ["b.txt", "first\n", "First step"],
+      ["d.txt", "second\n", "Second step"],
+    ]);
     s.commit("c.txt", "unrelated\n", "Earlier work on main");
-    s.commit("b.txt", "first\n", "First step");
-    const last = s.commit("d.txt", "second\n", "Second step");
+    s.git(s.seed, "cherry-pick", "pr~1", "pr");
+    const last = s.git(s.seed, "rev-parse", "HEAD");
     s.git(s.seed, "push", "-q", "origin", "main");
-    const r = runBackport(s, { mergeSha: last, commits: 2, prAuthors: authorsOnMain(s, 2) });
+    const r = runBackport(s, { mergeSha: last, commits: 2, prShas });
     assert.equal(r.status, 0, r.output);
     assert.equal(r.show("backport/1.x/pr-7", "b.txt"), "first");
     assert.equal(r.show("backport/1.x/pr-7", "d.txt"), "second");
     assert.throws(() => r.show("backport/1.x/pr-7", "c.txt"));
+  });
+
+  test("commits on main that are neither a rebase nor a squash of the pull request are not picked", (t) => {
+    const s = sandbox(t);
+    const prShas = openPullRequest(s, [
+      ["b.txt", "first\n", "First step"],
+      ["d.txt", "second\n", "Second step"],
+    ]);
+    s.commit("c.txt", "unrelated\n", "Earlier work on main");
+    const other = s.commit("e.txt", "other\n", "Second step");
+    s.git(s.seed, "push", "-q", "origin", "main");
+    const r = runBackport(s, { mergeSha: other, commits: 2, prShas });
+    assert.notEqual(r.status, 0);
+    assert.match(r.comments, /match neither a rebase nor a squash of this pull request/);
+    assert.equal(r.remoteBranch("backport/1.x/pr-7"), null);
+    assert.ok(!r.calls.some((c) => c.startsWith("gh pr create")), r.calls.join(" | "));
   });
 
   test("a branch that already has an open pull request is left alone", (t) => {

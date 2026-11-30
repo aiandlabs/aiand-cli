@@ -192,7 +192,8 @@ jobs:
     #   - GitHub environment `release`: required reviewers, and deployments
     #     limited to `v*` tags (no branches).
     #   - npm trusted publisher for @aiand/cli: this repository, workflow
-    #     `publish.yml`, environment `release`.
+    #     `publish.yml`, environment `release`, allowing direct publishing,
+    #     not only staged publishing.
     #   - A tag ruleset on `v*` (creation, update, and deletion restricted to
     #     the release maintainers).
     environment: release
@@ -336,7 +337,7 @@ jobs:
           TARBALL="$RUNNER_TEMP/release/aiand-cli-${GITHUB_REF_NAME#v}.tgz"
           if [ "${RESUME:-}" = "1" ]; then
             echo "Resuming: npm already has this version; not publishing again."
-          elif [ "${{ github.event.repository.private }}" = "false" ]; then
+          elif [ "$REPO_PRIVATE" = "false" ]; then
             npm publish "$TARBALL" --tag "$DIST_TAG" --provenance --access public
           else
             echo "::warning::Source repository is private — publishing without provenance."
@@ -344,6 +345,7 @@ jobs:
           fi
         env:
           DIST_TAG: ${{ needs.build.outputs.dist-tag }}
+          REPO_PRIVATE: ${{ github.event.repository.private }}
       # The release must not advertise a SHA256SUMS that npm's copy fails:
       # wait for the registry to serve this version and compare its sha512.
       # npm can take minutes to serve a fresh publish, so back off up to about
@@ -429,8 +431,9 @@ jobs:
   # Every push to main that passed CI. The `next` environment is what npm's
   # second trusted publisher names, and it lets only main deploy, so a branch
   # that edits this file still cannot publish. It has no required reviewers:
-  # main itself takes a reviewed pull request, and an approval on every merge
-  # would be one nobody reads. These settings live outside this file:
+  # main itself takes a reviewed pull request (the branch rule CONTRIBUTING.md
+  # lists, which must be on before this environment is), and an approval on
+  # every merge would be one nobody reads. These settings live outside this file:
   #   - GitHub environment `next`: deployment branches limited to `main`, no
   #     tags, no required reviewers.
   #   - npm trusted publisher for @aiand/cli: this repository, workflow
@@ -485,7 +488,7 @@ jobs:
           elif [ -n "$CURRENT" ] && node scripts/release.mjs is-newer "$CURRENT" "$VERSION"; then
             echo "::notice::npm's next is already $CURRENT, newer than $VERSION: nothing to publish"
             echo "skip=1" >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.event.repository.private }}" = "false" ]; then
+          elif [ "$REPO_PRIVATE" = "false" ]; then
             npm publish "$TARBALL" --tag next --provenance --access public
           else
             echo "::warning::Source repository is private — publishing without provenance."
@@ -494,6 +497,7 @@ jobs:
         env:
           VERSION: ${{ needs.build.outputs.version }}
           TGZ: ${{ needs.build.outputs.tarball }}
+          REPO_PRIVATE: ${{ github.event.repository.private }}
       - name: Check npm serves the packed tarball
         if: steps.publish.outputs.skip != '1'
         run: |
