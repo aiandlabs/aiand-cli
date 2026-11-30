@@ -139,6 +139,9 @@ test("the MSIX manifest: unsigned publisher by default, console alias, no write 
       Version: "1.2.3.0",
       ProcessorArchitecture: arch,
     });
+    // makeappx refuses a console alias on an app that is not multi-instance.
+    const application = findAll(manifest, "Application")[0];
+    assert.equal(application.attributes["desktop4:SupportsMultipleInstances"], "true");
     const alias = findAll(manifest, "uap5:AppExecutionAlias")[0];
     assert.equal(alias.attributes["desktop4:Subsystem"], "console");
     assert.equal(child(alias, "uap5:ExecutionAlias").attributes.Alias, "aiand.exe");

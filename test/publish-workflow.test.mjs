@@ -325,11 +325,7 @@ test("every package goes into SHA256SUMS and the release's list, after the tarba
   assert.equal(r.status, 0, r.output);
   assert.deepEqual(r.list, ALL_PACKAGES);
   const lines = r.sums.trim().split("\n");
-  assert.match(
-    lines[0],
-    new RegExp(`  ${TGZ.replace(/\./g, "\\.")}$`),
-    "the tarball line stays first",
-  );
+  assert.ok(lines[0].endsWith(`  ${TGZ}`), "the tarball line stays first");
   for (const name of ALL_PACKAGES)
     assert.ok(
       lines.some((line) => line.endsWith(`  ${name}`)),

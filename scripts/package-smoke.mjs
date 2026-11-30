@@ -116,6 +116,16 @@ function aiand(executable, home, args) {
   return result;
 }
 
+/** `aiand status --json --local`'s locks. Signed out (as here), status exits 1 with full JSON. */
+function statusLocks(executable, home) {
+  const result = aiand(executable, home, ["status", "--json", "--local"]);
+  assert.ok(
+    result.status === 0 || result.status === 1,
+    `status exited ${result.status}: ${result.stderr}`,
+  );
+  return JSON.parse(result.stdout).locks;
+}
+
 function main() {
   const [executable, ...rest] = process.argv.slice(2);
   const expectedPackage = rest[rest.indexOf("--package") + 1];
@@ -141,16 +151,12 @@ function main() {
     }
 
     machinePolicy.clear();
-    const clean = aiand(executable, home, ["status", "--json", "--local"]);
-    assert.equal(clean.status, 0, clean.stderr);
-    assert.deepEqual(JSON.parse(clean.stdout).locks, {});
+    assert.deepEqual(statusLocks(executable, home), {});
     console.log("ok: no machine policy, no locks");
 
     const sample = Object.fromEntries(POLICY_SETTINGS.map((s) => [s.name, s.example]));
     machinePolicy.write(sample);
-    const locked = aiand(executable, home, ["status", "--json", "--local"]);
-    assert.equal(locked.status, 0, locked.stderr);
-    const locks = JSON.parse(locked.stdout).locks;
+    const locks = statusLocks(executable, home);
     assert.deepEqual(Object.keys(locks).sort(), Object.keys(MANAGED_POLICY_SETTINGS).sort());
     for (const source of Object.values(locks)) assert.equal(source, machinePolicy.source);
     console.log(`ok: every setting locked by ${machinePolicy.source}`);

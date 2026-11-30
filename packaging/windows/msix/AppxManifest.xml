@@ -37,7 +37,7 @@
     <Resource Language="en-us" />
   </Resources>
   <Applications>
-    <Application Id="aiand" Executable="aiand.exe" EntryPoint="Windows.FullTrustApplication">
+    <Application Id="aiand" Executable="aiand.exe" EntryPoint="Windows.FullTrustApplication" desktop4:SupportsMultipleInstances="true">
       <uap:VisualElements
         DisplayName="ai&amp; CLI"
         Description="ai&amp; command line interface"

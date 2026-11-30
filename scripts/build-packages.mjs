@@ -301,7 +301,7 @@ function buildMsi({ binary, arch, out, env }) {
     writeFileSync(join(dir, PACKAGE_MARKER), packageMarker("msi"));
     copyFileSync(join(ROOT, "LICENSE"), join(dir, "LICENSE.txt"));
     const artifact = join(out, artifactName("msi", arch));
-    run(env.WIX ?? "wix", [
+    run(env.AIAND_WIX ?? "wix", [
       "build",
       join(PACKAGING, "windows", "aiand.wxs"),
       "-arch",
