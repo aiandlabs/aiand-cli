@@ -115,13 +115,17 @@ for (const [file, kind, skip] of HOSTS) {
       }
     });
 
-    test("AIAND_CHANNEL=next picks the channel when no flag does", { skip }, async () => {
+    // A shell a checkout set up (direnv, a dev container) must not be able to
+    // move an install onto builds of main: only the flag does.
+    test("AIAND_CHANNEL in the environment does not pick next", { skip }, async () => {
       const major = freshMajor();
-      const build = nextBuild(major);
-      publishNext(build);
-      const r = await run(kind, { installed: `${major}.0.0`, env: { AIAND_CHANNEL: "next" } });
+      const stable = `${major}.0.0`;
+      publishToDouble(double, stable, { latest: true });
+      publishNext(nextBuild(major));
+      const r = await run(kind, { installed: stable, env: { AIAND_CHANNEL: "next" } });
       ok(kind, r);
-      assert.equal(r.version, build, r.stderr);
+      assert.equal(r.version, stable, r.stderr);
+      assert.doesNotMatch(r.stderr, /next prerelease/);
     });
 
     test("update over a next build stays on next", { skip }, async () => {

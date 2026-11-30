@@ -28,10 +28,10 @@ curl -fsSL https://github.com/aiandlabs/aiand-cli/releases/latest/download/insta
 インストーラーの場合(Windows PowerShell):
 
 ```powershell
-$env:AIAND_CHANNEL = 'next'; irm https://github.com/aiandlabs/aiand-cli/releases/latest/download/install.ps1 | iex
+& ([scriptblock]::Create((irm https://github.com/aiandlabs/aiand-cli/releases/latest/download/install.ps1))) -Channel next
 ```
 
-`AIAND_CHANNEL=next` は `install.sh` でも使えます。保存したスクリプトからは、どちらでもフラグを使えます(`install.sh --channel next`、`install.ps1 -Channel next` または `--channel next`)。
+保存したスクリプトからは、どちらでもフラグを使えます(`install.sh --channel next`、`install.ps1 -Channel next` または `--channel next`)。next を選べるのはフラグだけです。環境変数では選べないため、プロジェクトの `.envrc` や開発コンテナーが設定したシェルでも、インストールが next に切り替わることはありません。
 
 next チャネルには Node 22 以降が必要です。next 用のビルド済み実行ファイルはないため、Node がないマシンではインストーラーは何も変更せずに停止します。
 
@@ -51,7 +51,7 @@ pwsh -ExecutionPolicy Bypass -File "$env:USERPROFILE\.aiand\cli\install.ps1" upd
 
 Windows PowerShell 5.1 では、`pwsh` の代わりに `powershell` を使ってください。
 
-next のビルドは、その前のリリースより新しいバージョンです。そのため、次のリリースが出るまでは戻すことがダウングレードになり、インストーラーは拒否します。リリースを待つか、`AIAND_VERSION=x.y.z` でリリースを指定してください。そのシェルに `AIAND_CHANNEL=next` が残っている場合は、それを消すか `--channel stable` も付けてください。インストーラーは next と `AIAND_VERSION` の組み合わせを拒否します。npm の場合は `npm install -g @aiand/cli@latest` です。
+next のビルドは、その前のリリースより新しいバージョンです。そのため、次のリリースが出るまでは戻すことがダウングレードになり、インストーラーは拒否します。リリースを待つか、`AIAND_VERSION=x.y.z` でリリースを指定してください。npm の場合は `npm install -g @aiand/cli@latest` です。
 
 ## next のビルドの検証方法
 

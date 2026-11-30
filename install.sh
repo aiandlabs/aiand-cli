@@ -53,7 +53,6 @@
 # executed, or removed.
 #
 # Knobs (environment; --channel is the one flag):
-#   AIAND_CHANNEL=stable|next            the same as --channel; the flag wins
 #   AIAND_VERSION=x.y.z                  install that release instead of the latest;
 #                                        the only way to go to an older version
 #                                        than the installed one (and nothing
@@ -1877,19 +1876,16 @@ usage() {
   exit 1
 }
 
-# The channel a release install follows: --channel, else AIAND_CHANNEL, else
-# the one the install in place came from (a next build stays on next, unless
-# AIAND_VERSION pins a release), else stable. Sets CHANNEL, and
-# CHANNEL_CHOSEN=1 when the flag or the variable picked it.
+# The channel a release install follows: --channel, else the one the install
+# in place came from (a next build stays on next, unless AIAND_VERSION pins a
+# release), else stable. Sets CHANNEL, and CHANNEL_CHOSEN=1 when the flag
+# picked it. Only the flag switches to next: no environment variable does, so
+# a shell set up by a checkout's .envrc cannot move an install onto next.
 CHANNEL=stable
 CHANNEL_CHOSEN=0
 resolve_channel() {
   local flag="$1" picked="" installed
-  if [[ -n "${flag}" ]]; then
-    picked="${flag}"
-  elif [[ -n "${AIAND_CHANNEL:-}" ]]; then
-    picked="${AIAND_CHANNEL}"
-  fi
+  picked="${flag}"
   if [[ -n "${picked}" ]]; then
     CHANNEL_CHOSEN=1
     case "${picked}" in
@@ -1971,7 +1967,7 @@ main() {
     development=1
   fi
   if ((development && CHANNEL_CHOSEN)); then
-    echo "error: --channel (and AIAND_CHANNEL) pick a release to download, but this run builds ${SOURCE:-the checkout at ${SCRIPT_DIR}}; run the installer you downloaded, or 'install.sh update --channel ${CHANNEL}' from an install" >&2
+    echo "error: --channel picks a release to download, but this run builds ${SOURCE:-the checkout at ${SCRIPT_DIR}}; run the installer you downloaded, or 'install.sh update --channel ${CHANNEL}' from an install" >&2
     exit 1
   fi
   if ((development)); then

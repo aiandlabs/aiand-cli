@@ -1,7 +1,7 @@
 # aiand one-line installer for Windows (PowerShell 5.1+).
 #
 #   Invoke-RestMethod https://github.com/aiandlabs/aiand-cli/releases/latest/download/install.ps1 | Invoke-Expression
-#   $env:AIAND_CHANNEL = 'next'; irm https://github.com/aiandlabs/aiand-cli/releases/latest/download/install.ps1 | iex
+#   & ([scriptblock]::Create((irm https://github.com/aiandlabs/aiand-cli/releases/latest/download/install.ps1))) -Channel next
 #   .\install.ps1 [-Channel stable|next]
 #   powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\.aiand\cli\install.ps1" update [-Channel stable|next]
 #   .\install.ps1 uninstall [--force] [--purge]
@@ -52,7 +52,6 @@
 # HOME, and its name must be `aiand`.
 #
 # Knobs (environment; -Channel is the one flag):
-#   AIAND_CHANNEL=stable|next  the same as -Channel; the flag wins
 #   AIAND_VERSION=x.y.z  install that release instead of the latest; the only way
 #                 to go to an older version than the installed one (and nothing
 #                 below 0.8.0, the first release with a SHA256SUMS, can be
@@ -1753,15 +1752,17 @@ function Get-InstalledVersion {
     if ($pkg -and $pkg.name -eq '@aiand/cli' -and $pkg.version) { return ([string]$pkg.version).Trim() }
     return ''
 }
-# The channel a release install follows: -Channel (or --channel), else
-# AIAND_CHANNEL, else the one the install in place came from (a next build
-# stays on next, unless AIAND_VERSION pins a release), else stable.
+# The channel a release install follows: -Channel (or --channel), else the one
+# the install in place came from (a next build stays on next, unless
+# AIAND_VERSION pins a release), else stable. Only the flag switches to next:
+# no environment variable does, so a shell a checkout set up cannot move an
+# install onto next.
 $script:ChannelName = 'stable'
 $script:ChannelChosen = $false
 function Resolve-Channel {
     param([string]$Flag = '')
     $picked = ''
-    if ($Flag -ne '') { $picked = $Flag } elseif ($env:AIAND_CHANNEL -and $env:AIAND_CHANNEL.Trim() -ne '') { $picked = $env:AIAND_CHANNEL.Trim() }
+    if ($Flag -ne '') { $picked = $Flag }
     $pinned = $env:AIAND_VERSION -and $env:AIAND_VERSION.Trim() -ne ''
     if ($picked -ne '') {
         $script:ChannelChosen = $true
@@ -1834,7 +1835,7 @@ function Invoke-Main {
     if ($development -and $script:ChannelChosen) {
         $building = $Source
         if ($building -eq '') { $building = "the checkout at $($script:ScriptDir)" }
-        Stop-Installer "error: -Channel (and AIAND_CHANNEL) pick a release to download, but this run builds $building; run the installer you downloaded, or 'install.ps1 update -Channel $($script:ChannelName)' from an install"
+        Stop-Installer "error: -Channel picks a release to download, but this run builds $building; run the installer you downloaded, or 'install.ps1 update -Channel $($script:ChannelName)' from an install"
     }
     if ($development) { Confirm-Toolchain } else { Add-CommonNodeToPath }
     if ($development -and $script:ScriptDir -ne '' -and -not (Test-Path -LiteralPath (Join-Path $script:ScriptDir $OwnershipMarker)) -and (Test-AiandCliPackage (Join-Path $script:ScriptDir 'package.json'))) {

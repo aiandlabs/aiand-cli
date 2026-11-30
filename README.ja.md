@@ -210,7 +210,7 @@ pwsh -ExecutionPolicy Bypass -File "$env:USERPROFILE\.aiand\cli\install.ps1" upd
 
 `-ExecutionPolicy Bypass` はその PowerShell プロセスだけに適用されるため、Windows の既定のポリシーを変更せずに実行できます。
 
-**main のビルド。** CI を通過した `main` へのマージは、すべて npm に `@aiand/cli@next` として公開されます。インストールするには、インストーラーに `--channel next`(PowerShell では `-Channel next`)を付けるか、`AIAND_CHANNEL=next` を設定するか、`npm install -g @aiand/cli@next` を実行します。next のビルドをインストールすると、更新しても next のままです。`--channel stable` でリリースに戻ります。[リリースチャネル](docs/release-channels.ja.md)を参照してください。
+**main のビルド。** CI を通過した `main` へのマージは、すべて npm に `@aiand/cli@next` として公開されます。インストールするには、インストーラーに `--channel next`(PowerShell では `-Channel next`)を付けるか、`npm install -g @aiand/cli@next` を実行します。next のビルドをインストールすると、更新しても next のままです。`--channel stable` でリリースに戻ります。[リリースチャネル](docs/release-channels.ja.md)を参照してください。
 
 **アンインストール。** aiand が接続したすべてのエージェントをオフにしてから、CLI を削除します。`~/.config/aiand` 以下のプロファイルとキーは残ります。
 
@@ -510,7 +510,7 @@ aiand config path                                # ファイルの場所
 | `AIAND_DEBUG=1` | 通常は表示されない詳細(たとえば、ファイルをご自身のアカウントだけに制限できなかった理由)を表示する |
 | `NO_COLOR` | 色を無効にする |
 
-インストーラーには専用の変数(`AIAND_VERSION`、`AIAND_CHANNEL`、`AIAND_DIR`、`AIAND_NO_MODIFY_PATH`)があります。`install.sh` と `install.ps1` の冒頭を参照してください。
+インストーラーには専用の変数(`AIAND_VERSION`、`AIAND_DIR`、`AIAND_NO_MODIFY_PATH`)があります。`install.sh` と `install.ps1` の冒頭を参照してください。
 
 ### 設定ファイルの場所のコントラクト
 

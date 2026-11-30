@@ -31,12 +31,14 @@ curl -fsSL https://github.com/aiandlabs/aiand-cli/releases/latest/download/insta
 With the installer (Windows PowerShell):
 
 ```powershell
-$env:AIAND_CHANNEL = 'next'; irm https://github.com/aiandlabs/aiand-cli/releases/latest/download/install.ps1 | iex
+& ([scriptblock]::Create((irm https://github.com/aiandlabs/aiand-cli/releases/latest/download/install.ps1))) -Channel next
 ```
 
-`AIAND_CHANNEL=next` works for `install.sh` too. From a saved copy of the
-script, the flag works on both: `install.sh --channel next`,
-`install.ps1 -Channel next` (or `--channel next`).
+From a saved copy of the script, the flag works on both:
+`install.sh --channel next`, `install.ps1 -Channel next` (or
+`--channel next`). Only the flag picks next. No environment variable does, so a
+shell that a project's `.envrc` or dev container set up cannot switch an
+install onto next.
 
 The next channel needs Node 22 or newer. There are no prebuilt executables for
 it, so on a machine without Node the installer stops and changes nothing.
@@ -60,9 +62,7 @@ On Windows PowerShell 5.1, use `powershell` in place of `pwsh`.
 
 A next build is newer than the release before it. So until the next release
 is out, going back is a downgrade, and the installer refuses it. Either wait
-for the release, or pick one with `AIAND_VERSION=x.y.z`. If `AIAND_CHANNEL=next`
-is still set in that shell, clear it or pass `--channel stable` as well: the
-installer refuses next together with `AIAND_VERSION`. With npm:
+for the release, or pick one with `AIAND_VERSION=x.y.z`. With npm:
 `npm install -g @aiand/cli@latest`.
 
 ## How a next build is checked

@@ -350,8 +350,7 @@ works under Windows' default policy without changing it.
 
 **Builds of main.** Every merge to `main` that passes CI is published to npm
 as `@aiand/cli@next`. To install it, add `--channel next` to the installer
-(`-Channel next` in PowerShell), set `AIAND_CHANNEL=next`, or run
-`npm install -g @aiand/cli@next`. An install of a next build stays on next when
+(`-Channel next` in PowerShell), or run `npm install -g @aiand/cli@next`. An install of a next build stays on next when
 it updates; `--channel stable` goes back to releases. See
 [Release channels](docs/release-channels.md).
 
@@ -720,8 +719,8 @@ not stored, so it goes wherever you point it.
 | `AIAND_DEBUG=1` | Show details that are normally hidden, such as why a file could not be restricted to your account |
 | `NO_COLOR` | Turn off color |
 
-The installers read their own variables (`AIAND_VERSION`, `AIAND_CHANNEL`,
-`AIAND_DIR`, `AIAND_NO_MODIFY_PATH`): see the top of `install.sh` and `install.ps1`.
+The installers read their own variables (`AIAND_VERSION`, `AIAND_DIR`,
+`AIAND_NO_MODIFY_PATH`): see the top of `install.sh` and `install.ps1`.
 
 ### Config file location contract
 
