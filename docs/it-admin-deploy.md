@@ -146,8 +146,8 @@ with these differences:
 ## Windows: winget
 
 `aiand-winget-<version>.zip` holds manifests (`aiand.cli`) that point at the
-release's MSIs. Add them to a private winget REST source, or install from
-them directly where local manifests are allowed
+release's MSIs. Add them to a private winget REST source, or extract the zip
+and install from the folder where local manifests are allowed
 (`winget settings --enable LocalManifestFiles`, an administrator setting):
 
 ```powershell

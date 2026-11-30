@@ -150,7 +150,7 @@ MSIX は、アプリを MSIX で配布している環境向けです。中身は
 `aiand-winget-<version>.zip` には、リリースの MSI を指すマニフェスト（`aiand.cli`）が
 入っています。社内の winget REST ソースに追加するか、ローカルのマニフェストを
 許可している環境（管理者の設定 `winget settings --enable LocalManifestFiles`）では
-直接インストールします。
+zip を展開したフォルダーから直接インストールします。
 
 ```powershell
 winget install --manifest .\aiand-winget-<version>
