@@ -48,7 +48,11 @@ args pick a profile or run a management command that refuses one, and for
 OpenCode an ai& model it was wired with, inline, when a model of the user's
 own still decides, and for Jouzu `--provider aiand --model <id>`
 unless the args already pick a model, a session or a subcommand (Jouzu's
-last-used model outranks its settings). `aiand code` opens the default agent, OpenCode. Claude Code
+last-used model outranks its settings). The one write is OpenCode's model
+list: an already-routed open replaces `provider.aiand.models` with the
+gateway's current map (cached for the catalog TTL) while the block is still
+what `on` recorded, so retired ids leave the picker; it never fails the open.
+`aiand code` opens the default agent, OpenCode. Claude Code
 opens through the Launcher instead, never `on`: Claude Code re-applies
 `settings.json` to sessions already running, so wiring it would move every
 open session to ai&. Other agents move over the same way once it has been

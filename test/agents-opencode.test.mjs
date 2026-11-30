@@ -1179,6 +1179,124 @@ describe("opencode adapter", () => {
     assert.equal(config.model, "aiand/zai-org/glm-5.3");
   });
 
+  describe("refreshModels()", () => {
+    const apiCachePath = () => join(process.env.AIAND_CONFIG_DIR, "opencode-api.json");
+    /** Age the api.json cache past the TTL so the next refresh fetches. */
+    const expireApiCache = () => {
+      const cache = JSON.parse(readFileSync(apiCachePath(), "utf8"));
+      writeFileSync(apiCachePath(), JSON.stringify({ ...cache, fetchedAt: 0 }));
+    };
+    /** The fixture map with qwen retired and a new model served. */
+    function servedLater() {
+      const body = apiJsonFixture();
+      delete body.opencode.models["qwen/qwen3.8-27b"];
+      body.opencode.models["moonshotai/kimi-k3"] = { id: "moonshotai/kimi-k3", name: "Kimi K3" };
+      return {
+        ok: true,
+        json: async () => body,
+        text: async () => JSON.stringify(body),
+        headers: new Headers(),
+      };
+    }
+    const offline = async () => {
+      throw new Error("offline");
+    };
+    async function wire(extra = {}) {
+      rmSync(apiCachePath(), { force: true });
+      writeFileSync(configPath(), JSON.stringify({ theme: "system", snapshot: false, ...extra }));
+      await withFetch(
+        async () => okApiJson(),
+        () => opencodeAdapter.enable(enableInput({ model: "zai-org/glm-5.3" })),
+      );
+    }
+
+    test("replaces only the model map with the gateway's current one; off still strips cleanly", async () => {
+      await wire();
+      expireApiCache();
+      const notes = await withFetch(
+        async () => servedLater(),
+        () => opencodeAdapter.refreshModels(),
+      );
+      assert.deepEqual(notes, []);
+      const config = readConfigJson();
+      assert.deepEqual(Object.keys(config.provider.aiand.models).sort(), [
+        "moonshotai/kimi-k3",
+        "zai-org/glm-5.3",
+      ]);
+      assert.equal(config.provider.aiand.options.apiKey, "sk-enable-1");
+      assert.equal(config.model, "aiand/zai-org/glm-5.3");
+      assert.equal(config.snapshot, false);
+      assert.equal(config.theme, "system");
+      assertMode(configPath(), 0o600);
+      const off = await opencodeAdapter.disable();
+      assert.equal(off.notes?.some((n) => /left provider\.aiand/.test(n)) ?? false, false);
+      assert.equal(readConfigJson().provider, undefined);
+    });
+
+    test("a fresh cache is served without a fetch", async () => {
+      await wire();
+      const before = readFileSync(configPath(), "utf8");
+      assert.deepEqual(await withFetch(offline, () => opencodeAdapter.refreshModels()), []);
+      assert.equal(readFileSync(configPath(), "utf8"), before);
+    });
+
+    test("an unreachable gateway with a stale cache leaves the file and does not throw", async () => {
+      await wire();
+      expireApiCache();
+      const before = readFileSync(configPath(), "utf8");
+      assert.deepEqual(await withFetch(offline, () => opencodeAdapter.refreshModels()), []);
+      assert.equal(readFileSync(configPath(), "utf8"), before);
+    });
+
+    test("a hand-edited provider.aiand block is left alone", async () => {
+      await wire();
+      expireApiCache();
+      const edited = readConfigJson();
+      edited.provider.aiand.models["my/own-model"] = { name: "mine" };
+      writeFileSync(configPath(), JSON.stringify(edited));
+      const before = readFileSync(configPath(), "utf8");
+      assert.deepEqual(
+        await withFetch(
+          async () => servedLater(),
+          () => opencodeAdapter.refreshModels(),
+        ),
+        [],
+      );
+      assert.equal(readFileSync(configPath(), "utf8"), before);
+    });
+
+    test("names a root model the gateway no longer serves, without changing it", async () => {
+      rmSync(apiCachePath(), { force: true });
+      rmSync(configPath(), { force: true });
+      await withFetch(
+        async () => okApiJson(),
+        () => opencodeAdapter.enable(enableInput({ model: "qwen/qwen3.8-27b" })),
+      );
+      expireApiCache();
+      const notes = await withFetch(
+        async () => servedLater(),
+        () => opencodeAdapter.refreshModels(),
+      );
+      assert.equal(notes.length, 2);
+      assert.match(notes[0], /model aiand\/qwen\/qwen3\.8-27b is no longer served/);
+      assert.match(notes[1], /small_model aiand\/qwen\/qwen3\.8-27b is no longer served/);
+      assert.equal(readConfigJson().model, "aiand/qwen/qwen3.8-27b");
+    });
+
+    test("an unwired config is not touched", async () => {
+      const before = JSON.stringify({ provider: { aiand: { options: { apiKey: "sk-foreign" } } } });
+      writeFileSync(configPath(), before);
+      assert.deepEqual(
+        await withFetch(
+          async () => servedLater(),
+          () => opencodeAdapter.refreshModels(),
+        ),
+        [],
+      );
+      assert.equal(readFileSync(configPath(), "utf8"), before);
+    });
+  });
+
   test("enable() throws on a foreign provider.aiand block and leaves the file unchanged", async () => {
     const foreignBlock = {
       options: { baseURL: "https://foreign.example.com/v1", apiKey: "sk-foreign-1" },

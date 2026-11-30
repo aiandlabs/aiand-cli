@@ -136,10 +136,19 @@ function cleanModelMap(models: Record<string, unknown>): Record<string, Opencode
  * good map instead of failing `on` outright (offline machine, fixture env).
  * A response without a models map, or with an empty one, counts as a failed
  * fetch, so it can never replace the last good map with an empty one.
+ * `preferCache` (open's refresh) serves a cache younger than the catalog TTL
+ * without fetching, so launches do not wait on the gateway every time.
  */
-export async function getApiModels(baseUrl: string): Promise<Record<string, OpencodeModelEntry>> {
+export async function getApiModels(
+  baseUrl: string,
+  { preferCache = false }: { preferCache?: boolean } = {},
+): Promise<Record<string, OpencodeModelEntry>> {
   const cachePath = join(configDir(), OPENCODE_API_CACHE_FILE);
   const trimmedBase = trimSlash(baseUrl);
+  if (preferCache) {
+    const fresh = await readFreshCache(cachePath, trimmedBase);
+    if (fresh) return fresh;
+  }
   try {
     const api = await publicJson<{ opencode?: { models?: unknown } }>(`${trimmedBase}/v1/api.json`);
     const served = asObject(api?.opencode?.models);
@@ -154,23 +163,35 @@ export async function getApiModels(baseUrl: string): Promise<Record<string, Open
     );
     return models;
   } catch (error) {
-    try {
-      const cached = JSON.parse(await readFile(cachePath, "utf8")) as Partial<ApiJsonCache>;
-      if (
-        cached?.baseUrl === trimmedBase &&
-        cached.models &&
-        typeof cached.models === "object" &&
-        typeof cached.fetchedAt === "number" &&
-        Date.now() - cached.fetchedAt < CATALOG_TTL_MS
-      ) {
-        err("OpenCode model map unreachable; using the last cached map.");
-        return cleanModelMap(cached.models);
-      }
-    } catch {
-      // No usable cache — fall through to the original fetch error.
+    const cached = await readFreshCache(cachePath, trimmedBase);
+    if (cached) {
+      err("OpenCode model map unreachable; using the last cached map.");
+      return cached;
     }
     throw error;
   }
+}
+
+/** The cached map for `baseUrl`, cleaned, when younger than the catalog TTL; else undefined. */
+async function readFreshCache(
+  cachePath: string,
+  baseUrl: string,
+): Promise<Record<string, OpencodeModelEntry> | undefined> {
+  try {
+    const cached = JSON.parse(await readFile(cachePath, "utf8")) as Partial<ApiJsonCache>;
+    if (
+      cached?.baseUrl === baseUrl &&
+      cached.models &&
+      typeof cached.models === "object" &&
+      typeof cached.fetchedAt === "number" &&
+      Date.now() - cached.fetchedAt < CATALOG_TTL_MS
+    ) {
+      return cleanModelMap(cached.models);
+    }
+  } catch {
+    // No usable cache.
+  }
+  return undefined;
 }
 
 /**
