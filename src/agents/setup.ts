@@ -2,6 +2,7 @@ import { listModelsWithKey, type Model } from "../api/models.js";
 import { requireSessionKey } from "../auth/session.js";
 import { ApiError, CliError, SYNTHETIC_STATUS } from "../cli/errors.js";
 import { normalizeBaseUrl, redactUrl, resolveProfile } from "../config.js";
+import { type LoadedPolicy, readManagedPolicy } from "../policy.js";
 import {
   getCatalog,
   resolveDefault,
@@ -12,6 +13,7 @@ import {
 } from "./catalog.js";
 import { knownKeys } from "./known-keys.js";
 import { notInstalledError } from "./launch.js";
+import { AGENTS } from "./registry.js";
 import { discardSnapshot, extendSnapshot } from "./snapshot.js";
 import type { AgentAdapter, ModelSlots } from "./types.js";
 import { forgetWired, recordWired } from "./wired.js";
@@ -103,16 +105,38 @@ export function assertFastModelFlag(adapter: AgentAdapter): void {
   });
 }
 
+function assertAgentAllowedByPolicy(adapter: AgentAdapter, policy: LoadedPolicy): void {
+  const allowedAgents = policy.settings.allowedAgents;
+  if (allowedAgents === undefined) return;
+
+  const source = policy.sources.allowedAgents;
+  for (const id of allowedAgents) {
+    if (!AGENTS.some((agent) => agent.id === id)) {
+      throw new CliError(
+        `Managed policy "${source}" has an unknown agent "${id}" in "allowedAgents".`,
+      );
+    }
+  }
+  if (!allowedAgents.includes(adapter.id)) {
+    throw new CliError(
+      `Managed policy "${source}" does not allow agent "${adapter.id}" to be set up.`,
+    );
+  }
+}
+
 /**
- * Turn an agent on: detect the binary, resolve a session key, resolve the
- * model from the live catalog, snapshot when inactive, then let the
- * adapter write its config. An already-active probe skips the snapshot so
- * a re-`on` keeps the first pre-aiand capture.
+ * Turn an agent on: enforce managed policy, detect the binary, resolve a
+ * session key, resolve the model from the live catalog, snapshot when
+ * inactive, then let the adapter write its config. An already-active probe
+ * skips the snapshot so a re-`on` keeps the first pre-aiand capture.
  */
 export async function agentOn(
   adapter: AgentAdapter,
   opts: AgentOnOptions = {},
+  readPolicy: () => Promise<LoadedPolicy> = readManagedPolicy,
 ): Promise<AgentOnResult> {
+  assertAgentAllowedByPolicy(adapter, await readPolicy());
+
   // Launcher-only adapters have no persistent wiring to turn on.
   if (adapter.launcherOnly) {
     throw new CliError(`${adapter.label} runs on ai& per session only.`, {
