@@ -39,6 +39,7 @@ import {
 } from "./helpers.mjs";
 
 const { logoutAll } = await import("../dist/auth/logout-all.js");
+const { logoutAll: logoutAllCommand } = await import("../dist/commands/logout-all-flow.js");
 const { logout } = await import("../dist/auth/logout.js");
 const { withFileLock } = await import("../dist/filelock.js");
 const { makeOverlayDir, sweepOverlays } = await import("../dist/agents/overlays.js");
@@ -152,10 +153,10 @@ const writeFileAtomicIn = async (file) => {
   await writeFileAtomic(file, "{}\n", { mode: 0o600 });
 };
 
-async function runAll(opts) {
+async function runAll(opts, flow = logoutAll) {
   const captured = captureOutput();
   try {
-    await logoutAll({ force: true, ...opts });
+    await flow({ force: true, ...opts });
   } finally {
     captured.restore();
   }
@@ -530,7 +531,7 @@ describe("logout --all (serial)", { concurrency: 1 }, () => {
     });
     await ready.promise;
     try {
-      const captured = await runAll({ json: true });
+      const captured = await runAll({ json: true }, logoutAllCommand);
       const report = JSON.parse(cliStdout(captured));
       assert.equal(report.complete, false);
       assert.match(
@@ -905,7 +906,7 @@ describe("logout --all only wipes a directory that proves it is aiand's (serial)
     writeFileSync(join(cfg, "locks", "agent-copilot-app"), `${DEAD_PID} 0123456789abcdef`);
     writeFileSync(join(cfg, "locks", "agent-notes"), "keep\n");
     writeFileSync(join(cfg, "locks", "important"), "keep\n");
-    const captured = await runAll({ json: true });
+    const captured = await runAll({ json: true }, logoutAllCommand);
     const report = JSON.parse(cliStdout(captured));
     assert.equal(readFileSync(join(cfg, "locks", "important"), "utf8"), "keep\n");
     assert.equal(readFileSync(join(cfg, "locks", "agent-notes"), "utf8"), "keep\n");
@@ -929,7 +930,7 @@ describe("logout --all only wipes a directory that proves it is aiand's (serial)
     const old = new Date(Date.now() - 3_600_000);
     utimesSync(stale, old, old);
 
-    const { wipeConfigDir } = await import("../dist/auth/config-wipe.js");
+    const { wipeConfigDir } = await import("../dist/commands/logout-all-flow.js");
     const result = await wipeConfigDir(cfg, { keep: new Set(), keepSnapshots: new Set() });
 
     assert.equal(readFileSync(live, "utf8"), `${process.pid} 0123456789abcdef`);
@@ -943,7 +944,7 @@ describe("logout --all only wipes a directory that proves it is aiand's (serial)
     mkdirSync(dirname(guard), { recursive: true });
     writeFileSync(guard, String(process.pid));
 
-    const { wipeConfigDir } = await import("../dist/auth/config-wipe.js");
+    const { wipeConfigDir } = await import("../dist/commands/logout-all-flow.js");
     const result = await wipeConfigDir(cfg, { keep: new Set(), keepSnapshots: new Set() });
 
     assert.equal(readFileSync(guard, "utf8"), String(process.pid));
@@ -1401,6 +1402,9 @@ describe("logout --all through the CLI", () => {
     const cfgDir = join(root, ".config", "aiand");
     mkdirSync(cfgDir, { recursive: true });
     writeFileSync(join(cfgDir, "config.json"), '{"profile":"default","profiles":{"default":{}}}\n');
+    mkdirSync(join(cfgDir, "locks"));
+    writeFileSync(join(cfgDir, "locks", "agent-pi"), `${DEAD_PID} 0123456789abcdef`);
+    writeFileSync(join(cfgDir, "locks", "agent-jouzu"), `${DEAD_PID} fedcba9876543210`);
     try {
       const refused = await runCli(["logout", "--all"], {
         env: env({ HOME: root, USERPROFILE: root, AIAND_HOME: root, AIAND_CONFIG_DIR: cfgDir }),

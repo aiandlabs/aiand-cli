@@ -1,6 +1,6 @@
 import { lstat, readdir, readFile, realpath, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 import { findUnmarkedKeyDirs, HERMES_SHIM_HELD, sweepOverlays } from "../agents/overlays.js";
 import { AGENTS, wiringCheckFor } from "../agents/registry.js";
@@ -12,10 +12,9 @@ import {
   SIGN_IN_FILES,
   type WipePlan,
   type WipeResult,
-  wipeConfigDir,
+  wipeConfigDir as wipeConfigDirEntries,
 } from "../auth/config-wipe.js";
 import { classifySource } from "../auth/identity.js";
-import { LOGOUT_ALL_AGENT_LOCK_WAIT_MS } from "../auth/logout-all.js";
 import { CliError, cancelled, EXIT } from "../cli/errors.js";
 import { err, json, out, safeLine, style } from "../cli/output.js";
 import { confirm, isInteractive } from "../cli/prompt.js";
@@ -39,11 +38,20 @@ import {
   readMarkerId,
   SIGN_IN_STORE_FILES,
 } from "../config-files.js";
+import {
+  holderAlive,
+  LOCK_HUNG_MS,
+  LOCK_UNREADABLE_GRACE_MS,
+  STEAL_GUARD_MS,
+} from "../filelock.js";
 import { agentHome, pathIsInside } from "../fsutil.js";
 import { deleteSecret } from "../secrets.js";
 
 /** Set to 1 to let `logout --all` delete a config dir outside the home directory. */
 const WIPE_OUTSIDE_HOME_ENV = "AIAND_WIPE_OUTSIDE_HOME";
+/** How long `logout --all` waits on an agent's config lock before reporting that agent unfinished. */
+const LOGOUT_ALL_AGENT_LOCK_WAIT_MS = 10_000;
+const AGENT_LOCK_FILE = /^agent-[a-z0-9][a-z0-9-]*(\.steal)?$/;
 
 export type LogoutAllOptions = {
   force?: boolean;
@@ -145,6 +153,41 @@ async function targetUnchanged(target: string): Promise<boolean> {
 
 const TARGET_CHANGED = (target: string): string =>
   `${target} is no longer the config directory logout --all checked, so nothing was deleted from it.`;
+
+/** Whether an agent lock must stay: foreign content, a new empty lock, or a live beating holder. */
+async function shouldKeepAgentLock(path: string, stealGuard = false): Promise<boolean> {
+  const [text, info] = await Promise.all([
+    readFile(path, "utf8").catch(() => null),
+    lstat(path).catch(() => null),
+  ]);
+  if (info === null) return false;
+  if (text === null) return true;
+  const age = Date.now() - info.mtimeMs;
+  const maxAge = stealGuard ? STEAL_GUARD_MS : LOCK_HUNG_MS;
+  if (text === "") return age < (stealGuard ? STEAL_GUARD_MS : LOCK_UNREADABLE_GRACE_MS);
+  const pid = Number(stealGuard ? text : text.split(" ")[0]);
+  if (!Number.isInteger(pid) || pid <= 0) return !stealGuard;
+  return age < maxAge && holderAlive(pid);
+}
+
+/** Remove finished agent locks before the shared config wipe handles every other entry. */
+export async function wipeConfigDir(real: string, plan: WipePlan): Promise<WipeResult> {
+  const dir = join(real, "locks");
+  const names = await readdir(dir).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  });
+  for (const name of names) {
+    const agentLock = AGENT_LOCK_FILE.exec(name);
+    if (agentLock === null) continue;
+    const path = join(dir, name);
+    if (await shouldKeepAgentLock(path, agentLock[1] === ".steal")) continue;
+    await unlink(path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+  }
+  return wipeConfigDirEntries(real, plan);
+}
 
 /** Delete what aiand keeps in the config dir, and a symlinked path to it once its target is gone. */
 async function deleteConfigDir(real: string, plan: WipePlan): Promise<WipeResult> {
