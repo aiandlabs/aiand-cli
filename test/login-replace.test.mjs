@@ -24,6 +24,7 @@ import {
 const loginCommand = await import("../dist/commands/login.js");
 const config = await import("../dist/config.js");
 const replace = await import("../dist/auth/replace.js");
+const readInertPolicy = async () => ({ settings: {}, sources: {} });
 
 registerAuthStub();
 
@@ -44,7 +45,7 @@ async function seedUnbound(credential) {
 async function login(argv) {
   const captured = captureOutput();
   try {
-    await loginCommand.run(argv);
+    await loginCommand.run(argv, readInertPolicy);
   } finally {
     captured.restore();
   }
@@ -219,7 +220,7 @@ describe("login replacing a sign-in (serial)", { concurrency: 1 }, () => {
 
     const captured = captureOutput();
     try {
-      await assert.rejects(loginCommand.run(["--force"]), /denied/i);
+      await assert.rejects(loginCommand.run(["--force"], readInertPolicy), /denied/i);
     } finally {
       captured.restore();
     }
@@ -263,7 +264,7 @@ describe("login replacing a sign-in (serial)", { concurrency: 1 }, () => {
     syncBuiltinESMExports();
     const captured = captureOutput();
     try {
-      await assert.rejects(loginCommand.run(["--force"]), /no space left/);
+      await assert.rejects(loginCommand.run(["--force"], readInertPolicy), /no space left/);
     } finally {
       fsp.rename = original;
       syncBuiltinESMExports();
@@ -316,7 +317,7 @@ describe("login replacing a sign-in (serial)", { concurrency: 1 }, () => {
 
     const captured = captureOutput();
     try {
-      await assert.rejects(loginCommand.run([]), /already signed in/);
+      await assert.rejects(loginCommand.run([], readInertPolicy), /already signed in/);
     } finally {
       captured.restore();
     }

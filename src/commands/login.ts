@@ -5,7 +5,14 @@ import { bool, parse, str } from "../cli/args.js";
 import { CliError } from "../cli/errors.js";
 import { json, out, safeLine, style } from "../cli/output.js";
 import { confirm, isInteractive } from "../cli/prompt.js";
-import { loadCredential, resolveProfile } from "../config.js";
+import {
+  assertHttpsBaseUrl,
+  assertNoV1Suffix,
+  loadCredential,
+  resolveProfile,
+  trimSlash,
+} from "../config.js";
+import { type LoadedPolicy, readManagedPolicy } from "../policy.js";
 
 export const help = `${style.bold("aiand login")} -- sign in with a browser approval, or store a key you already have
 
@@ -32,7 +39,28 @@ stored, the key the old session minted is revoked where it was issued, as
 one is stored keeps the old session; a step that fails after that still
 revokes the old key.`;
 
-export async function run(argv: string[]): Promise<void> {
+function applyManagedBaseUrl(policy: LoadedPolicy): void {
+  const baseUrl = policy.settings.baseUrl;
+  if (baseUrl === undefined) return;
+  try {
+    assertHttpsBaseUrl(baseUrl);
+    assertNoV1Suffix(baseUrl);
+  } catch (error) {
+    if (!(error instanceof CliError)) throw error;
+    throw new CliError(
+      `Managed policy "${policy.sources.baseUrl}" has an invalid "baseUrl" setting.`,
+      { hint: error.hint },
+    );
+  }
+  const managedBaseUrl = trimSlash(baseUrl);
+  process.env.AIAND_BASE_URL = managedBaseUrl;
+  process.env.AIAND_AUTH_URL = managedBaseUrl;
+}
+
+export async function run(
+  argv: string[],
+  readPolicy: () => Promise<LoadedPolicy> = readManagedPolicy,
+): Promise<void> {
   const parsed = parse(argv, {
     force: { type: "boolean", default: false },
     "keep-remote": { type: "boolean", default: false },
@@ -45,6 +73,8 @@ export async function run(argv: string[]): Promise<void> {
       hint: "Run `aiand login --help` to see its flags.",
     });
   }
+
+  applyManagedBaseUrl(await readPolicy());
 
   const pasteMode = bool(parsed, "paste") || bool(parsed, "with-token");
   const profile = resolveProfile(str(parsed, "profile"));
