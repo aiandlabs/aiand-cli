@@ -1,0 +1,19 @@
+{
+  "baseUrl": "https://api.aiand.com",
+  "allowedModels": [
+    "example-model-id"
+  ],
+  "allowedAgents": [
+    "opencode",
+    "claude",
+    "codex",
+    "pi",
+    "omp",
+    "copilot",
+    "copilot-app",
+    "hermes",
+    "jouzu"
+  ],
+  "telemetry": false,
+  "selfUpdate": false
+}

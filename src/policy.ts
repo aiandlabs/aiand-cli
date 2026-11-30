@@ -39,6 +39,21 @@ export type ManagedPolicy = {
 /** @public setting names that can be locked by managed policy */
 export type PolicySetting = keyof ManagedPolicy;
 
+/**
+ * Every setting the readers accept, with its shape: "text" is a string
+ * (REG_SZ), "list" a string array (REG_MULTI_SZ), "boolean" a boolean
+ * (REG_DWORD 0 or 1). The Group Policy, Intune and configuration-profile
+ * templates under packaging/policy are checked against this list in tests,
+ * and `satisfies` keeps it in step with ManagedPolicy.
+ */
+export const MANAGED_POLICY_SETTINGS = {
+  baseUrl: "text",
+  allowedModels: "list",
+  allowedAgents: "list",
+  telemetry: "boolean",
+  selfUpdate: "boolean",
+} as const satisfies Record<PolicySetting, "text" | "list" | "boolean">;
+
 export type LoadedPolicy = {
   settings: ManagedPolicy;
   /** The policy path locking each setting that was present. */

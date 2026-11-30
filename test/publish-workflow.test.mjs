@@ -187,13 +187,14 @@ const RELEASE_STEP = /- name: Create the GitHub release\n {8}run: \|\n([\s\S]*?)
   .exec(workflow)?.[1]
   .replace(/^ {10}/gm, "");
 
-const OWN_ASSETS = [TGZ, "SHA256SUMS", "install.sh", "install.ps1"];
+const PACKAGES = ["aiand-1.2.3-win32-x64.msi", "aiand-1.2.3-darwin.pkg"];
+const OWN_ASSETS = [TGZ, "SHA256SUMS", "install.sh", "install.ps1", ...PACKAGES];
 
 /**
  * Run the release step against a stub `gh`. `draft` is the assets already on a
  * draft release (the pack step uploaded the tarball), or null for no release.
  */
-function releaseStep({ draft }) {
+function releaseStep({ draft, packages = PACKAGES }) {
   assert.ok(RELEASE_STEP, "found the release step in publish.yml");
   const dir = mkdtempSync(join(tmpdir(), "aiand-release-"));
   try {
@@ -204,8 +205,9 @@ function releaseStep({ draft }) {
     mkdirSync(bin);
     mkdirSync(assets);
     mkdirSync(out, { recursive: true });
-    for (const name of ["SHA256SUMS", "install.sh", "install.ps1"])
+    for (const name of ["SHA256SUMS", "install.sh", "install.ps1", ...PACKAGES])
       writeFileSync(join(out, name), `fresh ${name}`);
+    writeFileSync(join(out, "packages.list"), packages.map((name) => `${name}\n`).join(""));
     if (draft) {
       writeFileSync(join(dir, "exists"), "");
       for (const name of draft) writeFileSync(join(assets, name), `attached ${name}`);
@@ -258,6 +260,87 @@ test("a draft that holds exactly the release's assets is published", () => {
   assert.deepEqual(r.assets, [...OWN_ASSETS].sort());
   assert.ok(r.published);
   assert.ok(r.calls.some((c) => /^gh release edit v1\.2\.3 .*--draft=false --latest/.test(c)));
+});
+
+test("a draft is published only with every package the packages job built", () => {
+  const r = releaseStep({ draft: [TGZ, PACKAGES[0]] });
+  assert.equal(r.status, 0, r.output);
+  assert.deepEqual(r.assets, [...OWN_ASSETS].sort(), "the release step attaches the packages");
+  assert.ok(r.published);
+
+  const stale = releaseStep({ draft: [TGZ, "aiand-1.2.2-darwin.pkg"] });
+  assert.notEqual(stale.status, 0, "a package from another version is not this release's");
+  assert.match(stale.output, /aiand-1\.2\.2-darwin\.pkg/);
+  assert.ok(!stale.published);
+});
+
+const PACKAGES_STEP =
+  /- name: Add the packages to the release files\n {8}run: \|\n([\s\S]*?)\n {6}#/
+    .exec(workflow)?.[1]
+    .replace(/^ {10}/gm, "");
+
+function packagesStep(built) {
+  assert.ok(PACKAGES_STEP, "found the packages step in publish.yml");
+  const dir = mkdtempSync(join(tmpdir(), "aiand-packages-"));
+  try {
+    const out = join(dir, "release");
+    const packages = join(dir, "packages");
+    mkdirSync(out);
+    mkdirSync(packages);
+    writeFileSync(join(out, "SHA256SUMS"), `${"a".repeat(64)}  ${TGZ}\n`);
+    for (const name of built) writeFileSync(join(packages, name), `bytes of ${name}`);
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "sha256sum"), '#!/bin/sh\nshasum -a 256 "$@"\n');
+    chmodSync(join(bin, "sha256sum"), 0o755);
+    const run = spawnSync("bash", ["-c", PACKAGES_STEP], {
+      encoding: "utf8",
+      env: { PATH: `${bin}:${process.env.PATH}`, GITHUB_REF_NAME: "v1.2.3", RUNNER_TEMP: dir },
+    });
+    const read = (name) =>
+      existsSync(join(out, name)) ? readFileSync(join(out, name), "utf8") : "";
+    return {
+      status: run.status,
+      output: run.stderr + run.stdout,
+      sums: read("SHA256SUMS"),
+      list: read("packages.list").split("\n").filter(Boolean),
+    };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const ALL_PACKAGES = [
+  "aiand-1.2.3-win32-x64.msi",
+  "aiand-1.2.3-win32-arm64.msi",
+  "aiand-1.2.3-win32-x64.msix",
+  "aiand-1.2.3-win32-arm64.msix",
+  "aiand-1.2.3-darwin.pkg",
+  "aiand-policy-templates-1.2.3.zip",
+  "aiand-winget-1.2.3.zip",
+];
+
+test("every package goes into SHA256SUMS and the release's list, after the tarball", () => {
+  const r = packagesStep(ALL_PACKAGES);
+  assert.equal(r.status, 0, r.output);
+  assert.deepEqual(r.list, ALL_PACKAGES);
+  const lines = r.sums.trim().split("\n");
+  assert.ok(lines[0].endsWith(`  ${TGZ}`), "the tarball line stays first");
+  for (const name of ALL_PACKAGES)
+    assert.ok(
+      lines.some((line) => line.endsWith(`  ${name}`)),
+      name,
+    );
+});
+
+test("a missing package stops the release before anything is published", () => {
+  const r = packagesStep(ALL_PACKAGES.filter((name) => !name.endsWith(".pkg")));
+  assert.notEqual(r.status, 0);
+  assert.match(r.output, /did not produce aiand-1\.2\.3-darwin\.pkg/);
+  assert.ok(
+    workflow.indexOf("- name: Add the packages") < workflow.indexOf("- name: Publish to npm"),
+    "the packages are checked before npm publish",
+  );
 });
 
 test("a release without the tarball on it is not published", () => {

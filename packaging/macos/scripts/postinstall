@@ -1,0 +1,23 @@
+#!/bin/sh
+# Runs as root after the payload is in place. /usr/local/aiand/bin reaches
+# login shells through /etc/paths.d/aiand, written here; the /usr/local/bin link covers
+# shells that skip path_helper. A file there that is not this package's link
+# is left alone.
+set -u
+/bin/mkdir -p /private/etc/paths.d
+echo "/usr/local/aiand/bin" > /private/etc/paths.d/aiand
+/bin/chmod 644 /private/etc/paths.d/aiand
+target="/usr/local/aiand/bin/aiand"
+link="/usr/local/bin/aiand"
+/bin/mkdir -p /usr/local/bin
+if [ -L "$link" ]; then
+  if [ "$(/usr/bin/readlink "$link")" = "$target" ]; then exit 0; fi
+  echo "aiand: $link points elsewhere; leaving it" >&2
+  exit 0
+fi
+if [ -e "$link" ]; then
+  echo "aiand: $link exists; leaving it" >&2
+  exit 0
+fi
+/bin/ln -s "$target" "$link"
+exit 0

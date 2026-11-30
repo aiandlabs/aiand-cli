@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>PayloadContent</key>
+	<array>
+		<dict>
+			<key>PayloadDisplayName</key>
+			<string>ai&amp; CLI managed settings</string>
+			<key>PayloadIdentifier</key>
+			<string>com.aiand.cli.policy.settings</string>
+			<key>PayloadType</key>
+			<string>com.aiand.cli</string>
+			<key>PayloadUUID</key>
+			<string>358EC8ED-FBE9-51A2-961A-9CC3455B9655</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+			<key>baseUrl</key>
+			<string>https://api.aiand.com</string>
+			<key>allowedModels</key>
+			<array>
+				<string>example-model-id</string>
+			</array>
+			<key>allowedAgents</key>
+			<array>
+				<string>opencode</string>
+				<string>claude</string>
+				<string>codex</string>
+				<string>pi</string>
+				<string>omp</string>
+				<string>copilot</string>
+				<string>copilot-app</string>
+				<string>hermes</string>
+				<string>jouzu</string>
+			</array>
+			<key>telemetry</key>
+			<false/>
+			<key>selfUpdate</key>
+			<false/>
+		</dict>
+	</array>
+	<key>PayloadDescription</key>
+	<string>Settings for the ai&amp; command line interface that users cannot change. Remove the keys you do not manage.</string>
+	<key>PayloadDisplayName</key>
+	<string>ai&amp; CLI managed settings</string>
+	<key>PayloadIdentifier</key>
+	<string>com.aiand.cli.policy</string>
+	<key>PayloadRemovalDisallowed</key>
+	<true/>
+	<key>PayloadScope</key>
+	<string>System</string>
+	<key>PayloadType</key>
+	<string>Configuration</string>
+	<key>PayloadUUID</key>
+	<string>9D1CD452-5330-55B3-8DCB-DC9CE440A30F</string>
+	<key>PayloadVersion</key>
+	<integer>1</integer>
+</dict>
+</plist>

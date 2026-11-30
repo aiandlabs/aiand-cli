@@ -20,6 +20,7 @@ import { printBanner } from "./cli/ui/banner.js";
 import { agentHelp, runAgentCommand } from "./commands/agent.js";
 import { COMMANDS, findCommand, suggest } from "./commands/index.js";
 import { finalizeOnVersionChange } from "./housekeeping/finalize.js";
+import { updateNoticeAllowed } from "./housekeeping/package-install.js";
 import { checkForUpdate } from "./housekeeping/update.js";
 
 const USAGE = `${style.bold("aiand")} -- the ai& command line interface
@@ -115,7 +116,9 @@ async function runSystemHousekeeping(): Promise<void> {
   if (!interactive) return;
 
   const [update, notes] = await Promise.all([
-    checkForUpdate().catch(() => undefined),
+    updateNoticeAllowed()
+      .then((allowed) => (allowed ? checkForUpdate() : undefined))
+      .catch(() => undefined),
     finalizeOnVersionChange().catch(() => []),
   ]);
   if (update) {

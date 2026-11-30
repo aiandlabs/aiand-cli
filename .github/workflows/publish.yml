@@ -20,7 +20,14 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # MSI, MSIX, macOS pkg, policy templates and winget manifests, each built
+  # and install-tested; the publish job attaches them to the release.
+  packages:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/packages.yml
   publish:
+    needs: packages
     runs-on: ubuntu-latest # trusted publishing does not support self-hosted runners
     timeout-minutes: 25
     # What lets a person other than the one who pushed the tag decide whether
@@ -49,6 +56,11 @@ jobs:
           # No registry-url: setup-node would write an .npmrc that reads a token
           # from NODE_AUTH_TOKEN, the one place a token could come back in.
           cache: npm
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: packages-*
+          path: ${{ runner.temp }}/packages
+          merge-multiple: true
       - name: Check the tag, main, CI, and npm
         run: |
           set -euo pipefail
@@ -182,6 +194,34 @@ jobs:
           cat "$OUT/SHA256SUMS"
         env:
           GH_TOKEN: ${{ github.token }}
+      # The enterprise packages ride along: listed in SHA256SUMS like the
+      # installers, and attached by the release step below, which publishes
+      # only when every one of them is on the release.
+      - name: Add the packages to the release files
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          OUT="$RUNNER_TEMP/release"
+          PACKAGES=(
+            "aiand-$VERSION-win32-x64.msi"
+            "aiand-$VERSION-win32-arm64.msi"
+            "aiand-$VERSION-win32-x64.msix"
+            "aiand-$VERSION-win32-arm64.msix"
+            "aiand-$VERSION-darwin.pkg"
+            "aiand-policy-templates-$VERSION.zip"
+            "aiand-winget-$VERSION.zip"
+          )
+          : > "$OUT/packages.list"
+          for name in "${PACKAGES[@]}"; do
+            if [ ! -f "$RUNNER_TEMP/packages/$name" ]; then
+              echo "::error::the packages job did not produce $name; nothing was published"
+              exit 1
+            fi
+            cp "$RUNNER_TEMP/packages/$name" "$OUT/"
+            printf '%s\n' "$name" >> "$OUT/packages.list"
+          done
+          (cd "$OUT" && sha256sum "${PACKAGES[@]}" >> SHA256SUMS)
+          cat "$OUT/SHA256SUMS"
       # npm authenticates this step over OIDC, through the trusted publisher
       # bound to this repository, publish.yml and the `release` environment.
       # No token is passed on purpose. This job already waits for the
@@ -244,14 +284,18 @@ jobs:
       # re-run after a failure here finds the leftover release and completes it.
       # Publishing a draft publishes everything on it, and anyone with write
       # access can attach to one, so the draft is published only when it holds
-      # exactly the four assets this workflow attached (the tarball above, the
-      # three here) and nothing else.
+      # exactly the assets this workflow attached (the tarball above, the
+      # three here, and the packages) and nothing else.
       - name: Create the GitHub release
         run: |
           set -euo pipefail
           TAG="$GITHUB_REF_NAME"
           ASSETS=("$RUNNER_TEMP/release/SHA256SUMS" "$RUNNER_TEMP/release/install.sh" "$RUNNER_TEMP/release/install.ps1")
           EXPECTED=("aiand-cli-${TAG#v}.tgz" SHA256SUMS install.sh install.ps1)
+          while IFS= read -r name; do
+            ASSETS+=("$RUNNER_TEMP/release/$name")
+            EXPECTED+=("$name")
+          done < "$RUNNER_TEMP/release/packages.list"
           node scripts/release.mjs notes "${TAG#v}" > "$RUNNER_TEMP/notes.md"
           if gh release view "$TAG" > /dev/null 2>&1; then
             gh release upload "$TAG" "${ASSETS[@]}" --clobber

@@ -1,0 +1,334 @@
+# IT administrator deployment and managed settings guide
+
+**English** | [日本語](it-admin-deploy.ja.md)
+
+This guide is for IT teams that roll the `aiand` CLI out to managed machines
+and fix its settings centrally. It covers the release packages (MSI and MSIX
+for Windows, a pkg for macOS, winget manifests) and the managed settings
+templates (Group Policy ADMX/ADML, Intune, macOS configuration profiles, Jamf
+Pro, and Linux). For the CLI's network traffic, see the
+[IT administrator network and proxy guide](it-admin-network.md).
+
+## What each release ships
+
+Every release on [GitHub Releases](https://github.com/aiandlabs/aiand-cli/releases)
+carries these files, each listed with its sha256 in the release's `SHA256SUMS`:
+
+| File | For | Installs to |
+| --- | --- | --- |
+| `aiand-<version>-win32-x64.msi`, `aiand-<version>-win32-arm64.msi` | Intune (Win32 or line-of-business app), Configuration Manager, Group Policy software installation, `msiexec` | `%ProgramFiles%\aiand\aiand.exe`, on the machine `PATH` |
+| `aiand-<version>-win32-x64.msix`, `aiand-<version>-win32-arm64.msix` | Intune line-of-business app, `Add-AppxProvisionedPackage` | the package store; the `aiand` command through an app execution alias |
+| `aiand-<version>-darwin.pkg` | Jamf Pro, Intune, other MDMs, `installer` | `/usr/local/aiand/bin/aiand` (Apple silicon and Intel in one file) |
+| `aiand-policy-templates-<version>.zip` | Group Policy, Intune, Jamf Pro, other MDMs, Linux configuration management | the templates below, and this guide |
+| `aiand-winget-<version>.zip` | a private winget source, or `winget install --manifest` | the winget manifests for the MSIs |
+
+Every package holds the same prebuilt `aiand` executable, which needs no
+Node.js. Users need no administrator rights to run it.
+
+### Check a download
+
+```powershell
+(Get-FileHash .\aiand-<version>-win32-x64.msi -Algorithm SHA256).Hash
+```
+
+```bash
+shasum -a 256 aiand-<version>-darwin.pkg
+```
+
+Compare the result with the line for that file in `SHA256SUMS` from the same
+release.
+
+### Signing
+
+Packages are not code-signed yet. Signed packages will follow; until then:
+
+- Windows SmartScreen may warn when a user opens a downloaded MSI. Silent
+  installs through `msiexec`, Intune or Configuration Manager are not affected.
+- App Control for Business (WDAC) allows an unsigned file only through a hash
+  rule. Add a hash rule for `aiand.exe` from each release. AppLocker's default
+  rules already allow everything under `%ProgramFiles%`, so the MSI install
+  runs where the per-user install would be refused.
+- An unsigned MSIX installs only with `Add-AppxPackage -AllowUnsigned`
+  (Windows 11 24H2 and Windows Server 2025 or later) or after you sign it with
+  your own certificate (below). Use the MSI elsewhere.
+- macOS MDM app types that require a signed package cannot take the pkg yet.
+  `sudo installer -pkg`, run by Jamf Pro policies or an MDM script, installs it.
+
+To sign with your organisation's certificate before deploying, sign the MSI
+with `signtool sign /fd SHA256 ...`. An MSIX's publisher must equal the
+certificate's subject, so rebuild it with `AIAND_MSIX_PUBLISHER` set (see
+`scripts/build-packages.mjs`), then sign.
+
+## Windows: MSI
+
+### Install
+
+```powershell
+msiexec /i aiand-<version>-win32-x64.msi /qn /norestart /l*v "%TEMP%\aiand-install.log"
+```
+
+The MSI installs for the whole machine and needs administrator rights (Intune,
+Configuration Manager and Group Policy run it as SYSTEM). Public properties:
+
+| Property | Default | Meaning |
+| --- | --- | --- |
+| `INSTALLFOLDER` | `%ProgramFiles%\aiand\` | Where `aiand.exe` goes. Kept on upgrade. |
+| `ADDTOPATH` | `1` | `1` appends the folder to the machine `PATH`; `0` leaves `PATH` alone. |
+
+```powershell
+msiexec /i aiand-<version>-win32-x64.msi /qn INSTALLFOLDER="D:\Tools\aiand" ADDTOPATH=0
+```
+
+A newer MSI upgrades an installed one in place. An older MSI is refused while
+a newer version is installed.
+
+### Detection rule
+
+Use either of these in Intune (Win32 app) or Configuration Manager:
+
+- **Registry**: `HKEY_LOCAL_MACHINE\SOFTWARE\aiand\cli`, value `Version`
+  (`REG_SZ`), equals (or is at least) the package version, for example `1.0.0`.
+- **MSI product code**: Intune's line-of-business app type detects the product
+  code on its own. The product code changes with every version; the upgrade
+  code does not (`{6F1C3B8E-2D4A-4F59-8C77-0A9E5B3D2C10}` for x64,
+  `{B2E5A6D1-6E6B-4C7E-9F0C-3E5D2A8C41A2}` for arm64).
+
+Do not detect by the file version of `aiand.exe`: it is the version of the
+Node.js runtime inside it, not of the CLI.
+
+### Uninstall
+
+```powershell
+msiexec /x aiand-<version>-win32-x64.msi /qn /norestart
+```
+
+or Settings > Apps, or the product code. Uninstalling removes the program and
+its `PATH` entry. It does not remove users' sign-in or settings; run
+`aiand logout --all` as each user first to remove those.
+
+### Exit codes
+
+`msiexec` returns the standard Windows Installer codes:
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Success. |
+| `3010` | Success; a restart is needed to finish (not expected for this package). |
+| `1641` | Success; a restart was started. |
+| `1602` | Cancelled by the user. |
+| `1603` | Fatal error during installation, including an attempt to install an older version over a newer one. The `/l*v` log says which. |
+| `1618` | Another installation is in progress; try again later. |
+| `1619` | The package could not be opened (wrong path, or a download that did not finish). |
+| `1625` | Installation is forbidden by system policy. |
+| `1638` | Another version of this product is already installed. |
+
+## Windows: MSIX
+
+The MSIX suits fleets that deploy apps as MSIX. It runs the same executable,
+with these differences:
+
+- The `aiand` command comes from an app execution alias in
+  `%LOCALAPPDATA%\Microsoft\WindowsApps`, which is on each user's `PATH` by
+  default.
+- It installs per user. To provision it for every user of a machine:
+
+  ```powershell
+  Add-AppxProvisionedPackage -Online -PackagePath .\aiand-<version>-win32-x64.msix -SkipLicense
+  ```
+
+- File and registry writes are not virtualized, so the coding agent settings
+  the CLI writes are the ones the agents read.
+- The minimum is Windows 10 1809. On Windows 10 LTSC 2019 and older, and
+  wherever unsigned MSIX cannot be installed, use the MSI.
+- Detection: package name `aiand.cli`. Uninstall with
+  `Get-AppxPackage aiand.cli | Remove-AppxPackage`, or remove it from Intune.
+
+## Windows: winget
+
+`aiand-winget-<version>.zip` holds manifests (`aiand.cli`) that point at the
+release's MSIs. Add them to a private winget REST source, or extract the zip
+and install from the folder where local manifests are allowed
+(`winget settings --enable LocalManifestFiles`, an administrator setting):
+
+```powershell
+winget install --manifest .\aiand-winget-<version>
+```
+
+## macOS: pkg
+
+### Install
+
+```bash
+sudo installer -pkg aiand-<version>-darwin.pkg -target /
+```
+
+Jamf Pro policies and MDMs that install packages run the same command. The
+pkg holds one executable for Apple silicon and Intel and needs macOS 11 or
+later. It installs:
+
+| Path | What |
+| --- | --- |
+| `/usr/local/aiand/bin/aiand` | the CLI |
+| `/etc/paths.d/aiand` | adds `/usr/local/aiand/bin` to `PATH` for login shells |
+| `/usr/local/bin/aiand` | a link to the CLI, made only when nothing else is there |
+| `/usr/local/aiand/uninstall.sh` | removes all of the above |
+
+`installer` exits `0` on success and `1` on failure; the reason is in
+`/var/log/install.log`.
+
+### Detection
+
+`pkgutil --pkg-info com.aiand.cli` prints the installed version. Jamf Pro
+inventory lists the receipt `com.aiand.cli`; a smart group can match on it.
+
+### Uninstall
+
+```bash
+sudo /usr/local/aiand/uninstall.sh
+```
+
+Users' sign-in and settings are not touched; run `aiand logout --all` as each
+user first to remove those.
+
+## Updates of a package install
+
+A CLI installed from the MSI, MSIX or pkg does not offer updates of its own:
+it leaves a file named `aiand-package.json` beside the executable, and with it
+the CLI shows no update notice and never points users at the per-user
+installer. Roll out a new version by deploying the new package.
+
+## Managed settings
+
+Managed settings are written where only administrators can write. The CLI
+reads them on every run, they win over the user's own configuration, and
+`aiand status` lists each locked setting with where it came from:
+
+```text
+Managed policy
+SETTING        LOCKED BY
+allowedAgents  HKLM\Software\Policies\aiand\cli
+```
+
+`aiand status --json` reports the same in `locks`.
+
+### Settings
+
+| Setting | Windows value | macOS and Linux type | What it does |
+| --- | --- | --- | --- |
+| `baseUrl` | `REG_SZ` | string | The ai& API endpoint for sign-in and API calls, for example `https://api.aiand.com`. Use https; leave out `/v1`. |
+| `allowedModels` | `REG_MULTI_SZ` | array of strings | The model ids `aiand <agent> on` may write into a coding agent's configuration. An empty list allows none. |
+| `allowedAgents` | `REG_MULTI_SZ` | array of strings | The coding agents that may be set up (`aiand <agent> on`, `aiand init`, opening an agent): `opencode`, `claude`, `codex`, `pi`, `omp`, `copilot`, `copilot-app`, `hermes`, `jouzu`. An empty list blocks all setup; turning an agent off and `aiand status` stay available. |
+| `telemetry` | `REG_DWORD` `0` or `1` | boolean | `0`/`false` keeps telemetry off. The CLI sends no usage telemetry today; the setting holds it off in later versions too. |
+| `selfUpdate` | `REG_DWORD` `0` or `1` | boolean | `0`/`false` turns update notices off; IT deploys new versions. |
+
+A setting that is absent is not managed. Every string must be non-empty, with
+no spaces around it.
+
+`aiand status` reports every setting above as locked as soon as it is set. In
+this release the CLI applies `allowedAgents` and `selfUpdate`; it reads,
+checks and reports `baseUrl` and `allowedModels`, and later releases apply
+them. Set them now, and they take effect with the update.
+
+### Bad policy stops the CLI
+
+A policy the CLI cannot read, or one with an unknown setting, a value of the
+wrong type, or a blank entry, stops every command with a message naming the
+policy location and the setting, for example:
+
+```text
+Managed policy "HKLM\Software\Policies\aiand\cli" has an invalid "allowedAgents" setting.
+```
+
+The CLI never ignores policy it cannot understand. Fix the policy, and the
+next command runs.
+
+### Where the CLI reads them
+
+| OS | Location | Precedence |
+| --- | --- | --- |
+| Windows | `HKLM\Software\Policies\aiand\cli`, then `HKCU\Software\Policies\aiand\cli` | Machine wins over user, setting by setting. |
+| macOS | `/Library/Managed Preferences/com.aiand.cli.plist` (domain `com.aiand.cli`), delivered by a device-scope configuration profile | Must be a regular file owned by root. |
+| Linux | `/etc/aiand/policy.json` | Must be a regular file owned by root. |
+
+### Group Policy
+
+1. From `aiand-policy-templates-<version>.zip`, copy `windows/aiand.admx`,
+   `windows/en-US/aiand.adml` and `windows/ja-JP/aiand.adml` into the central
+   store, keeping the language folders:
+   `\\<domain>\SYSVOL\<domain>\Policies\PolicyDefinitions\`. For a single
+   machine, copy them into `%SystemRoot%\PolicyDefinitions\` instead.
+2. In the Group Policy Management Editor, open **Computer Configuration**
+   (or **User Configuration**) > **Policies** > **Administrative Templates** >
+   **ai&** > **ai& CLI**.
+3. Set each policy. Lists take one entry per line, with no blank lines.
+
+### Intune (Windows)
+
+Either route writes the same registry values.
+
+**Imported administrative templates.** In the Intune admin center, go to
+**Devices** > **Configuration** > **Import ADMX**, and upload `aiand.admx` with
+`en-US/aiand.adml`. Then create a profile from **Templates** >
+**Imported Administrative templates** and set the **ai& CLI** policies.
+
+**Custom profile (OMA-URI).** `windows/intune-custom-profile.json` is a
+Microsoft Graph `windows10CustomConfiguration`. It ingests the ADMX and sets
+every policy. Edit the values first (remove the settings you do not manage),
+then create it with Microsoft Graph PowerShell:
+
+```powershell
+Connect-MgGraph -Scopes DeviceManagementConfiguration.ReadWrite.All
+Invoke-MgGraphRequest -Method POST `
+  -Uri https://graph.microsoft.com/beta/deviceManagement/deviceConfigurations `
+  -Body (Get-Content .\windows\intune-custom-profile.json -Raw) -ContentType application/json
+```
+
+Each policy's OMA-URI is
+`./Device/Vendor/MSFT/Policy/Config/aiand~Policy~aiand~aiandCli/<setting>`
+(`./User/...` for user scope). Its value is `<enabled/>` or `<disabled/>` for
+`telemetry` and `selfUpdate`, and `<enabled/><data id="<setting>" value="..."/>`
+for the others; separate list entries with `&#xF000;`.
+
+### Configuration Manager and scripts
+
+Deploy the settings with Group Policy or Intune where you can. Otherwise a
+Configuration Manager configuration item, or any script run as an
+administrator, can write the values directly:
+
+```powershell
+reg add HKLM\Software\Policies\aiand\cli /v allowedAgents /t REG_MULTI_SZ /d "claude\0opencode" /f
+reg add HKLM\Software\Policies\aiand\cli /v telemetry /t REG_DWORD /d 0 /f
+```
+
+### macOS: configuration profile
+
+`macos/com.aiand.cli.mobileconfig` is a device-scope profile with a payload
+for the `com.aiand.cli` domain. Edit it first: remove the keys you do not
+manage, and replace the sample model id. Then:
+
+- **Jamf Pro**: upload it under **Computers** > **Configuration Profiles**, or
+  build the profile in **Application & Custom Settings** with **Custom Schema**,
+  domain `com.aiand.cli`, and the schema `macos/com.aiand.cli.jamf.json`.
+- **Intune**: **Devices** > **macOS** > **Configuration** > **Templates** >
+  **Custom**, deployment channel **Device channel**, with the `.mobileconfig`.
+  Or use a **Preference file** profile with `macos/com.aiand.cli.plist`.
+- **Other MDMs**: any custom profile or custom settings payload for the
+  `com.aiand.cli` domain, at device (computer) level.
+
+User-scope profiles land outside the location the CLI reads, so they have no
+effect.
+
+### Linux
+
+Write `/etc/aiand/policy.json` as root, mode `0644`, with one JSON object:
+
+```json
+{
+  "baseUrl": "https://api.aiand.com",
+  "allowedAgents": ["claude", "opencode"],
+  "telemetry": false
+}
+```
+
+`linux/policy.schema.json` is its JSON Schema, for checking the file in
+configuration management before it ships.
