@@ -34,6 +34,7 @@ const SEMVER = /^(\d+)\.(\d+)\.(\d+)$/;
 const ANY_VERSION = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/;
 const MAINTENANCE = /^release\/(\d+)\.x$/;
 const UNRELEASED = "## [Unreleased]";
+const FUTURE_SLACK_MS = 60 * 60 * 1000;
 const CHECKS = [["run", "lint"], ["test"], ["run", "check:dist"], ["run", "check:public"]];
 
 /** The version after `current` for a bump name, or `target` itself when it is x.y.z. */
@@ -55,11 +56,21 @@ export function nextVersion(current, target) {
  * the commit alone, so a re-run of the same commit asks for the same version.
  * The `g` keeps a sha made only of digits from reading as a number, which
  * semver forbids to start with 0.
+ *
+ * A commit dated in the future is refused. Its version would sort above every
+ * later build of main, and since publish-next never moves `next` backwards,
+ * nothing merged after it would reach `next` until that date passed. An hour
+ * of slack covers a committer's clock that runs a little fast.
  */
-export function nextChannelVersion(current, commitSeconds, sha) {
+export function nextChannelVersion(current, commitSeconds, sha, nowMs = Date.now()) {
   const base = nextVersion(current, "patch");
   if (!Number.isSafeInteger(commitSeconds) || commitSeconds <= 0) {
     throw new Error(`expected a commit time in seconds, got ${commitSeconds}`);
+  }
+  if (commitSeconds * 1000 > nowMs + FUTURE_SLACK_MS) {
+    throw new Error(
+      `the commit time ${commitSeconds} is in the future; a next version is not made from it`,
+    );
   }
   if (!/^[0-9a-f]{7,40}$/.test(sha)) throw new Error(`expected a git sha, got ${sha}`);
   const stamp = new Date(commitSeconds * 1000).toISOString().replace(/\D/g, "").slice(0, 14);

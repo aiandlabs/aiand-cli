@@ -126,8 +126,8 @@ repository can check that they are in place:
    pushes blocked. Without it anyone with write access can push a `v*` tag,
    and a moved or deleted tag changes what the environment is asked to
    approve.
-4. A branch rule on `main` that requires a pull request, so a commit reaches
-   the tagged history only through review. (`publish.yml` already requires the
+4. A branch rule on `main` that requires a pull request with an approving
+   review, so a commit reaches the tagged history only through review. (`publish.yml` already requires the
    tag to be on `main` with a green CI run; that is only as strong as who can
    push to `main`.)
 
@@ -197,7 +197,14 @@ publisher for `publish.yml` with that environment. So a `next` publish needs a
 commit on `main`, which takes a reviewed pull request, rather than a reviewer
 on each run. That is a weaker bar than a release's, on purpose: a next build
 is not a release, and nothing installs it unless asked to with
-`--channel next` or `@next`.
+`--channel next` or `@next`. Only the flag asks: no environment variable picks
+the channel, so a shell that a checkout's `.envrc` or dev container set up
+cannot move an install onto next.
+
+The version comes from the commit time, and `publish-next` never moves `next`
+backwards. A commit dated in the future would therefore hold `next` until that
+date passed, so `release.mjs next-version` refuses a commit time more than an
+hour ahead of the clock, and nothing is published for it.
 
 ## Consequences
 

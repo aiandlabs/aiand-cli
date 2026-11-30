@@ -85,6 +85,16 @@ describe("nextChannelVersion", () => {
     assert.throws(() => nextChannelVersion("0.8.0", AT, "not-a-sha"), /git sha/);
     assert.throws(() => nextChannelVersion("0.8.1-next.1.gabc1234", AT, SHA), /is not x\.y\.z/);
   });
+  test("refuses a commit dated more than an hour ahead of now", () => {
+    const now = AT * 1000;
+    assert.equal(
+      nextChannelVersion("0.8.0", AT + 3600, SHA, now),
+      "0.8.1-next.20261128100503.g1a2b3c4",
+    );
+    assert.throws(() => nextChannelVersion("0.8.0", AT + 3601, SHA, now), /in the future/);
+    const farOff = Date.UTC(9999, 11, 31, 23, 59, 59) / 1000;
+    assert.throws(() => nextChannelVersion("0.8.0", farOff, SHA), /in the future/);
+  });
   test("the CLI prints a next version for this checkout", () => {
     const run = spawnSync(process.execPath, ["scripts/release.mjs", "next-version"], {
       cwd: ROOT,
