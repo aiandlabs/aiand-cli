@@ -1281,6 +1281,81 @@ describe("opencode adapter", () => {
       assert.match(notes[0], /model aiand\/qwen\/qwen3\.8-27b is no longer served/);
       assert.match(notes[1], /small_model aiand\/qwen\/qwen3\.8-27b is no longer served/);
       assert.equal(readConfigJson().model, "aiand/qwen/qwen3.8-27b");
+      // The map is current now; the next open still names the retired model.
+      const again = await withFetch(offline, () => opencodeAdapter.refreshModels());
+      assert.equal(again.length, 2);
+    });
+
+    test("an edit made while the map is fetched wins; the map waits for the next open", async () => {
+      await wire();
+      expireApiCache();
+      const record = readFileSync(addedJsonPath(), "utf8");
+      await withFetch(
+        async () => {
+          const edited = readConfigJson();
+          edited.theme = "dark";
+          writeFileSync(configPath(), JSON.stringify(edited));
+          return servedLater();
+        },
+        () => opencodeAdapter.refreshModels(),
+      );
+      const config = readConfigJson();
+      assert.equal(config.theme, "dark");
+      assert.deepEqual(Object.keys(config.provider.aiand.models).sort(), [
+        "qwen/qwen3.8-27b",
+        "zai-org/glm-5.3",
+      ]);
+      assert.equal(readFileSync(addedJsonPath(), "utf8"), record);
+    });
+
+    test("a record that cannot be written leaves the config as it was", async () => {
+      await wire();
+      expireApiCache();
+      const before = readFileSync(configPath(), "utf8");
+      const notes = await withFetch(
+        async () => {
+          rmSync(addedJsonPath());
+          mkdirSync(join(addedJsonPath(), "blocker"), { recursive: true });
+          return servedLater();
+        },
+        () => opencodeAdapter.refreshModels(),
+      );
+      assert.deepEqual(notes, []);
+      assert.equal(readFileSync(configPath(), "utf8"), before);
+      rmSync(addedJsonPath(), { recursive: true, force: true });
+    });
+
+    test("a config that cannot be written puts the record back", {
+      skip: process.platform === "win32" && "directory modes are POSIX-only",
+    }, async () => {
+      await wire();
+      expireApiCache();
+      const record = readFileSync(addedJsonPath(), "utf8");
+      const before = readFileSync(configPath(), "utf8");
+      const dir = dirname(configPath());
+      chmodSync(dir, 0o500);
+      try {
+        const notes = await withFetch(
+          async () => servedLater(),
+          () => opencodeAdapter.refreshModels(),
+        );
+        assert.deepEqual(notes, []);
+      } finally {
+        chmodSync(dir, 0o700);
+      }
+      assert.equal(readFileSync(configPath(), "utf8"), before);
+      assert.deepEqual(
+        JSON.parse(readFileSync(addedJsonPath(), "utf8")).providerAiand,
+        JSON.parse(record).providerAiand,
+      );
+      // Still in step: the next open refreshes, and off strips cleanly.
+      await withFetch(
+        async () => servedLater(),
+        () => opencodeAdapter.refreshModels(),
+      );
+      assert.ok(readConfigJson().provider.aiand.models["moonshotai/kimi-k3"]);
+      const off = await opencodeAdapter.disable();
+      assert.equal(off.notes?.some((n) => /left provider\.aiand/.test(n)) ?? false, false);
     });
 
     test("an unwired config is not touched", async () => {
