@@ -1,0 +1,54 @@
+{
+  "title": "ai& CLI (com.aiand.cli)",
+  "description": "Settings for the ai& command line interface that users cannot change. Remove the keys you do not manage.",
+  "__preferencedomain": "com.aiand.cli",
+  "options": {
+    "remove_empty_properties": true
+  },
+  "properties": {
+    "baseUrl": {
+      "title": "ai& API endpoint",
+      "description": "The ai& API base URL the CLI uses for sign-in and API calls, for example https://api.aiand.com. Use https, and leave out /v1. Enabled: the CLI uses this endpoint. User settings, environment variables and command-line flags cannot change it. Disabled or Not configured: users choose the endpoint.",
+      "property_order": 5,
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^\\S(.*\\S)?$"
+    },
+    "allowedModels": {
+      "title": "Models agents may be set up with",
+      "description": "The model ids that \"aiand <agent> on\" may write into a coding agent's configuration. Enter one model id per line, with no blank lines and no spaces around an id. Enabled: only these models can be chosen. An empty list allows none. Disabled or Not configured: any model in the account's catalog.",
+      "property_order": 10,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "^\\S(.*\\S)?$",
+        "title": "Model ids, one per line"
+      }
+    },
+    "allowedAgents": {
+      "title": "Coding agents that may be set up",
+      "description": "The coding agents that \"aiand <agent> on\", \"aiand init\" and opening an agent may set up. Enter one agent id per line, with no blank lines: opencode, claude, codex, pi, omp, copilot, copilot-app, hermes, jouzu. Enabled: only these agents can be set up. An empty list blocks all setup. Turning an agent off and \"aiand status\" stay available. Disabled or Not configured: every agent.",
+      "property_order": 15,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "^\\S(.*\\S)?$",
+        "title": "Agent ids, one per line"
+      }
+    },
+    "telemetry": {
+      "title": "Allow telemetry",
+      "description": "Whether the CLI may send usage telemetry. Disabled: telemetry is off, and users cannot turn it on. Enabled: telemetry is allowed. Not configured: users decide.",
+      "property_order": 20,
+      "type": "boolean"
+    },
+    "selfUpdate": {
+      "title": "Allow self-update",
+      "description": "Whether the CLI may update itself and offer updates. Disabled: the CLI neither updates itself nor offers updates; IT deploys new versions. Enabled: self-update is allowed. Not configured: users decide.",
+      "property_order": 25,
+      "type": "boolean"
+    }
+  }
+}
