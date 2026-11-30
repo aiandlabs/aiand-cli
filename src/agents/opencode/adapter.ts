@@ -36,7 +36,6 @@ import {
   configIsOurs,
   hasOwnershipMarker,
   INVALID_CONFIG_HINT,
-  modelIsRecorded,
   OPENCODE_ID,
   OPENCODE_KEY_PATH,
   OPENCODE_MARKER_KEY,
@@ -468,7 +467,7 @@ export const opencodeAdapter: AgentAdapter = {
       const rootModel = typeof live.model === "string" ? live.model : "";
       // An unpinned pre-existing `aiand/…` root model is the user's (added.model unset); its prefix is not ownership.
       if (added?.model) {
-        if (modelIsRecorded(rootModel, added, "model")) {
+        if (rootModel === added.model) {
           if (added.previousModel) text = jsoncSet(text, ["model"], added.previousModel);
           else text = jsoncDelete(text, ["model"]);
         } else if (rootModel) {
@@ -477,7 +476,7 @@ export const opencodeAdapter: AgentAdapter = {
       }
       const small = typeof live.small_model === "string" ? live.small_model : "";
       if (added?.smallModel) {
-        if (modelIsRecorded(small, added, "smallModel")) {
+        if (small === added.smallModel) {
           if (added.previousSmallModel) {
             text = jsoncSet(text, ["small_model"], added.previousSmallModel);
           } else text = jsoncDelete(text, ["small_model"]);
@@ -530,9 +529,13 @@ export const opencodeAdapter: AgentAdapter = {
       agentId: OPENCODE_ID,
     });
     // Rebake swaps only the key literal; refresh AddedState so disable() does not treat it as a user edit.
+    // A block the user edited stays theirs: recording it would let open's model refresh overwrite it.
     const added = await getAddedState<OpencodeRecord>(OPENCODE_ID);
-    if (added?.providerAiand !== undefined) {
-      const provider = (await readOpencodeConfig()).provider as Record<string, unknown>;
+    const provider = (await readOpencodeConfig()).provider as Record<string, unknown>;
+    if (
+      added?.providerAiand !== undefined &&
+      blockIsRecorded(provider[OPENCODE_PROVIDER_ID], added)
+    ) {
       await recordAddedState(OPENCODE_ID, {
         ...added,
         providerAiand: withoutApiKey(provider[OPENCODE_PROVIDER_ID]),

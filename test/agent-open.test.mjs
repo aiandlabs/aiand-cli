@@ -95,10 +95,10 @@ describe("aiand <agent> opens the agent", () => {
     assert.equal(code, 42);
     const config = JSON.parse(readFileSync(opencodeJson(state), "utf8"));
     assert.deepEqual(Object.keys(config.provider.aiand.models), ["other/model"]);
-    assert.equal(config.model, "aiand/other/model");
+    assert.equal(config.model, "aiand/zai-org/glm-5.3");
     assert.match(
       stderr,
-      /aiand\/zai-org\/glm-5\.3 is no longer served by ai&; switched to aiand\/other\/model/,
+      /model aiand\/zai-org\/glm-5\.3 is no longer served by ai&\. Switch with aiand opencode on --model/,
     );
   });
 

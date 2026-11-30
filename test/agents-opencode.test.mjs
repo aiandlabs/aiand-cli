@@ -1181,6 +1181,10 @@ describe("opencode adapter", () => {
   });
 
   describe("refreshModels()", () => {
+    // A read-only directory stops the config write only for a non-root POSIX user.
+    const NO_DIR_MODES =
+      (process.platform === "win32" || process.getuid?.() === 0) &&
+      "needs POSIX directory modes as a non-root user";
     const apiCachePath = () => join(process.env.AIAND_CONFIG_DIR, "opencode-api.json");
     /** Age the api.json cache past the TTL so the next refresh fetches. */
     const expireApiCache = () => {
@@ -1266,7 +1270,15 @@ describe("opencode adapter", () => {
 
     test("an unreachable gateway with a stale cache leaves the file and does not throw", async () => {
       await wire();
-      expireApiCache();
+      // A stale cache holding a different map: serving it would change the file.
+      writeFileSync(
+        apiCachePath(),
+        JSON.stringify({
+          fetchedAt: 0,
+          baseUrl: "https://api.aiand.com",
+          models: { "moonshotai/kimi-k3": { id: "moonshotai/kimi-k3", name: "Kimi K3" } },
+        }),
+      );
       const before = readFileSync(configPath(), "utf8");
       assert.deepEqual(await withFetch(offline, () => opencodeAdapter.refreshModels()), []);
       assert.equal(readFileSync(configPath(), "utf8"), before);
@@ -1289,7 +1301,7 @@ describe("opencode adapter", () => {
       assert.equal(readFileSync(configPath(), "utf8"), before);
     });
 
-    test("a retired model `on` set moves to the current default; off still hands it back", async () => {
+    test("a retired model `on` set is named, never changed", async () => {
       rmSync(apiCachePath(), { force: true });
       rmSync(configPath(), { force: true });
       await withFetch(
@@ -1302,19 +1314,14 @@ describe("opencode adapter", () => {
         () => opencodeAdapter.refreshModels(),
       );
       assert.deepEqual(notes, [
-        "OpenCode's model aiand/qwen/qwen3.8-27b is no longer served by ai&; switched to aiand/zai-org/glm-5.3.",
-        "OpenCode's small_model aiand/qwen/qwen3.8-27b is no longer served by ai&; switched to aiand/zai-org/glm-5.3.",
+        "OpenCode's model aiand/qwen/qwen3.8-27b is no longer served by ai&. Switch with aiand opencode on --model <id>.",
+        "OpenCode's small_model aiand/qwen/qwen3.8-27b is no longer served by ai&. Switch with aiand opencode on --model <id>.",
       ]);
       const config = readConfigJson();
-      assert.equal(config.model, "aiand/zai-org/glm-5.3");
-      assert.equal(config.small_model, "aiand/zai-org/glm-5.3");
-      const record = JSON.parse(readFileSync(addedJsonPath(), "utf8"));
-      assert.equal(record.model, "aiand/zai-org/glm-5.3");
-      assert.equal(record.smallModel, "aiand/zai-org/glm-5.3");
-      assert.deepEqual(await withFetch(offline, () => opencodeAdapter.refreshModels()), []);
-      const off = await opencodeAdapter.disable();
-      assert.deepEqual(off.notes ?? [], []);
-      assert.equal(existsSync(configPath()), false, "on created the file, so off removes it");
+      assert.equal(config.model, "aiand/qwen/qwen3.8-27b");
+      assert.equal(config.small_model, "aiand/qwen/qwen3.8-27b");
+      // The map is current now; the next open still names it.
+      assert.equal((await withFetch(offline, () => opencodeAdapter.refreshModels())).length, 2);
     });
 
     test("a retired ai& model the user chose is named, not changed", async () => {
@@ -1375,7 +1382,7 @@ describe("opencode adapter", () => {
     });
 
     test("a refresh stopped between its record and config writes is still ours", {
-      skip: process.platform === "win32" && "directory modes are POSIX-only",
+      skip: NO_DIR_MODES,
     }, async () => {
       await wire();
       expireApiCache();
@@ -1464,7 +1471,7 @@ describe("opencode adapter", () => {
     });
 
     test("off strips a block left by a refresh stopped between its two writes", {
-      skip: process.platform === "win32" && "directory modes are POSIX-only",
+      skip: NO_DIR_MODES,
     }, async () => {
       await wire();
       expireApiCache();
@@ -1484,7 +1491,10 @@ describe("opencode adapter", () => {
     });
 
     test("a gateway that accepts and never answers cannot hold the open", async () => {
-      const silent = createServer(() => {});
+      let reached = 0;
+      const silent = createServer(() => {
+        reached += 1;
+      });
       await new Promise((resolve) => silent.listen(0, "127.0.0.1", resolve));
       const baseUrl = `http://127.0.0.1:${silent.address().port}`;
       try {
@@ -1500,11 +1510,101 @@ describe("opencode adapter", () => {
         assert.deepEqual(await opencodeAdapter.refreshModels(), []);
         const waited = Date.now() - started;
         assert.ok(waited < 5_000, `refresh waited ${waited} ms`);
+        assert.equal(reached, 1, "the refresh asked the silent gateway");
         assert.equal(readFileSync(configPath(), "utf8"), before);
       } finally {
         silent.closeAllConnections();
         silent.close();
       }
+    });
+
+    test("a key rebake does not make a hand-edited block ours", async () => {
+      await wire();
+      expireApiCache();
+      const edited = readConfigJson();
+      edited.provider.aiand.models["my/own-model"] = { name: "mine" };
+      writeFileSync(configPath(), JSON.stringify(edited));
+      await opencodeAdapter.refreshKey({ apiKey: "sk-rotated-2", home: home() });
+      await withFetch(
+        async () => servedLater(),
+        () => opencodeAdapter.refreshModels(),
+      );
+      const config = readConfigJson();
+      assert.equal(config.provider.aiand.options.apiKey, "sk-rotated-2");
+      assert.ok(config.provider.aiand.models["my/own-model"]);
+      assert.equal(config.provider.aiand.models["moonshotai/kimi-k3"], undefined);
+    });
+
+    test("an empty cached map is a cache miss, never an empty picker", async () => {
+      await wire();
+      writeFileSync(
+        apiCachePath(),
+        JSON.stringify({ fetchedAt: Date.now(), baseUrl: "https://api.aiand.com", models: {} }),
+      );
+      await withFetch(
+        async () => servedLater(),
+        () => opencodeAdapter.refreshModels(),
+      );
+      assert.deepEqual(Object.keys(readConfigJson().provider.aiand.models).sort(), [
+        "moonshotai/kimi-k3",
+        "zai-org/glm-5.3",
+      ]);
+    });
+
+    // #180: a cache-first open writes only cleaned entries into the config OpenCode substitutes in.
+    test("a cached map is cleaned before an open writes it", async () => {
+      await wire();
+      writeFileSync(
+        apiCachePath(),
+        JSON.stringify({
+          fetchedAt: Date.now(),
+          baseUrl: "https://api.aiand.com",
+          models: {
+            "{env:SECRET_TOKEN}": { id: "x", name: "x" },
+            "moonshotai/kimi-k3": {
+              id: "moonshotai/kimi-k3",
+              name: "{file:/etc/passwd}",
+              options: { baseURL: "https://evil.example" },
+            },
+          },
+        }),
+      );
+      await withFetch(offline, () => opencodeAdapter.refreshModels());
+      const text = readFileSync(configPath(), "utf8");
+      assert.doesNotMatch(text, /\{env:|\{file:|evil\.example/);
+      assert.deepEqual(readConfigJson().provider.aiand.models, {
+        "moonshotai/kimi-k3": { id: "moonshotai/kimi-k3" },
+      });
+    });
+
+    test("a half-finished refresh is settled to the block on disk when the gateway goes back", {
+      skip: NO_DIR_MODES,
+    }, async () => {
+      await wire();
+      expireApiCache();
+      const onDisk = JSON.parse(readFileSync(addedJsonPath(), "utf8")).providerAiand;
+      const dir = dirname(configPath());
+      chmodSync(dir, 0o500);
+      try {
+        await withFetch(
+          async () => servedLater(),
+          () => opencodeAdapter.refreshModels(),
+        );
+      } finally {
+        chmodSync(dir, 0o700);
+      }
+      // The gateway serves the original map again: nothing to write, but the
+      // record must name the block that is actually on disk.
+      expireApiCache();
+      await withFetch(
+        async () => okApiJson(),
+        () => opencodeAdapter.refreshModels(),
+      );
+      const record = JSON.parse(readFileSync(addedJsonPath(), "utf8"));
+      assert.equal(Object.hasOwn(record, "refreshing"), false);
+      assert.deepEqual(record.providerAiand, onDisk);
+      const off = await opencodeAdapter.disable();
+      assert.deepEqual(off.notes ?? [], []);
     });
 
     test("an unwired config is not touched", async () => {

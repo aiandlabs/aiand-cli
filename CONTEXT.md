@@ -51,9 +51,10 @@ unless the args already pick a model, a session or a subcommand (Jouzu's
 last-used model outranks its settings). The one write is OpenCode's model
 map: an already-routed open replaces `provider.aiand.models` with the
 gateway's current map (cached for the catalog TTL, fetched with a 3 s limit)
-while the block is still what `on` recorded, so retired ids leave the picker,
-and moves a retired `model` / `small_model` that `on` wrote to the current
-default; it never fails or stalls the open.
+while the block is still what `on` recorded, so retired ids leave the picker;
+a retired `model` / `small_model` is named in a note, never changed (the
+served map is public, the org may not allow a guessed default). It never
+fails or stalls the open.
 `aiand code` opens the default agent, OpenCode. Claude Code
 opens through the Launcher instead, never `on`: Claude Code re-applies
 `settings.json` to sessions already running, so wiring it would move every

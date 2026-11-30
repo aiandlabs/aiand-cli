@@ -188,11 +188,14 @@ async function readFreshCache(
       cached?.baseUrl === baseUrl &&
       cached.models &&
       typeof cached.models === "object" &&
+      !Array.isArray(cached.models) &&
       typeof cached.fetchedAt === "number" &&
       cached.fetchedAt <= Date.now() && // A future stamp (clock skew) would never age out.
       Date.now() - cached.fetchedAt < CATALOG_TTL_MS
     ) {
-      return cleanModelMap(cached.models);
+      const models = cleanModelMap(cached.models);
+      // An empty map is no map: it would empty the picker.
+      if (Object.keys(models).length > 0) return models;
     }
   } catch {
     // No usable cache.

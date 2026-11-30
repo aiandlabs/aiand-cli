@@ -14,9 +14,9 @@ export type OpencodeRecord = {
   previousMode?: number; // File mode before on locked it to 0600; disable() restores it.
   providerAiand?: unknown;
   // ^ The provider.aiand block (key stripped) as aiand last wrote it.
-  refreshing?: { providerAiand?: unknown; model?: string; smallModel?: string };
+  refreshing?: { providerAiand?: unknown };
   // ^ Set by open's model-map refresh while its config write is in flight:
-  // what the record named before it. Those values are ours too, so a refresh
+  // the block the file held before it. That block is ours too, so a refresh
   // that stops between its record and config writes is still recognised by
   // the next open and by off.
   permission?: Record<string, unknown>; // The complete permission object written and replaced.
@@ -85,15 +85,6 @@ export function blockIsRecorded(block: unknown, added: OpencodeRecord): boolean 
   return [added.providerAiand, added.refreshing?.providerAiand].some(
     (recorded) => recorded !== undefined && isDeepStrictEqual(live, withoutApiKey(recorded)),
   );
-}
-
-/** Whether `value` is the `model` / `small_model` aiand recorded writing, before or during a refresh. */
-export function modelIsRecorded(
-  value: string,
-  added: OpencodeRecord,
-  key: "model" | "smallModel",
-): boolean {
-  return value !== "" && (value === added[key] || value === added.refreshing?.[key]);
 }
 
 export async function readOpencodeConfig(): Promise<Record<string, unknown>> {
