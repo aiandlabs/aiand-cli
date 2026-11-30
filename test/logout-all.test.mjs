@@ -512,7 +512,7 @@ describe("logout --all (serial)", { concurrency: 1 }, () => {
     assert.ok(!readFileSync(opencodePath(), "utf8").includes("sk-x"));
   });
 
-  test("strips Pi even when its config lock stays occupied", { timeout: 20_000 }, async (t) => {
+  test("reports Pi as unfinished when the config lock is held", { timeout: 20_000 }, async (t) => {
     await seedMachine();
     await piAdapter.enable(
       enableInput({
@@ -532,10 +532,11 @@ describe("logout --all (serial)", { concurrency: 1 }, () => {
     try {
       const captured = await runAll({ json: true });
       const report = JSON.parse(cliStdout(captured));
-      const pi = report.agents.find((agent) => agent.agent === "pi");
-      assert.equal(pi.stripped, true);
-      assert.equal(pi.error, undefined);
-      assert.equal(report.keys_left_on_disk.includes(piAdapter.managedFiles()[1]), false);
+      assert.equal(report.complete, false);
+      assert.match(
+        report.agents.find((agent) => agent.agent === "pi")?.error ?? "",
+        /another aiand run is still changing/i,
+      );
     } finally {
       release.resolve();
       await held;
@@ -894,13 +895,13 @@ describe("logout --all only wipes a directory that proves it is aiand's (serial)
     assert.equal(existsSync(old), false);
   });
 
-  test("a proven dir keeps agent and foreign locks while refresh locks go", async () => {
+  test("a proven dir's foreign locks/ entries survive; only aiand's lock files go", async () => {
     await config.saveConfig({ profile: "default", profiles: { default: {} } });
     mkdirSync(join(cfg, "locks"), { recursive: true });
     writeFileSync(join(cfg, "locks", "refresh-default"), "123");
-    writeFileSync(join(cfg, "locks", "agent-pi"), `${process.pid} 0123456789abcdef`);
+    writeFileSync(join(cfg, "locks", "agent-pi"), `${DEAD_PID} 0123456789abcdef`);
     writeFileSync(join(cfg, "locks", "agent-pi.steal"), "stale");
-    writeFileSync(join(cfg, "locks", "agent-jouzu"), `${process.pid} fedcba9876543210`);
+    writeFileSync(join(cfg, "locks", "agent-jouzu"), `${DEAD_PID} 0123456789abcdef`);
     writeFileSync(join(cfg, "locks", "agent-copilot-app"), `${DEAD_PID} 0123456789abcdef`);
     writeFileSync(join(cfg, "locks", "agent-notes"), "keep\n");
     writeFileSync(join(cfg, "locks", "important"), "keep\n");
@@ -909,23 +910,16 @@ describe("logout --all only wipes a directory that proves it is aiand's (serial)
     assert.equal(readFileSync(join(cfg, "locks", "important"), "utf8"), "keep\n");
     assert.equal(readFileSync(join(cfg, "locks", "agent-notes"), "utf8"), "keep\n");
     assert.equal(existsSync(join(cfg, "locks", "refresh-default")), false);
-    assert.equal(existsSync(join(cfg, "locks", "agent-pi")), true);
-    assert.equal(existsSync(join(cfg, "locks", "agent-pi.steal")), true);
-    assert.equal(existsSync(join(cfg, "locks", "agent-jouzu")), true);
-    assert.equal(existsSync(join(cfg, "locks", "agent-copilot-app")), true);
+    assert.equal(existsSync(join(cfg, "locks", "agent-pi")), false);
+    assert.equal(existsSync(join(cfg, "locks", "agent-pi.steal")), false);
+    assert.equal(existsSync(join(cfg, "locks", "agent-jouzu")), false);
+    assert.equal(existsSync(join(cfg, "locks", "agent-copilot-app")), false);
     assert.equal(existsSync(join(cfg, "config.json")), false);
     assert.equal(report.config_dir.removed, false);
-    assert.deepEqual(report.config_dir.left.toSorted(), [
-      "locks/agent-copilot-app",
-      "locks/agent-jouzu",
-      "locks/agent-notes",
-      "locks/agent-pi",
-      "locks/agent-pi.steal",
-      "locks/important",
-    ]);
+    assert.deepEqual(report.config_dir.left, ["locks/agent-notes", "locks/important"]);
   });
 
-  test("config cleanup leaves both fresh and old agent locks alone", async () => {
+  test("agent lock cleanup respects a live holder's heartbeat", async () => {
     await config.saveConfig({ profile: "default", profiles: { default: {} } });
     mkdirSync(join(cfg, "locks"), { recursive: true });
     const live = join(cfg, "locks", "agent-pi");
@@ -939,8 +933,8 @@ describe("logout --all only wipes a directory that proves it is aiand's (serial)
     const result = await wipeConfigDir(cfg, { keep: new Set(), keepSnapshots: new Set() });
 
     assert.equal(readFileSync(live, "utf8"), `${process.pid} 0123456789abcdef`);
-    assert.equal(readFileSync(stale, "utf8"), `${process.pid} fedcba9876543210`);
-    assert.deepEqual(result.left.toSorted(), ["locks/agent-jouzu", "locks/agent-pi"]);
+    assert.equal(existsSync(stale), false);
+    assert.deepEqual(result.left, ["locks/agent-pi"]);
   });
 
   test("agent lock cleanup leaves an active steal guard in place", async () => {
