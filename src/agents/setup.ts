@@ -124,6 +124,20 @@ function assertAgentAllowedByPolicy(adapter: AgentAdapter, policy: LoadedPolicy)
   }
 }
 
+function assertModelAllowedByPolicy(policy: LoadedPolicy, model: string): void {
+  const allowedModels = policy.settings.allowedModels;
+  if (allowedModels === undefined || allowedModels.includes(model)) return;
+  throw new CliError(
+    `Managed policy "${policy.sources.allowedModels}" does not allow model "${model}" to be written.`,
+  );
+}
+
+function catalogAllowedByPolicy(catalog: Model[], policy: LoadedPolicy): Model[] {
+  const allowedModels = policy.settings.allowedModels;
+  if (allowedModels === undefined) return catalog;
+  return catalog.filter((model) => allowedModels.includes(model.id));
+}
+
 /**
  * Turn an agent on: enforce managed policy, detect the binary, resolve a
  * session key, resolve the model from the live catalog, snapshot when
@@ -135,7 +149,8 @@ export async function agentOn(
   opts: AgentOnOptions = {},
   readPolicy: () => Promise<LoadedPolicy> = readManagedPolicy,
 ): Promise<AgentOnResult> {
-  assertAgentAllowedByPolicy(adapter, await readPolicy());
+  const policy = await readPolicy();
+  assertAgentAllowedByPolicy(adapter, policy);
 
   // Launcher-only adapters have no persistent wiring to turn on.
   if (adapter.launcherOnly) {
@@ -145,6 +160,11 @@ export async function agentOn(
   }
 
   if (opts.fastModel !== undefined) assertFastModelFlag(adapter);
+
+  if (opts.model !== undefined && opts.model !== "native") {
+    assertModelAllowedByPolicy(policy, opts.model);
+  }
+  if (opts.fastModel !== undefined) assertModelAllowedByPolicy(policy, opts.fastModel);
 
   // Detect before resolving a session: a missing binary exits 127 with an
   // Install hint, never a login ceremony for a binary that isn't there.
@@ -163,7 +183,8 @@ export async function agentOn(
   // Wire only from the catalog returned with this exact key. Only an
   // unreachable gateway falls back to the public cache for offline runs.
   const signedInCatalog = await sessionCatalog(session.key, profile.apiUrl);
-  const catalog = toolCallingCatalog(signedInCatalog ?? (await getCatalog(profile.apiUrl)));
+  const servedCatalog = toolCallingCatalog(signedInCatalog ?? (await getCatalog(profile.apiUrl)));
+  const catalog = catalogAllowedByPolicy(servedCatalog, policy);
 
   let model: string;
   // Explicit means explicit: only undefined falls back to the catalog
@@ -171,23 +192,29 @@ export async function agentOn(
   // of silently resolving.
   const launchModel =
     opts.model === undefined && opts.launchModel !== undefined
-      ? servedModelId(catalog, opts.launchModel)
+      ? servedModelId(servedCatalog, opts.launchModel)
       : undefined;
   const requested =
-    launchModel !== undefined && catalog.some((entry) => entry.id === launchModel)
+    launchModel !== undefined && servedCatalog.some((entry) => entry.id === launchModel)
       ? launchModel
       : opts.model;
   if (requested !== undefined) {
     // The literal "native" leaves the model unpinned so the agent's own
     // default wins; it is not a catalog id, so it skips the membership check
     // and the adapter writes nothing for it.
-    if (requested !== "native") validateAllowedCatalogModel(catalog, requested);
+    if (requested !== "native") validateAllowedCatalogModel(servedCatalog, requested);
     model = requested;
   } else {
+    if (policy.settings.allowedModels !== undefined && catalog.length === 0) {
+      throw new CliError(
+        `Managed policy "${policy.sources.allowedModels}" does not allow any model in the signed-in catalog.`,
+      );
+    }
     model = resolveDefault(catalog, profile.model);
   }
+  if (model !== "native") assertModelAllowedByPolicy(policy, model);
   if (opts.fastModel !== undefined) {
-    validateAllowedCatalogModel(catalog, opts.fastModel, "--fast-model");
+    validateAllowedCatalogModel(servedCatalog, opts.fastModel, "--fast-model");
   }
 
   // A re-`on` while routed skips the snapshot, and an inactive `on` only
