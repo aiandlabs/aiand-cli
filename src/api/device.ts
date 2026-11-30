@@ -35,6 +35,8 @@ export function validDeviceCodeResponse(body: unknown): DeviceCodeResponse {
     expires_in,
     interval,
   } = candidate;
+  const intervalSeconds =
+    typeof interval === "string" && interval.trim().length > 0 ? Number(interval) : interval;
   if (
     typeof device_code !== "string" ||
     device_code.length === 0 ||
@@ -47,11 +49,14 @@ export function validDeviceCodeResponse(body: unknown): DeviceCodeResponse {
     typeof expires_in !== "number" ||
     !Number.isFinite(expires_in) ||
     expires_in <= 0 ||
-    typeof interval !== "number" ||
-    !Number.isFinite(interval) ||
-    interval < 0
+    typeof intervalSeconds !== "number" ||
+    !Number.isFinite(intervalSeconds) ||
+    intervalSeconds < 0
   ) {
     throw invalidDeviceCodeResponse();
+  }
+  if (typeof interval === "string") {
+    return { ...candidate, interval: intervalSeconds } as DeviceCodeResponse;
   }
   return body as DeviceCodeResponse;
 }

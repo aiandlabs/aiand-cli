@@ -284,8 +284,7 @@ async function refresh(
     ) {
       return { token: current.access_token, credential: current };
     }
-    // Rotate only the persisted credential. A replaced login owns its own grant.
-    const refreshToken = current.refresh_token;
+    const refreshToken = current.refresh_token ?? stored.refresh_token;
     if (!refreshToken) throw new CliError("This credential has no refresh token.");
 
     const { rotateTokens } = await import("./device.js");
