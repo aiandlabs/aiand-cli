@@ -1,0 +1,3 @@
+### Fixed
+
+- `aiand code` / `aiand opencode` on an already-wired OpenCode now refresh the ai& model map in `opencode.json` from the gateway (at most every 6 hours, waiting at most 3 seconds), so retired models such as `deepseek-ai/deepseek-v4.1-flash` leave the picker and new ones appear without re-running `aiand opencode on`. A default `model` / `small_model` that `on` set and the gateway no longer serves moves to the current default; one you chose yourself is named in a note instead. A hand-edited `provider.aiand` block is left alone, and a failed refresh never blocks the open. If you run `opencode` directly rather than through `aiand`, run `aiand opencode on` once to refresh the map (#180, thanks @jethac and @islomjon-aiand).

@@ -1237,8 +1237,31 @@ describe("opencode adapter", () => {
     test("a fresh cache is served without a fetch", async () => {
       await wire();
       const before = readFileSync(configPath(), "utf8");
-      assert.deepEqual(await withFetch(offline, () => opencodeAdapter.refreshModels()), []);
+      let fetches = 0;
+      const notes = await withFetch(
+        async () => {
+          fetches += 1;
+          return servedLater();
+        },
+        () => opencodeAdapter.refreshModels(),
+      );
+      assert.deepEqual(notes, []);
+      assert.equal(fetches, 0);
       assert.equal(readFileSync(configPath(), "utf8"), before);
+    });
+
+    test("a cache stamped in the future is not served as fresh", async () => {
+      await wire();
+      const cache = JSON.parse(readFileSync(apiCachePath(), "utf8"));
+      writeFileSync(
+        apiCachePath(),
+        JSON.stringify({ ...cache, fetchedAt: Date.now() + 3_600_000 }),
+      );
+      await withFetch(
+        async () => servedLater(),
+        () => opencodeAdapter.refreshModels(),
+      );
+      assert.ok(readConfigJson().provider.aiand.models["moonshotai/kimi-k3"]);
     });
 
     test("an unreachable gateway with a stale cache leaves the file and does not throw", async () => {
@@ -1266,7 +1289,7 @@ describe("opencode adapter", () => {
       assert.equal(readFileSync(configPath(), "utf8"), before);
     });
 
-    test("names a root model the gateway no longer serves, without changing it", async () => {
+    test("a retired model `on` set moves to the current default; off still hands it back", async () => {
       rmSync(apiCachePath(), { force: true });
       rmSync(configPath(), { force: true });
       await withFetch(
@@ -1278,13 +1301,38 @@ describe("opencode adapter", () => {
         async () => servedLater(),
         () => opencodeAdapter.refreshModels(),
       );
-      assert.equal(notes.length, 2);
-      assert.match(notes[0], /model aiand\/qwen\/qwen3\.8-27b is no longer served/);
-      assert.match(notes[1], /small_model aiand\/qwen\/qwen3\.8-27b is no longer served/);
+      assert.deepEqual(notes, [
+        "OpenCode's model aiand/qwen/qwen3.8-27b is no longer served by ai&; switched to aiand/zai-org/glm-5.3.",
+        "OpenCode's small_model aiand/qwen/qwen3.8-27b is no longer served by ai&; switched to aiand/zai-org/glm-5.3.",
+      ]);
+      const config = readConfigJson();
+      assert.equal(config.model, "aiand/zai-org/glm-5.3");
+      assert.equal(config.small_model, "aiand/zai-org/glm-5.3");
+      const record = JSON.parse(readFileSync(addedJsonPath(), "utf8"));
+      assert.equal(record.model, "aiand/zai-org/glm-5.3");
+      assert.equal(record.smallModel, "aiand/zai-org/glm-5.3");
+      assert.deepEqual(await withFetch(offline, () => opencodeAdapter.refreshModels()), []);
+      const off = await opencodeAdapter.disable();
+      assert.deepEqual(off.notes ?? [], []);
+      assert.equal(existsSync(configPath()), false, "on created the file, so off removes it");
+    });
+
+    test("a retired ai& model the user chose is named, not changed", async () => {
+      await wire();
+      expireApiCache();
+      const mine = readConfigJson();
+      mine.model = "aiand/qwen/qwen3.8-27b";
+      writeFileSync(configPath(), JSON.stringify(mine));
+      const notes = await withFetch(
+        async () => servedLater(),
+        () => opencodeAdapter.refreshModels(),
+      );
+      assert.deepEqual(notes, [
+        "OpenCode's model aiand/qwen/qwen3.8-27b is no longer served by ai&. Switch with aiand opencode on --model <id>.",
+      ]);
       assert.equal(readConfigJson().model, "aiand/qwen/qwen3.8-27b");
-      // The map is current now; the next open still names the retired model.
-      const again = await withFetch(offline, () => opencodeAdapter.refreshModels());
-      assert.equal(again.length, 2);
+      // The map is current now; the next open still names it.
+      assert.equal((await withFetch(offline, () => opencodeAdapter.refreshModels())).length, 1);
     });
 
     test("an edit made while the map is fetched wins; the map waits for the next open", async () => {
@@ -1348,7 +1396,7 @@ describe("opencode adapter", () => {
       }
       assert.equal(readFileSync(configPath(), "utf8"), before);
       const stuck = JSON.parse(readFileSync(addedJsonPath(), "utf8"));
-      assert.deepEqual(stuck.providerAiandBefore, oldBlock);
+      assert.deepEqual(stuck.refreshing.providerAiand, oldBlock);
       assert.ok(stuck.providerAiand.models["moonshotai/kimi-k3"]);
 
       // The next open finishes the refresh and drops the old block.
@@ -1358,9 +1406,61 @@ describe("opencode adapter", () => {
       );
       assert.ok(readConfigJson().provider.aiand.models["moonshotai/kimi-k3"]);
       assert.equal(
-        Object.hasOwn(JSON.parse(readFileSync(addedJsonPath(), "utf8")), "providerAiandBefore"),
+        Object.hasOwn(JSON.parse(readFileSync(addedJsonPath(), "utf8")), "refreshing"),
         false,
       );
+    });
+
+    test("a refresh whose final record write failed is tidied by the next open", async () => {
+      await wire();
+      expireApiCache();
+      await withFetch(
+        async () => servedLater(),
+        () => opencodeAdapter.refreshModels(),
+      );
+      // The config write landed but the last record write did not: the record
+      // still carries `refreshing`, and the map is already current.
+      const done = JSON.parse(readFileSync(addedJsonPath(), "utf8"));
+      writeFileSync(
+        addedJsonPath(),
+        JSON.stringify({ ...done, refreshing: { providerAiand: { stale: true } } }),
+      );
+      const before = readFileSync(configPath(), "utf8");
+      assert.deepEqual(await withFetch(offline, () => opencodeAdapter.refreshModels()), []);
+      assert.equal(readFileSync(configPath(), "utf8"), before);
+      assert.deepEqual(JSON.parse(readFileSync(addedJsonPath(), "utf8")), done);
+    });
+
+    test("a record save that fails after added.json is written is retried; off still strips", async () => {
+      await wire();
+      expireApiCache();
+      const before = readFileSync(configPath(), "utf8");
+      const manifest = join(dirname(addedJsonPath()), "latest.json");
+      // A manifest that cannot be read makes recordAddedState throw after it
+      // has written added.json.
+      await withFetch(
+        async () => {
+          writeFileSync(manifest, "{ not json");
+          return servedLater();
+        },
+        () => opencodeAdapter.refreshModels(),
+      );
+      assert.equal(readFileSync(configPath(), "utf8"), before);
+      assert.ok(JSON.parse(readFileSync(addedJsonPath(), "utf8")).refreshing);
+      rmSync(manifest);
+
+      await withFetch(
+        async () => servedLater(),
+        () => opencodeAdapter.refreshModels(),
+      );
+      assert.ok(readConfigJson().provider.aiand.models["moonshotai/kimi-k3"]);
+      assert.equal(
+        Object.hasOwn(JSON.parse(readFileSync(addedJsonPath(), "utf8")), "refreshing"),
+        false,
+      );
+      const off = await opencodeAdapter.disable();
+      assert.deepEqual(off.notes ?? [], []);
+      assert.equal(readConfigJson().provider, undefined);
     });
 
     test("off strips a block left by a refresh stopped between its two writes", {
@@ -1383,7 +1483,7 @@ describe("opencode adapter", () => {
       assert.equal(readConfigJson().provider, undefined);
     });
 
-    test("a gateway that accepts and never answers cannot hold the launch", async () => {
+    test("a gateway that accepts and never answers cannot hold the open", async () => {
       const silent = createServer(() => {});
       await new Promise((resolve) => silent.listen(0, "127.0.0.1", resolve));
       const baseUrl = `http://127.0.0.1:${silent.address().port}`;
@@ -1399,7 +1499,7 @@ describe("opencode adapter", () => {
         const started = Date.now();
         assert.deepEqual(await opencodeAdapter.refreshModels(), []);
         const waited = Date.now() - started;
-        assert.ok(waited < 10_000, `refresh waited ${waited} ms`);
+        assert.ok(waited < 5_000, `refresh waited ${waited} ms`);
         assert.equal(readFileSync(configPath(), "utf8"), before);
       } finally {
         silent.closeAllConnections();

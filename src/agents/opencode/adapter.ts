@@ -36,6 +36,7 @@ import {
   configIsOurs,
   hasOwnershipMarker,
   INVALID_CONFIG_HINT,
+  modelIsRecorded,
   OPENCODE_ID,
   OPENCODE_KEY_PATH,
   OPENCODE_MARKER_KEY,
@@ -467,7 +468,7 @@ export const opencodeAdapter: AgentAdapter = {
       const rootModel = typeof live.model === "string" ? live.model : "";
       // An unpinned pre-existing `aiand/…` root model is the user's (added.model unset); its prefix is not ownership.
       if (added?.model) {
-        if (rootModel === added.model) {
+        if (modelIsRecorded(rootModel, added, "model")) {
           if (added.previousModel) text = jsoncSet(text, ["model"], added.previousModel);
           else text = jsoncDelete(text, ["model"]);
         } else if (rootModel) {
@@ -476,7 +477,7 @@ export const opencodeAdapter: AgentAdapter = {
       }
       const small = typeof live.small_model === "string" ? live.small_model : "";
       if (added?.smallModel) {
-        if (small === added.smallModel) {
+        if (modelIsRecorded(small, added, "smallModel")) {
           if (added.previousSmallModel) {
             text = jsoncSet(text, ["small_model"], added.previousSmallModel);
           } else text = jsoncDelete(text, ["small_model"]);

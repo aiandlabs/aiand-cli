@@ -137,9 +137,9 @@ function cleanModelMap(models: Record<string, unknown>): Record<string, Opencode
  * A response without a models map, or with an empty one, counts as a failed
  * fetch, so it can never replace the last good map with an empty one.
  * `preferCache` (open's refresh) serves a cache younger than the catalog TTL
- * without fetching, so launches do not wait on the gateway every time, and
+ * without fetching, so an open does not wait on the gateway every time, and
  * `timeoutMs` bounds the fetch so a gateway or proxy that never answers
- * cannot hold the launch.
+ * cannot hold the open.
  */
 export async function getApiModels(
   baseUrl: string,
@@ -189,6 +189,7 @@ async function readFreshCache(
       cached.models &&
       typeof cached.models === "object" &&
       typeof cached.fetchedAt === "number" &&
+      cached.fetchedAt <= Date.now() && // A future stamp (clock skew) would never age out.
       Date.now() - cached.fetchedAt < CATALOG_TTL_MS
     ) {
       return cleanModelMap(cached.models);
