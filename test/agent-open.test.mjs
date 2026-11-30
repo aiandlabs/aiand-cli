@@ -559,7 +559,10 @@ cp "$CLAUDE_CONFIG_DIR/settings.json" "$AIAND_CAPTURE.during"`,
     assert.equal((await cli(["copilot", "on", "--model", "zai-org/glm-5.3"], state)).code, 0);
     const { code } = await cli(["copilot", "--model=zai-org/glm-5.3"], state);
     assert.equal(code, 42);
-    assert.deepEqual(capturedArgs(state), ["--model=zai-org/glm-5.3"]);
+    assert.deepEqual(capturedArgs(state), [
+      "--deny-tool=shell(aiand key export)",
+      "--model=zai-org/glm-5.3",
+    ]);
   });
 
   test("copilot-app open wires and never spawns", async () => {

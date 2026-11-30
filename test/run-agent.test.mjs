@@ -492,7 +492,11 @@ exit 42`,
       );
       assert.equal(code, 42);
       const args = readFileSync(join(capture, "capture.args"), "utf8").trim().split("\n");
-      assert.deepEqual(args, ["--no-auto-update", "--version"]);
+      assert.deepEqual(args, [
+        "--no-auto-update",
+        "--deny-tool=shell(aiand key export)",
+        "--version",
+      ]);
       const envText = readFileSync(join(capture, "capture.env"), "utf8");
       assert.match(envText, /^COPILOT_MODEL=aiand\/aiand\/other$/m);
     } finally {
