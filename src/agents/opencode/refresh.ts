@@ -37,6 +37,7 @@ function retiredNotes(
     if (
       typeof ref === "string" &&
       ref.startsWith(prefix) &&
+      !ref.includes("{") && // `{env:}` / `{file:}` refs resolve inside OpenCode; never read them here.
       !Object.hasOwn(models, ref.slice(prefix.length))
     ) {
       notes.push(
@@ -104,7 +105,8 @@ export async function refreshModels(): Promise<string[]> {
     });
     if ((await readTextIfExists(path)) !== raw) return [];
     await writeKeyFile(path, text, { mode: PRIVATE_FILE_MODE, agentId: OPENCODE_ID });
-    await recordAddedState(OPENCODE_ID, next);
+    // The new map is live: its notes hold even if clearing `refreshing` fails (the next open settles it).
+    await recordAddedState(OPENCODE_ID, next).catch(() => undefined);
     return notes;
   } catch {
     return [];

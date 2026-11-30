@@ -1284,6 +1284,40 @@ describe("opencode adapter", () => {
       assert.equal(readFileSync(configPath(), "utf8"), before);
     });
 
+    test("text outside the model map survives byte for byte", async () => {
+      await wire();
+      expireApiCache();
+      const withComments = readFileSync(configPath(), "utf8").replace(
+        '{"theme":"system",',
+        '{\n  // my theme\n  "theme":"system" /* keep */,',
+      );
+      assert.notEqual(withComments, readFileSync(configPath(), "utf8"), "fixture carries comments");
+      writeFileSync(configPath(), withComments);
+      await withFetch(
+        async () => servedLater(),
+        () => opencodeAdapter.refreshModels(),
+      );
+      const after = readFileSync(configPath(), "utf8");
+      assert.ok(
+        after.startsWith('{\n  // my theme\n  "theme":"system" /* keep */,'),
+        after.slice(0, 80),
+      );
+      assert.ok(readConfigJson().provider.aiand.models["moonshotai/kimi-k3"]);
+    });
+
+    test("a model ref OpenCode resolves itself is not called retired", async () => {
+      await wire();
+      expireApiCache();
+      const config = readConfigJson();
+      config.model = "aiand/{env:MY_MODEL}";
+      writeFileSync(configPath(), JSON.stringify(config));
+      const notes = await withFetch(
+        async () => servedLater(),
+        () => opencodeAdapter.refreshModels(),
+      );
+      assert.deepEqual(notes, []);
+    });
+
     test("a hand-edited provider.aiand block is left alone", async () => {
       await wire();
       expireApiCache();
@@ -1491,12 +1525,12 @@ describe("opencode adapter", () => {
     });
 
     test("a gateway that accepts and never answers cannot hold the open", async () => {
-      let reached = 0;
-      const silent = createServer(() => {
-        reached += 1;
+      const paths = [];
+      const silent = createServer((request) => {
+        paths.push(request.url);
       });
       await new Promise((resolve) => silent.listen(0, "127.0.0.1", resolve));
-      const baseUrl = `http://127.0.0.1:${silent.address().port}`;
+      const baseUrl = `http://127.0.0.1:${silent.address().port}/tenant`;
       try {
         rmSync(apiCachePath(), { force: true });
         writeFileSync(configPath(), JSON.stringify({ theme: "system" }));
@@ -1510,7 +1544,11 @@ describe("opencode adapter", () => {
         assert.deepEqual(await opencodeAdapter.refreshModels(), []);
         const waited = Date.now() - started;
         assert.ok(waited < 5_000, `refresh waited ${waited} ms`);
-        assert.equal(reached, 1, "the refresh asked the silent gateway");
+        assert.deepEqual(
+          paths,
+          ["/tenant/v1/api.json"],
+          "the refresh asked the baked gateway path",
+        );
         assert.equal(readFileSync(configPath(), "utf8"), before);
       } finally {
         silent.closeAllConnections();
