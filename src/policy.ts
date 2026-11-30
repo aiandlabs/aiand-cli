@@ -25,8 +25,9 @@ export type ManagedPolicy = {
    */
   allowedModels?: string[];
   /**
-   * Allowlist of registered agent ids that may be set up. Later enforcement
-   * must still check membership against the agent registry.
+   * Canonical registered agent ids that permanent setup may wire, including
+   * through `init` and opening an agent. Aliases are invalid; an empty list
+   * denies all permanent setup. `off` and status remain available.
    */
   allowedAgents?: string[];
   /** Explicitly false disables telemetry. */
