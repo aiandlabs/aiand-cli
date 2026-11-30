@@ -117,4 +117,49 @@ describe("login JSON", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("device sign-in reports an invalid response for an unsupported login URL", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "aiand-login-json-"));
+    let tokenRequests = 0;
+    const server = createServer((req, res) => {
+      const path = new URL(req.url ?? "/", "http://fixture").pathname;
+      if (path === "/auth/device/token") tokenRequests++;
+      const deviceCode = path === "/auth/device/code";
+      res.writeHead(deviceCode ? 200 : 404, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify(
+          deviceCode
+            ? {
+                device_code: "device-code",
+                user_code: "USER-CODE",
+                verification_uri: "javascript:alert(1)",
+                verification_uri_complete: "",
+                expires_in: 600,
+                interval: 0,
+              }
+            : { error: "not found" },
+        ),
+      );
+    });
+    server.listen(0, "127.0.0.1");
+    await new Promise((resolve) => server.once("listening", resolve));
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    try {
+      const env = childEnv(dir, {
+        AIAND_BASE_URL: origin,
+        AIAND_AUTH_URL: origin,
+        AIAND_KEY_STORAGE: "plaintext",
+      });
+      delete env.AIAND_API_KEY;
+      delete env.AIAND_PROFILE;
+      const r = await runCli(["login", "--json"], { env });
+      assert.equal(r.code, 1);
+      assert.match(r.stderr, /invalid device-code response/);
+      assert.equal(tokenRequests, 0);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

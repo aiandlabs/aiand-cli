@@ -22,6 +22,17 @@ function invalidDeviceCodeResponse(): CliError {
   });
 }
 
+function validVerificationReference(value: string): boolean {
+  try {
+    const parsed = /^https?:\/\//i.test(value)
+      ? new URL(value)
+      : new URL(value, "https://device.invalid/");
+    return parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 export function validDeviceCodeResponse(body: unknown): DeviceCodeResponse {
   if (body === null || typeof body !== "object" || Array.isArray(body)) {
     throw invalidDeviceCodeResponse();
@@ -36,24 +47,45 @@ export function validDeviceCodeResponse(body: unknown): DeviceCodeResponse {
     interval,
   } = candidate;
   if (
+    !Object.hasOwn(candidate, "device_code") ||
     typeof device_code !== "string" ||
     device_code.length === 0 ||
+    !Object.hasOwn(candidate, "user_code") ||
     typeof user_code !== "string" ||
     user_code.length === 0 ||
+    !Object.hasOwn(candidate, "verification_uri") ||
     typeof verification_uri !== "string" ||
     verification_uri.length === 0 ||
+    !validVerificationReference(verification_uri) ||
     (Object.hasOwn(candidate, "verification_uri_complete") &&
-      typeof verification_uri_complete !== "string") ||
+      (typeof verification_uri_complete !== "string" ||
+        (verification_uri_complete.length > 0 &&
+          !validVerificationReference(verification_uri_complete)))) ||
+    !Object.hasOwn(candidate, "expires_in") ||
     typeof expires_in !== "number" ||
     !Number.isFinite(expires_in) ||
     expires_in <= 0 ||
+    !Object.hasOwn(candidate, "interval") ||
     typeof interval !== "number" ||
     !Number.isFinite(interval) ||
     interval < 0
   ) {
     throw invalidDeviceCodeResponse();
   }
-  return body as DeviceCodeResponse;
+  const validated: DeviceCodeResponse = {
+    device_code,
+    user_code,
+    verification_uri,
+    expires_in,
+    interval,
+  };
+  if (
+    Object.hasOwn(candidate, "verification_uri_complete") &&
+    typeof verification_uri_complete === "string"
+  ) {
+    validated.verification_uri_complete = verification_uri_complete;
+  }
+  return validated;
 }
 
 export type TokenResponse = {

@@ -173,15 +173,14 @@ function checkDeviceCodeError(error) {
 
 test("validDeviceCodeResponse accepts a complete response and allows an omitted verification_uri_complete", () => {
   const body = { ...completeDevice, scope: "openid offline_access" };
-  assert.equal(validDeviceCodeResponse(body), body);
-  assert.deepEqual(validDeviceCodeResponse(body), body);
+  assert.deepEqual(validDeviceCodeResponse(body), completeDevice);
 
   const omitted = withoutDeviceField("verification_uri_complete");
-  assert.equal(validDeviceCodeResponse(omitted), omitted);
+  assert.deepEqual(validDeviceCodeResponse(omitted), omitted);
   assert.equal("verification_uri_complete" in omitted, false);
 
   const empty = { ...completeDevice, verification_uri_complete: "", interval: 0 };
-  assert.equal(validDeviceCodeResponse(empty), empty);
+  assert.deepEqual(validDeviceCodeResponse(empty), empty);
 });
 
 test("validDeviceCodeResponse rejects malformed device-code responses", () => {
@@ -201,9 +200,22 @@ test("validDeviceCodeResponse rejects malformed device-code responses", () => {
     ["missing verification_uri", withoutDeviceField("verification_uri")],
     ["empty verification_uri", { ...completeDevice, verification_uri: "" }],
     ["non-string verification_uri", { ...completeDevice, verification_uri: {} }],
+    ["fields inherited from another object", Object.create(completeDevice)],
+    [
+      "an executable verification_uri scheme",
+      { ...completeDevice, verification_uri: "javascript:alert(1)" },
+    ],
+    [
+      "an insecure verification_uri scheme",
+      { ...completeDevice, verification_uri: "http://example.test/activate" },
+    ],
     [
       "non-string verification_uri_complete",
       { ...completeDevice, verification_uri_complete: false },
+    ],
+    [
+      "an executable verification_uri_complete scheme",
+      { ...completeDevice, verification_uri_complete: "javascript:alert(1)" },
     ],
     ["missing expires_in", withoutDeviceField("expires_in")],
     ["non-number expires_in", { ...completeDevice, expires_in: "600" }],
