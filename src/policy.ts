@@ -49,6 +49,25 @@ export type PolicyFileSystem = {
   readFile(path: string): string;
 };
 
+/** Read administrator-managed policy from the current platform's fixed location. */
+export async function readManagedPolicy(options?: {
+  platform?: NodeJS.Platform;
+  readLinux?: typeof readLinuxPolicy;
+  readMacOS?: typeof readMacOSPolicy;
+  readWindows?: typeof readWindowsPolicy;
+}): Promise<LoadedPolicy> {
+  switch (options?.platform ?? process.platform) {
+    case "linux":
+      return (options?.readLinux ?? readLinuxPolicy)();
+    case "darwin":
+      return (options?.readMacOS ?? readMacOSPolicy)();
+    case "win32":
+      return (options?.readWindows ?? readWindowsPolicy)();
+    default:
+      return { settings: {}, sources: {} };
+  }
+}
+
 function invalidSetting(path: string, key: string): CliError {
   return new CliError(`Managed policy "${path}" has an invalid "${key}" setting.`);
 }
