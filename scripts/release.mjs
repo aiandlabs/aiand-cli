@@ -45,7 +45,7 @@ export function nextVersion(current, target) {
 function releaseErrorValue(value) {
   return String(value)
     .replace(
-      /[\p{Cf}\u0000-\u001f\u007f-\u009f\u2028\u2029]/gu,
+      /[\p{Cf}\u0000-\u001f\u007f-\u009f\u2028\u2029\u{e0000}-\u{e007f}]/gu,
       (character) => `\\u${character.codePointAt(0).toString(16).padStart(4, "0")}`,
     )
     .replaceAll("::", "\\u003a\\u003a");
@@ -76,7 +76,7 @@ export function prebuiltReleaseManifest(directory, version) {
   } catch (error) {
     throw new Error(`cannot read release directory: ${releaseErrorValue(error.code)}`);
   }
-  if (!entries) throw new Error("release staging path must be a directory, not a link");
+  if (!entries) throw new Error("release staging path must be a directory, not a symlink");
   for (const name of entries.sort()) {
     if (!allowed.has(name)) throw new Error(`unexpected release asset: ${releaseErrorValue(name)}`);
   }
