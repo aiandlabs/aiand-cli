@@ -758,9 +758,10 @@ JSON array. A field such as `profiles[].name` applies to every element of the
 stated type. A `number` field is a JSON number. A
 `nullable string` field is either a JSON string or `null`; a `nullable number`
 field is either a JSON number or `null`; and a `nullable array` field is either
-a JSON array or `null`. An `optional string` or `optional array` path may be
-absent, but is non-nullable and must have its stated type whenever present. For
-an optional array-element path such as `warnings[]`, a present parent must be
+a JSON array or `null`. An `optional string`, `optional array`,
+`optional boolean`, or `optional number` path may be absent, but is non-nullable
+and must have its stated type whenever present. For an optional array-element
+path such as `warnings[]`, a present parent must be
 an array and every element must have the stated type; in particular, a present
 `warnings` array must contain only strings.
 
@@ -879,6 +880,20 @@ an array and every element must have the stated type; in particular, a present
 | `login --json` | `version` | `1` | The JSON-schema version of a no-op login report |
 | `login --json` | `profile` | `string` | The selected profile name |
 | `login --json` | `source` | `string` | `AIAND_API_KEY`, `pasted-key`, or `device-login`, identifying the retained session's source |
+| `init opencode codex --json` | `version` | `1` | The CLI-owned top-level JSON-schema version |
+| `init opencode codex --json` | `agents` | `array` | The per-agent setup results |
+| `init opencode codex --json` | `message` | `optional string` | Discovery guidance, omitted from result batches |
+| `init opencode codex --json` | `detected` | `optional array` | The detected agents available for interactive selection |
+| `init opencode codex --json` | `detected[]` | `optional string` | A canonical detected agent id |
+| `init opencode codex --json` | `agents[].agent` | `string` | The canonical registered agent id |
+| `init opencode codex --json` | `agents[].state` | `string` | The literal `on` or `off`, including the failure fallback state |
+| `init opencode codex --json` | `agents[].note` | `optional string` | An off note or an isolated failure diagnostic |
+| `init opencode codex --json` | `agents[].model` | `optional string` | The wired model after a successful on result |
+| `init opencode codex --json` | `agents[].failed` | `optional boolean` | `true` when setup for this row failed in isolation |
+| `init opencode codex --json` | `agents[].hint` | `optional string` | The remedy preserved from an isolated CLI failure |
+| `init opencode codex --json` | `agents[].exit_code` | `optional number` | The exit code preserved from an isolated CLI failure |
+| `init opencode codex --json` | `agents[].warnings` | `optional array` | The setup warnings, omitted when there are none |
+| `init opencode codex --json` | `agents[].warnings[]` | `optional string` | One setup warning |
 | `<agent> on --json` | `version` | `1` | The JSON-schema version |
 | `<agent> on --json` | `agent` | `string` | The canonical registered agent id |
 | `<agent> on --json` | `state` | `string` | The literal `on` |
@@ -943,6 +958,32 @@ an array and every element must have the stated type; in particular, a present
 | `status --json` | `locks.allowedAgents` | `optional string` | The managed-policy source locking the allowed agents |
 | `status --json` | `locks.telemetry` | `optional string` | The managed-policy source locking telemetry |
 | `status --json` | `locks.selfUpdate` | `optional string` | The managed-policy source locking self-update |
+
+The `init opencode codex --json` rows define the shared init envelope for every
+result-valued `aiand init ... --json` variant, not just that representative
+invocation. Named and `--all` on batches and named and automatic off batches own
+`version` and `agents`; their result rows have no top-level `message` or
+`detected`. An `aiand init --all --json` result with no detected agents has
+`agents: []` and the exact message `No coding agents detected on this machine.`
+Bare `aiand init --json` with no detected agents has `agents: []` and the exact
+message `No coding agents detected on this machine. Install one and re-run aiand init.`
+With detected agents, bare `aiand init --json` instead has `agents: []`, a
+`detected` array of canonical agent ids, and the exact TTY message
+`Pass --all or name agents to wire them.` or non-TTY message
+`Non-interactive: pass --all or name agents.` The `detected` array is present
+only for these discovery results with detected agents. An automatic
+`aiand init --off --json` result with no routed agents is exactly
+`{ "version": 1, "agents": [] }`, with no message.
+
+Successful init on and off rows have the respective states `on` and `off`. An
+isolated on failure retains `state: "off"`; an isolated off failure retains
+`state: "on"`. Every isolated failure has `failed: true` and a `note` diagnostic;
+a failure originating as a CLI error also retains its `hint` and numeric
+`exit_code`. Successful on rows retain their `model` and any `warnings`. A batch
+still writes its complete JSON result and exits with the maximum failure
+`exit_code`, defaulting an omitted failure code to 1, or exits 0 when no row
+failed. Unlisted additive fields anywhere in the init envelope, including its
+agent rows, remain experimental and outside the 1.0 stability promise.
 
 For `<agent> on --json`, `<agent> off --json`, and `<agent> status --json`,
 `<agent>` means every registered agent id or alias. The `agent` field is the
