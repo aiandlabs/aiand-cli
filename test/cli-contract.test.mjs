@@ -8,7 +8,7 @@ import { AGENTS, findAgent } from "../dist/agents/registry.js";
 import { agentHelp } from "../dist/commands/agent.js";
 import { COMMANDS, findCommand } from "../dist/commands/index.js";
 import { configDir, configPath, credentialsPath } from "../dist/config.js";
-import { cliEnv, runCli, withEnv, withTestEnv } from "./helpers.mjs";
+import { cliEnv, runCli, withEnv, withMockGateway, withTestEnv } from "./helpers.mjs";
 
 const { EXIT } = await import("../dist/cli/errors.js");
 
@@ -946,6 +946,10 @@ const originalJson = [
   { invocation: "login --json", field: "version", type: "1" },
   { invocation: "login --json", field: "profile", type: "string" },
   { invocation: "login --json", field: "source", type: "string" },
+  { invocation: "login --with-token --json", field: "version", type: "1" },
+  { invocation: "login --with-token --json", field: "profile", type: "string" },
+  { invocation: "login --with-token --json", field: "source", type: "string" },
+  { invocation: "login --with-token --json", field: "storage", type: "string" },
 ];
 
 /**
@@ -954,13 +958,29 @@ const originalJson = [
  */
 async function jsonContractDocument(invocation) {
   const override = mkdtempSync(join(sandbox.dir, "json-contract-"));
-  const result = await runCli(invocation.split(/\s+/), {
-    env: cliEnv({
-      AIAND_CONFIG_DIR: override,
-      AIAND_PROFILE: undefined,
-      AIAND_API_KEY: invocation === "login --json" ? "sk-test-contract-key" : undefined,
-    }),
-  });
+  const pastedKeyLogin = invocation === "login --with-token --json";
+  const run = (url) =>
+    runCli(invocation.split(/\s+/), {
+      env: cliEnv({
+        AIAND_HOME: join(override, "home"),
+        AIAND_CONFIG_DIR: override,
+        AIAND_PROFILE: undefined,
+        AIAND_API_KEY: invocation === "login --json" ? "sk-test-contract-key" : undefined,
+        AIAND_KEY_STORAGE: pastedKeyLogin ? "plaintext" : undefined,
+        ...(url ? { AIAND_BASE_URL: url, AIAND_AUTH_URL: url } : {}),
+      }),
+      input: pastedKeyLogin ? "sk-test-contract-pasted-key\n" : undefined,
+    });
+
+  let result;
+  if (pastedKeyLogin) {
+    await withMockGateway(async ({ url }) => {
+      result = await run(url);
+    });
+  } else {
+    result = await run();
+  }
+
   assert.equal(result.code, 0, result.stderr);
   const output = JSON.parse(result.stdout);
   assert.ok(

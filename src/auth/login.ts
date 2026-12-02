@@ -395,7 +395,11 @@ export async function pasteLogin(opts: PasteLoginOptions = {}): Promise<void> {
 
   if (opts.json) {
     return out(
-      JSON.stringify({ profile: profile.name, source: CREDENTIAL_SOURCE.PASTED, storage }, null, 2),
+      JSON.stringify(
+        { version: 1, profile: profile.name, source: CREDENTIAL_SOURCE.PASTED, storage },
+        null,
+        2,
+      ),
     );
   }
 
