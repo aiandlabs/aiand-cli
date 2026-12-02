@@ -215,6 +215,7 @@ describe("engine: fixture adapter", () => {
     await eng.agentOn(makeFixture(home));
     assert.notEqual(readFileSync(fixtureFile(home), "utf8"), original);
     const off = await eng.agentOff(makeFixture(home));
+    assert.equal(off.version, 1);
     assert.equal(off.state, "off");
     const after = JSON.parse(readFileSync(fixtureFile(home), "utf8"));
     assert.equal(after.aiand, undefined);
@@ -233,9 +234,12 @@ describe("engine: fixture adapter", () => {
           "stripped the aiand config from /x/agent/models.json because the pi config dir moved",
           "left defaultModel because you edited it",
         ],
+        warnings: ["left providerOptions because you edited it"],
       }),
     };
     const off = await eng.agentOff(twoNotes);
+    assert.equal(off.version, 1);
+    assert.deepEqual(off.warnings, ["left providerOptions because you edited it"]);
     assert.equal(
       off.note,
       "stripped the aiand config from /x/agent/models.json because the pi config dir moved; left defaultModel because you edited it",
@@ -256,6 +260,7 @@ describe("engine: fixture adapter", () => {
   test("off without a snapshot reports nothing to turn off", async () => {
     cleanFixture();
     const off = await eng.agentOff(makeFixture(home));
+    assert.equal(off.version, 1);
     assert.equal(off.state, "off");
     assert.equal(off.note, "Already your own config — nothing to turn off.");
   });
