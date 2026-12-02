@@ -374,7 +374,9 @@ function handle(req, res) {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
   const { scenario, rest } = splitScenario(url.pathname);
 
-  if (logFile && req.method !== "POST") logRequest(req, url.pathname, "");
+  if (logFile && (req.method !== "POST" || rest === "/auth/device/token")) {
+    logRequest(req, url.pathname, "");
+  }
 
   if (rest === "/v1/messages" && req.method === "POST") {
     handleBody(req, (raw) => {

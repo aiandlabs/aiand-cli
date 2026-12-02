@@ -28,6 +28,7 @@ const box = withTestEnv("aiand-login-policy-", (dir) => {
   process.env.CI = "1";
   process.env.NO_COLOR = "1";
   delete process.env.AIAND_API_KEY;
+  delete process.env.AIAND_ALLOW_KEY_TO;
   delete process.env.AIAND_AUTH_URL;
   delete process.env.AIAND_BASE_URL;
   delete process.env.AIAND_PROFILE;
@@ -43,11 +44,19 @@ function sandbox(prefix) {
   return mkdtempSync(join(box.dir, prefix));
 }
 
-function windowsLoginCli({ root = sandbox("cli-"), managedBaseUrl, machineFailure = false } = {}) {
+function windowsLoginCli({
+  root = sandbox("cli-"),
+  managedBaseUrl,
+  machineFailure = false,
+  malformedMachine = false,
+  credential,
+} = {}) {
   const home = join(root, "home");
   const cfg = join(root, "config");
   const sysroot = join(root, "sysroot");
-  const machineOutput = `\r\n${WINDOWS_MACHINE_POLICY_KEY}\r\n    baseUrl    REG_SZ    ${managedBaseUrl}\r\n`;
+  const machineOutput = malformedMachine
+    ? `\r\n${WINDOWS_MACHINE_POLICY_KEY}\r\n  malformed registry output\r\n`
+    : `\r\n${WINDOWS_MACHINE_POLICY_KEY}\r\n    baseUrl    REG_SZ    ${managedBaseUrl}\r\n`;
   plantWindowsTools(sysroot, {
     "System32/reg.exe": `
 const hive = process.argv[3];
@@ -67,20 +76,34 @@ process.exit(2);
     AIAND_CONFIG_DIR: cfg,
     AIAND_KEY_STORAGE: "plaintext",
     AIAND_API_KEY: undefined,
+    AIAND_ALLOW_KEY_TO: undefined,
     AIAND_AUTH_URL: undefined,
     AIAND_BASE_URL: undefined,
     AIAND_PROFILE: undefined,
     AIAND_TEST_ALLOW_NETWORK: undefined,
+    AIAND_TEST_NET_LOG: undefined,
     AIAND_TEST_PLATFORM: "win32",
+    AIAND_PROXY_RELAUNCHED: undefined,
+    ALL_PROXY: undefined,
     CI: "1",
     HOME: home,
+    HTTP_PROXY: undefined,
+    HTTPS_PROXY: undefined,
     NO_COLOR: "1",
+    NO_PROXY: undefined,
     NODE_OPTIONS: [process.env.NODE_OPTIONS, FAKE_PLATFORM_PRELOAD].filter(Boolean).join(" "),
+    NODE_USE_ENV_PROXY: undefined,
+    all_proxy: undefined,
+    http_proxy: undefined,
+    https_proxy: undefined,
+    no_proxy: undefined,
     PATH: hermeticPath(dirname(process.execPath)),
     USERPROFILE: home,
     ...systemRootEnv(sysroot),
   });
-  return { root, home, cfg, sysroot, env };
+  const cli = { root, home, cfg, sysroot, env };
+  if (credential) seedDefaultCredential(cli, credential.url, credential);
+  return cli;
 }
 
 function writeJson(path, value) {
@@ -92,6 +115,25 @@ function seedStoredProfile(cli, url) {
   writeJson(join(cli.cfg, "config.json"), {
     profile: "default",
     profiles: { default: { apiUrl: url, authUrl: url } },
+  });
+}
+
+function seedDefaultCredential(cli, url, { refreshToken } = {}) {
+  seedStoredProfile(cli, url);
+  writeJson(join(cli.cfg, "credentials.json"), {
+    default: {
+      origin: refreshToken === undefined ? "paste" : "device",
+      storage: "plaintext",
+      bound_to: { api_url: url, auth_url: url },
+      ...(refreshToken === undefined ? {} : { expires_at: 1 }),
+      user: { id: "u-default", email: "default@example.com" },
+    },
+  });
+  writeJson(join(cli.cfg, "credentials-plaintext.json"), {
+    default: JSON.stringify({
+      access_token: FAKE_API_KEY,
+      ...(refreshToken === undefined ? {} : { refresh_token: refreshToken }),
+    }),
   });
 }
 
@@ -254,6 +296,226 @@ describe("managed login baseUrl", { concurrency: 1 }, () => {
       assert.deepEqual(fixtureSnapshot(cli), before);
     } finally {
       await gateway.stop();
+    }
+  });
+});
+
+function assertPublicModels(result) {
+  assert.equal(result.code, 0, result.stderr);
+  assert.deepEqual(
+    JSON.parse(result.stdout).map((model) => model.id),
+    ["deepseek-ai/deepseek-v4-flash", "openai/gpt-5", "zai-org/glm-5.3"],
+  );
+}
+
+function assertOnlyCatalogRequest(log, auth) {
+  assert.deepEqual(
+    requests(log).map(({ method, path, auth: seenAuth }) => ({
+      method,
+      path,
+      auth: seenAuth,
+    })),
+    [{ method: "GET", path: "/v1/models", auth }],
+  );
+}
+
+// #5065
+describe("managed catalog and config baseUrl", { concurrency: 1 }, () => {
+  test("managed baseUrl wins for aiand models and config --json over stored, environment, and --base-url values through dist/index.js", async () => {
+    for (const kind of ["stored-only", "environment-only", "flag-only"]) {
+      const root = sandbox(`managed-catalog-${kind}-`);
+      const managedLog = join(root, "managed-gateway.log");
+      const competingLog = join(root, "competing-gateway.log");
+      const managed = await startMockGateway({ args: ["--log", managedLog] });
+      const competing = await startMockGateway({ args: ["--log", competingLog] });
+      try {
+        const cli = windowsLoginCli({
+          root,
+          managedBaseUrl: `${managed.url}/`,
+          credential: { url: managed.url },
+        });
+        if (kind === "stored-only") seedStoredProfile(cli, competing.url);
+        const env =
+          kind === "environment-only"
+            ? { ...cli.env, AIAND_BASE_URL: competing.url, AIAND_AUTH_URL: competing.url }
+            : cli.env;
+        const endpointArgs = kind === "flag-only" ? ["--base-url", competing.url] : [];
+        const before = fixtureSnapshot(cli);
+
+        const models = await runCli(["models", "--json", ...endpointArgs], { env });
+        assert.equal(models.code, 0, models.stderr);
+        assert.ok(
+          JSON.parse(models.stdout).some((model) => model.id === "meta/muse-spark-open"),
+          "the managed signed-in catalog was returned",
+        );
+
+        const config = await runCli(["config", "--json", ...endpointArgs], { env });
+        assert.equal(config.code, 0, config.stderr);
+        assert.deepEqual(JSON.parse(config.stdout), {
+          version: 1,
+          name: "default",
+          apiUrl: managed.url,
+          authUrl: managed.url,
+          model: null,
+          signed_in: true,
+          config_path: join(cli.cfg, "config.json"),
+        });
+        assertOnlyCatalogRequest(managedLog, `Bearer ${FAKE_API_KEY}`);
+        assert.deepEqual(requests(competingLog), []);
+        assert.deepEqual(fixtureSnapshot(cli), before);
+      } finally {
+        await competing.stop();
+        await managed.stop();
+      }
+    }
+  });
+
+  test("signed-out and differently bound aiand models reads use only the managed public catalog without an Authorization header through dist/index.js", async () => {
+    for (const kind of ["signed-out", "differently-bound"]) {
+      const root = sandbox(`managed-public-${kind}-`);
+      const managedLog = join(root, "managed-gateway.log");
+      const competingLog = join(root, "competing-gateway.log");
+      const managed = await startMockGateway({ args: ["--log", managedLog] });
+      const competing = await startMockGateway({ args: ["--log", competingLog] });
+      try {
+        const cli = windowsLoginCli({
+          root,
+          managedBaseUrl: managed.url,
+          ...(kind === "differently-bound"
+            ? { credential: { url: competing.url, refreshToken: "rt-competing" } }
+            : {}),
+        });
+        if (kind === "signed-out") seedStoredProfile(cli, competing.url);
+        const before = kind === "differently-bound" ? fixtureSnapshot(cli) : null;
+
+        const models = await runCli(["models", "--json"], { env: cli.env });
+
+        assertPublicModels(models);
+        assertOnlyCatalogRequest(managedLog, "");
+        assert.deepEqual(requests(competingLog), []);
+        if (before) assert.deepEqual(fixtureSnapshot(cli), before);
+      } finally {
+        await competing.stop();
+        await managed.stop();
+      }
+    }
+  });
+
+  test("AIAND_ALLOW_KEY_TO stays binding when aiand models resolves a different managed origin through dist/index.js", async () => {
+    const root = sandbox("managed-env-key-binding-");
+    const managedLog = join(root, "managed-gateway.log");
+    const competingLog = join(root, "competing-gateway.log");
+    const managed = await startMockGateway({ args: ["--log", managedLog] });
+    const competing = await startMockGateway({ args: ["--log", competingLog] });
+    try {
+      const cli = windowsLoginCli({ root, managedBaseUrl: managed.url });
+      seedStoredProfile(cli, competing.url);
+      const env = {
+        ...cli.env,
+        AIAND_API_KEY: FAKE_API_KEY,
+        AIAND_ALLOW_KEY_TO: competing.url,
+      };
+
+      const models = await runCli(["models", "--json"], { env });
+
+      assertPublicModels(models);
+      assertOnlyCatalogRequest(managedLog, "");
+      assert.deepEqual(requests(competingLog), []);
+    } finally {
+      await competing.stop();
+      await managed.stop();
+    }
+  });
+
+  test("invalid, malformed, and unreadable managed policy fails closed before catalog requests and config writes through dist/index.js", async () => {
+    for (const kind of ["invalid", "malformed", "unreadable"]) {
+      const root = sandbox(`managed-catalog-policy-${kind}-`);
+      const gatewayLog = join(root, "gateway.log");
+      const gateway = await startMockGateway({ args: ["--log", gatewayLog] });
+      try {
+        const policy =
+          kind === "invalid"
+            ? { managedBaseUrl: `${gateway.url}/v1` }
+            : kind === "malformed"
+              ? { managedBaseUrl: gateway.url, malformedMachine: true }
+              : { machineFailure: true };
+        const cli = windowsLoginCli({
+          root,
+          ...policy,
+          credential: { url: gateway.url },
+        });
+        const before = fixtureSnapshot(cli);
+        const expected =
+          kind === "invalid"
+            ? `Managed policy "${WINDOWS_MACHINE_POLICY_KEY}" has an invalid "baseUrl" setting.`
+            : kind === "malformed"
+              ? `Managed policy "${WINDOWS_MACHINE_POLICY_KEY}" has invalid reg.exe query output.`
+              : `Managed policy "${WINDOWS_MACHINE_POLICY_KEY}" could not be read with reg.exe.`;
+
+        for (const args of [
+          ["models", "--json"],
+          ["config", "set", "model", "changed-model"],
+        ]) {
+          const result = await runCli(args, { env: cli.env });
+          assert.equal(result.code, 1, result.stderr);
+          assert.equal(result.stdout, "");
+          assert.ok(result.stderr.includes(expected), result.stderr);
+          assert.deepEqual(requests(gatewayLog), []);
+          assert.deepEqual(fixtureSnapshot(cli), before);
+        }
+      } finally {
+        await gateway.stop();
+      }
+    }
+  });
+
+  test("absent baseUrl policy preserves stored, environment, and --base-url precedence for aiand models and config --json through dist/index.js", async () => {
+    for (const kind of ["stored-only", "environment-over-stored", "flag-over-environment"]) {
+      const root = sandbox(`unmanaged-catalog-${kind}-`);
+      const selectedLog = join(root, "selected-gateway.log");
+      const competingLog = join(root, "competing-gateway.log");
+      const selected = await startMockGateway({ args: ["--log", selectedLog] });
+      const competing = await startMockGateway({ args: ["--log", competingLog] });
+      try {
+        const cli = windowsLoginCli({ root });
+        seedStoredProfile(cli, kind === "stored-only" ? selected.url : competing.url);
+        const overridden =
+          kind === "environment-over-stored"
+            ? selected.url
+            : kind === "flag-over-environment"
+              ? competing.url
+              : undefined;
+        const env = overridden
+          ? {
+              ...cli.env,
+              AIAND_BASE_URL: overridden,
+              ...(kind === "environment-over-stored" ? { AIAND_AUTH_URL: overridden } : {}),
+            }
+          : cli.env;
+        const endpointArgs = kind === "flag-over-environment" ? ["--base-url", selected.url] : [];
+        const before = readFileSync(join(cli.cfg, "config.json"));
+
+        const models = await runCli(["models", "--json", ...endpointArgs], { env });
+        assertPublicModels(models);
+
+        const config = await runCli(["config", "--json", ...endpointArgs], { env });
+        assert.equal(config.code, 0, config.stderr);
+        assert.deepEqual(JSON.parse(config.stdout), {
+          version: 1,
+          name: "default",
+          apiUrl: selected.url,
+          authUrl: selected.url,
+          model: null,
+          signed_in: false,
+          config_path: join(cli.cfg, "config.json"),
+        });
+        assert.deepEqual(readFileSync(join(cli.cfg, "config.json")), before);
+        assertOnlyCatalogRequest(selectedLog, "");
+        assert.deepEqual(requests(competingLog), []);
+      } finally {
+        await competing.stop();
+        await selected.stop();
+      }
     }
   });
 });
