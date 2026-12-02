@@ -45,6 +45,7 @@ export type AgentOnResult = {
 };
 
 export type AgentOffResult = {
+  version: 1;
   agent: string;
   state: "off";
   note?: string;
@@ -302,6 +303,7 @@ export async function agentOff(
   const notes = result.notes?.filter(Boolean) ?? [];
   if (!result.stripped && notes.length === 0) {
     return {
+      version: 1,
       agent: adapter.id,
       state: "off",
       note: "Already your own config — nothing to turn off.",
@@ -312,9 +314,9 @@ export async function agentOff(
     // `note` is one string by contract (agent.ts prints a single dim line, init
     // embeds it as `agent — note`, JSON carries it scalar), so a moved-dir strip
     // per file plus an edited-value note must stay readable: "; " separated.
-    return { agent: adapter.id, state: "off", note: notes.join("; "), ...warnings };
+    return { version: 1, agent: adapter.id, state: "off", note: notes.join("; "), ...warnings };
   }
-  return { agent: adapter.id, state: "off", ...warnings };
+  return { version: 1, agent: adapter.id, state: "off", ...warnings };
 }
 
 /**

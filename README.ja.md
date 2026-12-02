@@ -528,7 +528,7 @@ aiand config path                                # ファイルの場所
 
 以下の表に記載した必須フィールド、リテラルのスキーマバージョン、フィールドの型と意味は、2.0 まで安定しています。表に記載したドキュメントには新しいフィールドを追加できます。利用側は、知らないフィールドを無視しなければなりません。必須フィールドの削除や改名、リテラルバージョンの変更、記載済みフィールドの型や意味の変更には、新しいメジャーバージョンが必要です。
 
-`array` 型は JSON 配列を表します。`profiles[].name` のような表記は、`profiles` 配列の各要素が、記載した型の `name` フィールドを持つオブジェクトでなければならないことを意味します。`number` 型は JSON 数値です。`nullable string` 型は JSON 文字列または `null`、`nullable number` 型は JSON 数値または `null`、`nullable array` 型は JSON 配列または `null` です。
+`array` 型は JSON 配列を表します。`profiles[].name` のような表記は、`profiles` 配列の各要素が、記載した型の `name` フィールドを持つオブジェクトでなければならないことを意味します。`number` 型は JSON 数値です。`nullable string` 型は JSON 文字列または `null`、`nullable number` 型は JSON 数値または `null`、`nullable array` 型は JSON 配列または `null` です。`optional string` または `optional array` のパスは省略できますが、null にはできず、存在する場合は必ず記載した型でなければなりません。`warnings[]` のような省略可能な配列要素パスでは、親が存在する場合は配列であり、すべての要素が記載した型でなければなりません。特に、存在する `warnings` 配列には文字列だけを含めなければなりません。
 
 | Invocation | Field | Type | Description |
 | --- | --- | --- | --- |
@@ -590,8 +590,14 @@ aiand config path                                # ファイルの場所
 | `<agent> on --json` | `files[]` | `string` | 書き込まれた 1 つのファイルパス |
 | `<agent> on --json` | `warnings` | `array` | セットアップの警告 |
 | `<agent> on --json` | `warnings[]` | `string` | 1 つのセットアップ警告 |
+| `<agent> off --json` | `version` | `1` | JSON スキーマのバージョン |
+| `<agent> off --json` | `agent` | `string` | 正規の登録済みエージェント ID |
+| `<agent> off --json` | `state` | `string` | リテラルの `off` |
+| `<agent> off --json` | `note` | `optional string` | 設定を減らす解除処理に関する注記。ない場合は省略 |
+| `<agent> off --json` | `warnings` | `optional array` | 解除処理の警告。ない場合は省略 |
+| `<agent> off --json` | `warnings[]` | `optional string` | 1 つの解除処理警告 |
 
-`<agent> on --json` では、`<agent>` は登録されているすべてのエージェント ID またはエイリアスを意味します。`agent` フィールドは、エイリアスで実行した場合も正規の登録済みエージェント ID です。`files[]` と `warnings[]` の行は、対応する配列のすべての要素に、記載した `string` 型を適用します。
+`<agent> on --json` と `<agent> off --json` では、`<agent>` は登録されているすべてのエージェント ID またはエイリアスを意味します。`agent` フィールドは、エイリアスで実行した場合も正規の登録済みエージェント ID です。`files[]` と `warnings[]` の行は、対応する配列のすべての要素に、記載した要素の型を適用します。
 
 `models` のカタログエントリにある、表にない追加フィールドは実験的なままで、1.0 の安定性の約束の対象外です。
 
