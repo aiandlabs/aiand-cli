@@ -943,6 +943,9 @@ const originalJson = [
   { invocation: "config profiles --json", field: "profiles[].name", type: "string" },
   { invocation: "config profiles --json", field: "profiles[].active", type: "boolean" },
   { invocation: "config profiles --json", field: "profiles[].signed_in", type: "boolean" },
+  { invocation: "login --json", field: "version", type: "1" },
+  { invocation: "login --json", field: "profile", type: "string" },
+  { invocation: "login --json", field: "source", type: "string" },
 ];
 
 /**
@@ -955,7 +958,7 @@ async function jsonContractDocument(invocation) {
     env: cliEnv({
       AIAND_CONFIG_DIR: override,
       AIAND_PROFILE: undefined,
-      AIAND_API_KEY: undefined,
+      AIAND_API_KEY: invocation === "login --json" ? "sk-test-contract-key" : undefined,
     }),
   });
   assert.equal(result.code, 0, result.stderr);
