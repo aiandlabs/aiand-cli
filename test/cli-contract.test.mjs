@@ -36,6 +36,28 @@ const { EXIT } = await import("../dist/cli/errors.js");
 const { VERSION } = await import("../dist/api/client.js");
 
 /**
+ * @template T
+ * @param {string} label
+ * @param {readonly T[]} manifest
+ * @param {ReadonlyArray<readonly [string, readonly T[]]>} inventories
+ * @param {(rows: readonly T[]) => T[]} normalize
+ */
+function assertStableRows(label, manifest, inventories, normalize) {
+  const expected = normalize(manifest);
+  for (const [name, rows] of inventories) {
+    assert.deepEqual(normalize(rows), expected, `${label}: ${name} differs from the 1.0 manifest`);
+  }
+}
+
+/**
+ * @param {ReadonlyArray<{ key: string, code: number }>} rows
+ * @returns {Array<{ key: string, code: number }>}
+ */
+function normalizeExits(rows) {
+  return rows.map(({ key, code }) => ({ key, code })).sort((a, b) => a.key.localeCompare(b.key));
+}
+
+/**
  * @param {URL} url
  * @param {string} heading
  * @returns {Array<{ key: string, code: number }>}
@@ -162,7 +184,7 @@ function readDispatchContract(url, heading) {
 }
 
 /**
- * @param {Array<{ kind: "command" | "agent", name: string, aliases: string[] }>} rows
+ * @param {ReadonlyArray<{ kind: "command" | "agent", name: string, aliases: string[] }>} rows
  * @returns {Array<{ kind: "command" | "agent", name: string, aliases: string[] }>}
  */
 function normalizeDispatch(rows) {
@@ -191,16 +213,17 @@ function runtimeDispatchContract() {
 
 const english = readExitContract(new URL("../README.md", import.meta.url), "Exit codes");
 const japanese = readExitContract(new URL("../README.ja.md", import.meta.url), "終了コード");
-const original = {
-  OK: 0,
-  ERROR: 1,
-  NOT_SIGNED_IN: 2,
-  LOGIN_DENIED: 3,
-  BUG: 70,
-  NOT_FOUND: 127,
-  INTERRUPTED: 130,
-  SIGTERM: 143,
-};
+// Literal 1.0 manifest: append new pairs; never rewrite or reorder enrolled rows.
+const stableExitManifest = [
+  { key: "OK", code: 0 },
+  { key: "ERROR", code: 1 },
+  { key: "NOT_SIGNED_IN", code: 2 },
+  { key: "LOGIN_DENIED", code: 3 },
+  { key: "BUG", code: 70 },
+  { key: "NOT_FOUND", code: 127 },
+  { key: "INTERRUPTED", code: 130 },
+  { key: "SIGTERM", code: 143 },
+];
 
 for (const { key, code } of english) {
   test(`exit contract ${key} is ${code}`, () => {
@@ -213,23 +236,23 @@ for (const { key, code } of english) {
   });
 }
 
-test("exit-code references agree in English and Japanese", () => {
-  const byKey = (a, b) => a.key.localeCompare(b.key);
-  assert.deepEqual([...english].sort(byKey), [...japanese].sort(byKey));
-});
-
-test("the original exit-code reference is only extended", () => {
-  for (const [language, rows] of [
-    ["English", english],
-    ["Japanese", japanese],
-  ]) {
-    for (const [key, code] of Object.entries(original)) {
-      assert.ok(
-        rows.some((row) => row.key === key && row.code === code),
-        `${language} retains ${key} as ${code}`,
-      );
-    }
-  }
+test("stable exit-code manifest matches runtime and both READMEs", () => {
+  assertStableRows(
+    "exit codes",
+    stableExitManifest,
+    [
+      ["English", english],
+      ["Japanese", japanese],
+      [
+        "runtime",
+        [
+          ...Object.entries(EXIT).map(([key, code]) => ({ key, code })),
+          { key: "SIGTERM", code: 128 + constants.signals.SIGTERM },
+        ],
+      ],
+    ],
+    normalizeExits,
+  );
 });
 
 const englishDispatch = readDispatchContract(
@@ -241,9 +264,8 @@ const japaneseDispatch = readDispatchContract(
   "コマンド名とエージェント名のコントラクト",
 );
 
-// Frozen pre-1.0 baseline: a pure addition updates the registries and both references,
-// but does not rewrite or regenerate originalDispatch.
-const originalDispatch = [
+// Literal 1.0 manifest: append owners and extend an existing owner's aliases in place.
+const stableDispatchManifest = [
   { kind: "command", name: "login", aliases: [] },
   { kind: "command", name: "logout", aliases: [] },
   { kind: "command", name: "whoami", aliases: [] },
@@ -286,32 +308,17 @@ for (const { kind, name, aliases } of englishDispatch) {
   });
 }
 
-test("English dispatch reference matches the command and agent registries", () => {
-  assert.deepEqual(normalizeDispatch(englishDispatch), runtimeDispatchContract());
-});
-
-test("command and agent name references agree in English and Japanese", () => {
-  assert.deepEqual(normalizeDispatch(englishDispatch), normalizeDispatch(japaneseDispatch));
-});
-
-test("the original command and agent name reference is only extended", () => {
-  for (const [inventory, rows] of [
-    ["English", englishDispatch],
-    ["Japanese", japaneseDispatch],
-    ["runtime", runtimeDispatchContract()],
-  ]) {
-    for (const originalRow of originalDispatch) {
-      assert.ok(
-        rows.some(
-          (row) =>
-            row.kind === originalRow.kind &&
-            row.name === originalRow.name &&
-            originalRow.aliases.every((alias) => row.aliases.includes(alias)),
-        ),
-        `${inventory} retains ${originalRow.kind}:${originalRow.name} and its original aliases`,
-      );
-    }
-  }
+test("stable dispatch manifest matches runtime and both READMEs", () => {
+  assertStableRows(
+    "dispatch",
+    stableDispatchManifest,
+    [
+      ["English", englishDispatch],
+      ["Japanese", japaneseDispatch],
+      ["runtime", runtimeDispatchContract()],
+    ],
+    normalizeDispatch,
+  );
 });
 
 test("command and agent names and aliases have one dispatch owner", () => {
@@ -457,7 +464,7 @@ function readHelpFlags(owner, help, heading = "Options") {
 }
 
 /**
- * @param {FlagRow[]} rows
+ * @param {ReadonlyArray<FlagRow>} rows
  * @returns {FlagRow[]}
  */
 function normalizeFlags(rows) {
@@ -488,9 +495,8 @@ const japaneseFlags = readFlagContract(
   "フラグのコントラクト",
 );
 
-// Frozen pre-1.0 baseline: a pure addition updates the help and both references,
-// but does not rewrite or regenerate originalFlags.
-const originalFlags = [
+// Literal 1.0 manifest: append rows in help and both references; never rewrite enrolled rows.
+const stableFlagManifest = [
   { owner: "top-level", long: "--profile", short: null, takesValue: true },
   { owner: "top-level", long: "--base-url", short: null, takesValue: true },
   { owner: "top-level", long: "--json", short: null, takesValue: false },
@@ -624,33 +630,17 @@ const originalFlags = [
   { owner: "command:config", long: "--help", short: "-h", takesValue: false },
 ];
 
-test("English flag reference matches top-level, command, and agent help", async () => {
-  assert.deepEqual(normalizeFlags(englishFlags), normalizeFlags(await runtimeFlagContract()));
-});
-
-test("flag references agree in English and Japanese", () => {
-  assert.deepEqual(normalizeFlags(englishFlags), normalizeFlags(japaneseFlags));
-});
-
-test("the original flag reference is only extended", async () => {
-  for (const [inventory, rows] of [
-    ["English", englishFlags],
-    ["Japanese", japaneseFlags],
-    ["runtime", await runtimeFlagContract()],
-  ]) {
-    for (const originalRow of originalFlags) {
-      assert.ok(
-        rows.some(
-          (row) =>
-            row.owner === originalRow.owner &&
-            row.long === originalRow.long &&
-            row.short === originalRow.short &&
-            row.takesValue === originalRow.takesValue,
-        ),
-        `${inventory} retains ${originalRow.owner} ${originalRow.long} with its original short alias and value arity`,
-      );
-    }
-  }
+test("stable flag manifest matches runtime and both READMEs", async () => {
+  assertStableRows(
+    "flags",
+    stableFlagManifest,
+    [
+      ["English", englishFlags],
+      ["Japanese", japaneseFlags],
+      ["runtime", await runtimeFlagContract()],
+    ],
+    normalizeFlags,
+  );
 });
 
 /**
@@ -853,7 +843,7 @@ function readPathContract(url, heading) {
 }
 
 /**
- * @param {PathRow[]} rows
+ * @param {ReadonlyArray<PathRow>} rows
  * @returns {PathRow[]}
  */
 function normalizePaths(rows) {
@@ -869,9 +859,8 @@ const japanesePaths = readPathContract(
   "設定ファイルの場所のコントラクト",
 );
 
-// Frozen pre-1.0 baseline: a pure addition updates both references,
-// but does not rewrite or regenerate originalPaths.
-const originalPaths = [
+// Literal 1.0 manifest: append new locations; never rewrite or reorder enrolled rows.
+const stablePathManifest = [
   { key: "config-dir.override", path: "$AIAND_CONFIG_DIR" },
   { key: "config-dir.xdg", path: "$XDG_CONFIG_HOME/aiand" },
   { key: "config-dir.home", path: "~/.config/aiand" },
@@ -893,88 +882,122 @@ function documentedPath(key) {
   return row.path;
 }
 
-/** @type {Record<string, string>} */
-const managedPolicyPaths = {
-  "managed-policy.linux": LINUX_POLICY_PATH,
-  "managed-policy.macos": MACOS_POLICY_PATH,
-  "managed-policy.windows-user": WINDOWS_USER_POLICY_KEY,
-  "managed-policy.windows-machine": WINDOWS_MACHINE_POLICY_KEY,
+/** @type {Record<string, { path: string, check: () => void | Promise<void> }>} */
+const pathOwners = {
+  "config-dir.override": {
+    path: "$AIAND_CONFIG_DIR",
+    check: async () => {
+      const home = join(sandbox.dir, "directory-home");
+      const override = join(sandbox.dir, "directory-override");
+      const xdg = join(sandbox.dir, "directory-xdg");
+      await withEnv(
+        { AIAND_CONFIG_DIR: override, XDG_CONFIG_HOME: xdg, HOME: home, USERPROFILE: home },
+        () => {
+          assert.equal(documentedPath("config-dir.override"), "$AIAND_CONFIG_DIR");
+          assert.equal(configDir(), override);
+        },
+      );
+    },
+  },
+  "config-dir.xdg": {
+    path: "$XDG_CONFIG_HOME/aiand",
+    check: async () => {
+      const home = join(sandbox.dir, "directory-home");
+      const xdg = join(sandbox.dir, "directory-xdg");
+      await withEnv(
+        { AIAND_CONFIG_DIR: undefined, XDG_CONFIG_HOME: xdg, HOME: home, USERPROFILE: home },
+        () => {
+          const documented = documentedPath("config-dir.xdg");
+          const prefix = "$XDG_CONFIG_HOME/";
+          assert.ok(documented.startsWith(prefix), "XDG row uses the documented variable");
+          assert.equal(configDir(), join(xdg, ...documented.slice(prefix.length).split("/")));
+        },
+      );
+    },
+  },
+  "config-dir.home": {
+    path: "~/.config/aiand",
+    check: async () => {
+      const home = join(sandbox.dir, "directory-home");
+      await withEnv(
+        {
+          AIAND_CONFIG_DIR: undefined,
+          XDG_CONFIG_HOME: undefined,
+          HOME: home,
+          USERPROFILE: home,
+        },
+        () => {
+          assert.equal(documentedPath("config-dir.home"), "~/.config/aiand");
+          assert.equal(configDir(), join(homedir(), ".config", "aiand"));
+        },
+      );
+    },
+  },
+  "config-file": {
+    path: "<config-dir>/config.json",
+    check: async () => {
+      const override = join(sandbox.dir, "config-file-override");
+      await withEnv({ AIAND_CONFIG_DIR: override }, () => {
+        const prefix = "<config-dir>/";
+        const documented = documentedPath("config-file");
+        assert.ok(documented.startsWith(prefix), "config-file is beneath <config-dir>");
+        assert.equal(configPath(), join(override, documented.slice(prefix.length)));
+      });
+    },
+  },
+  "credentials-file": {
+    path: "<config-dir>/credentials.json",
+    check: async () => {
+      const override = join(sandbox.dir, "credentials-file-override");
+      await withEnv({ AIAND_CONFIG_DIR: override }, () => {
+        const prefix = "<config-dir>/";
+        const documented = documentedPath("credentials-file");
+        assert.ok(documented.startsWith(prefix), "credentials-file is beneath <config-dir>");
+        assert.equal(credentialsPath(), join(override, documented.slice(prefix.length)));
+      });
+    },
+  },
+  "managed-policy.linux": {
+    path: LINUX_POLICY_PATH,
+    check: () => assert.equal(documentedPath("managed-policy.linux"), LINUX_POLICY_PATH),
+  },
+  "managed-policy.macos": {
+    path: MACOS_POLICY_PATH,
+    check: () => assert.equal(documentedPath("managed-policy.macos"), MACOS_POLICY_PATH),
+  },
+  "managed-policy.windows-user": {
+    path: WINDOWS_USER_POLICY_KEY,
+    check: () =>
+      assert.equal(documentedPath("managed-policy.windows-user"), WINDOWS_USER_POLICY_KEY),
+  },
+  "managed-policy.windows-machine": {
+    path: WINDOWS_MACHINE_POLICY_KEY,
+    check: () =>
+      assert.equal(documentedPath("managed-policy.windows-machine"), WINDOWS_MACHINE_POLICY_KEY),
+  },
 };
 
-for (const [key, path] of Object.entries(managedPolicyPaths)) {
-  test(`managed-policy location ${key} matches its runtime owner`, () => {
-    assert.equal(documentedPath(key), path);
+test("stable path manifest matches runtime owners and both READMEs", () => {
+  assertStableRows(
+    "paths",
+    stablePathManifest,
+    [
+      ["English", englishPaths],
+      ["Japanese", japanesePaths],
+      ["runtime owners", Object.entries(pathOwners).map(([key, { path }]) => ({ key, path }))],
+    ],
+    normalizePaths,
+  );
+});
+
+for (const { key } of englishPaths) {
+  test(`path contract ${key} matches its runtime owner`, async () => {
+    const owner = pathOwners[key];
+    assert.ok(owner, `${key} has a runtime owner`);
+    assert.equal(documentedPath(key), owner.path);
+    await owner.check();
   });
 }
-
-test("config-file-location references agree in English and Japanese", () => {
-  assert.deepEqual(normalizePaths(englishPaths), normalizePaths(japanesePaths));
-});
-
-test("the original config-file-location reference is only extended", () => {
-  for (const [language, rows] of [
-    ["English", englishPaths],
-    ["Japanese", japanesePaths],
-  ]) {
-    for (const originalRow of originalPaths) {
-      assert.ok(
-        rows.some((row) => row.key === originalRow.key && row.path === originalRow.path),
-        `${language} retains ${originalRow.key} as ${originalRow.path}`,
-      );
-    }
-  }
-});
-
-test("config directory resolves each documented location", async () => {
-  const home = join(sandbox.dir, "directory-home");
-  const override = join(sandbox.dir, "directory-override");
-  const xdg = join(sandbox.dir, "directory-xdg");
-
-  await withEnv(
-    { AIAND_CONFIG_DIR: override, XDG_CONFIG_HOME: xdg, HOME: home, USERPROFILE: home },
-    () => {
-      assert.equal(documentedPath("config-dir.override"), "$AIAND_CONFIG_DIR");
-      assert.equal(configDir(), override);
-    },
-  );
-
-  await withEnv(
-    { AIAND_CONFIG_DIR: undefined, XDG_CONFIG_HOME: xdg, HOME: home, USERPROFILE: home },
-    () => {
-      const documented = documentedPath("config-dir.xdg");
-      const prefix = "$XDG_CONFIG_HOME/";
-      assert.ok(documented.startsWith(prefix), "XDG row uses the documented variable");
-      assert.equal(configDir(), join(xdg, ...documented.slice(prefix.length).split("/")));
-    },
-  );
-
-  await withEnv(
-    {
-      AIAND_CONFIG_DIR: undefined,
-      XDG_CONFIG_HOME: undefined,
-      HOME: home,
-      USERPROFILE: home,
-    },
-    () => {
-      assert.equal(documentedPath("config-dir.home"), "~/.config/aiand");
-      assert.equal(configDir(), join(homedir(), ".config", "aiand"));
-    },
-  );
-});
-
-test("config and credential paths match the documented locations", async () => {
-  const override = join(sandbox.dir, "file-override");
-  await withEnv({ AIAND_CONFIG_DIR: override }, () => {
-    const filename = (key) => {
-      const prefix = "<config-dir>/";
-      const documented = documentedPath(key);
-      assert.ok(documented.startsWith(prefix), `${key} is beneath <config-dir>`);
-      return documented.slice(prefix.length);
-    };
-    assert.equal(configPath(), join(override, filename("config-file")));
-    assert.equal(credentialsPath(), join(override, filename("credentials-file")));
-  });
-});
 
 test("file-valued AIAND_CONFIG_DIR is a usage error", async () => {
   const path = join(sandbox.dir, "file-config-dir");
@@ -1091,7 +1114,7 @@ function readJsonContract(url, heading) {
 }
 
 /**
- * @param {JsonRow[]} rows
+ * @param {ReadonlyArray<JsonRow>} rows
  * @returns {JsonRow[]}
  */
 function normalizeJson(rows) {
@@ -1114,8 +1137,8 @@ const japaneseJson = readJsonContract(
   "JSON 出力コントラクト",
 );
 
-// Frozen 1.0 baseline: additions update both references, but never regenerate this list.
-const originalJson = [
+// Literal 1.0 manifest: append rows in both references; never rewrite or reorder enrolled rows.
+const stableJsonManifest = [
   { invocation: "config --json", field: "version", type: "1" },
   { invocation: "config --json", field: "name", type: "string" },
   { invocation: "config --json", field: "apiUrl", type: "string" },
@@ -1906,25 +1929,97 @@ for (const invocation of new Set(englishJson.map((row) => row.invocation))) {
   });
 }
 
-test("JSON-output references agree in English and Japanese", () => {
-  assert.deepEqual(normalizeJson(englishJson), normalizeJson(japaneseJson));
+test("stable JSON manifest matches both READMEs", () => {
+  assertStableRows(
+    "JSON fields",
+    stableJsonManifest,
+    [
+      ["English", englishJson],
+      ["Japanese", japaneseJson],
+    ],
+    normalizeJson,
+  );
 });
 
-test("the original JSON-output reference is only extended", () => {
-  for (const [language, rows] of [
-    ["English", englishJson],
-    ["Japanese", japaneseJson],
-  ]) {
-    for (const originalRow of originalJson) {
-      assert.ok(
-        rows.some(
-          (row) =>
-            row.invocation === originalRow.invocation &&
-            row.field === originalRow.field &&
-            row.type === originalRow.type,
-        ),
-        `${language} retains ${originalRow.invocation} ${originalRow.field} as ${originalRow.type}`,
-      );
-    }
-  }
-});
+const stableContractMutations = [
+  {
+    family: "command",
+    hasRuntime: true,
+    normalize: normalizeDispatch,
+    base: [{ kind: "command", name: "status", aliases: [] }],
+    addition: { kind: "command", name: "audit", aliases: [] },
+    changed: { kind: "agent", name: "audit", aliases: [] },
+  },
+  {
+    family: "alias",
+    hasRuntime: true,
+    normalize: normalizeDispatch,
+    base: [{ kind: "command", name: "status", aliases: [] }],
+    addition: { kind: "command", name: "status", aliases: ["st"] },
+    changed: { kind: "command", name: "status", aliases: ["stat"] },
+  },
+  {
+    family: "flag",
+    hasRuntime: true,
+    normalize: normalizeFlags,
+    base: [{ owner: "command:status", long: "--json", short: null, takesValue: false }],
+    addition: { owner: "command:status", long: "--verbose", short: null, takesValue: false },
+    changed: { owner: "command:status", long: "--verbose", short: null, takesValue: true },
+  },
+  {
+    family: "exit code",
+    hasRuntime: true,
+    normalize: normalizeExits,
+    base: [{ key: "OK", code: 0 }],
+    addition: { key: "AUDIT_FAILED", code: 42 },
+    changed: { key: "AUDIT_FAILED", code: 43 },
+  },
+  {
+    family: "path",
+    hasRuntime: true,
+    normalize: normalizePaths,
+    base: [{ key: "config-file", path: "<config-dir>/config.json" }],
+    addition: { key: "audit-file", path: "<config-dir>/audit.json" },
+    changed: { key: "audit-file", path: "<config-dir>/renamed-audit.json" },
+  },
+  {
+    family: "JSON field",
+    hasRuntime: false,
+    normalize: normalizeJson,
+    base: [{ invocation: "status --json", field: "version", type: "1" }],
+    addition: { invocation: "status --json", field: "audit", type: "string" },
+    changed: { invocation: "status --json", field: "audit", type: "number" },
+  },
+];
+
+for (const { family, hasRuntime, normalize, base, addition, changed } of stableContractMutations) {
+  const inventoryNames = ["English", "Japanese", ...(hasRuntime ? ["runtime"] : [])];
+  const surface = (addedRow) => (family === "alias" ? [addedRow] : [...base, addedRow]);
+  const inventories = (rows) => inventoryNames.map((name) => [name, structuredClone(rows)]);
+  const enrolled = surface(addition);
+
+  test(`stable contract mutation ${family} accepts a coordinated addition`, () => {
+    assertStableRows(family, enrolled, inventories(enrolled), normalize);
+  });
+
+  test(`stable contract mutation ${family} requires manifest enrollment`, () => {
+    assert.throws(
+      () => assertStableRows(family, base, inventories(enrolled), normalize),
+      /differs from the 1\.0 manifest/,
+    );
+  });
+
+  test(`stable contract mutation ${family} rejects coordinated removal of an enrolled addition`, () => {
+    assert.throws(
+      () => assertStableRows(family, enrolled, inventories(base), normalize),
+      /differs from the 1\.0 manifest/,
+    );
+  });
+
+  test(`stable contract mutation ${family} rejects a coordinated change to an enrolled row`, () => {
+    assert.throws(
+      () => assertStableRows(family, enrolled, inventories(surface(changed)), normalize),
+      /differs from the 1\.0 manifest/,
+    );
+  });
+}

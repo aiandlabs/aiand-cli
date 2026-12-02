@@ -1164,6 +1164,10 @@ Reporting a problem: include the output of `aiand --version` and `aiand status`.
 | `130` | Interrupted (Ctrl-C) | `INTERRUPTED` |
 | `143` | Terminated (SIGTERM) | `SIGTERM` |
 
+The listed code/key pairs are stable until 2.0. New pairs may be added, but
+removing a listed pair or changing an enrolled code or key requires a new major
+version. Unlisted aiand-owned codes and keys remain experimental.
+
 An empty or whitespace-only value at a required key prompt, including non-TTY
 input that ends before a key is provided, reports `Input required.` and exits
 `1`. Provide a key at the prompt, or set `AIAND_API_KEY` for scripts and CI.
