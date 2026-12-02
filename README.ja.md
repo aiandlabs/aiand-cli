@@ -553,8 +553,13 @@ aiand config path                                # ファイルの場所
 | `config profiles --json` | `profiles[].name` | `string` | プロファイル名 |
 | `config profiles --json` | `profiles[].active` | `boolean` | 選択されたデフォルトプロファイルかどうか |
 | `config profiles --json` | `profiles[].signed_in` | `boolean` | 読み込み可能な認証情報を持つかどうか |
+| `login --json` | `version` | `1` | 何も変更しないログインレポートの JSON スキーマバージョン |
+| `login --json` | `profile` | `string` | 選択されたプロファイル名 |
+| `login --json` | `source` | `string` | 保持したセッションの発行元を示す `AIAND_API_KEY`、`pasted-key`、または `device-login` |
 
-このコントラクトの対象は、表に記載した呼び出しだけです。表にないすべての `--json` 出力は実験的なままで、1.0 の安定性の約束の対象外です。
+`login --json` のこれらの行は、現在、何も変更しない次の 2 つのレポートだけを対象とします。`AIAND_API_KEY` をセッションとして使い、何も保存しない場合と、対話形式のユーザーが置き換えを拒否して既存セッションを保持する場合です。`source` は、環境変数キーのレポートでは `AIAND_API_KEY`、保持した貼り付けキーのセッションでは `pasted-key`、保持したブラウザまたはデバイスログインのセッションでは `device-login` です。これら 2 つのレポートでは、記載した 3 つのフィールドのみが安定しています。その他のすべての `login --json` 出力と、上記に記載していないログインのフィールドは、引き続き実験的です。
+
+このコントラクトの対象は、上記のドキュメントとフィールドだけです。表にないすべての `--json` 出力(その他のログイン出力を含む)は実験的なままで、1.0 の安定性の約束の対象外です。
 
 ## 企業プロキシの内側で使う
 

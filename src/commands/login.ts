@@ -1,4 +1,4 @@
-import { CREDENTIAL_SOURCE } from "../auth/identity.js";
+import { CREDENTIAL_SOURCE, classifySource } from "../auth/identity.js";
 import { browserLogin, deviceLogin, pasteLogin } from "../auth/login.js";
 import { noteReplacedSignIn, type ReplacedSignIn, retireReplacedSignIn } from "../auth/replace.js";
 import { bool, parse, str } from "../cli/args.js";
@@ -83,7 +83,7 @@ export async function run(
   // Whitespace-only reads as unset (same normalization as openSession).
   if (process.env.AIAND_API_KEY?.trim()) {
     if (bool(parsed, "json")) {
-      return json({ profile: profile.name, source: CREDENTIAL_SOURCE.ENV });
+      return json({ version: 1, profile: profile.name, source: CREDENTIAL_SOURCE.ENV });
     }
     out(style.yellow("AIAND_API_KEY is set — using it as the session. Nothing stored."));
     return;
@@ -100,6 +100,9 @@ export async function run(
         },
       );
       if (!again) {
+        if (bool(parsed, "json")) {
+          return json({ version: 1, profile: profile.name, source: classifySource(existing) });
+        }
         out("Keeping the existing session.");
         return;
       }
