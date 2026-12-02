@@ -1,5 +1,8 @@
 #!/usr/bin/env node
 
+import { createHash } from "node:crypto";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { OMP_VERSION, ompPinnedAssetSha256, ompReleaseAsset } from "../dist/agents/omp/install.js";
 
@@ -68,6 +71,7 @@ export async function resolveOmpRelease(
     platform = process.platform,
     arch = process.arch,
     apiBaseUrl = "https://api.github.com/repos/can1357/oh-my-pi",
+    downloadBaseUrl = RELEASE_DOWNLOADS,
     fetchImpl = fetch,
   } = {},
 ) {
@@ -75,7 +79,7 @@ export async function resolveOmpRelease(
   const asset = ompReleaseAsset(platform, arch);
 
   if (channel === "stable") {
-    const base = `${RELEASE_DOWNLOADS}/v${OMP_VERSION}`;
+    const base = `${downloadBaseUrl.replace(/\/+$/, "")}/v${OMP_VERSION}`;
     return {
       channel,
       version: OMP_VERSION,
@@ -113,6 +117,50 @@ export async function resolveOmpRelease(
     }
   }
   return selected === null ? null : releaseDescriptor(channel, selected, asset);
+}
+
+/** Download and verify one selected release asset before making it executable. */
+export async function downloadOmpReleaseAsset(release, { directory, fetchImpl = fetch } = {}) {
+  const checksumResponse = await fetchImpl(release.checksumUrl);
+  if (!checksumResponse.ok) {
+    throw new Error(
+      `Oh My Pi ${release.channel} checksum request failed with HTTP ${checksumResponse.status}`,
+    );
+  }
+  const checksumText = await checksumResponse.text();
+  const lines = checksumText.split(/\r?\n/).filter((line) => line.trim() !== "");
+  const selectedLines = lines.filter((line) => {
+    const fields = line.trim().split(/[ \t]+/);
+    return fields.at(-1)?.replace(/^\*/, "") === release.asset;
+  });
+  const checksumRow =
+    selectedLines.length === 1 ? /^([0-9a-fA-F]{64}) ([ *])(.+)$/.exec(selectedLines[0]) : null;
+  if (checksumRow?.[3] !== release.asset) {
+    throw new Error(
+      `Oh My Pi ${release.channel} SHA256SUMS.txt must contain exactly one well-formed row for ${release.asset}`,
+    );
+  }
+
+  const assetResponse = await fetchImpl(release.assetUrl);
+  if (!assetResponse.ok) {
+    throw new Error(
+      `Oh My Pi ${release.channel} asset request failed with HTTP ${assetResponse.status}`,
+    );
+  }
+  const bytes = Buffer.from(await assetResponse.arrayBuffer());
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  if (sha256 !== checksumRow[1].toLowerCase()) {
+    throw new Error(`Oh My Pi ${release.channel} asset SHA-256 does not match SHA256SUMS.txt`);
+  }
+  if (release.channel === "stable" && sha256 !== release.pinnedSha256) {
+    throw new Error(`Oh My Pi stable asset SHA-256 does not match pinnedSha256`);
+  }
+
+  const binaryPath = resolve(directory, release.asset);
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(binaryPath, bytes, { flag: "wx", mode: 0o755 });
+  chmodSync(binaryPath, 0o755);
+  return { binaryPath, sha256 };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
