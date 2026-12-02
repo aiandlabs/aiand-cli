@@ -106,6 +106,51 @@ test("stable resolves OMP_VERSION and its pinned asset digest without fetching",
   assert.deepEqual(requests, []);
 });
 
+test("stable accepts an isolated download base without changing its pin", async () => {
+  const requests = [];
+  const fetchImpl = fixtureFetch(release(OMP_VERSION), requests);
+  const pinnedSha256 = ompPinnedAssetSha256("linux", "x64");
+  const stable = await resolveOmpRelease("stable", {
+    platform: "linux",
+    arch: "x64",
+    fetchImpl,
+  });
+  const isolated = await resolveOmpRelease("stable", {
+    platform: "linux",
+    arch: "x64",
+    downloadBaseUrl: "http://127.0.0.1:9/isolated/releases/download/",
+    fetchImpl,
+  });
+  const githubBase = `https://github.com/can1357/oh-my-pi/releases/download/v${OMP_VERSION}`;
+  const isolatedBase = `http://127.0.0.1:9/isolated/releases/download/v${OMP_VERSION}`;
+
+  assert.equal(stable.version, OMP_VERSION);
+  assert.equal(stable.assetUrl, `${githubBase}/${stable.asset}`);
+  assert.equal(stable.checksumUrl, `${githubBase}/SHA256SUMS.txt`);
+  assert.deepEqual(isolated, {
+    ...stable,
+    assetUrl: `${isolatedBase}/${stable.asset}`,
+    checksumUrl: `${isolatedBase}/SHA256SUMS.txt`,
+  });
+  assert.equal(isolated.version, OMP_VERSION);
+  assert.equal(isolated.pinnedSha256, pinnedSha256);
+  assert.deepEqual(requests, []);
+
+  for (const channel of ["latest", "next"]) {
+    const version = channel === "latest" ? "19.2.3" : "20.0.0-next.1";
+    const metadata = release(version, { prerelease: channel === "next" });
+    const descriptor = await resolveOmpRelease(channel, {
+      platform: "linux",
+      arch: "x64",
+      apiBaseUrl: API,
+      downloadBaseUrl: "http://127.0.0.1:9/must-not-be-used",
+      fetchImpl: fixtureFetch(channel === "latest" ? metadata : [metadata], []),
+    });
+    assert.equal(descriptor.assetUrl, `${DOWNLOADS}/v${version}/${descriptor.asset}`);
+    assert.equal(descriptor.checksumUrl, `${DOWNLOADS}/v${version}/SHA256SUMS.txt`);
+  }
+});
+
 test("latest resolves the published binary and checksum assets", async () => {
   const requests = [];
   const metadata = release("19.2.3");
