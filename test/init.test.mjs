@@ -301,6 +301,47 @@ describe("on: JSON output", () => {
   });
 });
 
+describe("off: JSON output", () => {
+  test("opencode off --json owns version 1, preserves clean subtractive off, and leaves plain off unchanged", async () => {
+    plantOpencodeStub();
+    writeSettings();
+    const path = stubsOnlyPath();
+
+    const on = await cli(["opencode", "on", "--json"], { env: { PATH: path } });
+    assert.equal(on.code, 0, on.stderr);
+    const result = await cli(["opencode", "off", "--json"], { env: { PATH: path } });
+    assert.equal(result.code, 0, result.stderr);
+    const output = JSON.parse(result.stdout);
+    assert.equal(output.version, 1);
+    assert.equal(output.agent, "opencode");
+    assert.equal(output.state, "off");
+    assert.equal(Object.hasOwn(output, "note"), false);
+    assert.equal(Object.hasOwn(output, "warnings"), false);
+    assert.equal(readFileSync(settingsPath(), "utf8"), ORIGINAL_SETTINGS);
+
+    const rewired = await cli(["opencode", "on"], { env: { PATH: path } });
+    assert.equal(rewired.code, 0, rewired.stderr);
+    const plain = await cli(["opencode", "off"], { env: { PATH: path } });
+    assert.equal(plain.code, 0, plain.stderr);
+    assert.equal(plain.stdout.trim(), "OpenCode is off.");
+    assert.throws(() => JSON.parse(plain.stdout));
+    assert.doesNotMatch(plain.stdout, /"version"\s*:/);
+    assert.equal(readFileSync(settingsPath(), "utf8"), ORIGINAL_SETTINGS);
+    assert.equal(assertAiandStripped(readFileSync(settingsPath(), "utf8")).theme, "dark");
+  });
+
+  test("code alias off --json owns version 1 and preserves the no-op note", async () => {
+    const result = await cli(["code", "off", "--json"]);
+    assert.equal(result.code, 0, result.stderr);
+    const output = JSON.parse(result.stdout);
+    assert.equal(output.version, 1);
+    assert.equal(output.agent, "opencode");
+    assert.equal(output.state, "off");
+    assert.equal(output.note, "Already your own config — nothing to turn off.");
+    assert.equal(Object.hasOwn(output, "warnings"), false);
+  });
+});
+
 // --- on: explicit --model ------------------------------------------------------
 
 describe("on: explicit --model", () => {

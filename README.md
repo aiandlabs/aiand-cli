@@ -751,7 +751,11 @@ every element of the `profiles` array: each element must be an object that owns
 a `name` field of the stated type. A `number` field is a JSON number. A
 `nullable string` field is either a JSON string or `null`; a `nullable number`
 field is either a JSON number or `null`; and a `nullable array` field is either
-a JSON array or `null`.
+a JSON array or `null`. An `optional string` or `optional array` path may be
+absent, but is non-nullable and must have its stated type whenever present. For
+an optional array-element path such as `warnings[]`, a present parent must be
+an array and every element must have the stated type; in particular, a present
+`warnings` array must contain only strings.
 
 | Invocation | Field | Type | Description |
 | --- | --- | --- | --- |
@@ -805,11 +809,17 @@ a JSON array or `null`.
 | `<agent> on --json` | `files[]` | `string` | One written-file path |
 | `<agent> on --json` | `warnings` | `array` | The setup warnings |
 | `<agent> on --json` | `warnings[]` | `string` | One setup warning |
+| `<agent> off --json` | `version` | `1` | The JSON-schema version |
+| `<agent> off --json` | `agent` | `string` | The canonical registered agent id |
+| `<agent> off --json` | `state` | `string` | The literal `off` |
+| `<agent> off --json` | `note` | `optional string` | A note about subtractive off work, omitted when there is none |
+| `<agent> off --json` | `warnings` | `optional array` | The off warnings, omitted when there are none |
+| `<agent> off --json` | `warnings[]` | `optional string` | One off warning |
 
-For `<agent> on --json`, `<agent>` means every registered agent id or alias.
-The `agent` field is the canonical registered id, including when an alias is
-used. The `files[]` and `warnings[]` rows apply their stated string type to
-every element of the corresponding array.
+For `<agent> on --json` and `<agent> off --json`, `<agent>` means every
+registered agent id or alias. The `agent` field is the canonical registered id,
+including when an alias is used. The `files[]` and `warnings[]` rows apply their
+stated element type to every element of the corresponding array.
 
 Unlisted additive fields on catalog entries in `models` remain experimental and
 outside the 1.0 stability promise.
