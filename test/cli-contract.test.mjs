@@ -890,9 +890,11 @@ function readJsonContract(url, heading) {
       (type !== "1" &&
         type !== "string" &&
         type !== "nullable string" &&
+        type !== "optional string" &&
         type !== "number" &&
         type !== "nullable number" &&
         type !== "array" &&
+        type !== "optional array" &&
         type !== "nullable array" &&
         type !== "boolean") ||
       cells[3] === ""
@@ -1054,6 +1056,12 @@ const originalJson = [
   { invocation: "<agent> on --json", field: "files[]", type: "string" },
   { invocation: "<agent> on --json", field: "warnings", type: "array" },
   { invocation: "<agent> on --json", field: "warnings[]", type: "string" },
+  { invocation: "<agent> off --json", field: "version", type: "1" },
+  { invocation: "<agent> off --json", field: "agent", type: "string" },
+  { invocation: "<agent> off --json", field: "state", type: "string" },
+  { invocation: "<agent> off --json", field: "note", type: "optional string" },
+  { invocation: "<agent> off --json", field: "warnings", type: "optional array" },
+  { invocation: "<agent> off --json", field: "warnings[]", type: "optional string" },
 ];
 
 /**
@@ -1063,6 +1071,7 @@ const originalJson = [
 async function jsonContractDocument(invocation) {
   const agentOn = invocation === "<agent> on --json";
   const runJson = invocation === "run --json" || invocation === "run --no-stream --json";
+  const agentOff = invocation === "<agent> off --json";
   const override = mkdtempSync(join(sandbox.dir, "json-contract-"));
   let result;
   if (invocation === "models --json") {
@@ -1103,22 +1112,31 @@ async function jsonContractDocument(invocation) {
       AIAND_API_KEY: invocation === "login --json" ? "sk-test-contract-key" : undefined,
     });
 
-    if (agentOn) {
+    if (agentOn || agentOff) {
+      const agent = agentOff ? "claude" : "opencode";
       const home = join(override, "home");
       const config = join(override, "config");
       const bin = join(override, "bin");
-      plantStub(bin, "opencode");
+      plantStub(bin, agent);
       seedCatalogCache(config);
-      args = ["opencode", "on", "--json"];
+      args = [agent, "on", "--json"];
       env = cliEnv({
+        HOME: home,
+        USERPROFILE: home,
         AIAND_HOME: home,
         AIAND_CONFIG_DIR: config,
         AIAND_PROFILE: undefined,
         AIAND_API_KEY: FAKE_API_KEY,
         AIAND_ALLOW_KEY_TO: CLOSED_URL,
         AIAND_BASE_URL: CLOSED_URL,
+        CLAUDE_CONFIG_DIR: undefined,
         PATH: hermeticPath(bin, "/usr/bin"),
       });
+      if (agentOff) {
+        const on = await runCli(args, { env });
+        assert.equal(on.code, 0, on.stderr);
+        args = [agent, "off", "--json"];
+      }
     }
 
     result = await runCli(args, { env });
@@ -1148,6 +1166,18 @@ async function jsonContractDocument(invocation) {
       assert.ok(Array.isArray(output[field]) && output[field].length > 0, `${field} is nonempty`);
     }
   }
+  if (agentOff) {
+    assert.equal(output.version, 1);
+    assert.equal(output.agent, "claude");
+    assert.equal(output.state, "off");
+    assert.ok(
+      Array.isArray(output.warnings) && output.warnings.length > 0,
+      "Claude off warnings are nonempty",
+    );
+    for (const warning of output.warnings) {
+      assert.equal(typeof warning, "string", "Claude off warnings contain only strings");
+    }
+  }
   return output;
 }
 
@@ -1157,13 +1187,18 @@ async function jsonContractDocument(invocation) {
  * @param {string} invocation
  */
 function assertJsonField(output, row, invocation) {
+  const optional = row.type.startsWith("optional ");
+  const type = optional ? row.type.slice("optional ".length) : row.type;
   const segments = row.field.split(".");
   const segment = /^([A-Za-z_][A-Za-z0-9_]*)(\[\])?$/.exec(segments[0] ?? "");
   if (!segment) {
     throw new Error(`Unsupported documented field path ${row.field} for ${invocation}`);
   }
   const [, field, arrayMarker] = segment;
-  assert.ok(Object.hasOwn(output, field), `${invocation} includes ${field}`);
+  if (!Object.hasOwn(output, field)) {
+    assert.ok(optional, `${invocation} includes ${field}`);
+    return;
+  }
   const value = output[field];
   const remainingPath = segments.slice(1).join(".");
 
@@ -1193,7 +1228,7 @@ function assertJsonField(output, row, invocation) {
     return;
   }
 
-  switch (row.type) {
+  switch (type) {
     case "1":
       assert.equal(value, 1, `${invocation} ${row.field} is literal 1`);
       break;
