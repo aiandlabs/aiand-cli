@@ -1168,6 +1168,19 @@ The listed code/key pairs are stable until 2.0. New pairs may be added, but
 removing a listed pair or changing an enrolled code or key requires a new major
 version. Unlisted aiand-owned codes and keys remain experimental.
 
+Direct agent opens and `aiand run-agent <agent>` propagate the launched agent's
+exit status. A numeric agent status is returned unchanged (for example, `42`
+stays `42`). If the agent exits because of a signal, the status is
+`128 + signal number` (for example, SIGHUP produces `129` on platforms where
+its signal number is 1). Signal numbers are platform-dependent, so this can
+produce values other than the listed `130` and `143`.
+
+The proxy-relaunch path likewise returns the inner CLI's numeric status
+unchanged or maps its signal exit to `128 + signal number`. Values such as `42`
+and `129` are propagated third-party or inner-process statuses, not aiand-owned
+code/key pairs or additions to the stable table above. The launcher's SIGINT
+behavior is context-dependent, so not every interrupted flow exits `130`.
+
 An empty or whitespace-only value at a required key prompt, including non-TTY
 input that ends before a key is provided, reports `Input required.` and exits
 `1`. Provide a key at the prompt, or set `AIAND_API_KEY` for scripts and CI.
