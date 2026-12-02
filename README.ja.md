@@ -583,6 +583,33 @@ aiand config path                                # ファイルの場所
 | `models --json` | `models[].input_per_1m` | `string` | 100 万トークン当たりの入力価格 |
 | `models --json` | `models[].output_per_1m` | `string` | 100 万トークン当たりの出力価格 |
 | `models --json` | `models[].cached_input_per_1m` | `nullable string` | 100 万トークン当たりのキャッシュ済み入力価格、または `null` |
+| `logs --json` | `version` | `1` | CLI が管理するトップレベルの JSON スキーマバージョン |
+| `logs --json` | `logs` | `array` | 要求順のログエントリ |
+| `logs --json` | `logs[].id` | `string` | リクエストログの識別子 |
+| `logs --json` | `logs[].model` | `string` | リクエストを処理したモデル |
+| `logs --json` | `logs[].api_key` | `string` | ゲートウェイが報告する API キーの識別子 |
+| `logs --json` | `logs[].status_code` | `number` | HTTP レスポンスのステータスコード |
+| `logs --json` | `logs[].ttft_ms` | `nullable number` | 最初のトークンまでの時間(ミリ秒)、または `null` |
+| `logs --json` | `logs[].latency_ms` | `nullable number` | リクエストのレイテンシー(ミリ秒)、または `null` |
+| `logs --json` | `logs[].input_tokens` | `nullable number` | 入力トークン数、または `null` |
+| `logs --json` | `logs[].output_tokens` | `nullable number` | 出力トークン数、または `null` |
+| `logs --json` | `logs[].cached_tokens` | `nullable number` | キャッシュ済み入力トークン数、または `null` |
+| `logs --json` | `logs[].cost` | `nullable string` | リクエストのコスト、または `null` |
+| `logs --json` | `logs[].currency` | `nullable string` | コストの通貨、または `null` |
+| `logs --json` | `logs[].created_at` | `string` | リクエストの作成タイムスタンプ |
+| `logs --follow --json` | `version` | `1` | CLI が管理する各 NDJSON レコードのトップレベルの JSON スキーマバージョン |
+| `logs --follow --json` | `id` | `string` | リクエストログの識別子 |
+| `logs --follow --json` | `model` | `string` | リクエストを処理したモデル |
+| `logs --follow --json` | `api_key` | `string` | ゲートウェイが報告する API キーの識別子 |
+| `logs --follow --json` | `status_code` | `number` | HTTP レスポンスのステータスコード |
+| `logs --follow --json` | `ttft_ms` | `nullable number` | 最初のトークンまでの時間(ミリ秒)、または `null` |
+| `logs --follow --json` | `latency_ms` | `nullable number` | リクエストのレイテンシー(ミリ秒)、または `null` |
+| `logs --follow --json` | `input_tokens` | `nullable number` | 入力トークン数、または `null` |
+| `logs --follow --json` | `output_tokens` | `nullable number` | 出力トークン数、または `null` |
+| `logs --follow --json` | `cached_tokens` | `nullable number` | キャッシュ済み入力トークン数、または `null` |
+| `logs --follow --json` | `cost` | `nullable string` | リクエストのコスト、または `null` |
+| `logs --follow --json` | `currency` | `nullable string` | コストの通貨、または `null` |
+| `logs --follow --json` | `created_at` | `string` | リクエストの作成タイムスタンプ |
 | `run --json` | `version` | `1` | CLI が管理するトップレベルの JSON スキーマバージョン |
 | `run --json` | `id` | `string` | 補完の識別子 |
 | `run --json` | `object` | `string` | 補完オブジェクトの種類 |
@@ -657,6 +684,8 @@ aiand config path                                # ファイルの場所
 直接の `<agent> status --json` 結果では、設定プローブを読み取れない場合 (`state` は `unknown`) に `error` と `hint` を含めます。`baseUrl` は、設定済みエンドポイントが aiand の外部で変更された場合 (`state` は `changed`) に含め、その値は秘匿情報を除去したエンドポイントです。モデルスロットを報告するアクティブなアダプターは `slots` と `warnings` を含めます。スロットの行はすべてのスロットを、`warnings[]` はすべての警告を記述します。
 
 `models` のカタログエントリにある、表にない追加フィールドは実験的なままで、1.0 の安定性の約束の対象外です。
+
+`logs --json` は、トップレベルの `version` と `logs` 配列を持つ 1 つの JSON ドキュメントを出力します。エントリがない場合も `{ "version": 1, "logs": [] }` を出力します。一方、`logs --follow --json` は、初期シードの後に見つかった新しいエントリごとに独立した 1 つの NDJSON オブジェクトを出力します。各レコードは独自のトップレベルの `version` を持ち、単一ドキュメントの `logs` エンベロープでは包まれません。表にないゲートウェイ由来のログエントリの追加フィールドは、どちらのモードでも実験的なままで、1.0 の安定性の約束の対象外です。
 
 `run --json` のデフォルトのストリーミングモードは、`run --no-stream --json` と同じ補完の形を再構成します。`choices[].message.reasoning_content` は推論が存在する場合に含まれます。`cost`、`currency`、`inference_ms` は、ストリーミングの metrics イベントまたは非ストリーミングのレスポンスヘッダーからメトリクスが利用可能な場合に含まれます。表にないゲートウェイ由来の補完・メッセージ・使用量の追加フィールドは実験的なままで、1.0 の安定性の約束の対象外です。
 

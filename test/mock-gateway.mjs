@@ -35,6 +35,8 @@
 //                        metrics event; non-streaming responses carry equivalent headers.
 //   /stub/run-metrics-none/* the same completion and EOF, without a metrics trailer.
 //   /stub/run-metrics-slow/* the same completion, with its metrics trailer delayed 1 s.
+//   /stub/logs-json/*    /logs serves populated JSON-contract entries.
+//   /stub/logs-follow-json/* /logs serves an empty seed, then one fresh contract entry.
 //   (no prefix)          happy path: 200 identity + orgs.
 //
 // POST /v1/messages answers "mock:<label> model=<model>". --log <file> appends
@@ -167,6 +169,55 @@ const RUN_METRICS_USAGE = {
   prompt_tokens_details: { cached_tokens: 0 },
 };
 
+const LOGS_CONTRACT_ENTRIES = [
+  {
+    id: "log-contract-1",
+    model: "contract/model-a",
+    api_key: "sk-contract-a",
+    status_code: 200,
+    ttft_ms: 12,
+    latency_ms: 345,
+    input_tokens: 11,
+    output_tokens: 22,
+    cached_tokens: 3,
+    cost: "0.0042",
+    currency: "usd",
+    created_at: "2026-09-19T12:00:01.000Z",
+    gateway_extra: "experimental",
+  },
+  {
+    id: "log-contract-2",
+    model: "contract/model-b",
+    api_key: "sk-contract-b",
+    status_code: 503,
+    ttft_ms: null,
+    latency_ms: null,
+    input_tokens: null,
+    output_tokens: null,
+    cached_tokens: null,
+    cost: null,
+    currency: null,
+    created_at: "2026-09-19T12:00:02.000Z",
+  },
+];
+
+const LOGS_FOLLOW_CONTRACT_ENTRY = {
+  id: "log-contract-follow",
+  model: "contract/follow-model",
+  api_key: "sk-contract-follow",
+  status_code: 202,
+  ttft_ms: 8,
+  latency_ms: 91,
+  input_tokens: 13,
+  output_tokens: 21,
+  cached_tokens: null,
+  cost: null,
+  currency: null,
+  created_at: "2026-09-19T12:00:03.000Z",
+  version: 99,
+  gateway_extra: "experimental",
+};
+
 function runMetricsMode(scenario) {
   if (scenario === "run-metrics") return "immediate";
   if (scenario === "run-metrics-none") return "none";
@@ -287,6 +338,7 @@ let label = "mock";
 let logFile = "";
 let cert = "";
 let key = "";
+let logsFollowCalls = 0;
 
 function logRequest(req, pathname, raw) {
   if (!logFile) return;
@@ -445,6 +497,23 @@ function handle(req, res) {
   if (rest === "/logs") {
     if (scenario === "logs-404") return reply(res, 404, { error: "not_found" });
     if (scenario === "hostile") return reply(res, 400, { error: { message: HOSTILE_ERROR } });
+    if (scenario === "logs-json") {
+      return reply(res, 200, {
+        data: LOGS_CONTRACT_ENTRIES,
+        has_more: false,
+        next_after: null,
+        next_after_id: null,
+      });
+    }
+    if (scenario === "logs-follow-json") {
+      logsFollowCalls += 1;
+      return reply(res, 200, {
+        data: logsFollowCalls === 1 ? [] : [LOGS_FOLLOW_CONTRACT_ENTRY],
+        has_more: false,
+        next_after: null,
+        next_after_id: null,
+      });
+    }
     return reply(res, 200, { data: [], has_more: false, next_after: null, next_after_id: null });
   }
 

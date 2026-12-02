@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { constants, homedir } from "node:os";
 import { join } from "node:path";
@@ -15,6 +16,7 @@ import {
   WINDOWS_USER_POLICY_KEY,
 } from "../dist/policy.js";
 import {
+  BIN,
   CLOSED_URL,
   catalogModel,
   cliEnv,
@@ -23,6 +25,7 @@ import {
   plantStub,
   runCli,
   seedCatalogCache,
+  waitFor,
   withEnv,
   withMockGateway,
   withTestEnv,
@@ -1013,6 +1016,33 @@ const originalJson = [
     field: "models[].cached_input_per_1m",
     type: "nullable string",
   },
+  { invocation: "logs --json", field: "version", type: "1" },
+  { invocation: "logs --json", field: "logs", type: "array" },
+  { invocation: "logs --json", field: "logs[].id", type: "string" },
+  { invocation: "logs --json", field: "logs[].model", type: "string" },
+  { invocation: "logs --json", field: "logs[].api_key", type: "string" },
+  { invocation: "logs --json", field: "logs[].status_code", type: "number" },
+  { invocation: "logs --json", field: "logs[].ttft_ms", type: "nullable number" },
+  { invocation: "logs --json", field: "logs[].latency_ms", type: "nullable number" },
+  { invocation: "logs --json", field: "logs[].input_tokens", type: "nullable number" },
+  { invocation: "logs --json", field: "logs[].output_tokens", type: "nullable number" },
+  { invocation: "logs --json", field: "logs[].cached_tokens", type: "nullable number" },
+  { invocation: "logs --json", field: "logs[].cost", type: "nullable string" },
+  { invocation: "logs --json", field: "logs[].currency", type: "nullable string" },
+  { invocation: "logs --json", field: "logs[].created_at", type: "string" },
+  { invocation: "logs --follow --json", field: "version", type: "1" },
+  { invocation: "logs --follow --json", field: "id", type: "string" },
+  { invocation: "logs --follow --json", field: "model", type: "string" },
+  { invocation: "logs --follow --json", field: "api_key", type: "string" },
+  { invocation: "logs --follow --json", field: "status_code", type: "number" },
+  { invocation: "logs --follow --json", field: "ttft_ms", type: "nullable number" },
+  { invocation: "logs --follow --json", field: "latency_ms", type: "nullable number" },
+  { invocation: "logs --follow --json", field: "input_tokens", type: "nullable number" },
+  { invocation: "logs --follow --json", field: "output_tokens", type: "nullable number" },
+  { invocation: "logs --follow --json", field: "cached_tokens", type: "nullable number" },
+  { invocation: "logs --follow --json", field: "cost", type: "nullable string" },
+  { invocation: "logs --follow --json", field: "currency", type: "nullable string" },
+  { invocation: "logs --follow --json", field: "created_at", type: "string" },
   { invocation: "run --json", field: "version", type: "1" },
   { invocation: "run --json", field: "id", type: "string" },
   { invocation: "run --json", field: "object", type: "string" },
@@ -1147,6 +1177,40 @@ const originalJson = [
   { invocation: "<agent> status --json", field: "warnings[]", type: "optional string" },
 ];
 
+async function runFollowJsonContract(env) {
+  const child = spawn(process.execPath, [BIN, "logs", "--follow", "--json", "--interval", "1"], {
+    env,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stdout = "";
+  let stderr = "";
+  let code;
+  child.stdout.on("data", (chunk) => {
+    stdout += chunk;
+  });
+  child.stderr.on("data", (chunk) => {
+    stderr += chunk;
+  });
+  const closed = new Promise((resolve) => {
+    child.once("close", (exitCode) => {
+      code = exitCode;
+      resolve(exitCode);
+    });
+  });
+  try {
+    await waitFor(() => stdout.includes("\n") || code !== undefined);
+    if (code === undefined) child.kill("SIGINT");
+    const exitCode = await closed;
+    return {
+      code: exitCode ?? 1,
+      stdout: stdout.replaceAll("\r\n", "\n"),
+      stderr: stderr.replaceAll("\r\n", "\n"),
+    };
+  } finally {
+    child.kill("SIGKILL");
+  }
+}
+
 /**
  * @param {string} invocation
  * @returns {Promise<Record<string, unknown>>}
@@ -1154,11 +1218,28 @@ const originalJson = [
 async function jsonContractDocument(invocation) {
   const agentOn = invocation === "<agent> on --json";
   const runJson = invocation === "run --json" || invocation === "run --no-stream --json";
+  const logsJson = invocation === "logs --json";
+  const logsFollowJson = invocation === "logs --follow --json";
   const agentOff = invocation === "<agent> off --json";
   const agentStatus = invocation === "<agent> status --json";
   const override = mkdtempSync(join(sandbox.dir, "json-contract-"));
   let result;
-  if (invocation === "models --json") {
+  if (logsJson || logsFollowJson) {
+    await withMockGateway(async ({ url }) => {
+      const env = cliEnv({
+        AIAND_CONFIG_DIR: override,
+        AIAND_HOME: join(override, "home"),
+        AIAND_PROFILE: undefined,
+        AIAND_API_KEY: FAKE_API_KEY,
+        AIAND_AUTH_URL: undefined,
+        AIAND_ALLOW_KEY_TO: url,
+        AIAND_BASE_URL: `${url}/stub/${logsFollowJson ? "logs-follow-json" : "logs-json"}`,
+      });
+      result = logsFollowJson
+        ? await runFollowJsonContract(env)
+        : await runCli(["logs", "--json"], { env, stdin: "ignore" });
+    });
+  } else if (invocation === "models --json") {
     await withMockGateway(async ({ url }) => {
       result = await runCli(invocation.split(/\s+/), {
         env: cliEnv({
@@ -1241,7 +1322,7 @@ async function jsonContractDocument(invocation) {
     result = await runCli(args, { env });
   }
   assert.equal(result.code, 0, result.stderr);
-  if (runJson) assert.equal(result.stderr, "");
+  if (runJson || logsJson || logsFollowJson) assert.equal(result.stderr, "");
   const output = JSON.parse(result.stdout);
   assert.ok(
     output !== null && typeof output === "object" && !Array.isArray(output),
@@ -1256,6 +1337,14 @@ async function jsonContractDocument(invocation) {
   if (invocation === "models --json") {
     assert.ok(Array.isArray(output.models), `${invocation} models is an array`);
     assert.equal(output.models.length, 2, `${invocation} uses a populated catalog fixture`);
+  }
+  if (logsJson) {
+    assert.ok(Array.isArray(output.logs), `${invocation} logs is an array`);
+    assert.equal(output.logs.length, 2, `${invocation} uses a populated logs fixture`);
+  }
+  if (logsFollowJson) {
+    assert.equal(output.id, "log-contract-follow", `${invocation} returns the fresh entry`);
+    assert.equal(output.gateway_extra, "experimental", `${invocation} permits additive fields`);
   }
   if (agentOn) {
     assert.equal(output.version, 1);
@@ -1381,7 +1470,12 @@ function assertJsonField(output, row, invocation) {
 }
 
 for (const invocation of new Set(englishJson.map((row) => row.invocation))) {
-  test(`JSON output ${invocation} matches its reference`, async () => {
+  test(`JSON output ${invocation} matches its reference`, {
+    skip:
+      process.platform === "win32" &&
+      invocation === "logs --follow --json" &&
+      "Windows has no SIGINT to send a child: kill() ends it outright",
+  }, async () => {
     const output = await jsonContractDocument(invocation);
     for (const row of englishJson.filter((candidate) => candidate.invocation === invocation)) {
       assertJsonField(output, row, invocation);
