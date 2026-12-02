@@ -632,8 +632,25 @@ aiand config path                                # ファイルの場所
 | `<agent> off --json` | `note` | `optional string` | 設定を減らす解除処理に関する注記。ない場合は省略 |
 | `<agent> off --json` | `warnings` | `optional array` | 解除処理の警告。ない場合は省略 |
 | `<agent> off --json` | `warnings[]` | `optional string` | 1 つの解除処理警告 |
+| `<agent> status --json` | `version` | `1` | JSON スキーマのバージョン |
+| `<agent> status --json` | `agent` | `string` | 正規の登録済みエージェント ID |
+| `<agent> status --json` | `installed` | `boolean` | エージェントの実行ファイルが検出されたかどうか |
+| `<agent> status --json` | `binary` | `nullable string` | 検出された実行ファイルのパス。未インストールの場合は `null` |
+| `<agent> status --json` | `state` | `string` | `on`、`off`、`changed`、`unknown` のいずれか |
+| `<agent> status --json` | `model` | `nullable string` | 有効なモデル。利用できない場合は `null` |
+| `<agent> status --json` | `error` | `optional string` | 設定プローブを読み取れない場合の診断メッセージ |
+| `<agent> status --json` | `hint` | `optional string` | 設定プローブを読み取れない場合の対処方法 |
+| `<agent> status --json` | `baseUrl` | `optional string` | aiand の外部で変更された、秘匿情報を除去した設定済みエンドポイント |
+| `<agent> status --json` | `slots` | `optional array` | アクティブなアダプターが報告するモデルスロット |
+| `<agent> status --json` | `warnings` | `optional array` | アクティブなアダプターが報告するモデルスロットの警告 |
+| `<agent> status --json` | `slots[].key` | `string` | スロットを識別する設定キー |
+| `<agent> status --json` | `slots[].label` | `string` | スロットの表示名 |
+| `<agent> status --json` | `slots[].model` | `nullable string` | スロットのモデル。未設定の場合は `null` |
+| `<agent> status --json` | `warnings[]` | `optional string` | 1 つのモデルスロット警告 |
 
-`<agent> on --json` と `<agent> off --json` では、`<agent>` は登録されているすべてのエージェント ID またはエイリアスを意味します。`agent` フィールドは、エイリアスで実行した場合も正規の登録済みエージェント ID です。`files[]` と `warnings[]` の行は、対応する配列のすべての要素に、記載した要素の型を適用します。
+`<agent> on --json`、`<agent> off --json`、`<agent> status --json` では、`<agent>` は登録されているすべてのエージェント ID またはエイリアスを意味します。`agent` フィールドは、エイリアスで実行した場合も正規の登録済みエージェント ID です。`files[]`、`slots[].key`、`slots[].label`、`slots[].model`、`warnings[]` の行は、対応する配列のすべての要素に、記載した要素の型を適用します。
+
+直接の `<agent> status --json` 結果では、設定プローブを読み取れない場合 (`state` は `unknown`) に `error` と `hint` を含めます。`baseUrl` は、設定済みエンドポイントが aiand の外部で変更された場合 (`state` は `changed`) に含め、その値は秘匿情報を除去したエンドポイントです。モデルスロットを報告するアクティブなアダプターは `slots` と `warnings` を含めます。スロットの行はすべてのスロットを、`warnings[]` はすべての警告を記述します。
 
 `models` のカタログエントリにある、表にない追加フィールドは実験的なままで、1.0 の安定性の約束の対象外です。
 

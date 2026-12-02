@@ -53,6 +53,7 @@ export type AgentOffResult = {
 };
 
 export type AgentStatusResult = {
+  version: 1;
   agent: string;
   installed: boolean;
   binary: string | null;
@@ -328,6 +329,7 @@ export async function agentStatus(adapter: AgentAdapter): Promise<AgentStatusRes
   const probe = await adapter.probe();
   if (probe.statusError) {
     return {
+      version: 1,
       agent: adapter.id,
       installed: detected.installed,
       binary: detected.path,
@@ -339,6 +341,7 @@ export async function agentStatus(adapter: AgentAdapter): Promise<AgentStatusRes
   }
   const slots = probe.active ? await adapter.modelSlots?.() : undefined;
   return {
+    version: 1,
     agent: adapter.id,
     installed: detected.installed,
     binary: detected.path,

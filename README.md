@@ -859,11 +859,34 @@ an array and every element must have the stated type; in particular, a present
 | `<agent> off --json` | `note` | `optional string` | A note about subtractive off work, omitted when there is none |
 | `<agent> off --json` | `warnings` | `optional array` | The off warnings, omitted when there are none |
 | `<agent> off --json` | `warnings[]` | `optional string` | One off warning |
+| `<agent> status --json` | `version` | `1` | The JSON-schema version |
+| `<agent> status --json` | `agent` | `string` | The canonical registered agent id |
+| `<agent> status --json` | `installed` | `boolean` | Whether the agent binary was detected |
+| `<agent> status --json` | `binary` | `nullable string` | The detected binary path, or `null` when not installed |
+| `<agent> status --json` | `state` | `string` | One of `on`, `off`, `changed`, or `unknown` |
+| `<agent> status --json` | `model` | `nullable string` | The active model, or `null` when unavailable |
+| `<agent> status --json` | `error` | `optional string` | The diagnostic for an unreadable settings probe |
+| `<agent> status --json` | `hint` | `optional string` | The remedy for an unreadable settings probe |
+| `<agent> status --json` | `baseUrl` | `optional string` | The redacted configured endpoint when changed outside aiand |
+| `<agent> status --json` | `slots` | `optional array` | The model slots reported by an active adapter |
+| `<agent> status --json` | `warnings` | `optional array` | The model-slot warnings reported by an active adapter |
+| `<agent> status --json` | `slots[].key` | `string` | The configuration key identifying the slot |
+| `<agent> status --json` | `slots[].label` | `string` | The slot's display label |
+| `<agent> status --json` | `slots[].model` | `nullable string` | The slot's model, or `null` when none is configured |
+| `<agent> status --json` | `warnings[]` | `optional string` | One model-slot warning |
 
-For `<agent> on --json` and `<agent> off --json`, `<agent>` means every
-registered agent id or alias. The `agent` field is the canonical registered id,
-including when an alias is used. The `files[]` and `warnings[]` rows apply their
-stated element type to every element of the corresponding array.
+For `<agent> on --json`, `<agent> off --json`, and `<agent> status --json`,
+`<agent>` means every registered agent id or alias. The `agent` field is the
+canonical registered id, including when an alias is used. The `files[]`,
+`slots[].key`, `slots[].label`, `slots[].model`, and `warnings[]` rows apply
+their stated element type to every element of the corresponding array.
+
+For direct `<agent> status --json` results, `error` and `hint` accompany an
+unreadable settings probe, for which `state` is `unknown`. `baseUrl` appears
+when the configured endpoint changed outside aiand, for which `state` is
+`changed`, and contains the redacted endpoint. Active adapters that report
+model slots include `slots` and `warnings`; the slot rows describe every slot,
+and `warnings[]` describes every warning.
 
 Unlisted additive fields on catalog entries in `models` remain experimental and
 outside the 1.0 stability promise.
