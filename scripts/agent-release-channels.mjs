@@ -2,12 +2,14 @@
 
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
+import { COPILOT_VERSION } from "../dist/agents/copilot/adapter.js";
 import { JOUZU_VERSION } from "../dist/agents/jouzu/adapter.js";
 import { PI_VERSION } from "../dist/agents/pi/adapter.js";
 
 const AGENTS = new Map([
   ["pi", { packageName: "@earendil-works/pi-coding-agent", stable: PI_VERSION }],
   ["jouzu", { packageName: "jouzu", stable: JOUZU_VERSION }],
+  ["copilot", { packageName: "@github/copilot", stable: COPILOT_VERSION }],
 ]);
 const CHANNELS = new Set(["stable", "latest", "next"]);
 // SemVer 2.0.0, including prerelease and build identifiers, with no ranges or prefixes.
@@ -65,7 +67,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     const args = process.argv.slice(2);
     if (args.length !== 2) {
-      throw new Error("usage: agent-release-channels.mjs <pi|jouzu> <stable|latest|next>");
+      throw new Error("usage: agent-release-channels.mjs <pi|jouzu|copilot> <stable|latest|next>");
     }
     const release = resolveAgentRelease(...args);
     if (release) process.stdout.write(`${release.version}\n`);
