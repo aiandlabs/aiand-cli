@@ -2,6 +2,7 @@ import { listModelsWithKey, type Model } from "../api/models.js";
 import { requireSessionKey } from "../auth/session.js";
 import { ApiError, CliError, SYNTHETIC_STATUS } from "../cli/errors.js";
 import { normalizeBaseUrl, redactUrl, resolveProfile } from "../config.js";
+import { applyManagedBaseUrl } from "../endpoint-policy.js";
 import { type LoadedPolicy, readManagedPolicy } from "../policy.js";
 import {
   getCatalog,
@@ -170,7 +171,8 @@ export async function agentOn(
   // Detect before resolving a session: a missing binary exits 127 with an
   // Install hint, never a login ceremony for a binary that isn't there.
   if (!adapter.detect().installed) throw notInstalledError(adapter);
-  const session = await requireSessionKey(opts.profile, readPolicy);
+  applyManagedBaseUrl(policy);
+  const session = await requireSessionKey(opts.profile);
 
   const probe = await adapter.probe();
 

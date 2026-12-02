@@ -18,6 +18,8 @@ import { bool, type Parsed, parse, str } from "../cli/args.js";
 import { CliError } from "../cli/errors.js";
 import { err, fields, json, out, printNotes, safeLine, style, styled } from "../cli/output.js";
 import { agentHome, resolveProfile } from "../config.js";
+import { applyManagedBaseUrl } from "../endpoint-policy.js";
+import { readManagedPolicy } from "../policy.js";
 import { run as runSession } from "./run-agent.js";
 
 const VERBS: Verb[] = ["on", "off", "status"];
@@ -127,6 +129,7 @@ async function runOpen(
   if (adapter.id === "copilot" && probe?.active) {
     const [requestedModel] = takeFlagValues(passthrough, ["--model"]).values.slice(-1);
     if (requestedModel !== undefined) {
+      applyManagedBaseUrl(await readManagedPolicy());
       const { key } = await requireSessionKey(profile);
       const { apiUrl } = resolveProfile(profile);
       const signedInCatalog = await sessionCatalog(key, apiUrl);
