@@ -927,7 +927,8 @@ function readJsonContract(url, heading) {
         type !== "array" &&
         type !== "optional array" &&
         type !== "nullable array" &&
-        type !== "boolean") ||
+        type !== "boolean" &&
+        type !== "object") ||
       cells[3] === ""
     ) {
       throw new Error(`Malformed JSON output contract row in ${url}: ${line}`);
@@ -1175,6 +1176,41 @@ const originalJson = [
   { invocation: "<agent> status --json", field: "slots[].label", type: "string" },
   { invocation: "<agent> status --json", field: "slots[].model", type: "nullable string" },
   { invocation: "<agent> status --json", field: "warnings[]", type: "optional string" },
+  { invocation: "status --json", field: "version", type: "1" },
+  { invocation: "status --json", field: "auth", type: "object" },
+  { invocation: "status --json", field: "agents", type: "array" },
+  { invocation: "status --json", field: "locks", type: "object" },
+  { invocation: "status --json", field: "auth.signed_in", type: "boolean" },
+  { invocation: "status --json", field: "auth.reachable", type: "boolean" },
+  { invocation: "status --json", field: "auth.profile", type: "string" },
+  { invocation: "status --json", field: "auth.email", type: "nullable string" },
+  { invocation: "status --json", field: "auth.org", type: "nullable string" },
+  { invocation: "status --json", field: "auth.key", type: "nullable string" },
+  { invocation: "status --json", field: "auth.source", type: "nullable string" },
+  { invocation: "status --json", field: "auth.storage", type: "nullable string" },
+  { invocation: "status --json", field: "auth.storage_tier", type: "nullable string" },
+  { invocation: "status --json", field: "auth.storage_notice", type: "nullable string" },
+  { invocation: "status --json", field: "auth.reason", type: "nullable string" },
+  { invocation: "status --json", field: "agents[].version", type: "1" },
+  { invocation: "status --json", field: "agents[].agent", type: "string" },
+  { invocation: "status --json", field: "agents[].installed", type: "boolean" },
+  { invocation: "status --json", field: "agents[].binary", type: "nullable string" },
+  { invocation: "status --json", field: "agents[].state", type: "string" },
+  { invocation: "status --json", field: "agents[].model", type: "nullable string" },
+  { invocation: "status --json", field: "agents[].error", type: "optional string" },
+  { invocation: "status --json", field: "agents[].hint", type: "optional string" },
+  { invocation: "status --json", field: "agents[].baseUrl", type: "optional string" },
+  { invocation: "status --json", field: "agents[].slots", type: "optional array" },
+  { invocation: "status --json", field: "agents[].warnings", type: "optional array" },
+  { invocation: "status --json", field: "agents[].slots[].key", type: "string" },
+  { invocation: "status --json", field: "agents[].slots[].label", type: "string" },
+  { invocation: "status --json", field: "agents[].slots[].model", type: "nullable string" },
+  { invocation: "status --json", field: "agents[].warnings[]", type: "optional string" },
+  { invocation: "status --json", field: "locks.baseUrl", type: "optional string" },
+  { invocation: "status --json", field: "locks.allowedModels", type: "optional string" },
+  { invocation: "status --json", field: "locks.allowedAgents", type: "optional string" },
+  { invocation: "status --json", field: "locks.telemetry", type: "optional string" },
+  { invocation: "status --json", field: "locks.selfUpdate", type: "optional string" },
 ];
 
 async function runFollowJsonContract(env) {
@@ -1222,6 +1258,7 @@ async function jsonContractDocument(invocation) {
   const logsFollowJson = invocation === "logs --follow --json";
   const agentOff = invocation === "<agent> off --json";
   const agentStatus = invocation === "<agent> status --json";
+  const topLevelStatus = invocation === "status --json";
   const override = mkdtempSync(join(sandbox.dir, "json-contract-"));
   let result;
   if (logsJson || logsFollowJson) {
@@ -1277,7 +1314,7 @@ async function jsonContractDocument(invocation) {
       AIAND_API_KEY: invocation === "login --json" ? "sk-test-contract-key" : undefined,
     });
 
-    if (agentOn || agentOff || agentStatus) {
+    if (agentOn || agentOff || agentStatus || topLevelStatus) {
       const agent = agentOn ? "opencode" : "claude";
       const home = join(override, "home");
       const config = join(override, "config");
@@ -1285,7 +1322,7 @@ async function jsonContractDocument(invocation) {
       plantStub(bin, agent);
       seedCatalogCache(
         config,
-        agentStatus
+        agentStatus || topLevelStatus
           ? {
               models: [
                 catalogModel("moonshotai/kimi-k3", {
@@ -1309,13 +1346,17 @@ async function jsonContractDocument(invocation) {
         AIAND_API_KEY: FAKE_API_KEY,
         AIAND_ALLOW_KEY_TO: CLOSED_URL,
         AIAND_BASE_URL: CLOSED_URL,
+        AIAND_AUTH_URL: CLOSED_URL,
         CLAUDE_CONFIG_DIR: undefined,
+        COPILOT_HOME: join(override, "copilot-home"),
         PATH: hermeticPath(bin, "/usr/bin"),
       });
-      if (agentOff || agentStatus) {
+      if (agentOff || agentStatus || topLevelStatus) {
         const on = await runCli(args, { env });
         assert.equal(on.code, 0, on.stderr);
-        args = [agent, agentOff ? "off" : "status", "--json"];
+        args = topLevelStatus
+          ? ["status", "--json", "--local"]
+          : [agent, agentOff ? "off" : "status", "--json"];
       }
     }
 
@@ -1380,6 +1421,26 @@ async function jsonContractDocument(invocation) {
       );
     }
   }
+  if (topLevelStatus) {
+    assert.equal(output.version, 1);
+    assert.equal(output.auth.signed_in, true);
+    assert.equal(output.auth.reachable, true);
+    assert.ok(Array.isArray(output.agents) && output.agents.length > 0);
+    assert.ok(output.agents.every((agent) => agent.version === 1));
+    const claude = output.agents.find((agent) => agent.agent === "claude");
+    assert.ok(claude, "the registry includes Claude");
+    assert.equal(claude.state, "on");
+    for (const field of ["slots", "warnings"]) {
+      assert.ok(
+        Array.isArray(claude[field]) && claude[field].length > 0,
+        `top-level Claude status ${field} is nonempty`,
+      );
+    }
+    assert.ok(
+      output.agents.some((agent) => agent.agent !== "claude" && !Object.hasOwn(agent, "slots")),
+      "another registry entry omits the optional slots parent",
+    );
+  }
   return output;
 }
 
@@ -1387,8 +1448,10 @@ async function jsonContractDocument(invocation) {
  * @param {Record<string, unknown>} output
  * @param {JsonRow} row
  * @param {string} invocation
+ * @param {Set<string>} optionalArrayParents
+ * @param {string} prefix
  */
-function assertJsonField(output, row, invocation) {
+function assertJsonField(output, row, invocation, optionalArrayParents = new Set(), prefix = "") {
   const optional = row.type.startsWith("optional ");
   const type = optional ? row.type.slice("optional ".length) : row.type;
   const segments = row.field.split(".");
@@ -1397,15 +1460,19 @@ function assertJsonField(output, row, invocation) {
     throw new Error(`Unsupported documented field path ${row.field} for ${invocation}`);
   }
   const [, field, arrayMarker] = segment;
+  const currentPath = `${prefix}${field}${arrayMarker ? "[]" : ""}`;
   if (!Object.hasOwn(output, field)) {
-    assert.ok(optional, `${invocation} includes ${field}`);
+    assert.ok(
+      optional || optionalArrayParents.has(currentPath),
+      `${invocation} includes ${currentPath}`,
+    );
     return;
   }
   const value = output[field];
   const remainingPath = segments.slice(1).join(".");
 
   if (arrayMarker) {
-    assert.ok(Array.isArray(value), `${invocation} ${field} is an array`);
+    assert.ok(Array.isArray(value), `${invocation} ${currentPath} is an array`);
     for (const [index, element] of value.entries()) {
       const elementInvocation = `${invocation} ${field}[${index}]`;
       if (remainingPath) {
@@ -1413,9 +1480,20 @@ function assertJsonField(output, row, invocation) {
           element !== null && typeof element === "object" && !Array.isArray(element),
           `${elementInvocation} is an object`,
         );
-        assertJsonField(element, { ...row, field: remainingPath }, elementInvocation);
+        assertJsonField(
+          element,
+          { ...row, field: remainingPath },
+          elementInvocation,
+          optionalArrayParents,
+          `${currentPath}.`,
+        );
       } else {
-        assertJsonField({ value: element }, { ...row, field: "value" }, elementInvocation);
+        assertJsonField(
+          { value: element },
+          { ...row, field: "value" },
+          elementInvocation,
+          optionalArrayParents,
+        );
       }
     }
     return;
@@ -1424,9 +1502,15 @@ function assertJsonField(output, row, invocation) {
   if (remainingPath) {
     assert.ok(
       value !== null && typeof value === "object" && !Array.isArray(value),
-      `${invocation} ${field} is an object`,
+      `${invocation} ${currentPath} is an object`,
     );
-    assertJsonField(value, { ...row, field: remainingPath }, `${invocation} ${field}`);
+    assertJsonField(
+      value,
+      { ...row, field: remainingPath },
+      `${invocation} ${field}`,
+      optionalArrayParents,
+      `${currentPath}.`,
+    );
     return;
   }
 
@@ -1455,6 +1539,12 @@ function assertJsonField(output, row, invocation) {
     case "boolean":
       assert.equal(typeof value, "boolean", `${invocation} ${row.field} is a boolean`);
       break;
+    case "object":
+      assert.ok(
+        value !== null && typeof value === "object" && !Array.isArray(value),
+        `${invocation} ${row.field} is an object`,
+      );
+      break;
     case "array":
       assert.ok(Array.isArray(value), `${invocation} ${row.field} is an array`);
       break;
@@ -1477,8 +1567,12 @@ for (const invocation of new Set(englishJson.map((row) => row.invocation))) {
       "Windows has no SIGINT to send a child: kill() ends it outright",
   }, async () => {
     const output = await jsonContractDocument(invocation);
-    for (const row of englishJson.filter((candidate) => candidate.invocation === invocation)) {
-      assertJsonField(output, row, invocation);
+    const rows = englishJson.filter((candidate) => candidate.invocation === invocation);
+    const optionalArrayParents = new Set(
+      rows.filter((row) => row.type === "optional array").map((row) => `${row.field}[]`),
+    );
+    for (const row of rows) {
+      assertJsonField(output, row, invocation, optionalArrayParents);
     }
   });
 }
