@@ -200,9 +200,13 @@ function replyRunMetrics(res, model, stream, mode) {
       },
       {
         ...baseHeaders,
-        "X-Cost": String(RUN_METRICS.cost),
-        "X-Cost-Currency": RUN_METRICS.currency,
-        "X-Inference-Ms": String(RUN_METRICS.inference_ms),
+        ...(mode === "none"
+          ? {}
+          : {
+              "X-Cost": String(RUN_METRICS.cost),
+              "X-Cost-Currency": RUN_METRICS.currency,
+              "X-Inference-Ms": String(RUN_METRICS.inference_ms),
+            }),
       },
     );
   }
@@ -314,6 +318,7 @@ function logRequest(req, pathname, raw) {
       model: body.model ?? null,
       cwd: /\/work\/([A-Za-z0-9_-]+)/.exec(text)?.[1] ?? null,
       prompt: prompt.slice(-200),
+      "x-aiand-metrics": req.headers["x-aiand-metrics"] ?? null,
       auth: (req.headers.authorization ?? req.headers["x-api-key"] ?? "").toString().slice(0, 24),
     })}\n`,
   );
@@ -441,6 +446,10 @@ function handle(req, res) {
     return reply(res, 200, { data: [], has_more: false, next_after: null, next_after_id: null });
   }
 
+  if (rest === "/analytics/metrics") {
+    return reply(res, 200, { object: "list", data: [] });
+  }
+
   if (rest === "/v1/models") {
     if (scenario === "429") return reply429(res);
     if (scenario === "401") return reply401(res);
@@ -510,6 +519,7 @@ function handle(req, res) {
     }
     // catalog-down still serves completions so a configured profile model can send.
     handleBody(req, (raw) => {
+      logRequest(req, url.pathname, raw);
       if (res.writableEnded) return;
       let model = "";
       let stream = false;
