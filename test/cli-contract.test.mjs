@@ -21,6 +21,7 @@ import {
   catalogModel,
   cliEnv,
   FAKE_API_KEY,
+  harnessEnv,
   hermeticPath,
   plantStub,
   runCli,
@@ -32,6 +33,7 @@ import {
 } from "./helpers.mjs";
 
 const { EXIT } = await import("../dist/cli/errors.js");
+const { VERSION } = await import("../dist/api/client.js");
 
 /**
  * @param {URL} url
@@ -645,6 +647,143 @@ test("the original flag reference is only extended", async () => {
     }
   }
 });
+
+/**
+ * Build a real dist/index.js invocation for one stable flag.
+ *
+ * @param {FlagRow} row
+ * @param {"long" | "short" | "invalid"} mode
+ * @returns {string[]}
+ */
+function flagProbeArgs(row, mode) {
+  const flag = mode === "short" ? row.short : row.long;
+  assert.ok(flag, `${row.owner} ${row.long} has a ${mode} spelling`);
+  const fixture = row.long === "--base-url" ? CLOSED_URL : "flag-probe-fixture";
+  const valid = row.takesValue
+    ? mode === "short"
+      ? [flag, fixture]
+      : [`${flag}=${fixture}`]
+    : [flag];
+  const invalid = row.takesValue ? flag : `${flag}=flag-probe-fixture`;
+
+  // These flags belong to top-level dispatch, which handles help/version before
+  // looking up a command. Leading globals still go through splitLeadingGlobals.
+  if (row.owner === "top-level") {
+    if (mode === "invalid") return [invalid];
+    if (row.long === "--help" || row.long === "--version") return [flag];
+    return [...valid, "--help"];
+  }
+
+  const separator = row.owner.indexOf(":");
+  const kind = row.owner.slice(0, separator);
+  const name = row.owner.slice(separator + 1);
+  if (name === "run-agent") {
+    // splitInvocation deliberately passes --help=<value> through instead of
+    // treating it as help. An unknown agent fails before detect/sign-in/launch.
+    if (mode === "invalid" && row.long === "--help") {
+      return [name, "flag-probe-not-an-agent", invalid];
+    }
+    if (mode === "invalid") return [name, "--help", invalid];
+    if (row.long === "--help") return [name, flag];
+    return [name, "--help", ...valid];
+  }
+
+  // Direct agents only use their strict parser when the first argument is help
+  // or a verb. Put help first so every later token is parsed before its return.
+  if (kind === "agent" || kind === "command") {
+    if (mode === "invalid") return [name, "--help", invalid];
+    if (row.long === "--help") return [name, flag];
+    return [name, "--help", ...valid];
+  }
+  throw new Error(`Unknown flag owner ${row.owner}`);
+}
+
+/** Return the usage block printed by the flag owner's real help path. */
+function flagUsage(owner) {
+  if (owner === "top-level") {
+    return "Usage\n  aiand <command> [options]\n  aiand <agent> [args…]\n  aiand <agent> on|off|status [options]";
+  }
+
+  const separator = owner.indexOf(":");
+  const kind = owner.slice(0, separator);
+  const name = owner.slice(separator + 1);
+  const command = kind === "command" ? findCommand(name) : undefined;
+  const agent = kind === "agent" ? findAgent(name) : undefined;
+  assert.ok(command || agent, `${owner} has a runtime help owner`);
+  const lines = stripVTControlCharacters(command?.help ?? agentHelp(agent)).split("\n");
+  const start = lines.indexOf("Usage");
+  assert.notEqual(start, -1, `${owner} help has a usage block`);
+  const remainder = lines.slice(start + 1);
+  const end = remainder.indexOf("");
+  return lines.slice(start, end === -1 ? lines.length : start + 1 + end).join("\n");
+}
+
+/** Run one parser probe with a fresh, fully isolated home and endpoint fixture. */
+async function runFlagProbe(row, mode) {
+  const dir = mkdtempSync(join(sandbox.dir, "flag-probe-"));
+  const rawEnv = {
+    ...harnessEnv(),
+    HOME: dir,
+    USERPROFILE: dir,
+    XDG_CONFIG_HOME: join(dir, "xdg-config"),
+    XDG_DATA_HOME: join(dir, "xdg-data"),
+    AIAND_HOME: join(dir, "home"),
+    AIAND_CONFIG_DIR: join(dir, "config"),
+    AIAND_API_KEY: undefined,
+    AIAND_PROFILE: undefined,
+    AIAND_BASE_URL: CLOSED_URL,
+    AIAND_AUTH_URL: CLOSED_URL,
+    AIAND_ALLOW_KEY_TO: CLOSED_URL,
+    AIAND_NO_BROWSER: "1",
+    AIAND_UPDATE_CHECK: "0",
+    NO_UPDATE_CHECK: "1",
+    CI: "1",
+    NO_COLOR: "1",
+    PATH: hermeticPath(),
+  };
+  const env = Object.fromEntries(Object.entries(rawEnv).filter(([, value]) => value !== undefined));
+  return runCli(flagProbeArgs(row, mode), { env, stdin: "ignore" });
+}
+
+/** Check that a failed parse prints neither the owner's help nor a bug stack. */
+function assertFlagFailure(row, result, flag) {
+  const expectedCode = row.owner === "top-level" && !row.takesValue ? EXIT.NOT_FOUND : EXIT.ERROR;
+  assert.equal(result.code, expectedCode, `${flag}: ${result.stdout}${result.stderr}`);
+  assert.equal(result.stdout, "", `${flag} does not print help`);
+  const output = stripVTControlCharacters(`${result.stdout}${result.stderr}`);
+  assert.ok(!output.includes(flagUsage(row.owner)), `${flag} does not print the owner's usage`);
+  if (!row.takesValue) assert.doesNotMatch(output, /(?:^|\n)Usage(?::|\n)/);
+  assert.doesNotMatch(output, /Unexpected error|\n\s+at /);
+}
+
+// #5083 Every documented stable row is enrolled in these real-entry-point probes.
+for (const row of englishFlags) {
+  test(`stable flag parsing ${row.owner} ${row.long}`, async () => {
+    for (const mode of row.short === null ? ["long"] : ["long", "short"]) {
+      const result = await runFlagProbe(row, mode);
+      assert.equal(result.code, 0, `${mode}: ${result.stdout}${result.stderr}`);
+      assert.equal(result.stderr, "", `${mode} prints no warnings`);
+      if (row.owner === "top-level" && row.long === "--version") {
+        assert.equal(result.stdout, `${VERSION}\n`);
+        continue;
+      }
+      const output = stripVTControlCharacters(result.stdout);
+      assert.ok(output.includes(flagUsage(row.owner)), `${mode} prints the owner's usage text`);
+    }
+  });
+
+  test(`stable flag value arity ${row.owner} ${row.long}`, async () => {
+    const flags = row.takesValue && row.short !== null ? [row.long, row.short] : [row.long];
+    for (const flag of flags) {
+      const probeRow = flag === row.long ? row : { ...row, long: flag, short: null };
+      const result = await runFlagProbe(probeRow, "invalid");
+      assertFlagFailure(row, result, flag);
+      if (row.takesValue || (row.owner !== "command:run-agent" && row.owner !== "top-level")) {
+        assert.ok(result.stderr.includes(flag), `${flag} is named in the parser error`);
+      }
+    }
+  });
+}
 
 /** @typedef {{ key: string, path: string }} PathRow */
 
