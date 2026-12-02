@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { constants, homedir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -1417,6 +1417,21 @@ const originalJson = [
     field: "agents[].warnings[]",
     type: "optional string",
   },
+  { invocation: "restore opencode --force --json", field: "version", type: "1" },
+  { invocation: "restore opencode --force --json", field: "agent", type: "string" },
+  { invocation: "restore opencode --force --json", field: "state", type: "string" },
+  {
+    invocation: "restore opencode --force --json",
+    field: "not_captured",
+    type: "optional array",
+  },
+  {
+    invocation: "restore opencode --force --json",
+    field: "not_captured[]",
+    type: "optional string",
+  },
+  { invocation: "restore opencode --force --json", field: "kept", type: "optional array" },
+  { invocation: "restore opencode --force --json", field: "kept[]", type: "optional string" },
 ];
 
 async function runFollowJsonContract(env) {
@@ -1469,6 +1484,7 @@ async function jsonContractDocument(invocation) {
   const agentStatus = invocation === "<agent> status --json";
   const topLevelStatus = invocation === "status --json";
   const initJson = invocation === "init opencode codex --json";
+  const restoreJson = invocation === "restore opencode --force --json";
   const override = mkdtempSync(join(sandbox.dir, "json-contract-"));
   let result;
   if (logsJson || logsFollowJson) {
@@ -1540,7 +1556,40 @@ async function jsonContractDocument(invocation) {
       AIAND_API_KEY: invocation === "login --json" ? "sk-test-contract-key" : undefined,
     });
 
-    if (agentOn || agentOff || agentStatus || topLevelStatus || initJson) {
+    if (restoreJson) {
+      const home = join(override, "home");
+      const config = join(override, "config");
+      const managed = join(home, ".config", "opencode", "opencode.json");
+      const unmanaged = join(home, "legacy", "opencode.json");
+      mkdirSync(join(home, ".config", "opencode"), { recursive: true });
+      mkdirSync(join(config, "snapshots", "opencode"), { recursive: true });
+      writeFileSync(managed, '{"provider":{"aiand":{"options":{"x-aiand":true}}}}\n');
+      writeFileSync(
+        join(config, "snapshots", "opencode", "latest.json"),
+        `${JSON.stringify(
+          {
+            createdAt: "2026-01-01T00:00:00.000Z",
+            files: [
+              { path: managed, existed: true, wired: true },
+              { path: unmanaged, existed: false },
+            ],
+          },
+          null,
+          2,
+        )}\n`,
+      );
+      env = cliEnv({
+        HOME: home,
+        USERPROFILE: home,
+        AIAND_HOME: home,
+        AIAND_CONFIG_DIR: config,
+        AIAND_PROFILE: undefined,
+        AIAND_API_KEY: undefined,
+        AIAND_ALLOW_KEY_TO: CLOSED_URL,
+        AIAND_BASE_URL: CLOSED_URL,
+        AIAND_AUTH_URL: CLOSED_URL,
+      });
+    } else if (agentOn || agentOff || agentStatus || topLevelStatus || initJson) {
       const agent = agentOn || initJson ? "opencode" : "claude";
       const home = join(override, "home");
       const config = join(override, "config");
@@ -1657,6 +1706,15 @@ async function jsonContractDocument(invocation) {
     assert.equal(codex.failed, true);
     assert.equal(typeof codex.hint, "string");
     assert.equal(codex.exit_code, 127);
+  }
+  if (restoreJson) {
+    assert.equal(output.version, 1);
+    assert.equal(output.agent, "opencode");
+    assert.equal(output.state, "restored");
+    assert.deepEqual(output.not_captured, [
+      join(override, "home", ".config", "opencode", "opencode.json"),
+    ]);
+    assert.deepEqual(output.kept, [join(override, "home", "legacy", "opencode.json")]);
   }
   if (agentOn) {
     assert.equal(output.version, 1);

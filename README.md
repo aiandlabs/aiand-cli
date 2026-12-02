@@ -927,6 +927,13 @@ promise.
 | `init opencode codex --json` | `agents[].exit_code` | `optional number` | The exit code preserved from an isolated CLI failure |
 | `init opencode codex --json` | `agents[].warnings` | `optional array` | The setup warnings, omitted when there are none |
 | `init opencode codex --json` | `agents[].warnings[]` | `optional string` | One setup warning |
+| `restore opencode --force --json` | `version` | `1` | The JSON-schema version of a successful restore result |
+| `restore opencode --force --json` | `agent` | `string` | The canonical registered agent id, including when an alias is used |
+| `restore opencode --force --json` | `state` | `string` | The literal `restored` |
+| `restore opencode --force --json` | `not_captured` | `optional array` | Managed-file paths that already held ai& wiring when captured and therefore have no pre-aiand copy, omitted when empty |
+| `restore opencode --force --json` | `not_captured[]` | `optional string` | One managed-file path with no pre-aiand copy |
+| `restore opencode --force --json` | `kept` | `optional array` | Snapshot-entry paths outside the adapter's currently managed files, which remain in the snapshot, omitted when empty |
+| `restore opencode --force --json` | `kept[]` | `optional string` | One snapshot-entry path retained outside the currently managed files |
 | `<agent> on --json` | `version` | `1` | The JSON-schema version |
 | `<agent> on --json` | `agent` | `string` | The canonical registered agent id |
 | `<agent> on --json` | `state` | `string` | The literal `on` |
@@ -1023,6 +1030,14 @@ For `<agent> on --json`, `<agent> off --json`, and `<agent> status --json`,
 canonical registered id, including when an alias is used. The `files[]`,
 `slots[].key`, `slots[].label`, `slots[].model`, and `warnings[]` rows apply
 their stated element type to every element of the corresponding array.
+
+`restore opencode --force --json` represents `aiand restore <agent> --force --json`
+for every registered agent id or alias. Aliases still report the canonical
+registered id in `agent`, and a successful restore has the literal state
+`restored`. The optional `not_captured` and `kept` arrays are omitted when empty;
+their element rows require every element of a present array to be a string.
+Unlisted additive fields in the restore result remain experimental and outside
+the 1.0 stability promise.
 
 For direct `<agent> status --json` results, `error` and `hint` accompany an
 unreadable settings probe, for which `state` is `unknown`. `baseUrl` appears
