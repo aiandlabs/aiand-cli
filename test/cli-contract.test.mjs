@@ -972,6 +972,9 @@ const originalJson = [
     field: "models[].cached_input_per_1m",
     type: "nullable string",
   },
+  { invocation: "login --json", field: "version", type: "1" },
+  { invocation: "login --json", field: "profile", type: "string" },
+  { invocation: "login --json", field: "source", type: "string" },
 ];
 
 /**
@@ -999,7 +1002,7 @@ async function jsonContractDocument(invocation) {
       env: cliEnv({
         AIAND_CONFIG_DIR: override,
         AIAND_PROFILE: undefined,
-        AIAND_API_KEY: undefined,
+        AIAND_API_KEY: invocation === "login --json" ? "sk-test-contract-key" : undefined,
       }),
     });
   }

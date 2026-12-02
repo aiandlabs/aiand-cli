@@ -200,9 +200,13 @@ function replyRunMetrics(res, model, stream, mode) {
       },
       {
         ...baseHeaders,
-        "X-Cost": String(RUN_METRICS.cost),
-        "X-Cost-Currency": RUN_METRICS.currency,
-        "X-Inference-Ms": String(RUN_METRICS.inference_ms),
+        ...(mode === "none"
+          ? {}
+          : {
+              "X-Cost": String(RUN_METRICS.cost),
+              "X-Cost-Currency": RUN_METRICS.currency,
+              "X-Inference-Ms": String(RUN_METRICS.inference_ms),
+            }),
       },
     );
   }
@@ -314,6 +318,7 @@ function logRequest(req, pathname, raw) {
       model: body.model ?? null,
       cwd: /\/work\/([A-Za-z0-9_-]+)/.exec(text)?.[1] ?? null,
       prompt: prompt.slice(-200),
+      "x-aiand-metrics": req.headers["x-aiand-metrics"] ?? null,
       auth: (req.headers.authorization ?? req.headers["x-api-key"] ?? "").toString().slice(0, 24),
     })}\n`,
   );
@@ -374,7 +379,9 @@ function handle(req, res) {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
   const { scenario, rest } = splitScenario(url.pathname);
 
-  if (logFile && req.method !== "POST") logRequest(req, url.pathname, "");
+  if (logFile && (req.method !== "POST" || rest === "/auth/device/token")) {
+    logRequest(req, url.pathname, "");
+  }
 
   if (rest === "/v1/messages" && req.method === "POST") {
     handleBody(req, (raw) => {
@@ -439,6 +446,10 @@ function handle(req, res) {
     if (scenario === "logs-404") return reply(res, 404, { error: "not_found" });
     if (scenario === "hostile") return reply(res, 400, { error: { message: HOSTILE_ERROR } });
     return reply(res, 200, { data: [], has_more: false, next_after: null, next_after_id: null });
+  }
+
+  if (rest === "/analytics/metrics") {
+    return reply(res, 200, { object: "list", data: [] });
   }
 
   if (rest === "/v1/models") {
@@ -510,6 +521,7 @@ function handle(req, res) {
     }
     // catalog-down still serves completions so a configured profile model can send.
     handleBody(req, (raw) => {
+      logRequest(req, url.pathname, raw);
       if (res.writableEnded) return;
       let model = "";
       let stream = false;

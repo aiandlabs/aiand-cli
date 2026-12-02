@@ -794,13 +794,25 @@ a JSON array or `null`.
 | `models --json` | `models[].input_per_1m` | `string` | The input price per one million tokens |
 | `models --json` | `models[].output_per_1m` | `string` | The output price per one million tokens |
 | `models --json` | `models[].cached_input_per_1m` | `nullable string` | The cached-input price per one million tokens, or `null` |
+| `login --json` | `version` | `1` | The JSON-schema version of a no-op login report |
+| `login --json` | `profile` | `string` | The selected profile name |
+| `login --json` | `source` | `string` | `AIAND_API_KEY`, `pasted-key`, or `device-login`, identifying the retained session's source |
 
 Unlisted additive fields on catalog entries in `models` remain experimental and
 outside the 1.0 stability promise.
 
-Only invocations listed in this table are covered by this contract. Every
-unlisted `--json` output remains experimental and outside the 1.0 stability
-promise.
+For `login --json`, these rows currently describe only the two no-op reports:
+using `AIAND_API_KEY` as the session without storing anything, and retaining
+an existing session after the interactive user declines to replace it.
+`source` is `AIAND_API_KEY` in the environment-key report, `pasted-key` for a
+retained pasted-key session, or `device-login` for a retained browser/device
+session. Only the three listed fields are stable in these two reports. All
+other `login --json` output and every login field not listed above remain
+experimental.
+
+Only the documents and fields described above are covered by this contract.
+Every unlisted `--json` output, including all other login output, remains
+experimental and outside the 1.0 stability promise.
 
 ## Behind a corporate proxy
 
