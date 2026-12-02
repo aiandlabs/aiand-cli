@@ -7,7 +7,9 @@ import { describe, test } from "node:test";
 import { auditRequestLog, startSmokeDouble } from "../scripts/smoke-double.mjs";
 
 const CHOSEN_MODEL = "zai-org/glm-5.3";
-const WIRE_PATHS = ["/v1/chat/completions", "/v1/responses"];
+const CHAT_COMPLETIONS_PATH = "/v1/chat/completions";
+const WIRE_PATHS = [CHAT_COMPLETIONS_PATH, "/v1/responses"];
+const COPILOT_REQUEST_KINDS = ["main", "title/background", "subagent"];
 
 function auditLogFixture(t, contents) {
   const dir = mkdtempSync(join(tmpdir(), "aiand-request-audit-"));
@@ -23,6 +25,10 @@ function auditRowsFixture(t, rows) {
 
 function validAuditRow(expectedPath) {
   return { method: "POST", path: expectedPath, model: CHOSEN_MODEL };
+}
+
+function copilotAuditRow(requestKind) {
+  return { ...validAuditRow(CHAT_COMPLETIONS_PATH), copilotRequestKind: requestKind };
 }
 
 describe("smoke double request log", () => {
@@ -243,6 +249,32 @@ describe("auditRequestLog", () => {
         auditRequestLog(logPath, { expectedModel: CHOSEN_MODEL, expectedPath }),
         rows,
       );
+    }
+  });
+
+  test("auditRequestLog accepts Copilot main and auxiliary requests on the chosen model", (t) => {
+    const rows = COPILOT_REQUEST_KINDS.map(copilotAuditRow);
+    const logPath = auditRowsFixture(t, rows);
+    assert.deepEqual(
+      auditRequestLog(logPath, {
+        expectedModel: CHOSEN_MODEL,
+        expectedPath: CHAT_COMPLETIONS_PATH,
+      }),
+      rows,
+    );
+  });
+
+  test("auditRequestLog rejects a wrong or missing model on every Copilot request kind", (t) => {
+    for (const requestKind of COPILOT_REQUEST_KINDS) {
+      for (const model of ["other/model", null]) {
+        const validRow = copilotAuditRow(requestKind);
+        const rows = [validRow, { ...validRow, model }];
+        const error = auditFailure(auditRowsFixture(t, rows), CHAT_COMPLETIONS_PATH);
+        const context = `${requestKind} request with model ${JSON.stringify(model)}`;
+        assert.match(error.message, /row 2/, context);
+        assert.ok(error.message.includes(JSON.stringify(model)), context);
+        assert.ok(error.message.includes(CHAT_COMPLETIONS_PATH), context);
+      }
     }
   });
 
