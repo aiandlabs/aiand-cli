@@ -794,6 +794,42 @@ a JSON array or `null`.
 | `models --json` | `models[].input_per_1m` | `string` | The input price per one million tokens |
 | `models --json` | `models[].output_per_1m` | `string` | The output price per one million tokens |
 | `models --json` | `models[].cached_input_per_1m` | `nullable string` | The cached-input price per one million tokens, or `null` |
+| `run --json` | `version` | `1` | The CLI-owned top-level JSON-schema version |
+| `run --json` | `id` | `string` | The completion identifier |
+| `run --json` | `object` | `string` | The completion object type |
+| `run --json` | `created` | `number` | The completion creation timestamp |
+| `run --json` | `model` | `string` | The model that produced the completion |
+| `run --json` | `choices` | `array` | The completion choices |
+| `run --json` | `choices[].index` | `number` | The choice index |
+| `run --json` | `choices[].message.role` | `string` | The message role |
+| `run --json` | `choices[].message.content` | `string` | The answer text |
+| `run --json` | `choices[].message.reasoning_content` | `string` | The reasoning text when reasoning is present |
+| `run --json` | `choices[].finish_reason` | `string` | The reason the choice finished |
+| `run --json` | `usage.prompt_tokens` | `number` | The number of prompt tokens |
+| `run --json` | `usage.completion_tokens` | `number` | The number of completion tokens |
+| `run --json` | `usage.total_tokens` | `number` | The total number of tokens |
+| `run --json` | `usage.prompt_tokens_details.cached_tokens` | `number` | The number of cached prompt tokens |
+| `run --json` | `cost` | `number` | The completion cost when metrics are available |
+| `run --json` | `currency` | `string` | The cost currency when metrics are available |
+| `run --json` | `inference_ms` | `number` | The inference time in milliseconds when metrics are available |
+| `run --no-stream --json` | `version` | `1` | The CLI-owned top-level JSON-schema version |
+| `run --no-stream --json` | `id` | `string` | The completion identifier |
+| `run --no-stream --json` | `object` | `string` | The completion object type |
+| `run --no-stream --json` | `created` | `number` | The completion creation timestamp |
+| `run --no-stream --json` | `model` | `string` | The model that produced the completion |
+| `run --no-stream --json` | `choices` | `array` | The completion choices |
+| `run --no-stream --json` | `choices[].index` | `number` | The choice index |
+| `run --no-stream --json` | `choices[].message.role` | `string` | The message role |
+| `run --no-stream --json` | `choices[].message.content` | `string` | The answer text |
+| `run --no-stream --json` | `choices[].message.reasoning_content` | `string` | The reasoning text when reasoning is present |
+| `run --no-stream --json` | `choices[].finish_reason` | `string` | The reason the choice finished |
+| `run --no-stream --json` | `usage.prompt_tokens` | `number` | The number of prompt tokens |
+| `run --no-stream --json` | `usage.completion_tokens` | `number` | The number of completion tokens |
+| `run --no-stream --json` | `usage.total_tokens` | `number` | The total number of tokens |
+| `run --no-stream --json` | `usage.prompt_tokens_details.cached_tokens` | `number` | The number of cached prompt tokens |
+| `run --no-stream --json` | `cost` | `number` | The completion cost when metrics are available |
+| `run --no-stream --json` | `currency` | `string` | The cost currency when metrics are available |
+| `run --no-stream --json` | `inference_ms` | `number` | The inference time in milliseconds when metrics are available |
 | `login --json` | `version` | `1` | The JSON-schema version of a no-op login report |
 | `login --json` | `profile` | `string` | The selected profile name |
 | `login --json` | `source` | `string` | `AIAND_API_KEY`, `pasted-key`, or `device-login`, identifying the retained session's source |
@@ -813,6 +849,13 @@ every element of the corresponding array.
 
 Unlisted additive fields on catalog entries in `models` remain experimental and
 outside the 1.0 stability promise.
+
+For `run --json`, the default streaming mode reconstructs the same completion
+shape as `run --no-stream --json`. `choices[].message.reasoning_content` is
+included when reasoning is present. `cost`, `currency`, and `inference_ms` are
+included when metrics are available from the streaming metrics event or the
+non-streaming response headers. Unlisted additive gateway completion, message,
+and usage fields remain experimental and outside the 1.0 stability promise.
 
 For `login --json`, these rows currently describe only the two no-op reports:
 using `AIAND_API_KEY` as the session without storing anything, and retaining

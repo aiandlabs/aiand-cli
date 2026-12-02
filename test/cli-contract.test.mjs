@@ -983,6 +983,66 @@ const originalJson = [
     field: "models[].cached_input_per_1m",
     type: "nullable string",
   },
+  { invocation: "run --json", field: "version", type: "1" },
+  { invocation: "run --json", field: "id", type: "string" },
+  { invocation: "run --json", field: "object", type: "string" },
+  { invocation: "run --json", field: "created", type: "number" },
+  { invocation: "run --json", field: "model", type: "string" },
+  { invocation: "run --json", field: "choices", type: "array" },
+  { invocation: "run --json", field: "choices[].index", type: "number" },
+  { invocation: "run --json", field: "choices[].message.role", type: "string" },
+  { invocation: "run --json", field: "choices[].message.content", type: "string" },
+  {
+    invocation: "run --json",
+    field: "choices[].message.reasoning_content",
+    type: "string",
+  },
+  { invocation: "run --json", field: "choices[].finish_reason", type: "string" },
+  { invocation: "run --json", field: "usage.prompt_tokens", type: "number" },
+  { invocation: "run --json", field: "usage.completion_tokens", type: "number" },
+  { invocation: "run --json", field: "usage.total_tokens", type: "number" },
+  {
+    invocation: "run --json",
+    field: "usage.prompt_tokens_details.cached_tokens",
+    type: "number",
+  },
+  { invocation: "run --json", field: "cost", type: "number" },
+  { invocation: "run --json", field: "currency", type: "string" },
+  { invocation: "run --json", field: "inference_ms", type: "number" },
+  { invocation: "run --no-stream --json", field: "version", type: "1" },
+  { invocation: "run --no-stream --json", field: "id", type: "string" },
+  { invocation: "run --no-stream --json", field: "object", type: "string" },
+  { invocation: "run --no-stream --json", field: "created", type: "number" },
+  { invocation: "run --no-stream --json", field: "model", type: "string" },
+  { invocation: "run --no-stream --json", field: "choices", type: "array" },
+  { invocation: "run --no-stream --json", field: "choices[].index", type: "number" },
+  { invocation: "run --no-stream --json", field: "choices[].message.role", type: "string" },
+  { invocation: "run --no-stream --json", field: "choices[].message.content", type: "string" },
+  {
+    invocation: "run --no-stream --json",
+    field: "choices[].message.reasoning_content",
+    type: "string",
+  },
+  {
+    invocation: "run --no-stream --json",
+    field: "choices[].finish_reason",
+    type: "string",
+  },
+  { invocation: "run --no-stream --json", field: "usage.prompt_tokens", type: "number" },
+  {
+    invocation: "run --no-stream --json",
+    field: "usage.completion_tokens",
+    type: "number",
+  },
+  { invocation: "run --no-stream --json", field: "usage.total_tokens", type: "number" },
+  {
+    invocation: "run --no-stream --json",
+    field: "usage.prompt_tokens_details.cached_tokens",
+    type: "number",
+  },
+  { invocation: "run --no-stream --json", field: "cost", type: "number" },
+  { invocation: "run --no-stream --json", field: "currency", type: "string" },
+  { invocation: "run --no-stream --json", field: "inference_ms", type: "number" },
   { invocation: "login --json", field: "version", type: "1" },
   { invocation: "login --json", field: "profile", type: "string" },
   { invocation: "login --json", field: "source", type: "string" },
@@ -1002,6 +1062,7 @@ const originalJson = [
  */
 async function jsonContractDocument(invocation) {
   const agentOn = invocation === "<agent> on --json";
+  const runJson = invocation === "run --json" || invocation === "run --no-stream --json";
   const override = mkdtempSync(join(sandbox.dir, "json-contract-"));
   let result;
   if (invocation === "models --json") {
@@ -1016,6 +1077,23 @@ async function jsonContractDocument(invocation) {
           AIAND_BASE_URL: `${url}/stub/vision-catalog`,
         }),
       });
+    });
+  } else if (runJson) {
+    await withMockGateway(async ({ url }) => {
+      result = await runCli(
+        ["run", "-m", "m/run-metrics", ...invocation.split(/\s+/).slice(1), "hi"],
+        {
+          env: cliEnv({
+            AIAND_CONFIG_DIR: override,
+            AIAND_HOME: join(override, "home"),
+            AIAND_PROFILE: undefined,
+            AIAND_API_KEY: FAKE_API_KEY,
+            AIAND_AUTH_URL: undefined,
+            AIAND_BASE_URL: `${url}/stub/run-metrics`,
+          }),
+          stdin: "ignore",
+        },
+      );
     });
   } else {
     let args = invocation.split(/\s+/);
@@ -1046,11 +1124,18 @@ async function jsonContractDocument(invocation) {
     result = await runCli(args, { env });
   }
   assert.equal(result.code, 0, result.stderr);
+  if (runJson) assert.equal(result.stderr, "");
   const output = JSON.parse(result.stdout);
   assert.ok(
     output !== null && typeof output === "object" && !Array.isArray(output),
     `${invocation} returns a JSON object`,
   );
+  if (runJson) {
+    assert.ok(
+      Array.isArray(output.choices) && output.choices.length > 0,
+      `${invocation} uses a nonempty choices fixture`,
+    );
+  }
   if (invocation === "models --json") {
     assert.ok(Array.isArray(output.models), `${invocation} models is an array`);
     assert.equal(output.models.length, 2, `${invocation} uses a populated catalog fixture`);
@@ -1072,47 +1157,42 @@ async function jsonContractDocument(invocation) {
  * @param {string} invocation
  */
 function assertJsonField(output, row, invocation) {
-  const primitiveArrayPath = /^([A-Za-z_][A-Za-z0-9_]*)\[\]$/.exec(row.field);
-  if (primitiveArrayPath) {
-    const [, arrayField] = primitiveArrayPath;
-    assert.ok(Object.hasOwn(output, arrayField), `${invocation} includes ${arrayField}`);
-    const elements = output[arrayField];
-    assert.ok(Array.isArray(elements), `${invocation} ${arrayField} is an array`);
-    for (const [index, element] of elements.entries()) {
-      assertJsonField(
-        { value: element },
-        { ...row, field: "value" },
-        `${invocation} ${arrayField}[${index}]`,
-      );
-    }
-    return;
-  }
-
-  const elementPath = /^([A-Za-z_][A-Za-z0-9_]*)\[\]\.([A-Za-z_][A-Za-z0-9_]*)$/.exec(row.field);
-  if (elementPath) {
-    const [, arrayField, elementField] = elementPath;
-    assert.ok(Object.hasOwn(output, arrayField), `${invocation} includes ${arrayField}`);
-    const elements = output[arrayField];
-    assert.ok(Array.isArray(elements), `${invocation} ${arrayField} is an array`);
-    for (const [index, element] of elements.entries()) {
-      assert.ok(
-        element !== null && typeof element === "object" && !Array.isArray(element),
-        `${invocation} ${arrayField}[${index}] is an object`,
-      );
-      assertJsonField(
-        element,
-        { ...row, field: elementField },
-        `${invocation} ${arrayField}[${index}]`,
-      );
-    }
-    return;
-  }
-
-  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(row.field)) {
+  const segments = row.field.split(".");
+  const segment = /^([A-Za-z_][A-Za-z0-9_]*)(\[\])?$/.exec(segments[0] ?? "");
+  if (!segment) {
     throw new Error(`Unsupported documented field path ${row.field} for ${invocation}`);
   }
-  assert.ok(Object.hasOwn(output, row.field), `${invocation} includes ${row.field}`);
-  const value = output[row.field];
+  const [, field, arrayMarker] = segment;
+  assert.ok(Object.hasOwn(output, field), `${invocation} includes ${field}`);
+  const value = output[field];
+  const remainingPath = segments.slice(1).join(".");
+
+  if (arrayMarker) {
+    assert.ok(Array.isArray(value), `${invocation} ${field} is an array`);
+    for (const [index, element] of value.entries()) {
+      const elementInvocation = `${invocation} ${field}[${index}]`;
+      if (remainingPath) {
+        assert.ok(
+          element !== null && typeof element === "object" && !Array.isArray(element),
+          `${elementInvocation} is an object`,
+        );
+        assertJsonField(element, { ...row, field: remainingPath }, elementInvocation);
+      } else {
+        assertJsonField({ value: element }, { ...row, field: "value" }, elementInvocation);
+      }
+    }
+    return;
+  }
+
+  if (remainingPath) {
+    assert.ok(
+      value !== null && typeof value === "object" && !Array.isArray(value),
+      `${invocation} ${field} is an object`,
+    );
+    assertJsonField(value, { ...row, field: remainingPath }, `${invocation} ${field}`);
+    return;
+  }
+
   switch (row.type) {
     case "1":
       assert.equal(value, 1, `${invocation} ${row.field} is literal 1`);

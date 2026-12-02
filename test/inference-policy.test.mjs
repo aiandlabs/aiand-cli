@@ -108,6 +108,7 @@ function runInference(env, args = []) {
 }
 
 const expectedCompletion = {
+  version: 1,
   id: "chatcmpl-run-metrics",
   object: "chat.completion",
   created: 1700000000,

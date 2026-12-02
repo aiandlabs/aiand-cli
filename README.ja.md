@@ -571,6 +571,42 @@ aiand config path                                # ファイルの場所
 | `models --json` | `models[].input_per_1m` | `string` | 100 万トークン当たりの入力価格 |
 | `models --json` | `models[].output_per_1m` | `string` | 100 万トークン当たりの出力価格 |
 | `models --json` | `models[].cached_input_per_1m` | `nullable string` | 100 万トークン当たりのキャッシュ済み入力価格、または `null` |
+| `run --json` | `version` | `1` | CLI が管理するトップレベルの JSON スキーマバージョン |
+| `run --json` | `id` | `string` | 補完の識別子 |
+| `run --json` | `object` | `string` | 補完オブジェクトの種類 |
+| `run --json` | `created` | `number` | 補完の作成タイムスタンプ |
+| `run --json` | `model` | `string` | 補完を生成したモデル |
+| `run --json` | `choices` | `array` | 補完の選択肢 |
+| `run --json` | `choices[].index` | `number` | 選択肢のインデックス |
+| `run --json` | `choices[].message.role` | `string` | メッセージの役割 |
+| `run --json` | `choices[].message.content` | `string` | 回答テキスト |
+| `run --json` | `choices[].message.reasoning_content` | `string` | 推論が存在する場合の推論テキスト |
+| `run --json` | `choices[].finish_reason` | `string` | 選択肢が終了した理由 |
+| `run --json` | `usage.prompt_tokens` | `number` | プロンプトのトークン数 |
+| `run --json` | `usage.completion_tokens` | `number` | 補完のトークン数 |
+| `run --json` | `usage.total_tokens` | `number` | 合計トークン数 |
+| `run --json` | `usage.prompt_tokens_details.cached_tokens` | `number` | キャッシュ済みプロンプトのトークン数 |
+| `run --json` | `cost` | `number` | メトリクスが利用可能な場合の補完コスト |
+| `run --json` | `currency` | `string` | メトリクスが利用可能な場合のコスト通貨 |
+| `run --json` | `inference_ms` | `number` | メトリクスが利用可能な場合の推論時間(ミリ秒) |
+| `run --no-stream --json` | `version` | `1` | CLI が管理するトップレベルの JSON スキーマバージョン |
+| `run --no-stream --json` | `id` | `string` | 補完の識別子 |
+| `run --no-stream --json` | `object` | `string` | 補完オブジェクトの種類 |
+| `run --no-stream --json` | `created` | `number` | 補完の作成タイムスタンプ |
+| `run --no-stream --json` | `model` | `string` | 補完を生成したモデル |
+| `run --no-stream --json` | `choices` | `array` | 補完の選択肢 |
+| `run --no-stream --json` | `choices[].index` | `number` | 選択肢のインデックス |
+| `run --no-stream --json` | `choices[].message.role` | `string` | メッセージの役割 |
+| `run --no-stream --json` | `choices[].message.content` | `string` | 回答テキスト |
+| `run --no-stream --json` | `choices[].message.reasoning_content` | `string` | 推論が存在する場合の推論テキスト |
+| `run --no-stream --json` | `choices[].finish_reason` | `string` | 選択肢が終了した理由 |
+| `run --no-stream --json` | `usage.prompt_tokens` | `number` | プロンプトのトークン数 |
+| `run --no-stream --json` | `usage.completion_tokens` | `number` | 補完のトークン数 |
+| `run --no-stream --json` | `usage.total_tokens` | `number` | 合計トークン数 |
+| `run --no-stream --json` | `usage.prompt_tokens_details.cached_tokens` | `number` | キャッシュ済みプロンプトのトークン数 |
+| `run --no-stream --json` | `cost` | `number` | メトリクスが利用可能な場合の補完コスト |
+| `run --no-stream --json` | `currency` | `string` | メトリクスが利用可能な場合のコスト通貨 |
+| `run --no-stream --json` | `inference_ms` | `number` | メトリクスが利用可能な場合の推論時間(ミリ秒) |
 | `login --json` | `version` | `1` | 何も変更しないログインレポートの JSON スキーマバージョン |
 | `login --json` | `profile` | `string` | 選択されたプロファイル名 |
 | `login --json` | `source` | `string` | 保持したセッションの発行元を示す `AIAND_API_KEY`、`pasted-key`、または `device-login` |
@@ -586,6 +622,8 @@ aiand config path                                # ファイルの場所
 `<agent> on --json` では、`<agent>` は登録されているすべてのエージェント ID またはエイリアスを意味します。`agent` フィールドは、エイリアスで実行した場合も正規の登録済みエージェント ID です。`files[]` と `warnings[]` の行は、対応する配列のすべての要素に、記載した `string` 型を適用します。
 
 `models` のカタログエントリにある、表にない追加フィールドは実験的なままで、1.0 の安定性の約束の対象外です。
+
+`run --json` のデフォルトのストリーミングモードは、`run --no-stream --json` と同じ補完の形を再構成します。`choices[].message.reasoning_content` は推論が存在する場合に含まれます。`cost`、`currency`、`inference_ms` は、ストリーミングの metrics イベントまたは非ストリーミングのレスポンスヘッダーからメトリクスが利用可能な場合に含まれます。表にないゲートウェイ由来の補完・メッセージ・使用量の追加フィールドは実験的なままで、1.0 の安定性の約束の対象外です。
 
 `login --json` のこれらの行は、現在、何も変更しない次の 2 つのレポートだけを対象とします。`AIAND_API_KEY` をセッションとして使い、何も保存しない場合と、対話形式のユーザーが置き換えを拒否して既存セッションを保持する場合です。`source` は、環境変数キーのレポートでは `AIAND_API_KEY`、保持した貼り付けキーのセッションでは `pasted-key`、保持したブラウザまたはデバイスログインのセッションでは `device-login` です。これら 2 つのレポートでは、記載した 3 つのフィールドのみが安定しています。その他のすべての `login --json` 出力と、上記に記載していないログインのフィールドは、引き続き実験的です。
 
