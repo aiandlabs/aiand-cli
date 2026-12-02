@@ -64,7 +64,7 @@ export async function run(
 
   models = sortModels(models, oneOf(parsed, "sort", MODEL_SORTS, "id"));
 
-  if (bool(parsed, "json")) return json(models);
+  if (bool(parsed, "json")) return json({ version: 1, models });
 
   if (models.length === 0) {
     out(style.dim("No models matched."));
