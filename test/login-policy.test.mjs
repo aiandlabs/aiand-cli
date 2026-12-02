@@ -805,7 +805,7 @@ describe("managed inference and status baseUrl", { concurrency: 1 }, () => {
 
 // #5074
 describe("managed agent and Launcher baseUrl", { concurrency: 1 }, () => {
-  test("managed baseUrl wins for aiand opencode on and run-agent over stored, environment, and --base-url values through dist/index.js", async () => {
+  test("managed and explicit base URLs route aiand opencode on and run-agent with their bound credential through dist/index.js", async () => {
     for (const kind of ["stored-only", "environment-only", "flag-only"]) {
       const root = sandbox(`managed-agent-${kind}-`);
       await withGatewayPair(root, async ({ managed, competing, managedLog, competingLog }) => {
@@ -815,29 +815,33 @@ describe("managed agent and Launcher baseUrl", { concurrency: 1 }, () => {
           credential: { url: managed.url },
         });
         if (kind === "stored-only") seedStoredProfile(cli, competing.url);
+        if (kind === "flag-only") seedDefaultCredential(cli, competing.url);
         const env =
           kind === "environment-only"
             ? { ...cli.env, AIAND_BASE_URL: competing.url, AIAND_AUTH_URL: competing.url }
             : cli.env;
         const endpointArgs = kind === "flag-only" ? ["--base-url", competing.url] : [];
+        const selected = kind === "flag-only" ? competing : managed;
+        const selectedLog = kind === "flag-only" ? competingLog : managedLog;
+        const unusedLog = kind === "flag-only" ? managedLog : competingLog;
 
         const launched = await runCli(["run-agent", "opencode", ...endpointArgs], { env });
         assert.equal(launched.code, 0, launched.stderr);
         const injected = capturedOpencodeConfig(cli);
-        assert.equal(injected.provider.aiand.options.baseURL, `${managed.url}/v1`);
+        assert.equal(injected.provider.aiand.options.baseURL, `${selected.url}/v1`);
         const keyFile = injected.provider.aiand.options.apiKey.slice("{file:".length, -1);
         assert.equal(existsSync(keyFile), false, "the live key overlay was removed");
         assertNoOpencodeSetup(cli);
-        assertOnlyCatalogRequest(managedLog, `Bearer ${FAKE_API_KEY}`);
+        assertOnlyCatalogRequest(selectedLog, `Bearer ${FAKE_API_KEY}`);
 
-        const beforeOn = requests(managedLog).length;
+        const beforeOn = requests(selectedLog).length;
         const enabled = await runCli(["opencode", "on", "--json", ...endpointArgs], { env });
         assert.equal(enabled.code, 0, enabled.stderr);
         const wired = JSON.parse(readFileSync(opencodeConfigPath(cli), "utf8"));
-        assert.equal(wired.provider.aiand.options.baseURL, `${managed.url}/v1`);
+        assert.equal(wired.provider.aiand.options.baseURL, `${selected.url}/v1`);
         assert.equal(wired.provider.aiand.options.apiKey, FAKE_API_KEY);
-        assertOpencodeOnRequests(managedLog, `Bearer ${FAKE_API_KEY}`, beforeOn);
-        assert.deepEqual(requests(competingLog), []);
+        assertOpencodeOnRequests(selectedLog, `Bearer ${FAKE_API_KEY}`, beforeOn);
+        assert.deepEqual(requests(unusedLog), []);
       });
     }
   });

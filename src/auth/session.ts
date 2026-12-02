@@ -1,5 +1,5 @@
 import type { Session } from "../api/client.js";
-import { openSession } from "../api/client.js";
+import { assertEnvKeyTarget, envApiKey, openSession } from "../api/client.js";
 import { NotLoggedInError } from "../cli/errors.js";
 import { confirm, isInteractive } from "../cli/prompt.js";
 import * as login from "../commands/login.js";
@@ -10,6 +10,11 @@ export type ResolvedSession = {
   /** Null under AIAND_API_KEY: the key is the user's own and goes where they point it. */
   credential: Session["credential"];
 };
+
+/** Check an environment key against the endpoint selected before managed policy. */
+export function assertCurrentEnvironmentKeyTarget(profileOverride?: string): void {
+  if (envApiKey()) assertEnvKeyTarget(resolveProfile(profileOverride).apiUrl);
+}
 
 /**
  * A usable API key or a clean exit. Signed-out interactive users are offered

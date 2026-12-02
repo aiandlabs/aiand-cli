@@ -13,7 +13,7 @@ import {
 import { AGENTS } from "../agents/registry.js";
 import { agentOff, agentOn, agentStatus, sessionCatalog } from "../agents/setup.js";
 import type { AgentAdapter, Verb } from "../agents/types.js";
-import { requireSessionKey } from "../auth/session.js";
+import { assertCurrentEnvironmentKeyTarget, requireSessionKey } from "../auth/session.js";
 import { bool, type Parsed, parse, str } from "../cli/args.js";
 import { CliError } from "../cli/errors.js";
 import { err, fields, json, out, printNotes, safeLine, style, styled } from "../cli/output.js";
@@ -129,7 +129,9 @@ async function runOpen(
   if (adapter.id === "copilot" && probe?.active) {
     const [requestedModel] = takeFlagValues(passthrough, ["--model"]).values.slice(-1);
     if (requestedModel !== undefined) {
-      applyManagedBaseUrl(await readManagedPolicy());
+      const policy = await readManagedPolicy();
+      assertCurrentEnvironmentKeyTarget(profile);
+      applyManagedBaseUrl(policy);
       const { key } = await requireSessionKey(profile);
       const { apiUrl } = resolveProfile(profile);
       const signedInCatalog = await sessionCatalog(key, apiUrl);
@@ -152,6 +154,7 @@ async function runOpen(
     ).values.slice(-1);
     const result = await agentOn(adapter, {
       profile,
+      baseUrl: str(target, "base-url"),
       launchModel,
       // Copilot's raw catalog id must be rejected, not silently replaced by a
       // default. Keep native on the existing launch-model path.
@@ -197,6 +200,7 @@ async function runOn(adapter: AgentAdapter, parsed: Parsed, jsonOut: boolean): P
     fastModel: str(parsed, "fast-model"),
     force: bool(parsed, "force"),
     profile: str(parsed, "profile"),
+    baseUrl: str(parsed, "base-url"),
   });
 
   if (jsonOut) {
