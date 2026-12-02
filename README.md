@@ -777,6 +777,19 @@ string or `null`.
 | `login --json` | `version` | `1` | The JSON-schema version of a no-op login report |
 | `login --json` | `profile` | `string` | The selected profile name |
 | `login --json` | `source` | `string` | `AIAND_API_KEY`, `pasted-key`, or `device-login`, identifying the retained session's source |
+| `<agent> on --json` | `version` | `1` | The JSON-schema version |
+| `<agent> on --json` | `agent` | `string` | The canonical registered agent id |
+| `<agent> on --json` | `state` | `string` | The literal `on` |
+| `<agent> on --json` | `model` | `string` | The wired model |
+| `<agent> on --json` | `files` | `array` | The files written by the adapter |
+| `<agent> on --json` | `files[]` | `string` | One written-file path |
+| `<agent> on --json` | `warnings` | `array` | The setup warnings |
+| `<agent> on --json` | `warnings[]` | `string` | One setup warning |
+
+For `<agent> on --json`, `<agent>` means every registered agent id or alias.
+The `agent` field is the canonical registered id, including when an alias is
+used. The `files[]` and `warnings[]` rows apply their stated string type to
+every element of the corresponding array.
 
 For `login --json`, these rows currently describe only the two no-op reports:
 using `AIAND_API_KEY` as the session without storing anything, and retaining
