@@ -180,7 +180,9 @@ try {
   }
   const releaseOutput = `${releaseProbe.stdout ?? ""}\n${releaseProbe.stderr ?? ""}`;
   const escapedVersion = release.version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const versionToken = new RegExp(`(?<![0-9A-Za-z.+-])${escapedVersion}(?![0-9A-Za-z.+-])`);
+  const versionToken = new RegExp(
+    `(?<![0-9A-Za-z.+-])${escapedVersion}(?![0-9A-Za-z+-])(?!\\.[0-9A-Za-z])`,
+  );
   if (!versionToken.test(releaseOutput)) {
     throw new Error(
       `Copilot CLI release check expected version ${release.version}, got ${JSON.stringify(releaseOutput.trim())}`,

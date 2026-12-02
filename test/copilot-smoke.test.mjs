@@ -33,7 +33,11 @@ appendFileSync(
   JSON.stringify({ args, env: process.env }) + "\n",
 );
 if (args.length === 2 && args[0] === "--no-auto-update" && args[1] === "--version") {
-  process.stdout.write("copilot/" + process.env.AIAND_TEST_COPILOT_REPORTED_VERSION + "\n");
+  process.stdout.write(
+    "GitHub Copilot CLI " +
+      process.env.AIAND_TEST_COPILOT_REPORTED_VERSION +
+      ".\nRun 'copilot update' to check for updates.\n",
+  );
   process.exit(Number(process.env.AIAND_TEST_COPILOT_VERSION_EXIT));
 }
 
