@@ -20,6 +20,8 @@ import {
   unprovenIssuer,
   updateProfile,
 } from "../config.js";
+import { applyManagedBaseUrl } from "../endpoint-policy.js";
+import { type LoadedPolicy, readManagedPolicy } from "../policy.js";
 import { routedAgents } from "./agent.js";
 
 export const help = `${style.bold("aiand config")} -- inspect and change stored settings
@@ -39,11 +41,17 @@ Settable keys
 Environment variables override stored settings: AIAND_API_KEY, AIAND_BASE_URL,
 AIAND_AUTH_URL, AIAND_PROFILE, AIAND_CONFIG_DIR.`;
 
-export async function run(argv: string[]): Promise<void> {
+export async function run(
+  argv: string[],
+  readPolicy: () => Promise<LoadedPolicy> = readManagedPolicy,
+): Promise<void> {
   const parsed = parse(argv);
   if (bool(parsed, "help")) return out(help);
 
   const [subcommand, ...rest] = parsed.positionals;
+  if (subcommand === undefined || subcommand === "set" || subcommand === "use") {
+    applyManagedBaseUrl(await readPolicy());
+  }
 
   switch (subcommand) {
     case undefined:
