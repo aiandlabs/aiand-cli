@@ -59,7 +59,7 @@ export async function run(argv: string[]): Promise<void> {
 
   models = sortModels(models, oneOf(parsed, "sort", MODEL_SORTS, "id"));
 
-  if (bool(parsed, "json")) return json(models);
+  if (bool(parsed, "json")) return json({ version: 1, models });
 
   if (models.length === 0) {
     out(style.dim("No models matched."));

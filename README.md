@@ -748,8 +748,10 @@ or meaning requires a new major version.
 
 An `array` field is a JSON array. A field such as `profiles[].name` applies to
 every element of the `profiles` array: each element must be an object that owns
-a `name` field of the stated type. A `nullable string` field is either a JSON
-string or `null`.
+a `name` field of the stated type. A `number` field is a JSON number. A
+`nullable string` field is either a JSON string or `null`; a `nullable number`
+field is either a JSON number or `null`; and a `nullable array` field is either
+a JSON array or `null`.
 
 | Invocation | Field | Type | Description |
 | --- | --- | --- | --- |
@@ -774,6 +776,27 @@ string or `null`.
 | `config profiles --json` | `profiles[].name` | `string` | The profile name |
 | `config profiles --json` | `profiles[].active` | `boolean` | Whether the profile is the selected default |
 | `config profiles --json` | `profiles[].signed_in` | `boolean` | Whether the profile has a loadable credential |
+| `models --json` | `version` | `1` | The JSON-schema version |
+| `models --json` | `models` | `array` | The filtered catalog entries in requested sort order |
+| `models --json` | `models[].id` | `string` | The model identifier |
+| `models --json` | `models[].name` | `string` | The model display name |
+| `models --json` | `models[].object` | `string` | The catalog object type |
+| `models --json` | `models[].created` | `number` | The gateway-provided creation timestamp |
+| `models --json` | `models[].owned_by` | `string` | The model owner |
+| `models --json` | `models[].provider` | `string` | The model provider |
+| `models --json` | `models[].context_window` | `number` | The context-window size in tokens |
+| `models --json` | `models[].max_output_tokens` | `nullable number` | The maximum output tokens, or `null` when unspecified |
+| `models --json` | `models[].capabilities` | `array` | The model capability tags |
+| `models --json` | `models[].reasoning_efforts` | `nullable array` | The supported reasoning efforts, or `null` |
+| `models --json` | `models[].reasoning_effort_default` | `nullable string` | The default reasoning effort, or `null` |
+| `models --json` | `models[].description` | `nullable string` | The model description, or `null` |
+| `models --json` | `models[].currency` | `string` | The billing currency for the prices |
+| `models --json` | `models[].input_per_1m` | `string` | The input price per one million tokens |
+| `models --json` | `models[].output_per_1m` | `string` | The output price per one million tokens |
+| `models --json` | `models[].cached_input_per_1m` | `nullable string` | The cached-input price per one million tokens, or `null` |
+
+Unlisted additive fields on catalog entries in `models` remain experimental and
+outside the 1.0 stability promise.
 
 Only invocations listed in this table are covered by this contract. Every
 unlisted `--json` output remains experimental and outside the 1.0 stability
