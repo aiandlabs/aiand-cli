@@ -994,6 +994,46 @@ const originalJson = [
   { invocation: "<agent> on --json", field: "files[]", type: "string" },
   { invocation: "<agent> on --json", field: "warnings", type: "array" },
   { invocation: "<agent> on --json", field: "warnings[]", type: "string" },
+  {
+    invocation: "config set api-url https://api.example.com --json",
+    field: "version",
+    type: "1",
+  },
+  {
+    invocation: "config set api-url https://api.example.com --json",
+    field: "profile",
+    type: "string",
+  },
+  {
+    invocation: "config set api-url https://api.example.com --json",
+    field: "key",
+    type: "string",
+  },
+  {
+    invocation: "config set api-url https://api.example.com --json",
+    field: "value",
+    type: "string",
+  },
+  {
+    invocation: "config set auth-url https://auth.example.com --json",
+    field: "version",
+    type: "1",
+  },
+  {
+    invocation: "config set auth-url https://auth.example.com --json",
+    field: "profile",
+    type: "string",
+  },
+  {
+    invocation: "config set auth-url https://auth.example.com --json",
+    field: "key",
+    type: "string",
+  },
+  {
+    invocation: "config set auth-url https://auth.example.com --json",
+    field: "value",
+    type: "string",
+  },
 ];
 
 /**

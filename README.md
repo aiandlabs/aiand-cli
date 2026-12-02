@@ -769,6 +769,14 @@ a JSON array or `null`.
 | `config set model picked-model --json` | `profile` | `string` | The profile that received the setting |
 | `config set model picked-model --json` | `key` | `string` | The setting key that was changed |
 | `config set model picked-model --json` | `value` | `string` | The new setting value |
+| `config set api-url https://api.example.com --json` | `version` | `1` | The JSON-schema version |
+| `config set api-url https://api.example.com --json` | `profile` | `string` | The profile that received the setting |
+| `config set api-url https://api.example.com --json` | `key` | `string` | The setting key that was changed |
+| `config set api-url https://api.example.com --json` | `value` | `string` | The new setting value |
+| `config set auth-url https://auth.example.com --json` | `version` | `1` | The JSON-schema version |
+| `config set auth-url https://auth.example.com --json` | `profile` | `string` | The profile that received the setting |
+| `config set auth-url https://auth.example.com --json` | `key` | `string` | The setting key that was changed |
+| `config set auth-url https://auth.example.com --json` | `value` | `string` | The new setting value |
 | `config use work --json` | `version` | `1` | The JSON-schema version |
 | `config use work --json` | `profile` | `string` | The newly selected default profile |
 | `config profiles --json` | `version` | `1` | The JSON-schema version |

@@ -560,8 +560,14 @@ describe("`config set` before an old credential's first use", { concurrency: 1 }
       join(cfg, "wired.json"),
       `${JSON.stringify({ opencode: { profile: "default", api_url: A.url } })}\n`,
     );
-    const { code, stderr } = await cli(cfg, ["config", "set", "api-url", B.url]);
+    const { code, stdout, stderr } = await cli(cfg, ["config", "set", "api-url", B.url, "--json"]);
     assert.equal(code, 0);
+    assert.deepEqual(JSON.parse(stdout), {
+      version: 1,
+      profile: "default",
+      key: "api-url",
+      value: B.url,
+    });
     assert.match(stderr, /\[opencode\] Still wired to http:\/\/127\.0\.0\.1:\d+/);
     const quiet = await cli(cfg, ["config", "set", "api-url", A.url]);
     assert.doesNotMatch(quiet.stderr, /Still wired/);
