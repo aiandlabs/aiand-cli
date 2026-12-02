@@ -545,6 +545,10 @@ and are not yet covered by the 1.0 stability promise.
 | command:usage | `--metrics` | - | no | Show the full usage metric breakdown |
 | command:usage | `--json` | - | no | Produce machine-readable output |
 | command:orgs | `--json` | - | no | Produce machine-readable output |
+| command:config | `--profile` | - | yes | Use a stored profile |
+| command:config | `--base-url` | - | yes | Use a different API endpoint |
+| command:config | `--json` | - | no | Produce machine-readable output |
+| command:config | `--help` | `-h` | no | Show help |
 | command:init | `--all` | - | no | Wire every detected agent |
 | command:init | `--off` | - | no | Turn agents off instead of on |
 | command:init | `--force` | - | no | Proceed despite the applicable guard |

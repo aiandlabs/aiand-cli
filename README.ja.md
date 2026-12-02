@@ -360,6 +360,10 @@ pwsh -ExecutionPolicy Bypass -File "$env:USERPROFILE\.aiand\cli\install.ps1" uni
 | command:usage | `--metrics` | - | no | 概要ではなくすべての指標の内訳を表示 |
 | command:usage | `--json` | - | no | 使用量を機械可読形式で出力 |
 | command:orgs | `--json` | - | no | 所属組織を機械可読形式で出力 |
+| command:config | `--profile` | - | yes | 保存済みプロファイルを使用 |
+| command:config | `--base-url` | - | yes | 別の API エンドポイントを指定 |
+| command:config | `--json` | - | no | 機械可読形式で出力 |
+| command:config | `--help` | `-h` | no | このヘルプを表示 |
 | command:init | `--all` | - | no | 検出したすべてのエージェントを ai& に接続 |
 | command:init | `--off` | - | no | 接続ではなくエージェントの aiand ルーティングを解除 |
 | command:init | `--force` | - | no | アプリがメモリ内に設定を保持している場合に終了ガードを回避 |

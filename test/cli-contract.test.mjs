@@ -617,6 +617,11 @@ const originalFlags = [
   { owner: "agent:jouzu", long: "--profile", short: null, takesValue: true },
   { owner: "agent:jouzu", long: "--base-url", short: null, takesValue: true },
   { owner: "agent:jouzu", long: "--help", short: "-h", takesValue: false },
+  // #5086 Config command flags are stable and exercised by the probes below.
+  { owner: "command:config", long: "--profile", short: null, takesValue: true },
+  { owner: "command:config", long: "--base-url", short: null, takesValue: true },
+  { owner: "command:config", long: "--json", short: null, takesValue: false },
+  { owner: "command:config", long: "--help", short: "-h", takesValue: false },
 ];
 
 test("English flag reference matches top-level, command, and agent help", async () => {
