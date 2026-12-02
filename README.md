@@ -806,6 +806,33 @@ an array and every element must have the stated type; in particular, a present
 | `models --json` | `models[].input_per_1m` | `string` | The input price per one million tokens |
 | `models --json` | `models[].output_per_1m` | `string` | The output price per one million tokens |
 | `models --json` | `models[].cached_input_per_1m` | `nullable string` | The cached-input price per one million tokens, or `null` |
+| `logs --json` | `version` | `1` | The CLI-owned top-level JSON-schema version |
+| `logs --json` | `logs` | `array` | The log entries in request order |
+| `logs --json` | `logs[].id` | `string` | The request log identifier |
+| `logs --json` | `logs[].model` | `string` | The model that served the request |
+| `logs --json` | `logs[].api_key` | `string` | The API key identifier reported by the gateway |
+| `logs --json` | `logs[].status_code` | `number` | The HTTP response status code |
+| `logs --json` | `logs[].ttft_ms` | `nullable number` | The time to first token in milliseconds, or `null` |
+| `logs --json` | `logs[].latency_ms` | `nullable number` | The request latency in milliseconds, or `null` |
+| `logs --json` | `logs[].input_tokens` | `nullable number` | The input token count, or `null` |
+| `logs --json` | `logs[].output_tokens` | `nullable number` | The output token count, or `null` |
+| `logs --json` | `logs[].cached_tokens` | `nullable number` | The cached input token count, or `null` |
+| `logs --json` | `logs[].cost` | `nullable string` | The request cost, or `null` |
+| `logs --json` | `logs[].currency` | `nullable string` | The cost currency, or `null` |
+| `logs --json` | `logs[].created_at` | `string` | The request creation timestamp |
+| `logs --follow --json` | `version` | `1` | The CLI-owned top-level JSON-schema version of each NDJSON record |
+| `logs --follow --json` | `id` | `string` | The request log identifier |
+| `logs --follow --json` | `model` | `string` | The model that served the request |
+| `logs --follow --json` | `api_key` | `string` | The API key identifier reported by the gateway |
+| `logs --follow --json` | `status_code` | `number` | The HTTP response status code |
+| `logs --follow --json` | `ttft_ms` | `nullable number` | The time to first token in milliseconds, or `null` |
+| `logs --follow --json` | `latency_ms` | `nullable number` | The request latency in milliseconds, or `null` |
+| `logs --follow --json` | `input_tokens` | `nullable number` | The input token count, or `null` |
+| `logs --follow --json` | `output_tokens` | `nullable number` | The output token count, or `null` |
+| `logs --follow --json` | `cached_tokens` | `nullable number` | The cached input token count, or `null` |
+| `logs --follow --json` | `cost` | `nullable string` | The request cost, or `null` |
+| `logs --follow --json` | `currency` | `nullable string` | The cost currency, or `null` |
+| `logs --follow --json` | `created_at` | `string` | The request creation timestamp |
 | `run --json` | `version` | `1` | The CLI-owned top-level JSON-schema version |
 | `run --json` | `id` | `string` | The completion identifier |
 | `run --json` | `object` | `string` | The completion object type |
@@ -890,6 +917,14 @@ and `warnings[]` describes every warning.
 
 Unlisted additive fields on catalog entries in `models` remain experimental and
 outside the 1.0 stability promise.
+
+`logs --json` prints one JSON document with a top-level `version` and a `logs`
+array, including `{ "version": 1, "logs": [] }` when no entries match. In
+contrast, `logs --follow --json` prints one standalone NDJSON object per fresh
+entry after the initial seed; those records have their own top-level `version`
+and are not wrapped in the single-document `logs` envelope. Unlisted additive
+gateway log-entry fields remain experimental and outside the 1.0 stability
+promise in both modes.
 
 For `run --json`, the default streaming mode reconstructs the same completion
 shape as `run --no-stream --json`. `choices[].message.reasoning_content` is
