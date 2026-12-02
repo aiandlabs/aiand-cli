@@ -532,7 +532,7 @@ aiand config path                                # ファイルの場所
 
 以下の表に記載した必須フィールド、リテラルのスキーマバージョン、フィールドの型と意味は、2.0 まで安定しています。表に記載したドキュメントには新しいフィールドを追加できます。利用側は、知らないフィールドを無視しなければなりません。必須フィールドの削除や改名、リテラルバージョンの変更、記載済みフィールドの型や意味の変更には、新しいメジャーバージョンが必要です。
 
-`object` 型は null でも配列でもない JSON オブジェクトを表します。`array` 型は JSON 配列を表します。`profiles[].name` のような表記は、`profiles` 配列の各要素が、記載した型の `name` フィールドを持つオブジェクトでなければならないことを意味します。`number` 型は JSON 数値です。`nullable string` 型は JSON 文字列または `null`、`nullable number` 型は JSON 数値または `null`、`nullable array` 型は JSON 配列または `null` です。`optional string` または `optional array` のパスは省略できますが、null にはできず、存在する場合は必ず記載した型でなければなりません。`warnings[]` のような省略可能な配列要素パスでは、親が存在する場合は配列であり、すべての要素が記載した型でなければなりません。特に、存在する `warnings` 配列には文字列だけを含めなければなりません。
+`object` 型は null でも配列でもない JSON オブジェクトを表します。`array` 型は JSON 配列を表します。`profiles[].name` のような表記は、`profiles` 配列の各要素が、記載した型の `name` フィールドを持つオブジェクトでなければならないことを意味します。`number` 型は JSON 数値です。`nullable string` 型は JSON 文字列または `null`、`nullable number` 型は JSON 数値または `null`、`nullable array` 型は JSON 配列または `null` です。`optional string`、`optional array`、`optional boolean`、または `optional number` のパスは省略できますが、null にはできず、存在する場合は必ず記載した型でなければなりません。`warnings[]` のような省略可能な配列要素パスでは、親が存在する場合は配列であり、すべての要素が記載した型でなければなりません。特に、存在する `warnings` 配列には文字列だけを含めなければなりません。
 
 `usage --json` では、ゲートウェイのサマリーデータは CLI が管理する `version` と並ぶトップレベルに保持されます。`usage --metrics --json` は、メトリクスがない場合の `metrics: []` を含め、常に `{ "version": 1, "metrics": [...] }` のバージョン付きエンベロープを使います。いずれのゲートウェイ分析ペイロードでも、表にない追加フィールドは出力に保持されますが、実験的なものであり、1.0 の安定性の約束の対象外です。
 
@@ -673,6 +673,20 @@ aiand config path                                # ファイルの場所
 | `login --json` | `version` | `1` | 何も変更しないログインレポートの JSON スキーマバージョン |
 | `login --json` | `profile` | `string` | 選択されたプロファイル名 |
 | `login --json` | `source` | `string` | 保持したセッションの発行元を示す `AIAND_API_KEY`、`pasted-key`、または `device-login` |
+| `init opencode codex --json` | `version` | `1` | CLI が管理するトップレベルの JSON スキーマバージョン |
+| `init opencode codex --json` | `agents` | `array` | エージェントごとのセットアップ結果 |
+| `init opencode codex --json` | `message` | `optional string` | 検出に関する案内。結果バッチでは省略 |
+| `init opencode codex --json` | `detected` | `optional array` | 対話形式で選択できる、検出されたエージェント |
+| `init opencode codex --json` | `detected[]` | `optional string` | 検出されたエージェントの正規 ID |
+| `init opencode codex --json` | `agents[].agent` | `string` | 正規の登録済みエージェント ID |
+| `init opencode codex --json` | `agents[].state` | `string` | 失敗時のフォールバック状態を含む、リテラルの `on` または `off` |
+| `init opencode codex --json` | `agents[].note` | `optional string` | 解除処理の注記、または分離された失敗の診断メッセージ |
+| `init opencode codex --json` | `agents[].model` | `optional string` | 接続に成功した結果で設定されたモデル |
+| `init opencode codex --json` | `agents[].failed` | `optional boolean` | この行のセットアップが個別に失敗した場合は `true` |
+| `init opencode codex --json` | `agents[].hint` | `optional string` | 分離された CLI エラーから保持された対処方法 |
+| `init opencode codex --json` | `agents[].exit_code` | `optional number` | 分離された CLI エラーから保持された終了コード |
+| `init opencode codex --json` | `agents[].warnings` | `optional array` | セットアップの警告。ない場合は省略 |
+| `init opencode codex --json` | `agents[].warnings[]` | `optional string` | 1 つのセットアップ警告 |
 | `<agent> on --json` | `version` | `1` | JSON スキーマのバージョン |
 | `<agent> on --json` | `agent` | `string` | 正規の登録済みエージェント ID |
 | `<agent> on --json` | `state` | `string` | リテラルの `on` |
@@ -737,6 +751,10 @@ aiand config path                                # ファイルの場所
 | `status --json` | `locks.allowedAgents` | `optional string` | 許可エージェントをロックしている管理ポリシーのソース |
 | `status --json` | `locks.telemetry` | `optional string` | テレメトリーをロックしている管理ポリシーのソース |
 | `status --json` | `locks.selfUpdate` | `optional string` | 自己更新をロックしている管理ポリシーのソース |
+
+`init opencode codex --json` の行は、この代表的な呼び出しだけでなく、結果を値として返すすべての `aiand init ... --json` バリアントに共通する init エンベロープを定義します。エージェント名を指定したバッチと `--all` による接続バッチ、およびエージェント名を指定した解除バッチと自動解除バッチは、`version` と `agents` を持ち、結果行にはトップレベルの `message` と `detected` がありません。検出されたエージェントがない `aiand init --all --json` の結果は、`agents: []` と、正確に `No coding agents detected on this machine.` というメッセージを持ちます。検出されたエージェントがない裸の `aiand init --json` は、`agents: []` と、正確に `No coding agents detected on this machine. Install one and re-run aiand init.` というメッセージを持ちます。検出されたエージェントがある裸の `aiand init --json` は、代わりに `agents: []`、正規のエージェント ID からなる `detected` 配列、および TTY では正確に `Pass --all or name agents to wire them.`、非 TTY では正確に `Non-interactive: pass --all or name agents.` というメッセージを持ちます。`detected` 配列は、エージェントが検出されたこれらの検出結果にだけ存在します。接続済みエージェントがない自動 `aiand init --off --json` の結果は、メッセージを持たず、正確に `{ "version": 1, "agents": [] }` です。
+
+接続と解除に成功した init の行は、それぞれ `on` と `off` の状態を持ちます。個別に処理された接続の失敗は `state: "off"` を保持し、解除の失敗は `state: "on"` を保持します。個別に処理されたすべての失敗は `failed: true` と診断用の `note` を持ち、CLI エラーに由来する失敗は `hint` と数値の `exit_code` も保持します。接続に成功した行は `model` と、存在する場合は `warnings` を保持します。バッチは完全な JSON 結果を出力し、失敗した `exit_code` の最大値で終了します。失敗のコードが省略されている場合は 1 を既定とし、失敗した行がない場合は終了コード 0 です。エージェント行を含む init エンベロープ内の、表にない追加フィールドは実験的なままで、1.0 の安定性の約束の対象外です。
 
 `<agent> on --json`、`<agent> off --json`、`<agent> status --json` では、`<agent>` は登録されているすべてのエージェント ID またはエイリアスを意味します。`agent` フィールドは、エイリアスで実行した場合も正規の登録済みエージェント ID です。`files[]`、`slots[].key`、`slots[].label`、`slots[].model`、`warnings[]` の行は、対応する配列のすべての要素に、記載した要素の型を適用します。
 

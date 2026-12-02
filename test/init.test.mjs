@@ -575,11 +575,24 @@ describe("init: detection", () => {
     const { code, stdout } = await cli(["init", "--json"], { env: { PATH: noAgentsPath() } });
     assert.equal(code, 0);
     const parsed = JSON.parse(stdout);
+    assert.equal(parsed.version, 1);
     assert.deepEqual(parsed.agents, []);
     assert.equal(
       parsed.message,
       "No coding agents detected on this machine. Install one and re-run aiand init.",
     );
+  });
+
+  test("init --all --json with zero detected owns version 1 and preserves the empty message document", async () => {
+    const { code, stdout } = await cli(["init", "--all", "--json"], {
+      env: { PATH: noAgentsPath() },
+    });
+    assert.equal(code, 0);
+    assert.deepEqual(JSON.parse(stdout), {
+      version: 1,
+      agents: [],
+      message: "No coding agents detected on this machine.",
+    });
   });
 
   test("non-TTY init --json with detected agents is unchanged", async () => {
@@ -588,6 +601,7 @@ describe("init: detection", () => {
     const { code, stdout } = await cli(["init", "--json"], { env: { PATH: stubsOnlyPath() } });
     assert.equal(code, 0);
     assert.deepEqual(JSON.parse(stdout), {
+      version: 1,
       agents: [],
       message: "Non-interactive: pass --all or name agents.",
       detected: ["opencode"],
@@ -598,8 +612,12 @@ describe("init: detection", () => {
     const { outChunks, jsonChunks, err } = await runInitOnTty(["--json"], { path: noAgentsPath() });
     assert.equal(jsonChunks.length, 1, `one JSON write, got: ${JSON.stringify(outChunks)}`);
     const parsed = JSON.parse(jsonChunks[0]);
+    assert.equal(parsed.version, 1);
     assert.deepEqual(parsed.agents, []);
-    assert.match(parsed.message, /No coding agents detected/);
+    assert.equal(
+      parsed.message,
+      "No coding agents detected on this machine. Install one and re-run aiand init.",
+    );
     assert.ok(
       outChunks.every((c) => !c.includes("Which agents")),
       "no checkbox chrome",
@@ -614,7 +632,9 @@ describe("init: detection", () => {
     });
     assert.equal(jsonChunks.length, 1, `one JSON write, got: ${JSON.stringify(outChunks)}`);
     const parsed = JSON.parse(jsonChunks[0]);
+    assert.equal(parsed.version, 1);
     assert.deepEqual(parsed.agents, []);
+    assert.equal(parsed.message, "Pass --all or name agents to wire them.");
     assert.deepEqual(parsed.detected, ["opencode"]);
     assert.ok(
       outChunks.every((c) => !c.includes("Which agents")),
@@ -635,6 +655,7 @@ describe("init: detection", () => {
       });
       assert.equal(code, 0);
       assert.deepEqual(JSON.parse(stdout), {
+        version: 1,
         agents: [],
         message: "Non-interactive: pass --all or name agents.",
         detected: ["hermes"],
@@ -664,7 +685,9 @@ describe("init: failures", () => {
       env: { PATH: noAgentsPath() },
     });
     assert.equal(code, 127);
-    const [row] = JSON.parse(stdout).agents;
+    const parsed = JSON.parse(stdout);
+    assert.equal(parsed.version, 1);
+    const [row] = parsed.agents;
     assert.equal(row.agent, "opencode");
     assert.equal(row.failed, true);
     assert.equal(row.exit_code, 127);
@@ -688,7 +711,9 @@ describe("init: failures", () => {
       env: { PATH: stubsOnlyPath(), AIAND_API_KEY: "" },
     });
     assert.equal(code, 2);
-    const [row] = JSON.parse(stdout).agents;
+    const parsed = JSON.parse(stdout);
+    assert.equal(parsed.version, 1);
+    const [row] = parsed.agents;
     assert.equal(row.failed, true);
     assert.equal(row.exit_code, 2);
     assert.match(row.note, /Not logged in/);
@@ -734,7 +759,12 @@ describe("init: warnings", () => {
     plantOpencodeStub();
     const { code, stdout } = await cli(["init", "opencode", "--json"], { withStubs: true });
     assert.equal(code, 0);
-    const [row] = JSON.parse(stdout).agents;
+    const parsed = JSON.parse(stdout);
+    assert.equal(parsed.version, 1);
+    const [row] = parsed.agents;
+    assert.equal(row.agent, "opencode");
+    assert.equal(row.state, "on");
+    assert.equal(row.model, "aiand/zai-org/glm-5.3");
     assert.equal(row.failed, undefined);
     assert.ok(
       (row.warnings ?? []).some((w) => /text-only and can't take images/.test(w)),
@@ -746,6 +776,33 @@ describe("init: warnings", () => {
 // --- init / on / off / restore round-trips -----------------------------------------
 
 describe("init: wiring round-trips", () => {
+  test("init --off --json with no routed agents owns version 1 and preserves the empty document", async () => {
+    const { code, stdout } = await cli(["init", "--off", "--json"], {
+      env: { PATH: noAgentsPath() },
+    });
+    assert.equal(code, 0);
+    assert.deepEqual(JSON.parse(stdout), { version: 1, agents: [] });
+  });
+
+  test("init --off opencode --json owns version 1 and preserves subtractive off", async () => {
+    plantOpencodeStub();
+    writeSettings();
+    const path = stubsOnlyPath();
+
+    const on = await cli(["init", "opencode", "--json"], { env: { PATH: path } });
+    assert.equal(on.code, 0, on.stderr);
+    assert.notEqual(readFileSync(settingsPath(), "utf8"), ORIGINAL_SETTINGS);
+
+    const off = await cli(["init", "--off", "opencode", "--json"], { env: { PATH: path } });
+    assert.equal(off.code, 0, off.stderr);
+    assert.deepEqual(JSON.parse(off.stdout), {
+      version: 1,
+      agents: [{ agent: "opencode", state: "off" }],
+    });
+    assert.equal(readFileSync(settingsPath(), "utf8"), ORIGINAL_SETTINGS);
+    assert.equal(assertAiandStripped(readFileSync(settingsPath(), "utf8")).theme, "dark");
+  });
+
   test("init --off with no routed agents -> friendly no-op, exit 0", async () => {
     const { code, stdout } = await cli(["init", "--off"]);
     assert.equal(code, 0);
@@ -802,11 +859,18 @@ describe("init: wiring round-trips", () => {
     const { code, stdout } = await cli(["init", "--all", "--json"], { env: { PATH: path } });
     assert.equal(code, 0);
     const parsed = JSON.parse(stdout);
+    assert.equal(parsed.version, 1);
     const byId = Object.fromEntries(parsed.agents.map((row) => [row.agent, row]));
     assert.equal(byId.opencode.state, "on", "wiring agent still wires");
+    assert.equal(byId.opencode.model, "aiand/zai-org/glm-5.3");
+    assert.ok(byId.opencode.warnings.some((warning) => /text-only/.test(warning)));
+    const wired = JSON.parse(readFileSync(settingsPath(), "utf8"));
+    assert.equal(wired.provider.aiand.options["x-aiand"], true);
+    assert.equal(wired.theme, "dark");
 
     const off = await cli(["init", "--off"], { env: { PATH: path } });
     assert.equal(off.code, 0);
+    assert.equal(readFileSync(settingsPath(), "utf8"), ORIGINAL_SETTINGS);
     assert.equal(assertAiandStripped(readFileSync(settingsPath(), "utf8")).theme, "dark");
   });
 

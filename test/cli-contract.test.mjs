@@ -1061,6 +1061,8 @@ function readJsonContract(url, heading) {
         type !== "string" &&
         type !== "nullable string" &&
         type !== "optional string" &&
+        type !== "optional boolean" &&
+        type !== "optional number" &&
         type !== "number" &&
         type !== "nullable number" &&
         type !== "array" &&
@@ -1388,6 +1390,28 @@ const originalJson = [
   { invocation: "status --json", field: "locks.allowedAgents", type: "optional string" },
   { invocation: "status --json", field: "locks.telemetry", type: "optional string" },
   { invocation: "status --json", field: "locks.selfUpdate", type: "optional string" },
+  { invocation: "init opencode codex --json", field: "version", type: "1" },
+  { invocation: "init opencode codex --json", field: "agents", type: "array" },
+  { invocation: "init opencode codex --json", field: "message", type: "optional string" },
+  { invocation: "init opencode codex --json", field: "detected", type: "optional array" },
+  { invocation: "init opencode codex --json", field: "detected[]", type: "optional string" },
+  { invocation: "init opencode codex --json", field: "agents[].agent", type: "string" },
+  { invocation: "init opencode codex --json", field: "agents[].state", type: "string" },
+  { invocation: "init opencode codex --json", field: "agents[].note", type: "optional string" },
+  { invocation: "init opencode codex --json", field: "agents[].model", type: "optional string" },
+  { invocation: "init opencode codex --json", field: "agents[].failed", type: "optional boolean" },
+  { invocation: "init opencode codex --json", field: "agents[].hint", type: "optional string" },
+  {
+    invocation: "init opencode codex --json",
+    field: "agents[].exit_code",
+    type: "optional number",
+  },
+  { invocation: "init opencode codex --json", field: "agents[].warnings", type: "optional array" },
+  {
+    invocation: "init opencode codex --json",
+    field: "agents[].warnings[]",
+    type: "optional string",
+  },
 ];
 
 async function runFollowJsonContract(env) {
@@ -1439,6 +1463,7 @@ async function jsonContractDocument(invocation) {
   const agentOff = invocation === "<agent> off --json";
   const agentStatus = invocation === "<agent> status --json";
   const topLevelStatus = invocation === "status --json";
+  const initJson = invocation === "init opencode codex --json";
   const override = mkdtempSync(join(sandbox.dir, "json-contract-"));
   let result;
   if (logsJson || logsFollowJson) {
@@ -1510,8 +1535,8 @@ async function jsonContractDocument(invocation) {
       AIAND_API_KEY: invocation === "login --json" ? "sk-test-contract-key" : undefined,
     });
 
-    if (agentOn || agentOff || agentStatus || topLevelStatus) {
-      const agent = agentOn ? "opencode" : "claude";
+    if (agentOn || agentOff || agentStatus || topLevelStatus || initJson) {
+      const agent = agentOn || initJson ? "opencode" : "claude";
       const home = join(override, "home");
       const config = join(override, "config");
       const bin = join(override, "bin");
@@ -1532,7 +1557,7 @@ async function jsonContractDocument(invocation) {
             }
           : {},
       );
-      args = [agent, "on", "--json"];
+      args = initJson ? invocation.split(/\s+/) : [agent, "on", "--json"];
       env = cliEnv({
         HOME: home,
         USERPROFILE: home,
@@ -1558,7 +1583,7 @@ async function jsonContractDocument(invocation) {
 
     result = await runCli(args, { env });
   }
-  assert.equal(result.code, 0, result.stderr);
+  assert.equal(result.code, initJson ? 127 : 0, result.stderr);
   if (runJson || logsJson || logsFollowJson || usageJson) assert.equal(result.stderr, "");
   const output = JSON.parse(result.stdout);
   assert.ok(
@@ -1610,6 +1635,23 @@ async function jsonContractDocument(invocation) {
   if (logsFollowJson) {
     assert.equal(output.id, "log-contract-follow", `${invocation} returns the fresh entry`);
     assert.equal(output.gateway_extra, "experimental", `${invocation} permits additive fields`);
+  }
+  if (initJson) {
+    assert.equal(output.version, 1);
+    assert.ok(Array.isArray(output.agents), `${invocation} agents is an array`);
+    assert.equal(output.agents.length, 2);
+    const [opencode, codex] = output.agents;
+    assert.equal(opencode.agent, "opencode");
+    assert.equal(opencode.state, "on");
+    assert.equal(typeof opencode.model, "string");
+    assert.ok(Array.isArray(opencode.warnings) && opencode.warnings.length > 0);
+    assert.equal(codex.agent, "codex");
+    assert.equal(codex.state, "off");
+    assert.equal(typeof codex.note, "string");
+    assert.match(codex.note, /is not installed/);
+    assert.equal(codex.failed, true);
+    assert.equal(typeof codex.hint, "string");
+    assert.equal(codex.exit_code, 127);
   }
   if (agentOn) {
     assert.equal(output.version, 1);
