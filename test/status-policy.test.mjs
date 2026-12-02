@@ -33,7 +33,7 @@ const locks = {
 
 const policy = {
   settings: {
-    baseUrl: "https://managed.example",
+    baseUrl: CLOSED_URL,
     allowedModels: ["model-a"],
     allowedAgents: ["opencode"],
     telemetry: false,
