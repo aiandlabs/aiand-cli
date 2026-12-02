@@ -534,6 +534,8 @@ aiand config path                                # ファイルの場所
 
 `object` 型は null でも配列でもない JSON オブジェクトを表します。`array` 型は JSON 配列を表します。`profiles[].name` のような表記は、`profiles` 配列の各要素が、記載した型の `name` フィールドを持つオブジェクトでなければならないことを意味します。`number` 型は JSON 数値です。`nullable string` 型は JSON 文字列または `null`、`nullable number` 型は JSON 数値または `null`、`nullable array` 型は JSON 配列または `null` です。`optional string`、`optional array`、`optional boolean`、または `optional number` のパスは省略できますが、null にはできず、存在する場合は必ず記載した型でなければなりません。`warnings[]` のような省略可能な配列要素パスでは、親が存在する場合は配列であり、すべての要素が記載した型でなければなりません。特に、存在する `warnings` 配列には文字列だけを含めなければなりません。
 
+`usage --json` では、ゲートウェイのサマリーデータは CLI が管理する `version` と並ぶトップレベルに保持されます。`usage --metrics --json` は、メトリクスがない場合の `metrics: []` を含め、常に `{ "version": 1, "metrics": [...] }` のバージョン付きエンベロープを使います。いずれのゲートウェイ分析ペイロードでも、表にない追加フィールドは出力に保持されますが、実験的なものであり、1.0 の安定性の約束の対象外です。
+
 | Invocation | Field | Type | Description |
 | --- | --- | --- | --- |
 | `config --json` | `version` | `1` | JSON スキーマのバージョン |
@@ -565,6 +567,28 @@ aiand config path                                # ファイルの場所
 | `config profiles --json` | `profiles[].name` | `string` | プロファイル名 |
 | `config profiles --json` | `profiles[].active` | `boolean` | 選択されたデフォルトプロファイルかどうか |
 | `config profiles --json` | `profiles[].signed_in` | `boolean` | 読み込み可能な認証情報を持つかどうか |
+| `usage --json` | `version` | `1` | CLI が管理するトップレベルの JSON スキーマバージョン |
+| `usage --json` | `current.requests` | `number` | 現在の期間のリクエスト数 |
+| `usage --json` | `current.input_tokens` | `number` | 現在の期間の入力トークン数 |
+| `usage --json` | `current.output_tokens` | `number` | 現在の期間の出力トークン数 |
+| `usage --json` | `previous.requests` | `number` | 直前の比較期間のリクエスト数 |
+| `usage --json` | `previous.input_tokens` | `number` | 直前の比較期間の入力トークン数 |
+| `usage --json` | `previous.output_tokens` | `number` | 直前の比較期間の出力トークン数 |
+| `usage --json` | `timeseries` | `array` | トークン使用量の時系列 |
+| `usage --json` | `timeseries[].timestamp` | `string` | 時系列バケットのタイムスタンプ |
+| `usage --json` | `timeseries[].tokens` | `number` | 時系列バケットの合計トークン数 |
+| `usage --metrics --json` | `version` | `1` | CLI が管理するトップレベルの JSON スキーマバージョン |
+| `usage --metrics --json` | `metrics` | `array` | ゲートウェイのメトリクスエントリ。返却がない場合は空配列 |
+| `usage --metrics --json` | `metrics[].metric_name` | `string` | ゲートウェイのメトリクス識別子 |
+| `usage --metrics --json` | `metrics[].unit` | `string` | メトリクスの単位 |
+| `usage --metrics --json` | `metrics[].aggregation` | `string` | メトリクスの集計方法 |
+| `usage --metrics --json` | `metrics[].timeseries` | `array` | メトリクスの時系列 |
+| `usage --metrics --json` | `metrics[].timeseries[].timestamp` | `string` | メトリクス時系列バケットのタイムスタンプ |
+| `usage --metrics --json` | `metrics[].timeseries[].value` | `number` | メトリクス時系列バケットの値 |
+| `usage --metrics --json` | `metrics[].summary` | `array` | メトリクスの表示用サマリー |
+| `usage --metrics --json` | `metrics[].summary[].display_name` | `string` | メトリクスサマリーの表示名 |
+| `usage --metrics --json` | `metrics[].summary[].value` | `number` | 集計されたメトリクスの値 |
+| `usage --metrics --json` | `metrics[].info` | `nullable string` | ゲートウェイが返す追加のメトリクス情報、または `null` |
 | `models --json` | `version` | `1` | JSON スキーマのバージョン |
 | `models --json` | `models` | `array` | フィルター適用後のカタログエントリを要求されたソート順で一覧化したもの |
 | `models --json` | `models[].id` | `string` | モデル識別子 |

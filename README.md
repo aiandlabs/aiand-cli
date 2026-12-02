@@ -765,6 +765,13 @@ path such as `warnings[]`, a present parent must be
 an array and every element must have the stated type; in particular, a present
 `warnings` array must contain only strings.
 
+For `usage --json`, gateway summary data stays at the top level beside the
+CLI-owned `version`. `usage --metrics --json` always uses the versioned
+`{ "version": 1, "metrics": [...] }` envelope, including `metrics: []` when
+there are no metrics. Unlisted additive fields in either gateway analytics
+payload are preserved, but remain experimental and outside the 1.0 stability
+promise.
+
 | Invocation | Field | Type | Description |
 | --- | --- | --- | --- |
 | `config --json` | `version` | `1` | The JSON-schema version |
@@ -796,6 +803,28 @@ an array and every element must have the stated type; in particular, a present
 | `config profiles --json` | `profiles[].name` | `string` | The profile name |
 | `config profiles --json` | `profiles[].active` | `boolean` | Whether the profile is the selected default |
 | `config profiles --json` | `profiles[].signed_in` | `boolean` | Whether the profile has a loadable credential |
+| `usage --json` | `version` | `1` | The CLI-owned top-level JSON-schema version |
+| `usage --json` | `current.requests` | `number` | The request count in the current window |
+| `usage --json` | `current.input_tokens` | `number` | The input token count in the current window |
+| `usage --json` | `current.output_tokens` | `number` | The output token count in the current window |
+| `usage --json` | `previous.requests` | `number` | The request count in the previous comparison window |
+| `usage --json` | `previous.input_tokens` | `number` | The input token count in the previous comparison window |
+| `usage --json` | `previous.output_tokens` | `number` | The output token count in the previous comparison window |
+| `usage --json` | `timeseries` | `array` | The token-usage time series |
+| `usage --json` | `timeseries[].timestamp` | `string` | The time-series bucket timestamp |
+| `usage --json` | `timeseries[].tokens` | `number` | The total tokens in the time-series bucket |
+| `usage --metrics --json` | `version` | `1` | The CLI-owned top-level JSON-schema version |
+| `usage --metrics --json` | `metrics` | `array` | The gateway metric entries, or an empty array when none are returned |
+| `usage --metrics --json` | `metrics[].metric_name` | `string` | The gateway metric identifier |
+| `usage --metrics --json` | `metrics[].unit` | `string` | The metric unit |
+| `usage --metrics --json` | `metrics[].aggregation` | `string` | The metric aggregation method |
+| `usage --metrics --json` | `metrics[].timeseries` | `array` | The metric time series |
+| `usage --metrics --json` | `metrics[].timeseries[].timestamp` | `string` | The metric time-series bucket timestamp |
+| `usage --metrics --json` | `metrics[].timeseries[].value` | `number` | The metric value in the time-series bucket |
+| `usage --metrics --json` | `metrics[].summary` | `array` | The metric display summaries |
+| `usage --metrics --json` | `metrics[].summary[].display_name` | `string` | The metric summary display name |
+| `usage --metrics --json` | `metrics[].summary[].value` | `number` | The summarized metric value |
+| `usage --metrics --json` | `metrics[].info` | `nullable string` | Additional gateway-provided metric information, or `null` |
 | `models --json` | `version` | `1` | The JSON-schema version |
 | `models --json` | `models` | `array` | The filtered catalog entries in requested sort order |
 | `models --json` | `models[].id` | `string` | The model identifier |

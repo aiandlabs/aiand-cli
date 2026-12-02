@@ -1132,6 +1132,44 @@ const originalJson = [
   { invocation: "config profiles --json", field: "profiles[].name", type: "string" },
   { invocation: "config profiles --json", field: "profiles[].active", type: "boolean" },
   { invocation: "config profiles --json", field: "profiles[].signed_in", type: "boolean" },
+  { invocation: "usage --json", field: "version", type: "1" },
+  { invocation: "usage --json", field: "current.requests", type: "number" },
+  { invocation: "usage --json", field: "current.input_tokens", type: "number" },
+  { invocation: "usage --json", field: "current.output_tokens", type: "number" },
+  { invocation: "usage --json", field: "previous.requests", type: "number" },
+  { invocation: "usage --json", field: "previous.input_tokens", type: "number" },
+  { invocation: "usage --json", field: "previous.output_tokens", type: "number" },
+  { invocation: "usage --json", field: "timeseries", type: "array" },
+  { invocation: "usage --json", field: "timeseries[].timestamp", type: "string" },
+  { invocation: "usage --json", field: "timeseries[].tokens", type: "number" },
+  { invocation: "usage --metrics --json", field: "version", type: "1" },
+  { invocation: "usage --metrics --json", field: "metrics", type: "array" },
+  { invocation: "usage --metrics --json", field: "metrics[].metric_name", type: "string" },
+  { invocation: "usage --metrics --json", field: "metrics[].unit", type: "string" },
+  { invocation: "usage --metrics --json", field: "metrics[].aggregation", type: "string" },
+  { invocation: "usage --metrics --json", field: "metrics[].timeseries", type: "array" },
+  {
+    invocation: "usage --metrics --json",
+    field: "metrics[].timeseries[].timestamp",
+    type: "string",
+  },
+  {
+    invocation: "usage --metrics --json",
+    field: "metrics[].timeseries[].value",
+    type: "number",
+  },
+  { invocation: "usage --metrics --json", field: "metrics[].summary", type: "array" },
+  {
+    invocation: "usage --metrics --json",
+    field: "metrics[].summary[].display_name",
+    type: "string",
+  },
+  {
+    invocation: "usage --metrics --json",
+    field: "metrics[].summary[].value",
+    type: "number",
+  },
+  { invocation: "usage --metrics --json", field: "metrics[].info", type: "nullable string" },
   { invocation: "models --json", field: "version", type: "1" },
   { invocation: "models --json", field: "models", type: "array" },
   { invocation: "models --json", field: "models[].id", type: "string" },
@@ -1419,6 +1457,9 @@ async function jsonContractDocument(invocation) {
   const runJson = invocation === "run --json" || invocation === "run --no-stream --json";
   const logsJson = invocation === "logs --json";
   const logsFollowJson = invocation === "logs --follow --json";
+  const usageJson = invocation === "usage --json" || invocation === "usage --metrics --json";
+  const usageSummaryJson = invocation === "usage --json";
+  const usageMetricsJson = invocation === "usage --metrics --json";
   const agentOff = invocation === "<agent> off --json";
   const agentStatus = invocation === "<agent> status --json";
   const topLevelStatus = invocation === "status --json";
@@ -1439,6 +1480,21 @@ async function jsonContractDocument(invocation) {
       result = logsFollowJson
         ? await runFollowJsonContract(env)
         : await runCli(["logs", "--json"], { env, stdin: "ignore" });
+    });
+  } else if (usageJson) {
+    await withMockGateway(async ({ url }) => {
+      result = await runCli(invocation.split(/\s+/), {
+        env: cliEnv({
+          AIAND_CONFIG_DIR: override,
+          AIAND_HOME: join(override, "home"),
+          AIAND_PROFILE: undefined,
+          AIAND_API_KEY: FAKE_API_KEY,
+          AIAND_AUTH_URL: undefined,
+          AIAND_ALLOW_KEY_TO: url,
+          AIAND_BASE_URL: `${url}/stub/usage-json`,
+        }),
+        stdin: "ignore",
+      });
     });
   } else if (invocation === "models --json") {
     await withMockGateway(async ({ url }) => {
@@ -1464,6 +1520,7 @@ async function jsonContractDocument(invocation) {
             AIAND_PROFILE: undefined,
             AIAND_API_KEY: FAKE_API_KEY,
             AIAND_AUTH_URL: undefined,
+            AIAND_ALLOW_KEY_TO: url,
             AIAND_BASE_URL: `${url}/stub/run-metrics`,
           }),
           stdin: "ignore",
@@ -1527,7 +1584,7 @@ async function jsonContractDocument(invocation) {
     result = await runCli(args, { env });
   }
   assert.equal(result.code, initJson ? 127 : 0, result.stderr);
-  if (runJson || logsJson || logsFollowJson) assert.equal(result.stderr, "");
+  if (runJson || logsJson || logsFollowJson || usageJson) assert.equal(result.stderr, "");
   const output = JSON.parse(result.stdout);
   assert.ok(
     output !== null && typeof output === "object" && !Array.isArray(output),
@@ -1542,6 +1599,34 @@ async function jsonContractDocument(invocation) {
   if (invocation === "models --json") {
     assert.ok(Array.isArray(output.models), `${invocation} models is an array`);
     assert.equal(output.models.length, 2, `${invocation} uses a populated catalog fixture`);
+  }
+  if (usageSummaryJson) {
+    assert.ok(
+      Array.isArray(output.timeseries) && output.timeseries.length > 0,
+      `${invocation} uses a populated timeseries fixture`,
+    );
+    assert.equal(output.gateway_extra, "experimental", `${invocation} permits additive fields`);
+  }
+  if (usageMetricsJson) {
+    assert.ok(
+      Array.isArray(output.metrics) && output.metrics.length > 0,
+      `${invocation} uses a populated metrics fixture`,
+    );
+    for (const metric of output.metrics) {
+      assert.ok(
+        Array.isArray(metric.timeseries) && metric.timeseries.length > 0,
+        `${invocation} ${metric.metric_name} has a populated timeseries fixture`,
+      );
+      assert.ok(
+        Array.isArray(metric.summary) && metric.summary.length > 0,
+        `${invocation} ${metric.metric_name} has a populated summary fixture`,
+      );
+    }
+    assert.deepEqual(
+      output.metrics.map((metric) => metric.gateway_extra),
+      ["experimental", { retained: true }],
+      `${invocation} permits additive fields`,
+    );
   }
   if (logsJson) {
     assert.ok(Array.isArray(output.logs), `${invocation} logs is an array`);
