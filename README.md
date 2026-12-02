@@ -727,16 +727,22 @@ the selected directory, and `~` means the OS home directory.
 | `config-dir.home` | `~/.config/aiand` | Home-directory fallback |
 | `config-file` | `<config-dir>/config.json` | Stored settings |
 | `credentials-file` | `<config-dir>/credentials.json` | Credential metadata |
+| `managed-policy.linux` | `/etc/aiand/policy.json` | Linux system managed policy |
+| `managed-policy.macos` | `/Library/Managed Preferences/com.aiand.cli.plist` | macOS system managed policy |
+| `managed-policy.windows-user` | `HKCU\Software\Policies\aiand\cli` | Windows per-user managed policy |
+| `managed-policy.windows-machine` | `HKLM\Software\Policies\aiand\cli` | Windows per-machine managed policy |
 
 `credentials.json` contains credential metadata, not a promise about where the
 selected storage tier keeps secret material.
 
-The five initial key/path pairs above are stable until 2.0. New rows may be added,
-but removing a row or changing an existing key or path requires a new major
-version. Descriptions are documentation, not contract keys. Unlisted cache, lock,
+Every key/path pair above is stable until 2.0. New rows may be added, but
+removing a row or changing an existing key or path requires a new major version.
+Descriptions are documentation, not contract keys. Unlisted cache, lock,
 temporary, storage-tier, and other internal filenames are experimental
 implementation details and are not covered by this contract. This contract does
-not freeze per-agent managed files or installer paths.
+not freeze per-agent managed files or installer paths. Managed-policy setting
+names, value shapes, and precedence are experimental and outside this location
+contract; this contract does not stabilize the managed-policy schema.
 
 ### JSON output contract
 
