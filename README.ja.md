@@ -560,6 +560,16 @@ aiand config path                                # ファイルの場所
 | `login --with-token --json` | `profile` | `string` | 選択されたプロファイル名 |
 | `login --with-token --json` | `source` | `string` | このレポートでは常に `pasted-key` |
 | `login --with-token --json` | `storage` | `string` | 貼り付けキーを保持するストレージ層の ID |
+| `<agent> on --json` | `version` | `1` | JSON スキーマのバージョン |
+| `<agent> on --json` | `agent` | `string` | 正規の登録済みエージェント ID |
+| `<agent> on --json` | `state` | `string` | リテラルの `on` |
+| `<agent> on --json` | `model` | `string` | 接続に設定されたモデル |
+| `<agent> on --json` | `files` | `array` | アダプターが書き込んだファイル |
+| `<agent> on --json` | `files[]` | `string` | 書き込まれた 1 つのファイルパス |
+| `<agent> on --json` | `warnings` | `array` | セットアップの警告 |
+| `<agent> on --json` | `warnings[]` | `string` | 1 つのセットアップ警告 |
+
+`<agent> on --json` では、`<agent>` は登録されているすべてのエージェント ID またはエイリアスを意味します。`agent` フィールドは、エイリアスで実行した場合も正規の登録済みエージェント ID です。`files[]` と `warnings[]` の行は、対応する配列のすべての要素に、記載した `string` 型を適用します。
 
 `login --json` のこれらの行は、現在、何も変更しない次の 2 つのレポートだけを対象とします。`AIAND_API_KEY` をセッションとして使い、何も保存しない場合と、対話形式のユーザーが置き換えを拒否して既存セッションを保持する場合です。`source` は、環境変数キーのレポートでは `AIAND_API_KEY`、保持した貼り付けキーのセッションでは `pasted-key`、保持したブラウザまたはデバイスログインのセッションでは `device-login` です。これら 2 つのレポートでは、記載した 3 つのフィールドのみが安定しています。その他のすべての `login --json` 出力と、上記に記載していないログインのフィールドは、引き続き実験的です。
 

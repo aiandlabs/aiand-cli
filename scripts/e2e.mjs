@@ -2418,6 +2418,18 @@ INSERT INTO model_providers (id, name, type, settings_json) VALUES ('user-1', 'm
     );
   }
 
+  if (process.platform === "win32") {
+    execFileSync(
+      process.execPath,
+      ["--import", "./test/setup.mjs", "--test", "test/windows-policy-rollout.test.mjs"],
+      {
+        cwd: ROOT,
+        stdio: "inherit",
+        env: { ...process.env, AIAND_TEST_WINDOWS_POLICY_ROLLOUT: "1" },
+      },
+    );
+  }
+
   console.log(results.join("\n"));
   console.log(
     results.every((r) => r.startsWith("PASS")) ? "E2E: ALL PASS" : "E2E: FAILURES PRESENT",

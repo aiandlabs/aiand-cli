@@ -251,6 +251,56 @@ describe("on: detect before session", () => {
   });
 });
 
+describe("on: JSON output", () => {
+  test("opencode on --json owns version 1 and preserves wiring and warnings", async () => {
+    plantOpencodeStub();
+    writeSettings();
+
+    const result = await cli(["opencode", "on", "--json"], { withStubs: true });
+    assert.equal(result.code, 0, result.stderr);
+    const output = JSON.parse(result.stdout);
+    assert.equal(output.version, 1);
+    assert.equal(output.agent, "opencode");
+    assert.equal(output.state, "on");
+    assert.equal(typeof output.model, "string");
+    for (const field of ["files", "warnings"]) {
+      assert.ok(Array.isArray(output[field]), `${field} is an array`);
+      assert.ok(output[field].length > 0, `${field} is nonempty`);
+      for (const element of output[field]) {
+        assert.equal(typeof element, "string", `${field} contains only strings`);
+      }
+    }
+    assert.ok(output.files.includes(settingsPath()), "the managed file is reported");
+    assert.ok(output.warnings.some((warning) => /text-only/.test(warning)));
+
+    const wired = JSON.parse(readFileSync(settingsPath(), "utf8"));
+    assert.equal(wired.provider.aiand.options["x-aiand"], true);
+    assert.equal(wired.theme, "dark");
+
+    const plain = await cli(["opencode", "on"], { withStubs: true });
+    assert.equal(plain.code, 0, plain.stderr);
+    assert.match(plain.stdout, /OpenCode is now using ai&\./);
+    assert.throws(() => JSON.parse(plain.stdout));
+    assert.doesNotMatch(plain.stdout, /"version"\s*:/);
+  });
+
+  test("code alias on --json returns the shared versioned opencode result", async () => {
+    plantOpencodeStub();
+    writeSettings();
+
+    const result = await cli(["code", "on", "--json"], { withStubs: true });
+    assert.equal(result.code, 0, result.stderr);
+    const output = JSON.parse(result.stdout);
+    assert.equal(output.version, 1);
+    assert.equal(output.agent, "opencode");
+    assert.equal(output.state, "on");
+
+    const wired = JSON.parse(readFileSync(settingsPath(), "utf8"));
+    assert.equal(wired.provider.aiand.options["x-aiand"], true);
+    assert.equal(wired.theme, "dark");
+  });
+});
+
 // --- on: explicit --model ------------------------------------------------------
 
 describe("on: explicit --model", () => {

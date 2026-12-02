@@ -8,7 +8,18 @@ import { AGENTS, findAgent } from "../dist/agents/registry.js";
 import { agentHelp } from "../dist/commands/agent.js";
 import { COMMANDS, findCommand } from "../dist/commands/index.js";
 import { configDir, configPath, credentialsPath } from "../dist/config.js";
-import { cliEnv, runCli, withEnv, withMockGateway, withTestEnv } from "./helpers.mjs";
+import {
+  CLOSED_URL,
+  cliEnv,
+  FAKE_API_KEY,
+  hermeticPath,
+  plantStub,
+  runCli,
+  seedCatalogCache,
+  withEnv,
+  withMockGateway,
+  withTestEnv,
+} from "./helpers.mjs";
 
 const { EXIT } = await import("../dist/cli/errors.js");
 
@@ -950,6 +961,14 @@ const originalJson = [
   { invocation: "login --with-token --json", field: "profile", type: "string" },
   { invocation: "login --with-token --json", field: "source", type: "string" },
   { invocation: "login --with-token --json", field: "storage", type: "string" },
+  { invocation: "<agent> on --json", field: "version", type: "1" },
+  { invocation: "<agent> on --json", field: "agent", type: "string" },
+  { invocation: "<agent> on --json", field: "state", type: "string" },
+  { invocation: "<agent> on --json", field: "model", type: "string" },
+  { invocation: "<agent> on --json", field: "files", type: "array" },
+  { invocation: "<agent> on --json", field: "files[]", type: "string" },
+  { invocation: "<agent> on --json", field: "warnings", type: "array" },
+  { invocation: "<agent> on --json", field: "warnings[]", type: "string" },
 ];
 
 /**
@@ -957,20 +976,43 @@ const originalJson = [
  * @returns {Promise<Record<string, unknown>>}
  */
 async function jsonContractDocument(invocation) {
+  const agentOn = invocation === "<agent> on --json";
   const override = mkdtempSync(join(sandbox.dir, "json-contract-"));
   const pastedKeyLogin = invocation === "login --with-token --json";
-  const run = (url) =>
-    runCli(invocation.split(/\s+/), {
-      env: cliEnv({
-        AIAND_HOME: join(override, "home"),
-        AIAND_CONFIG_DIR: override,
+  const run = (url) => {
+    let args = invocation.split(/\s+/);
+    let env = cliEnv({
+      AIAND_HOME: join(override, "home"),
+      AIAND_CONFIG_DIR: override,
+      AIAND_PROFILE: undefined,
+      AIAND_API_KEY: invocation === "login --json" ? "sk-test-contract-key" : undefined,
+      AIAND_KEY_STORAGE: pastedKeyLogin ? "plaintext" : undefined,
+      ...(url ? { AIAND_BASE_URL: url, AIAND_AUTH_URL: url } : {}),
+    });
+
+    if (agentOn) {
+      const home = join(override, "home");
+      const config = join(override, "config");
+      const bin = join(override, "bin");
+      plantStub(bin, "opencode");
+      seedCatalogCache(config);
+      args = ["opencode", "on", "--json"];
+      env = cliEnv({
+        AIAND_HOME: home,
+        AIAND_CONFIG_DIR: config,
         AIAND_PROFILE: undefined,
-        AIAND_API_KEY: invocation === "login --json" ? "sk-test-contract-key" : undefined,
-        AIAND_KEY_STORAGE: pastedKeyLogin ? "plaintext" : undefined,
-        ...(url ? { AIAND_BASE_URL: url, AIAND_AUTH_URL: url } : {}),
-      }),
+        AIAND_API_KEY: FAKE_API_KEY,
+        AIAND_ALLOW_KEY_TO: CLOSED_URL,
+        AIAND_BASE_URL: CLOSED_URL,
+        PATH: hermeticPath(bin, "/usr/bin"),
+      });
+    }
+
+    return runCli(args, {
+      env,
       input: pastedKeyLogin ? "sk-test-contract-pasted-key\n" : undefined,
     });
+  };
 
   let result;
   if (pastedKeyLogin) {
@@ -987,6 +1029,14 @@ async function jsonContractDocument(invocation) {
     output !== null && typeof output === "object" && !Array.isArray(output),
     `${invocation} returns a JSON object`,
   );
+  if (agentOn) {
+    assert.equal(output.version, 1);
+    assert.equal(output.agent, "opencode");
+    assert.equal(output.state, "on");
+    for (const field of ["files", "warnings"]) {
+      assert.ok(Array.isArray(output[field]) && output[field].length > 0, `${field} is nonempty`);
+    }
+  }
   return output;
 }
 
@@ -996,6 +1046,22 @@ async function jsonContractDocument(invocation) {
  * @param {string} invocation
  */
 function assertJsonField(output, row, invocation) {
+  const primitiveArrayPath = /^([A-Za-z_][A-Za-z0-9_]*)\[\]$/.exec(row.field);
+  if (primitiveArrayPath) {
+    const [, arrayField] = primitiveArrayPath;
+    assert.ok(Object.hasOwn(output, arrayField), `${invocation} includes ${arrayField}`);
+    const elements = output[arrayField];
+    assert.ok(Array.isArray(elements), `${invocation} ${arrayField} is an array`);
+    for (const [index, element] of elements.entries()) {
+      assertJsonField(
+        { value: element },
+        { ...row, field: "value" },
+        `${invocation} ${arrayField}[${index}]`,
+      );
+    }
+    return;
+  }
+
   const elementPath = /^([A-Za-z_][A-Za-z0-9_]*)\[\]\.([A-Za-z_][A-Za-z0-9_]*)$/.exec(row.field);
   if (elementPath) {
     const [, arrayField, elementField] = elementPath;
