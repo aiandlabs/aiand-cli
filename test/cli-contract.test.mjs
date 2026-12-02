@@ -10,6 +10,7 @@ import { COMMANDS, findCommand } from "../dist/commands/index.js";
 import { configDir, configPath, credentialsPath } from "../dist/config.js";
 import {
   CLOSED_URL,
+  catalogModel,
   cliEnv,
   FAKE_API_KEY,
   hermeticPath,
@@ -1002,6 +1003,21 @@ const originalJson = [
   { invocation: "<agent> off --json", field: "note", type: "optional string" },
   { invocation: "<agent> off --json", field: "warnings", type: "optional array" },
   { invocation: "<agent> off --json", field: "warnings[]", type: "optional string" },
+  { invocation: "<agent> status --json", field: "version", type: "1" },
+  { invocation: "<agent> status --json", field: "agent", type: "string" },
+  { invocation: "<agent> status --json", field: "installed", type: "boolean" },
+  { invocation: "<agent> status --json", field: "binary", type: "nullable string" },
+  { invocation: "<agent> status --json", field: "state", type: "string" },
+  { invocation: "<agent> status --json", field: "model", type: "nullable string" },
+  { invocation: "<agent> status --json", field: "error", type: "optional string" },
+  { invocation: "<agent> status --json", field: "hint", type: "optional string" },
+  { invocation: "<agent> status --json", field: "baseUrl", type: "optional string" },
+  { invocation: "<agent> status --json", field: "slots", type: "optional array" },
+  { invocation: "<agent> status --json", field: "warnings", type: "optional array" },
+  { invocation: "<agent> status --json", field: "slots[].key", type: "string" },
+  { invocation: "<agent> status --json", field: "slots[].label", type: "string" },
+  { invocation: "<agent> status --json", field: "slots[].model", type: "nullable string" },
+  { invocation: "<agent> status --json", field: "warnings[]", type: "optional string" },
 ];
 
 /**
@@ -1011,6 +1027,7 @@ const originalJson = [
 async function jsonContractDocument(invocation) {
   const agentOn = invocation === "<agent> on --json";
   const agentOff = invocation === "<agent> off --json";
+  const agentStatus = invocation === "<agent> status --json";
   const override = mkdtempSync(join(sandbox.dir, "json-contract-"));
   let result;
   if (invocation === "models --json") {
@@ -1034,13 +1051,28 @@ async function jsonContractDocument(invocation) {
       AIAND_API_KEY: invocation === "login --json" ? "sk-test-contract-key" : undefined,
     });
 
-    if (agentOn || agentOff) {
-      const agent = agentOff ? "claude" : "opencode";
+    if (agentOn || agentOff || agentStatus) {
+      const agent = agentOn ? "opencode" : "claude";
       const home = join(override, "home");
       const config = join(override, "config");
       const bin = join(override, "bin");
       plantStub(bin, agent);
-      seedCatalogCache(config);
+      seedCatalogCache(
+        config,
+        agentStatus
+          ? {
+              models: [
+                catalogModel("moonshotai/kimi-k3", {
+                  context_window: 1048576,
+                  capabilities: ["tool_calling", "vision"],
+                }),
+                catalogModel("deepseek-ai/deepseek-v4.1-flash-1017", {
+                  context_window: 262144,
+                }),
+              ],
+            }
+          : {},
+      );
       args = [agent, "on", "--json"];
       env = cliEnv({
         HOME: home,
@@ -1054,10 +1086,10 @@ async function jsonContractDocument(invocation) {
         CLAUDE_CONFIG_DIR: undefined,
         PATH: hermeticPath(bin, "/usr/bin"),
       });
-      if (agentOff) {
+      if (agentOff || agentStatus) {
         const on = await runCli(args, { env });
         assert.equal(on.code, 0, on.stderr);
-        args = [agent, "off", "--json"];
+        args = [agent, agentOff ? "off" : "status", "--json"];
       }
     }
 
@@ -1091,6 +1123,20 @@ async function jsonContractDocument(invocation) {
     );
     for (const warning of output.warnings) {
       assert.equal(typeof warning, "string", "Claude off warnings contain only strings");
+    }
+  }
+  if (agentStatus) {
+    assert.equal(output.version, 1);
+    assert.equal(output.agent, "claude");
+    assert.equal(output.installed, true);
+    assert.equal(typeof output.binary, "string");
+    assert.equal(output.state, "on");
+    assert.equal(output.model, "moonshotai/kimi-k3");
+    for (const field of ["slots", "warnings"]) {
+      assert.ok(
+        Array.isArray(output[field]) && output[field].length > 0,
+        `Claude status ${field} is nonempty`,
+      );
     }
   }
   return output;

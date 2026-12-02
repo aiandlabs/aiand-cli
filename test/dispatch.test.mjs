@@ -104,9 +104,33 @@ describe("dispatch subprocess", () => {
   // Adapter-dependent dispatch: routes to the opencode adapter shipped in
   // AGENTS. `status --json` needs no session; it returns agent status JSON.
   test("opencode noun dispatches to the opencode adapter, not unknown-command", async () => {
-    const r = await cli(["opencode", "status", "--json"]);
-    assert.notEqual(r.code, 127);
-    assert.ok(JSON.parse(r.stdout).agent);
+    const r = await cli(["opencode", "status", "--json"], {
+      PATH: hermeticPath(dirname(process.execPath)),
+    });
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual(JSON.parse(r.stdout), {
+      version: 1,
+      agent: "opencode",
+      installed: false,
+      binary: null,
+      state: "off",
+      model: null,
+    });
+  });
+
+  test("code alias status --json returns the shared versioned opencode result", async () => {
+    const r = await cli(["code", "status", "--json"], {
+      PATH: hermeticPath(dirname(process.execPath)),
+    });
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual(JSON.parse(r.stdout), {
+      version: 1,
+      agent: "opencode",
+      installed: false,
+      binary: null,
+      state: "off",
+      model: null,
+    });
   });
 
   test("aiand init --all with no detectable agents is friendly and exits 0", async () => {
@@ -268,17 +292,21 @@ describe("engine: fixture adapter", () => {
   test("status reports on/off states", async () => {
     cleanFixture();
     // off (no file)
-    assert.equal((await eng.agentStatus(makeFixture(home))).state, "off");
+    let status = await eng.agentStatus(makeFixture(home));
+    assert.equal(status.version, 1);
+    assert.equal(status.state, "off");
 
     // inactive existing config still reports off
     plant(JSON.stringify({ permissions: { allow: ["Bash*"] } }));
-    let status = await eng.agentStatus(makeFixture(home));
+    status = await eng.agentStatus(makeFixture(home));
+    assert.equal(status.version, 1);
     assert.equal(status.state, "off");
     assert.equal(status.model, null);
 
     // on
     await eng.agentOn(makeFixture(home));
     status = await eng.agentStatus(makeFixture(home));
+    assert.equal(status.version, 1);
     assert.equal(status.state, "on");
     assert.equal(status.installed, true);
   });
@@ -410,9 +438,16 @@ describe("agent extra positionals", () => {
   });
 
   test("bare status still works", async () => {
-    const status = await cliSignedOut(["opencode", "status"]);
-    assert.equal(status.code, 0);
-    assert.match(status.stdout, /agent/);
+    const status = await cliSignedOut(["opencode", "status"], {
+      NO_COLOR: "1",
+      PATH: hermeticPath(dirname(process.execPath)),
+    });
+    assert.equal(status.code, 0, status.stderr);
+    assert.equal(
+      status.stdout,
+      "agent      opencode\ninstalled  no\nstate      off\nmodel      —\n",
+    );
+    assert.doesNotMatch(status.stdout, /\bversion\b|"version"\s*:/);
     assert.doesNotMatch(status.stderr, /at most one verb/);
   });
 });
