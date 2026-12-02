@@ -160,6 +160,7 @@ async function runOpen(
     printNotes(result.warnings);
   } else {
     await requireSessionKey();
+    printNotes((await adapter.refreshModels?.()) ?? []);
   }
   if (adapter.configOnly) {
     if (passthrough.length > 0) {

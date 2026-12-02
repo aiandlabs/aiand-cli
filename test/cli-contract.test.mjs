@@ -8,7 +8,18 @@ import { AGENTS, findAgent } from "../dist/agents/registry.js";
 import { agentHelp } from "../dist/commands/agent.js";
 import { COMMANDS, findCommand } from "../dist/commands/index.js";
 import { configDir, configPath, credentialsPath } from "../dist/config.js";
-import { cliEnv, runCli, withEnv, withMockGateway, withTestEnv } from "./helpers.mjs";
+import {
+  CLOSED_URL,
+  cliEnv,
+  FAKE_API_KEY,
+  hermeticPath,
+  plantStub,
+  runCli,
+  seedCatalogCache,
+  withEnv,
+  withMockGateway,
+  withTestEnv,
+} from "./helpers.mjs";
 
 const { EXIT } = await import("../dist/cli/errors.js");
 
@@ -975,6 +986,14 @@ const originalJson = [
   { invocation: "login --json", field: "version", type: "1" },
   { invocation: "login --json", field: "profile", type: "string" },
   { invocation: "login --json", field: "source", type: "string" },
+  { invocation: "<agent> on --json", field: "version", type: "1" },
+  { invocation: "<agent> on --json", field: "agent", type: "string" },
+  { invocation: "<agent> on --json", field: "state", type: "string" },
+  { invocation: "<agent> on --json", field: "model", type: "string" },
+  { invocation: "<agent> on --json", field: "files", type: "array" },
+  { invocation: "<agent> on --json", field: "files[]", type: "string" },
+  { invocation: "<agent> on --json", field: "warnings", type: "array" },
+  { invocation: "<agent> on --json", field: "warnings[]", type: "string" },
 ];
 
 /**
@@ -982,6 +1001,7 @@ const originalJson = [
  * @returns {Promise<Record<string, unknown>>}
  */
 async function jsonContractDocument(invocation) {
+  const agentOn = invocation === "<agent> on --json";
   const override = mkdtempSync(join(sandbox.dir, "json-contract-"));
   let result;
   if (invocation === "models --json") {
@@ -998,13 +1018,32 @@ async function jsonContractDocument(invocation) {
       });
     });
   } else {
-    result = await runCli(invocation.split(/\s+/), {
-      env: cliEnv({
-        AIAND_CONFIG_DIR: override,
-        AIAND_PROFILE: undefined,
-        AIAND_API_KEY: invocation === "login --json" ? "sk-test-contract-key" : undefined,
-      }),
+    let args = invocation.split(/\s+/);
+    let env = cliEnv({
+      AIAND_CONFIG_DIR: override,
+      AIAND_PROFILE: undefined,
+      AIAND_API_KEY: invocation === "login --json" ? "sk-test-contract-key" : undefined,
     });
+
+    if (agentOn) {
+      const home = join(override, "home");
+      const config = join(override, "config");
+      const bin = join(override, "bin");
+      plantStub(bin, "opencode");
+      seedCatalogCache(config);
+      args = ["opencode", "on", "--json"];
+      env = cliEnv({
+        AIAND_HOME: home,
+        AIAND_CONFIG_DIR: config,
+        AIAND_PROFILE: undefined,
+        AIAND_API_KEY: FAKE_API_KEY,
+        AIAND_ALLOW_KEY_TO: CLOSED_URL,
+        AIAND_BASE_URL: CLOSED_URL,
+        PATH: hermeticPath(bin, "/usr/bin"),
+      });
+    }
+
+    result = await runCli(args, { env });
   }
   assert.equal(result.code, 0, result.stderr);
   const output = JSON.parse(result.stdout);
@@ -1016,6 +1055,14 @@ async function jsonContractDocument(invocation) {
     assert.ok(Array.isArray(output.models), `${invocation} models is an array`);
     assert.equal(output.models.length, 2, `${invocation} uses a populated catalog fixture`);
   }
+  if (agentOn) {
+    assert.equal(output.version, 1);
+    assert.equal(output.agent, "opencode");
+    assert.equal(output.state, "on");
+    for (const field of ["files", "warnings"]) {
+      assert.ok(Array.isArray(output[field]) && output[field].length > 0, `${field} is nonempty`);
+    }
+  }
   return output;
 }
 
@@ -1025,6 +1072,22 @@ async function jsonContractDocument(invocation) {
  * @param {string} invocation
  */
 function assertJsonField(output, row, invocation) {
+  const primitiveArrayPath = /^([A-Za-z_][A-Za-z0-9_]*)\[\]$/.exec(row.field);
+  if (primitiveArrayPath) {
+    const [, arrayField] = primitiveArrayPath;
+    assert.ok(Object.hasOwn(output, arrayField), `${invocation} includes ${arrayField}`);
+    const elements = output[arrayField];
+    assert.ok(Array.isArray(elements), `${invocation} ${arrayField} is an array`);
+    for (const [index, element] of elements.entries()) {
+      assertJsonField(
+        { value: element },
+        { ...row, field: "value" },
+        `${invocation} ${arrayField}[${index}]`,
+      );
+    }
+    return;
+  }
+
   const elementPath = /^([A-Za-z_][A-Za-z0-9_]*)\[\]\.([A-Za-z_][A-Za-z0-9_]*)$/.exec(row.field);
   if (elementPath) {
     const [, arrayField, elementField] = elementPath;

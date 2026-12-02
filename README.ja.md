@@ -574,6 +574,16 @@ aiand config path                                # ファイルの場所
 | `login --json` | `version` | `1` | 何も変更しないログインレポートの JSON スキーマバージョン |
 | `login --json` | `profile` | `string` | 選択されたプロファイル名 |
 | `login --json` | `source` | `string` | 保持したセッションの発行元を示す `AIAND_API_KEY`、`pasted-key`、または `device-login` |
+| `<agent> on --json` | `version` | `1` | JSON スキーマのバージョン |
+| `<agent> on --json` | `agent` | `string` | 正規の登録済みエージェント ID |
+| `<agent> on --json` | `state` | `string` | リテラルの `on` |
+| `<agent> on --json` | `model` | `string` | 接続に設定されたモデル |
+| `<agent> on --json` | `files` | `array` | アダプターが書き込んだファイル |
+| `<agent> on --json` | `files[]` | `string` | 書き込まれた 1 つのファイルパス |
+| `<agent> on --json` | `warnings` | `array` | セットアップの警告 |
+| `<agent> on --json` | `warnings[]` | `string` | 1 つのセットアップ警告 |
+
+`<agent> on --json` では、`<agent>` は登録されているすべてのエージェント ID またはエイリアスを意味します。`agent` フィールドは、エイリアスで実行した場合も正規の登録済みエージェント ID です。`files[]` と `warnings[]` の行は、対応する配列のすべての要素に、記載した `string` 型を適用します。
 
 `models` のカタログエントリにある、表にない追加フィールドは実験的なままで、1.0 の安定性の約束の対象外です。
 

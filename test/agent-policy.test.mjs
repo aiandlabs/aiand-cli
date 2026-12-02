@@ -164,6 +164,7 @@ test("agentOn leaves setup unchanged when allowedAgents is absent or includes th
       model: MODEL,
     });
     assert.deepEqual(result, {
+      version: 1,
       agent: FIXTURE_ID,
       state: "on",
       model: MODEL,
@@ -281,6 +282,7 @@ test("agentOn keeps model setup unchanged when allowedModels is absent or allows
       [MODEL, OTHER_MODEL],
     );
     assert.deepEqual(result, {
+      version: 1,
       agent: FIXTURE_ID,
       state: "on",
       model: OTHER_MODEL,

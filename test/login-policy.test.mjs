@@ -455,8 +455,13 @@ describe("managed catalog and config baseUrl", { concurrency: 1 }, () => {
         for (const args of [
           ["models", "--json"],
           ["config", "set", "model", "changed-model"],
+          ["run", "--no-stream", "-m", "zai-org/glm-5.3", "hi"],
+          ["status", "--json"],
         ]) {
-          const result = await runCli(args, { env: cli.env });
+          const result = await runCli(args, {
+            env: cli.env,
+            stdin: args[0] === "run" ? "ignore" : "pipe",
+          });
           assert.equal(result.code, 1, result.stderr);
           assert.equal(result.stdout, "");
           assert.ok(result.stderr.includes(expected), result.stderr);
@@ -512,6 +517,185 @@ describe("managed catalog and config baseUrl", { concurrency: 1 }, () => {
         assert.deepEqual(readFileSync(join(cli.cfg, "config.json")), before);
         assertOnlyCatalogRequest(selectedLog, "");
         assert.deepEqual(requests(competingLog), []);
+      } finally {
+        await competing.stop();
+        await selected.stop();
+      }
+    }
+  });
+});
+
+function assertInferenceAndIdentityRequests(log, auth = `Bearer ${FAKE_API_KEY}`) {
+  assert.deepEqual(
+    requests(log)
+      .map(({ method, path, auth: seenAuth }) => ({ method, path, auth: seenAuth }))
+      .sort((a, b) => a.path.localeCompare(b.path)),
+    [
+      { method: "GET", path: "/api/orgs", auth },
+      { method: "GET", path: "/api/user", auth },
+      { method: "POST", path: "/v1/chat/completions", auth },
+    ],
+  );
+  const [completion] = requests(log).filter((request) => pathEndsWithCompletion(request.path));
+  assert.equal(completion.model, "zai-org/glm-5.3");
+  assert.equal(completion.prompt, "hi");
+}
+
+function pathEndsWithCompletion(path) {
+  return path.endsWith("/v1/chat/completions");
+}
+
+// #5071
+describe("managed inference and status baseUrl", { concurrency: 1 }, () => {
+  test("managed baseUrl wins for aiand run and status over stored, environment, and --base-url values through dist/index.js", async () => {
+    for (const kind of ["stored-only", "environment-only", "flag-only"]) {
+      const root = sandbox(`managed-inference-status-${kind}-`);
+      const managedLog = join(root, "managed-gateway.log");
+      const competingLog = join(root, "competing-gateway.log");
+      const managed = await startMockGateway({ args: ["--log", managedLog] });
+      const competing = await startMockGateway({ args: ["--log", competingLog] });
+      try {
+        const cli = windowsLoginCli({
+          root,
+          managedBaseUrl: `${managed.url}/`,
+          credential: { url: managed.url },
+        });
+        if (kind === "stored-only") seedStoredProfile(cli, competing.url);
+        const env =
+          kind === "environment-only"
+            ? { ...cli.env, AIAND_BASE_URL: competing.url, AIAND_AUTH_URL: competing.url }
+            : cli.env;
+        const endpointArgs = kind === "flag-only" ? ["--base-url", competing.url] : [];
+        const before = fixtureSnapshot(cli);
+
+        const inference = await runCli(
+          ["run", "--no-stream", "-m", "zai-org/glm-5.3", ...endpointArgs, "hi"],
+          { env, stdin: "ignore" },
+        );
+        assert.equal(inference.code, 0, inference.stderr);
+        assert.equal(inference.stdout, "echo:zai-org/glm-5.3\n");
+
+        const status = await runCli(["status", "--json", ...endpointArgs], { env });
+        assert.equal(status.code, 0, status.stderr);
+        const report = JSON.parse(status.stdout);
+        assert.equal(report.auth.signed_in, true);
+        assert.equal(report.auth.reachable, true);
+        assert.equal(report.auth.email, "happy@example.com");
+        assert.equal(report.auth.source, "pasted-key");
+
+        assertInferenceAndIdentityRequests(managedLog);
+        assert.deepEqual(requests(competingLog), []);
+        assert.deepEqual(fixtureSnapshot(cli), before);
+      } finally {
+        await competing.stop();
+        await managed.stop();
+      }
+    }
+  });
+
+  test("aiand run and status preserve credential and AIAND_ALLOW_KEY_TO issuer binding under managed baseUrl through dist/index.js", async () => {
+    for (const kind of ["stored-credential", "environment-key"]) {
+      const root = sandbox(`managed-inference-status-binding-${kind}-`);
+      const managedLog = join(root, "managed-gateway.log");
+      const competingLog = join(root, "competing-gateway.log");
+      const managed = await startMockGateway({ args: ["--log", managedLog] });
+      const competing = await startMockGateway({ args: ["--log", competingLog] });
+      try {
+        const cli = windowsLoginCli({
+          root,
+          managedBaseUrl: managed.url,
+          credential: {
+            url: kind === "stored-credential" ? competing.url : managed.url,
+            ...(kind === "stored-credential" ? { refreshToken: "rt-competing" } : {}),
+          },
+        });
+        seedStoredProfile(cli, competing.url);
+        const env =
+          kind === "environment-key"
+            ? {
+                ...cli.env,
+                AIAND_API_KEY: FAKE_API_KEY,
+                AIAND_ALLOW_KEY_TO: competing.url,
+              }
+            : cli.env;
+        const before = fixtureSnapshot(cli);
+        const expectedReason =
+          kind === "stored-credential"
+            ? `The key stored for profile "default" was issued for ${competing.url}; refusing to send it to ${managed.url}.`
+            : `Refusing to send AIAND_API_KEY to ${managed.url}: the environment key is bound to its allowed origin.`;
+
+        const inference = await runCli(["run", "--no-stream", "-m", "zai-org/glm-5.3", "hi"], {
+          env,
+          stdin: "ignore",
+        });
+        assert.equal(inference.code, 2, inference.stderr);
+        assert.equal(inference.stdout, "");
+        assert.ok(inference.stderr.includes(expectedReason), inference.stderr);
+
+        const status = await runCli(["status", "--json"], { env });
+        assert.equal(status.code, 1, status.stderr);
+        const report = JSON.parse(status.stdout);
+        assert.equal(report.auth.signed_in, false);
+        assert.equal(report.auth.reachable, true);
+        assert.equal(report.auth.reason, expectedReason);
+        assert.equal(report.auth.key, null);
+
+        assert.deepEqual(requests(managedLog), []);
+        assert.deepEqual(requests(competingLog), []);
+        assert.deepEqual(fixtureSnapshot(cli), before);
+      } finally {
+        await competing.stop();
+        await managed.stop();
+      }
+    }
+  });
+
+  test("absent baseUrl policy preserves stored, environment, and --base-url precedence for aiand run and status through dist/index.js", async () => {
+    for (const kind of ["stored-only", "environment-over-stored", "flag-over-environment"]) {
+      const root = sandbox(`unmanaged-inference-status-${kind}-`);
+      const selectedLog = join(root, "selected-gateway.log");
+      const competingLog = join(root, "competing-gateway.log");
+      const selected = await startMockGateway({ args: ["--log", selectedLog] });
+      const competing = await startMockGateway({ args: ["--log", competingLog] });
+      try {
+        const cli = windowsLoginCli({ root });
+        seedStoredProfile(cli, kind === "stored-only" ? selected.url : competing.url);
+        const overridden =
+          kind === "environment-over-stored"
+            ? selected.url
+            : kind === "flag-over-environment"
+              ? competing.url
+              : undefined;
+        const env = {
+          ...cli.env,
+          AIAND_API_KEY: FAKE_API_KEY,
+          AIAND_ALLOW_KEY_TO: selected.url,
+          ...(overridden
+            ? {
+                AIAND_BASE_URL: overridden,
+                ...(kind === "environment-over-stored" ? { AIAND_AUTH_URL: overridden } : {}),
+              }
+            : {}),
+        };
+        const endpointArgs = kind === "flag-over-environment" ? ["--base-url", selected.url] : [];
+        const before = readFileSync(join(cli.cfg, "config.json"));
+
+        const inference = await runCli(
+          ["run", "--no-stream", "-m", "zai-org/glm-5.3", ...endpointArgs, "hi"],
+          { env, stdin: "ignore" },
+        );
+        assert.equal(inference.code, 0, inference.stderr);
+        assert.equal(inference.stdout, "echo:zai-org/glm-5.3\n");
+
+        const status = await runCli(["status", "--json", ...endpointArgs], { env });
+        assert.equal(status.code, 0, status.stderr);
+        const report = JSON.parse(status.stdout);
+        assert.equal(report.auth.signed_in, true);
+        assert.equal(report.auth.source, "AIAND_API_KEY");
+
+        assertInferenceAndIdentityRequests(selectedLog);
+        assert.deepEqual(requests(competingLog), []);
+        assert.deepEqual(readFileSync(join(cli.cfg, "config.json")), before);
       } finally {
         await competing.stop();
         await selected.stop();
