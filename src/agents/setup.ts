@@ -170,7 +170,7 @@ export async function agentOn(
   // Detect before resolving a session: a missing binary exits 127 with an
   // Install hint, never a login ceremony for a binary that isn't there.
   if (!adapter.detect().installed) throw notInstalledError(adapter);
-  const session = await requireSessionKey(opts.profile);
+  const session = await requireSessionKey(opts.profile, readPolicy);
 
   const probe = await adapter.probe();
 

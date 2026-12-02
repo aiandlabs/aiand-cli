@@ -127,8 +127,8 @@ async function runOpen(
   if (adapter.id === "copilot" && probe?.active) {
     const [requestedModel] = takeFlagValues(passthrough, ["--model"]).values.slice(-1);
     if (requestedModel !== undefined) {
-      const { apiUrl } = resolveProfile(profile);
       const { key } = await requireSessionKey(profile);
+      const { apiUrl } = resolveProfile(profile);
       const signedInCatalog = await sessionCatalog(key, apiUrl);
       const catalog = toolCallingCatalog(signedInCatalog ?? (await getCatalog(apiUrl)));
       const validateModel: typeof validateCatalogModel = validateAllowedCatalogModel;
