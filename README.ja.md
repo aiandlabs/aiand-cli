@@ -691,6 +691,13 @@ aiand config path                                # ファイルの場所
 | `init opencode codex --json` | `agents[].exit_code` | `optional number` | 分離された CLI エラーから保持された終了コード |
 | `init opencode codex --json` | `agents[].warnings` | `optional array` | セットアップの警告。ない場合は省略 |
 | `init opencode codex --json` | `agents[].warnings[]` | `optional string` | 1 つのセットアップ警告 |
+| `restore opencode --force --json` | `version` | `1` | 復元に成功した結果の JSON スキーマバージョン |
+| `restore opencode --force --json` | `agent` | `string` | エイリアスを使った場合も含め、正規の登録済みエージェント ID |
+| `restore opencode --force --json` | `state` | `string` | リテラルの `restored` |
+| `restore opencode --force --json` | `not_captured` | `optional array` | キャプチャ時にすでに ai& 配線を保持していたため、aiand 以前のコピーがない管理ファイルのパス。空の場合は省略 |
+| `restore opencode --force --json` | `not_captured[]` | `optional string` | aiand 以前のコピーがない 1 つの管理ファイルパス |
+| `restore opencode --force --json` | `kept` | `optional array` | アダプターが現在管理するファイルの範囲外にあるスナップショットエントリのパス。スナップショット内に保持され、空の場合は省略 |
+| `restore opencode --force --json` | `kept[]` | `optional string` | 現在管理するファイルの範囲外で保持される 1 つのスナップショットエントリのパス |
 | `<agent> on --json` | `version` | `1` | JSON スキーマのバージョン |
 | `<agent> on --json` | `agent` | `string` | 正規の登録済みエージェント ID |
 | `<agent> on --json` | `state` | `string` | リテラルの `on` |
@@ -761,6 +768,8 @@ aiand config path                                # ファイルの場所
 接続と解除に成功した init の行は、それぞれ `on` と `off` の状態を持ちます。個別に処理された接続の失敗は `state: "off"` を保持し、解除の失敗は `state: "on"` を保持します。個別に処理されたすべての失敗は `failed: true` と診断用の `note` を持ち、CLI エラーに由来する失敗は `hint` と数値の `exit_code` も保持します。接続に成功した行は `model` と、存在する場合は `warnings` を保持します。バッチは完全な JSON 結果を出力し、失敗した `exit_code` の最大値で終了します。失敗のコードが省略されている場合は 1 を既定とし、失敗した行がない場合は終了コード 0 です。エージェント行を含む init エンベロープ内の、表にない追加フィールドは実験的なままで、1.0 の安定性の約束の対象外です。
 
 `<agent> on --json`、`<agent> off --json`、`<agent> status --json` では、`<agent>` は登録されているすべてのエージェント ID またはエイリアスを意味します。`agent` フィールドは、エイリアスで実行した場合も正規の登録済みエージェント ID です。`files[]`、`slots[].key`、`slots[].label`、`slots[].model`、`warnings[]` の行は、対応する配列のすべての要素に、記載した要素の型を適用します。
+
+`restore opencode --force --json` は、登録されているすべてのエージェント ID またはエイリアスに対する `aiand restore <agent> --force --json` を代表する呼び出しです。エイリアスを使った場合も、`agent` には正規の登録済み ID が報告されます。復元に成功した結果の `state` はリテラルの `restored` です。省略可能な `not_captured` と `kept` の配列は空の場合は省略され、対応する要素の行は、存在する配列のすべての要素が文字列であることを要求します。復元結果内の、表にない追加フィールドは実験的なままで、1.0 の安定性の約束の対象外です。
 
 直接の `<agent> status --json` 結果では、設定プローブを読み取れない場合 (`state` は `unknown`) に `error` と `hint` を含めます。`baseUrl` は、設定済みエンドポイントが aiand の外部で変更された場合 (`state` は `changed`) に含め、その値は秘匿情報を除去したエンドポイントです。モデルスロットを報告するアクティブなアダプターは `slots` と `warnings` を含めます。スロットの行はすべてのスロットを、`warnings[]` はすべての警告を記述します。
 

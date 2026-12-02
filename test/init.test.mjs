@@ -907,6 +907,39 @@ describe("init: wiring round-trips", () => {
     assert.equal(readFileSync(settingsPath(), "utf8"), ORIGINAL_SETTINGS);
   });
 
+  test("restore --force --json owns version 1 and preserves the snapshot result and plain restore", async () => {
+    plantOpencodeStub();
+    writeSettings();
+
+    const onResult = await cli(["init", "opencode"], { withStubs: true });
+    assert.equal(onResult.code, 0, onResult.stderr);
+    const wiredBytes = readFileSync(settingsPath(), "utf8");
+    assert.notEqual(wiredBytes, ORIGINAL_SETTINGS);
+
+    const refused = await cli(["restore", "opencode", "--json"], { withStubs: true });
+    assert.notEqual(refused.code, 0);
+    assert.match(refused.stderr, /Restore overwrites current config files\./);
+    assert.match(refused.stderr, /--force/);
+    assert.equal(readFileSync(settingsPath(), "utf8"), wiredBytes);
+
+    const restored = await cli(["restore", "opencode", "--force", "--json"], {
+      withStubs: true,
+    });
+    assert.equal(restored.code, 0, restored.stderr);
+    const output = JSON.parse(restored.stdout);
+    assert.deepEqual(output, { version: 1, agent: "opencode", state: "restored" });
+    assert.equal(Object.hasOwn(output, "not_captured"), false);
+    assert.equal(Object.hasOwn(output, "kept"), false);
+    assert.equal(readFileSync(settingsPath(), "utf8"), ORIGINAL_SETTINGS);
+
+    const onAgain = await cli(["init", "opencode"], { withStubs: true });
+    assert.equal(onAgain.code, 0, onAgain.stderr);
+    const plain = await cli(["restore", "opencode", "--force"], { withStubs: true });
+    assert.equal(plain.code, 0, plain.stderr);
+    assert.equal(plain.stdout, "OpenCode config restored from snapshot.\n");
+    assert.equal(readFileSync(settingsPath(), "utf8"), ORIGINAL_SETTINGS);
+  });
+
   test("init --profile bakes that profile's key", async () => {
     plantOpencodeStub();
     const { saveCredential } = await import("../dist/config.js");
