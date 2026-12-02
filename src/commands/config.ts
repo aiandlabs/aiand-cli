@@ -33,6 +33,12 @@ Usage
   aiand config profiles            list profiles and which are signed in
   aiand config use <profile>       make a profile the default
 
+Options
+  --profile <name>    use a stored profile
+  --base-url <url>    point at a different API endpoint
+  --json              produce machine-readable output
+  -h, --help          show this help
+
 Settable keys
   api-url   base URL for inference, catalog, logs, and usage
   auth-url  base URL for sign-in and account
