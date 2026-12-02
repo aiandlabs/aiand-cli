@@ -986,6 +986,10 @@ const originalJson = [
   { invocation: "login --json", field: "version", type: "1" },
   { invocation: "login --json", field: "profile", type: "string" },
   { invocation: "login --json", field: "source", type: "string" },
+  { invocation: "login --with-token --json", field: "version", type: "1" },
+  { invocation: "login --with-token --json", field: "profile", type: "string" },
+  { invocation: "login --with-token --json", field: "source", type: "string" },
+  { invocation: "login --with-token --json", field: "storage", type: "string" },
   { invocation: "<agent> on --json", field: "version", type: "1" },
   { invocation: "<agent> on --json", field: "agent", type: "string" },
   { invocation: "<agent> on --json", field: "state", type: "string" },
@@ -1003,26 +1007,16 @@ const originalJson = [
 async function jsonContractDocument(invocation) {
   const agentOn = invocation === "<agent> on --json";
   const override = mkdtempSync(join(sandbox.dir, "json-contract-"));
-  let result;
-  if (invocation === "models --json") {
-    await withMockGateway(async ({ url }) => {
-      result = await runCli(invocation.split(/\s+/), {
-        env: cliEnv({
-          AIAND_CONFIG_DIR: override,
-          AIAND_HOME: join(override, "home"),
-          AIAND_PROFILE: undefined,
-          AIAND_API_KEY: undefined,
-          AIAND_AUTH_URL: undefined,
-          AIAND_BASE_URL: `${url}/stub/vision-catalog`,
-        }),
-      });
-    });
-  } else {
+  const pastedKeyLogin = invocation === "login --with-token --json";
+  const run = (url) => {
     let args = invocation.split(/\s+/);
     let env = cliEnv({
+      AIAND_HOME: join(override, "home"),
       AIAND_CONFIG_DIR: override,
       AIAND_PROFILE: undefined,
       AIAND_API_KEY: invocation === "login --json" ? "sk-test-contract-key" : undefined,
+      AIAND_KEY_STORAGE: pastedKeyLogin ? "plaintext" : undefined,
+      ...(url ? { AIAND_BASE_URL: url, AIAND_AUTH_URL: url } : {}),
     });
 
     if (agentOn) {
@@ -1043,8 +1037,34 @@ async function jsonContractDocument(invocation) {
       });
     }
 
-    result = await runCli(args, { env });
+    return runCli(args, {
+      env,
+      input: pastedKeyLogin ? "sk-test-contract-pasted-key\n" : undefined,
+    });
+  };
+
+  let result;
+  if (invocation === "models --json") {
+    await withMockGateway(async ({ url }) => {
+      result = await runCli(invocation.split(/\s+/), {
+        env: cliEnv({
+          AIAND_CONFIG_DIR: override,
+          AIAND_HOME: join(override, "home"),
+          AIAND_PROFILE: undefined,
+          AIAND_API_KEY: undefined,
+          AIAND_AUTH_URL: undefined,
+          AIAND_BASE_URL: `${url}/stub/vision-catalog`,
+        }),
+      });
+    });
+  } else if (pastedKeyLogin) {
+    await withMockGateway(async ({ url }) => {
+      result = await run(url);
+    });
+  } else {
+    result = await run();
   }
+
   assert.equal(result.code, 0, result.stderr);
   const output = JSON.parse(result.stdout);
   assert.ok(

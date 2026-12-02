@@ -574,6 +574,10 @@ aiand config path                                # ファイルの場所
 | `login --json` | `version` | `1` | 何も変更しないログインレポートの JSON スキーマバージョン |
 | `login --json` | `profile` | `string` | 選択されたプロファイル名 |
 | `login --json` | `source` | `string` | 保持したセッションの発行元を示す `AIAND_API_KEY`、`pasted-key`、または `device-login` |
+| `login --with-token --json` | `version` | `1` | 貼り付けキーによるサインイン成功レポートの JSON スキーマバージョン |
+| `login --with-token --json` | `profile` | `string` | 選択されたプロファイル名 |
+| `login --with-token --json` | `source` | `string` | このレポートでは常に `pasted-key` |
+| `login --with-token --json` | `storage` | `string` | 貼り付けキーを保持するストレージ層の ID |
 | `<agent> on --json` | `version` | `1` | JSON スキーマのバージョン |
 | `<agent> on --json` | `agent` | `string` | 正規の登録済みエージェント ID |
 | `<agent> on --json` | `state` | `string` | リテラルの `on` |
@@ -588,6 +592,8 @@ aiand config path                                # ファイルの場所
 `models` のカタログエントリにある、表にない追加フィールドは実験的なままで、1.0 の安定性の約束の対象外です。
 
 `login --json` のこれらの行は、現在、何も変更しない次の 2 つのレポートだけを対象とします。`AIAND_API_KEY` をセッションとして使い、何も保存しない場合と、対話形式のユーザーが置き換えを拒否して既存セッションを保持する場合です。`source` は、環境変数キーのレポートでは `AIAND_API_KEY`、保持した貼り付けキーのセッションでは `pasted-key`、保持したブラウザまたはデバイスログインのセッションでは `device-login` です。これら 2 つのレポートでは、記載した 3 つのフィールドのみが安定しています。その他のすべての `login --json` 出力と、上記に記載していないログインのフィールドは、引き続き実験的です。
+
+`login --with-token --json` では、貼り付けキーによるサインインが成功した場合、この 4 つのフィールドがすべて必須で、安定しています。`source` は常に `pasted-key` で、`storage` は貼り付けキーを保持するストレージ層の ID です。`login --paste --json` も同じ構造です。このレポートにオプションのフィールドはありません。記載していないフィールド、およびまだ表に記載していないブラウザまたはデバイスのサインイン成功レポートは、引き続き実験的です。
 
 このコントラクトの対象は、上記のドキュメントとフィールドだけです。表にないすべての `--json` 出力(その他のログイン出力を含む)は実験的なままで、1.0 の安定性の約束の対象外です。
 
