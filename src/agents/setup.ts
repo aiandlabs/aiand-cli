@@ -35,6 +35,7 @@ export type AgentOnOptions = {
 };
 
 export type AgentOnResult = {
+  version: 1;
   agent: string;
   state: "on";
   model: string;
@@ -254,6 +255,7 @@ export async function agentOn(
     }
 
     return {
+      version: 1,
       agent: adapter.id,
       state: "on",
       model: written.model,
