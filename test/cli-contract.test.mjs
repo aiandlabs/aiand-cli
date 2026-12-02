@@ -10,6 +10,12 @@ import { agentHelp } from "../dist/commands/agent.js";
 import { COMMANDS, findCommand } from "../dist/commands/index.js";
 import { configDir, configPath, credentialsPath } from "../dist/config.js";
 import {
+  LINUX_POLICY_PATH,
+  MACOS_POLICY_PATH,
+  WINDOWS_MACHINE_POLICY_KEY,
+  WINDOWS_USER_POLICY_KEY,
+} from "../dist/policy.js";
+import {
   BIN,
   CLOSED_URL,
   catalogModel,
@@ -727,6 +733,13 @@ const originalPaths = [
   { key: "config-dir.home", path: "~/.config/aiand" },
   { key: "config-file", path: "<config-dir>/config.json" },
   { key: "credentials-file", path: "<config-dir>/credentials.json" },
+  { key: "managed-policy.linux", path: "/etc/aiand/policy.json" },
+  {
+    key: "managed-policy.macos",
+    path: "/Library/Managed Preferences/com.aiand.cli.plist",
+  },
+  { key: "managed-policy.windows-user", path: "HKCU\\Software\\Policies\\aiand\\cli" },
+  { key: "managed-policy.windows-machine", path: "HKLM\\Software\\Policies\\aiand\\cli" },
 ];
 
 /** @param {string} key */
@@ -734,6 +747,20 @@ function documentedPath(key) {
   const row = englishPaths.find((candidate) => candidate.key === key);
   assert.ok(row, `English path contract contains ${key}`);
   return row.path;
+}
+
+/** @type {Record<string, string>} */
+const managedPolicyPaths = {
+  "managed-policy.linux": LINUX_POLICY_PATH,
+  "managed-policy.macos": MACOS_POLICY_PATH,
+  "managed-policy.windows-user": WINDOWS_USER_POLICY_KEY,
+  "managed-policy.windows-machine": WINDOWS_MACHINE_POLICY_KEY,
+};
+
+for (const [key, path] of Object.entries(managedPolicyPaths)) {
+  test(`managed-policy location ${key} matches its runtime owner`, () => {
+    assert.equal(documentedPath(key), path);
+  });
 }
 
 test("config-file-location references agree in English and Japanese", () => {

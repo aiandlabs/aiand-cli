@@ -519,10 +519,14 @@ aiand config path                                # ファイルの場所
 | `config-dir.home` | `~/.config/aiand` | ホームディレクトリを使うフォールバック |
 | `config-file` | `<config-dir>/config.json` | 保存された設定 |
 | `credentials-file` | `<config-dir>/credentials.json` | 認証情報のメタデータ |
+| `managed-policy.linux` | `/etc/aiand/policy.json` | Linux のシステム管理ポリシー |
+| `managed-policy.macos` | `/Library/Managed Preferences/com.aiand.cli.plist` | macOS のシステム管理ポリシー |
+| `managed-policy.windows-user` | `HKCU\Software\Policies\aiand\cli` | Windows のユーザーごとの管理ポリシー |
+| `managed-policy.windows-machine` | `HKLM\Software\Policies\aiand\cli` | Windows のマシンごとの管理ポリシー |
 
 `credentials.json` には認証情報のメタデータが含まれます。選択されたストレージ層が秘密情報をどこに保持するかを約束するものではありません。
 
-上記の最初の 5 つのキーとパスの組は 2.0 まで安定しています。新しい行は追加できますが、行の削除や既存のキー・パスの変更には新しいメジャーバージョンが必要です。Description はドキュメントであり、コントラクトキーではありません。表にないキャッシュ、ロック、一時ファイル、ストレージ層、その他の内部ファイル名は実験的な実装詳細であり、このコントラクトの対象外です。このコントラクトは、エージェントごとの管理ファイルやインストーラーのパスを固定するものではありません。
+上記のすべてのキーとパスの組は 2.0 まで安定しています。新しい行は追加できますが、行の削除や既存のキー・パスの変更には新しいメジャーバージョンが必要です。Description はドキュメントであり、コントラクトキーではありません。表にないキャッシュ、ロック、一時ファイル、ストレージ層、その他の内部ファイル名は実験的な実装詳細であり、このコントラクトの対象外です。このコントラクトは、エージェントごとの管理ファイルやインストーラーのパスを固定するものではありません。管理ポリシーの設定名、値の形、優先順位は実験的であり、この場所のコントラクトの対象外です。このコントラクトは管理ポリシーのスキーマを安定化するものではありません。
 
 ### JSON 出力コントラクト
 
