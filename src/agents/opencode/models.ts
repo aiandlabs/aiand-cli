@@ -37,12 +37,22 @@ type ApiJsonCache = {
 const SUBSTITUTION = /\{(?:env|file):/;
 
 /**
- * A served string is kept only when it substitutes nothing and is already one
- * plain line: OpenCode's picker prints ids and names as they are, so a control
- * character would reach the user's terminal (the catalog drops such ids too).
+ * Characters no model field needs and OpenCode's picker would print as they
+ * are: controls, invisible format characters (zero-width, bidi, tag
+ * characters), line and paragraph separators, private-use and lone surrogates.
+ */
+const UNPRINTABLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cs}]/u;
+
+/**
+ * A served string is kept only when it substitutes nothing and is one plain,
+ * visible line, so nothing the gateway serves can reach the user's terminal
+ * or hide in the picker.
  */
 const cleanString = (value: unknown): string | undefined =>
-  typeof value === "string" && !SUBSTITUTION.test(value) && safeLine(value) === value
+  typeof value === "string" &&
+  !SUBSTITUTION.test(value) &&
+  !UNPRINTABLE.test(value) &&
+  safeLine(value) === value
     ? value
     : undefined;
 

@@ -633,11 +633,14 @@ describe("opencode adapter", () => {
     assert.ok(!cache.includes("evil") && !cache.includes("{env:"));
   });
 
-  test("enable(): drops served ids and names that carry control characters", async () => {
+  test("enable(): drops served ids and names that carry control or invisible characters", async () => {
     const body = apiJsonFixture();
     body.opencode.models["evil/\u001b]0;pwned\u0007"] = { id: "x", name: "x" };
     body.opencode.models["zai-org/glm-5.3"].name = "GLM\u001b]52;c;cGF5bG9hZA==\u0007";
     body.opencode.models["qwen/qwen3.8-27b"].family = "qwen\u009b2J";
+    body.opencode.models["qwen/qwen3.8-27b"].name = "Qwen\u2028second line";
+    body.opencode.models["spoof/glm\u{E007F}"] = { id: "x", name: "x" };
+    body.opencode.models["spoof/zero\u200Bwidth"] = { id: "x", name: "x" };
     await withFetch(
       async () => ({
         ok: true,
@@ -651,6 +654,7 @@ describe("opencode adapter", () => {
     assert.deepEqual(Object.keys(models).sort(), ["qwen/qwen3.8-27b", "zai-org/glm-5.3"]);
     assert.equal(models["zai-org/glm-5.3"].name, undefined);
     assert.equal(models["qwen/qwen3.8-27b"].family, undefined);
+    assert.equal(models["qwen/qwen3.8-27b"].name, undefined);
     const text = readFileSync(configPath(), "utf8");
     assert.ok(
       !/\\u001b|\\u009b|\\u0007|\u001b|\u009b|\u0007/.test(text),
