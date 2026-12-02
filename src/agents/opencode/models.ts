@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { publicJson } from "../../api/client.js";
 import type { Model } from "../../api/models.js";
 import { CliError } from "../../cli/errors.js";
-import { err } from "../../cli/output.js";
+import { err, safeLine } from "../../cli/output.js";
 import { configDir, trimSlash, writeFileAtomic } from "../../config.js";
 import { PRIVATE_FILE_MODE } from "../../fsutil.js";
 import { CATALOG_TTL_MS } from "../catalog.js";
@@ -36,8 +36,15 @@ type ApiJsonCache = {
  */
 const SUBSTITUTION = /\{(?:env|file):/;
 
+/**
+ * A served string is kept only when it substitutes nothing and is already one
+ * plain line: OpenCode's picker prints ids and names as they are, so a control
+ * character would reach the user's terminal (the catalog drops such ids too).
+ */
 const cleanString = (value: unknown): string | undefined =>
-  typeof value === "string" && !SUBSTITUTION.test(value) ? value : undefined;
+  typeof value === "string" && !SUBSTITUTION.test(value) && safeLine(value) === value
+    ? value
+    : undefined;
 
 /** The numeric fields of `value` named in `keys`, or undefined when none are. */
 function numberFields(value: unknown, keys: readonly string[]): Record<string, number> | undefined {

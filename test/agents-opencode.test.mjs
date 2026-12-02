@@ -633,6 +633,31 @@ describe("opencode adapter", () => {
     assert.ok(!cache.includes("evil") && !cache.includes("{env:"));
   });
 
+  test("enable(): drops served ids and names that carry control characters", async () => {
+    const body = apiJsonFixture();
+    body.opencode.models["evil/\u001b]0;pwned\u0007"] = { id: "x", name: "x" };
+    body.opencode.models["zai-org/glm-5.3"].name = "GLM\u001b]52;c;cGF5bG9hZA==\u0007";
+    body.opencode.models["qwen/qwen3.8-27b"].family = "qwen\u009b2J";
+    await withFetch(
+      async () => ({
+        ok: true,
+        json: async () => body,
+        text: async () => JSON.stringify(body),
+        headers: new Headers(),
+      }),
+      () => opencodeAdapter.enable(enableInput()),
+    );
+    const models = readConfigJson().provider.aiand.models;
+    assert.deepEqual(Object.keys(models).sort(), ["qwen/qwen3.8-27b", "zai-org/glm-5.3"]);
+    assert.equal(models["zai-org/glm-5.3"].name, undefined);
+    assert.equal(models["qwen/qwen3.8-27b"].family, undefined);
+    const text = readFileSync(configPath(), "utf8");
+    assert.ok(
+      !/\\u001b|\\u009b|\\u0007|\u001b|\u009b|\u0007/.test(text),
+      "opencode.json carries a control character",
+    );
+  });
+
   test("enable(): a cached map is cleaned before use too", async () => {
     const cachePath = join(process.env.AIAND_CONFIG_DIR, "opencode-api.json");
     writeFileSync(
