@@ -532,7 +532,7 @@ aiand config path                                # ファイルの場所
 
 以下の表に記載した必須フィールド、リテラルのスキーマバージョン、フィールドの型と意味は、2.0 まで安定しています。表に記載したドキュメントには新しいフィールドを追加できます。利用側は、知らないフィールドを無視しなければなりません。必須フィールドの削除や改名、リテラルバージョンの変更、記載済みフィールドの型や意味の変更には、新しいメジャーバージョンが必要です。
 
-`array` 型は JSON 配列を表します。`profiles[].name` のような表記は、`profiles` 配列の各要素が、記載した型の `name` フィールドを持つオブジェクトでなければならないことを意味します。`number` 型は JSON 数値です。`nullable string` 型は JSON 文字列または `null`、`nullable number` 型は JSON 数値または `null`、`nullable array` 型は JSON 配列または `null` です。`optional string` または `optional array` のパスは省略できますが、null にはできず、存在する場合は必ず記載した型でなければなりません。`warnings[]` のような省略可能な配列要素パスでは、親が存在する場合は配列であり、すべての要素が記載した型でなければなりません。特に、存在する `warnings` 配列には文字列だけを含めなければなりません。
+`object` 型は null でも配列でもない JSON オブジェクトを表します。`array` 型は JSON 配列を表します。`profiles[].name` のような表記は、`profiles` 配列の各要素が、記載した型の `name` フィールドを持つオブジェクトでなければならないことを意味します。`number` 型は JSON 数値です。`nullable string` 型は JSON 文字列または `null`、`nullable number` 型は JSON 数値または `null`、`nullable array` 型は JSON 配列または `null` です。`optional string` または `optional array` のパスは省略できますが、null にはできず、存在する場合は必ず記載した型でなければなりません。`warnings[]` のような省略可能な配列要素パスでは、親が存在する場合は配列であり、すべての要素が記載した型でなければなりません。特に、存在する `warnings` 配列には文字列だけを含めなければなりません。
 
 | Invocation | Field | Type | Description |
 | --- | --- | --- | --- |
@@ -651,10 +651,49 @@ aiand config path                                # ファイルの場所
 | `<agent> status --json` | `slots[].label` | `string` | スロットの表示名 |
 | `<agent> status --json` | `slots[].model` | `nullable string` | スロットのモデル。未設定の場合は `null` |
 | `<agent> status --json` | `warnings[]` | `optional string` | 1 つのモデルスロット警告 |
+| `status --json` | `version` | `1` | CLI が管理するトップレベルの JSON スキーマバージョン |
+| `status --json` | `auth` | `object` | 認証レポート |
+| `status --json` | `agents` | `array` | 共有エージェントステータスのレポート |
+| `status --json` | `locks` | `object` | 管理ポリシーロックのソース |
+| `status --json` | `auth.signed_in` | `boolean` | セッションキーがサインイン済みと検証されたかどうか |
+| `status --json` | `auth.reachable` | `boolean` | キーを検証するためにゲートウェイへ到達できたかどうか |
+| `status --json` | `auth.profile` | `string` | 選択されたプロファイル名 |
+| `status --json` | `auth.email` | `nullable string` | 検証済みまたはキャッシュ済みのメールアドレス。利用できない場合は `null` |
+| `status --json` | `auth.org` | `nullable string` | 検証済みまたはキャッシュ済みの組織名。利用できない場合は `null` |
+| `status --json` | `auth.key` | `nullable string` | マスク済みのセッションキー。使用中のキーがない場合は `null` |
+| `status --json` | `auth.source` | `nullable string` | セッション認証情報のソース。使用中のキーがない場合は `null` |
+| `status --json` | `auth.storage` | `nullable string` | 人間が読めるキーストレージの表示名。利用できない場合は `null` |
+| `status --json` | `auth.storage_tier` | `nullable string` | 機械可読のキーストレージ層。利用できない場合は `null` |
+| `status --json` | `auth.storage_notice` | `nullable string` | キーストレージのフォールバックに関する注記。ない場合は `null` |
+| `status --json` | `auth.reason` | `nullable string` | 保存済みサインインを使用しない理由。それ以外の場合は `null` |
+| `status --json` | `agents[].version` | `1` | エージェントステータスの JSON スキーマバージョン |
+| `status --json` | `agents[].agent` | `string` | 正規の登録済みエージェント ID |
+| `status --json` | `agents[].installed` | `boolean` | エージェントの実行ファイルが検出されたかどうか |
+| `status --json` | `agents[].binary` | `nullable string` | 検出された実行ファイルのパス。未インストールの場合は `null` |
+| `status --json` | `agents[].state` | `string` | `on`、`off`、`changed`、`unknown` のいずれか |
+| `status --json` | `agents[].model` | `nullable string` | 有効なモデル。利用できない場合は `null` |
+| `status --json` | `agents[].error` | `optional string` | 設定プローブを読み取れない場合の診断メッセージ |
+| `status --json` | `agents[].hint` | `optional string` | 設定プローブを読み取れない場合の対処方法 |
+| `status --json` | `agents[].baseUrl` | `optional string` | aiand の外部で変更された、秘匿情報を除去した設定済みエンドポイント |
+| `status --json` | `agents[].slots` | `optional array` | アクティブなアダプターが報告するモデルスロット |
+| `status --json` | `agents[].warnings` | `optional array` | アクティブなアダプターが報告するモデルスロットの警告 |
+| `status --json` | `agents[].slots[].key` | `string` | スロットを識別する設定キー |
+| `status --json` | `agents[].slots[].label` | `string` | スロットの表示名 |
+| `status --json` | `agents[].slots[].model` | `nullable string` | スロットのモデル。未設定の場合は `null` |
+| `status --json` | `agents[].warnings[]` | `optional string` | 1 つのモデルスロット警告 |
+| `status --json` | `locks.baseUrl` | `optional string` | API ベース URL をロックしている管理ポリシーのソース |
+| `status --json` | `locks.allowedModels` | `optional string` | 許可モデルをロックしている管理ポリシーのソース |
+| `status --json` | `locks.allowedAgents` | `optional string` | 許可エージェントをロックしている管理ポリシーのソース |
+| `status --json` | `locks.telemetry` | `optional string` | テレメトリーをロックしている管理ポリシーのソース |
+| `status --json` | `locks.selfUpdate` | `optional string` | 自己更新をロックしている管理ポリシーのソース |
 
 `<agent> on --json`、`<agent> off --json`、`<agent> status --json` では、`<agent>` は登録されているすべてのエージェント ID またはエイリアスを意味します。`agent` フィールドは、エイリアスで実行した場合も正規の登録済みエージェント ID です。`files[]`、`slots[].key`、`slots[].label`、`slots[].model`、`warnings[]` の行は、対応する配列のすべての要素に、記載した要素の型を適用します。
 
 直接の `<agent> status --json` 結果では、設定プローブを読み取れない場合 (`state` は `unknown`) に `error` と `hint` を含めます。`baseUrl` は、設定済みエンドポイントが aiand の外部で変更された場合 (`state` は `changed`) に含め、その値は秘匿情報を除去したエンドポイントです。モデルスロットを報告するアクティブなアダプターは `slots` と `warnings` を含めます。スロットの行はすべてのスロットを、`warnings[]` はすべての警告を記述します。
+
+トップレベルの `status --json` では、すべての `agents[]` エントリが共有の `agentStatus()` プロデューサー由来で、正規の登録済みエージェント ID を使います。これらのエントリは、プロデューサーのリテラル状態 `on`、`off`、`changed`、`unknown` と省略可能な診断を変更せずに保持します。そのため、上記の直接ステータスの意味は `agents[].error`、`agents[].hint`、`agents[].baseUrl`、`agents[].slots`、`agents[].warnings` にも適用されます。`agents[].slots` が存在する場合、すべてのスロットが必須の `key`、`label`、nullable の `model` フィールドを持ち、`agents[].warnings[]` には文字列だけを含めます。
+
+トップレベルの `status --json` は、3 種類のレポートのいずれでも、通常の文章を混ぜずに 1 つの JSON ドキュメントを stdout に書き込みます。サインイン済みで到達可能なレポートは `auth.signed_in: true`、`auth.reachable: true` で、終了コードは 0 です。到達可能でサインアウト済みのレポートは `auth.signed_in: false`、`auth.reachable: true` で、JSON ドキュメントを書き込み、終了コードは 1 です。到達不能のレポートは `auth.signed_in: false`、`auth.reachable: false` で、JSON ドキュメントを書き込み、終了コードは 0 です。認証、エージェント、スロット、ロックの各オブジェクトを含むトップレベルの status ドキュメントにある、表にない追加フィールドは実験的なままで、1.0 の安定性の約束の対象外です。
 
 `models` のカタログエントリにある、表にない追加フィールドは実験的なままで、1.0 の安定性の約束の対象外です。
 

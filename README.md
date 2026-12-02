@@ -752,9 +752,10 @@ and consumers must ignore fields they do not know. Removing or renaming a
 required field, changing the literal version, or changing a listed field's type
 or meaning requires a new major version.
 
-An `array` field is a JSON array. A field such as `profiles[].name` applies to
-every element of the `profiles` array: each element must be an object that owns
-a `name` field of the stated type. A `number` field is a JSON number. A
+An `object` field is a non-null, non-array JSON object. An `array` field is a
+JSON array. A field such as `profiles[].name` applies to every element of the
+`profiles` array: each element must be an object that owns a `name` field of the
+stated type. A `number` field is a JSON number. A
 `nullable string` field is either a JSON string or `null`; a `nullable number`
 field is either a JSON number or `null`; and a `nullable array` field is either
 a JSON array or `null`. An `optional string` or `optional array` path may be
@@ -880,6 +881,41 @@ an array and every element must have the stated type; in particular, a present
 | `<agent> status --json` | `slots[].label` | `string` | The slot's display label |
 | `<agent> status --json` | `slots[].model` | `nullable string` | The slot's model, or `null` when none is configured |
 | `<agent> status --json` | `warnings[]` | `optional string` | One model-slot warning |
+| `status --json` | `version` | `1` | The CLI-owned top-level JSON-schema version |
+| `status --json` | `auth` | `object` | The authentication report |
+| `status --json` | `agents` | `array` | The shared agent-status reports |
+| `status --json` | `locks` | `object` | The managed-policy lock sources |
+| `status --json` | `auth.signed_in` | `boolean` | Whether the session key was verified as signed in |
+| `status --json` | `auth.reachable` | `boolean` | Whether the gateway could be reached to verify the key |
+| `status --json` | `auth.profile` | `string` | The selected profile name |
+| `status --json` | `auth.email` | `nullable string` | The verified or cached email address, or `null` when unavailable |
+| `status --json` | `auth.org` | `nullable string` | The verified or cached organization name, or `null` when unavailable |
+| `status --json` | `auth.key` | `nullable string` | The masked session key, or `null` when no key is in use |
+| `status --json` | `auth.source` | `nullable string` | The session credential source, or `null` when no key is in use |
+| `status --json` | `auth.storage` | `nullable string` | The human-readable key-storage label, or `null` when unavailable |
+| `status --json` | `auth.storage_tier` | `nullable string` | The machine-readable key-storage tier, or `null` when unavailable |
+| `status --json` | `auth.storage_notice` | `nullable string` | The key-storage fallback notice, or `null` when there is none |
+| `status --json` | `auth.reason` | `nullable string` | Why a stored sign-in is not in use, or `null` otherwise |
+| `status --json` | `agents[].version` | `1` | The agent-status JSON-schema version |
+| `status --json` | `agents[].agent` | `string` | The canonical registered agent id |
+| `status --json` | `agents[].installed` | `boolean` | Whether the agent binary was detected |
+| `status --json` | `agents[].binary` | `nullable string` | The detected binary path, or `null` when not installed |
+| `status --json` | `agents[].state` | `string` | One of `on`, `off`, `changed`, or `unknown` |
+| `status --json` | `agents[].model` | `nullable string` | The active model, or `null` when unavailable |
+| `status --json` | `agents[].error` | `optional string` | The diagnostic for an unreadable settings probe |
+| `status --json` | `agents[].hint` | `optional string` | The remedy for an unreadable settings probe |
+| `status --json` | `agents[].baseUrl` | `optional string` | The redacted configured endpoint when changed outside aiand |
+| `status --json` | `agents[].slots` | `optional array` | The model slots reported by an active adapter |
+| `status --json` | `agents[].warnings` | `optional array` | The model-slot warnings reported by an active adapter |
+| `status --json` | `agents[].slots[].key` | `string` | The configuration key identifying the slot |
+| `status --json` | `agents[].slots[].label` | `string` | The slot's display label |
+| `status --json` | `agents[].slots[].model` | `nullable string` | The slot's model, or `null` when none is configured |
+| `status --json` | `agents[].warnings[]` | `optional string` | One model-slot warning |
+| `status --json` | `locks.baseUrl` | `optional string` | The managed-policy source locking the API base URL |
+| `status --json` | `locks.allowedModels` | `optional string` | The managed-policy source locking the allowed models |
+| `status --json` | `locks.allowedAgents` | `optional string` | The managed-policy source locking the allowed agents |
+| `status --json` | `locks.telemetry` | `optional string` | The managed-policy source locking telemetry |
+| `status --json` | `locks.selfUpdate` | `optional string` | The managed-policy source locking self-update |
 
 For `<agent> on --json`, `<agent> off --json`, and `<agent> status --json`,
 `<agent>` means every registered agent id or alias. The `agent` field is the
@@ -893,6 +929,25 @@ when the configured endpoint changed outside aiand, for which `state` is
 `changed`, and contains the redacted endpoint. Active adapters that report
 model slots include `slots` and `warnings`; the slot rows describe every slot,
 and `warnings[]` describes every warning.
+
+For top-level `status --json`, every `agents[]` entry comes from the shared
+`agentStatus()` producer and uses the canonical registered agent id. These
+entries retain the producer's literal `on`, `off`, `changed`, and `unknown`
+states and its optional diagnostics unchanged, so the direct-status semantics
+above also apply to `agents[].error`, `agents[].hint`, `agents[].baseUrl`,
+`agents[].slots`, and `agents[].warnings`. Whenever `agents[].slots` is present,
+every slot owns the required `key`, `label`, and nullable `model` fields;
+`agents[].warnings[]` contains only strings.
+
+Top-level `status --json` writes one JSON document to stdout, with no prose, for
+all three reports. A signed-in, reachable report has `auth.signed_in: true` and
+`auth.reachable: true` and exits 0. A reachable signed-out report has
+`auth.signed_in: false` and `auth.reachable: true`, writes the JSON document,
+and exits 1. An unreachable report has `auth.signed_in: false` and
+`auth.reachable: false`, writes the JSON document, and exits 0. Unlisted additive
+fields anywhere in the top-level status document, including its auth, agent,
+slot, and lock objects, remain experimental and outside the 1.0 stability
+promise.
 
 Unlisted additive fields on catalog entries in `models` remain experimental and
 outside the 1.0 stability promise.

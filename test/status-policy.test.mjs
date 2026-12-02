@@ -79,7 +79,8 @@ test("status --json includes every managed-policy lock and its source", async ()
   assert.equal(result.code, 0, result.stderr);
 
   const report = JSON.parse(result.stdout);
-  assert.deepEqual(Object.keys(report), ["auth", "agents", "locks"]);
+  assert.deepEqual(Object.keys(report), ["version", "auth", "agents", "locks"]);
+  assert.equal(report.version, 1);
   assert.deepEqual(Object.keys(report.auth).sort(), [
     "email",
     "key",
@@ -98,6 +99,7 @@ test("status --json includes every managed-policy lock and its source", async ()
   assert.ok(Array.isArray(report.agents));
   assert.ok(report.agents.length > 0);
   for (const agent of report.agents) {
+    assert.equal(agent.version, 1);
     assert.equal(typeof agent.agent, "string");
     assert.equal(typeof agent.installed, "boolean");
     assert.ok(["on", "off", "changed", "unknown"].includes(agent.state));

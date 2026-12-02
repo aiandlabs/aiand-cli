@@ -149,8 +149,11 @@ describe("dispatch subprocess", () => {
     // Signed-out is a script gate: exit 1, body still parses.
     assert.equal(code, 1);
     const parsed = JSON.parse(stdout);
+    assert.equal(parsed.version, 1);
     assert.ok(parsed.auth && typeof parsed.auth === "object");
     assert.ok(Array.isArray(parsed.agents));
+    assert.ok(parsed.locks !== null && typeof parsed.locks === "object");
+    assert.ok(!Array.isArray(parsed.locks));
   });
 
   test("no-positional commands reject stray arguments before any gateway request", async () => {
@@ -367,6 +370,7 @@ describe("status exit codes", () => {
     const { code, stdout } = await cliSignedOut(["status", "--json"]);
     assert.equal(code, 1);
     const parsed = JSON.parse(stdout);
+    assert.equal(parsed.version, 1);
     assert.equal(parsed.auth.signed_in, false);
     assert.equal(parsed.auth.reachable, true);
   });
@@ -382,6 +386,7 @@ describe("status exit codes", () => {
       });
       assert.equal(code, 0);
       const parsed = JSON.parse(stdout);
+      assert.equal(parsed.version, 1);
       assert.equal(parsed.auth.signed_in, false);
       assert.equal(parsed.auth.reachable, false);
     });
