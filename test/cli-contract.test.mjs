@@ -890,7 +890,10 @@ function readJsonContract(url, heading) {
       (type !== "1" &&
         type !== "string" &&
         type !== "nullable string" &&
+        type !== "number" &&
+        type !== "nullable number" &&
         type !== "array" &&
+        type !== "nullable array" &&
         type !== "boolean") ||
       cells[3] === ""
     ) {
@@ -954,6 +957,32 @@ const originalJson = [
   { invocation: "config profiles --json", field: "profiles[].name", type: "string" },
   { invocation: "config profiles --json", field: "profiles[].active", type: "boolean" },
   { invocation: "config profiles --json", field: "profiles[].signed_in", type: "boolean" },
+  { invocation: "models --json", field: "version", type: "1" },
+  { invocation: "models --json", field: "models", type: "array" },
+  { invocation: "models --json", field: "models[].id", type: "string" },
+  { invocation: "models --json", field: "models[].name", type: "string" },
+  { invocation: "models --json", field: "models[].object", type: "string" },
+  { invocation: "models --json", field: "models[].created", type: "number" },
+  { invocation: "models --json", field: "models[].owned_by", type: "string" },
+  { invocation: "models --json", field: "models[].provider", type: "string" },
+  { invocation: "models --json", field: "models[].context_window", type: "number" },
+  { invocation: "models --json", field: "models[].max_output_tokens", type: "nullable number" },
+  { invocation: "models --json", field: "models[].capabilities", type: "array" },
+  { invocation: "models --json", field: "models[].reasoning_efforts", type: "nullable array" },
+  {
+    invocation: "models --json",
+    field: "models[].reasoning_effort_default",
+    type: "nullable string",
+  },
+  { invocation: "models --json", field: "models[].description", type: "nullable string" },
+  { invocation: "models --json", field: "models[].currency", type: "string" },
+  { invocation: "models --json", field: "models[].input_per_1m", type: "string" },
+  { invocation: "models --json", field: "models[].output_per_1m", type: "string" },
+  {
+    invocation: "models --json",
+    field: "models[].cached_input_per_1m",
+    type: "nullable string",
+  },
   { invocation: "login --json", field: "version", type: "1" },
   { invocation: "login --json", field: "profile", type: "string" },
   { invocation: "login --json", field: "source", type: "string" },
@@ -1015,7 +1044,20 @@ async function jsonContractDocument(invocation) {
   };
 
   let result;
-  if (pastedKeyLogin) {
+  if (invocation === "models --json") {
+    await withMockGateway(async ({ url }) => {
+      result = await runCli(invocation.split(/\s+/), {
+        env: cliEnv({
+          AIAND_CONFIG_DIR: override,
+          AIAND_HOME: join(override, "home"),
+          AIAND_PROFILE: undefined,
+          AIAND_API_KEY: undefined,
+          AIAND_AUTH_URL: undefined,
+          AIAND_BASE_URL: `${url}/stub/vision-catalog`,
+        }),
+      });
+    });
+  } else if (pastedKeyLogin) {
     await withMockGateway(async ({ url }) => {
       result = await run(url);
     });
@@ -1029,6 +1071,10 @@ async function jsonContractDocument(invocation) {
     output !== null && typeof output === "object" && !Array.isArray(output),
     `${invocation} returns a JSON object`,
   );
+  if (invocation === "models --json") {
+    assert.ok(Array.isArray(output.models), `${invocation} models is an array`);
+    assert.equal(output.models.length, 2, `${invocation} uses a populated catalog fixture`);
+  }
   if (agentOn) {
     assert.equal(output.version, 1);
     assert.equal(output.agent, "opencode");
@@ -1100,11 +1146,26 @@ function assertJsonField(output, row, invocation) {
         `${invocation} ${row.field} is a nullable string`,
       );
       break;
+    case "number":
+      assert.equal(typeof value, "number", `${invocation} ${row.field} is a number`);
+      break;
+    case "nullable number":
+      assert.ok(
+        value === null || typeof value === "number",
+        `${invocation} ${row.field} is a nullable number`,
+      );
+      break;
     case "boolean":
       assert.equal(typeof value, "boolean", `${invocation} ${row.field} is a boolean`);
       break;
     case "array":
       assert.ok(Array.isArray(value), `${invocation} ${row.field} is an array`);
+      break;
+    case "nullable array":
+      assert.ok(
+        value === null || Array.isArray(value),
+        `${invocation} ${row.field} is a nullable array`,
+      );
       break;
     default:
       throw new Error(`Unsupported documented type ${row.type} for ${invocation} ${row.field}`);

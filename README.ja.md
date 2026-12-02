@@ -528,7 +528,7 @@ aiand config path                                # ファイルの場所
 
 以下の表に記載した必須フィールド、リテラルのスキーマバージョン、フィールドの型と意味は、2.0 まで安定しています。表に記載したドキュメントには新しいフィールドを追加できます。利用側は、知らないフィールドを無視しなければなりません。必須フィールドの削除や改名、リテラルバージョンの変更、記載済みフィールドの型や意味の変更には、新しいメジャーバージョンが必要です。
 
-`array` 型は JSON 配列を表します。`profiles[].name` のような表記は、`profiles` 配列の各要素が、記載した型の `name` フィールドを持つオブジェクトでなければならないことを意味します。`nullable string` 型は、JSON 文字列または `null` です。
+`array` 型は JSON 配列を表します。`profiles[].name` のような表記は、`profiles` 配列の各要素が、記載した型の `name` フィールドを持つオブジェクトでなければならないことを意味します。`number` 型は JSON 数値です。`nullable string` 型は JSON 文字列または `null`、`nullable number` 型は JSON 数値または `null`、`nullable array` 型は JSON 配列または `null` です。
 
 | Invocation | Field | Type | Description |
 | --- | --- | --- | --- |
@@ -553,6 +553,24 @@ aiand config path                                # ファイルの場所
 | `config profiles --json` | `profiles[].name` | `string` | プロファイル名 |
 | `config profiles --json` | `profiles[].active` | `boolean` | 選択されたデフォルトプロファイルかどうか |
 | `config profiles --json` | `profiles[].signed_in` | `boolean` | 読み込み可能な認証情報を持つかどうか |
+| `models --json` | `version` | `1` | JSON スキーマのバージョン |
+| `models --json` | `models` | `array` | フィルター適用後のカタログエントリを要求されたソート順で一覧化したもの |
+| `models --json` | `models[].id` | `string` | モデル識別子 |
+| `models --json` | `models[].name` | `string` | モデルの表示名 |
+| `models --json` | `models[].object` | `string` | カタログオブジェクトの種類 |
+| `models --json` | `models[].created` | `number` | ゲートウェイが返す作成タイムスタンプ |
+| `models --json` | `models[].owned_by` | `string` | モデルの所有者 |
+| `models --json` | `models[].provider` | `string` | モデルプロバイダー |
+| `models --json` | `models[].context_window` | `number` | トークン単位のコンテキストウィンドウサイズ |
+| `models --json` | `models[].max_output_tokens` | `nullable number` | 最大出力トークン数。未指定の場合は `null` |
+| `models --json` | `models[].capabilities` | `array` | モデルのケイパビリティタグ |
+| `models --json` | `models[].reasoning_efforts` | `nullable array` | 対応する推論レベル、または `null` |
+| `models --json` | `models[].reasoning_effort_default` | `nullable string` | 既定の推論レベル、または `null` |
+| `models --json` | `models[].description` | `nullable string` | モデルの説明、または `null` |
+| `models --json` | `models[].currency` | `string` | 価格の請求通貨 |
+| `models --json` | `models[].input_per_1m` | `string` | 100 万トークン当たりの入力価格 |
+| `models --json` | `models[].output_per_1m` | `string` | 100 万トークン当たりの出力価格 |
+| `models --json` | `models[].cached_input_per_1m` | `nullable string` | 100 万トークン当たりのキャッシュ済み入力価格、または `null` |
 | `login --json` | `version` | `1` | 何も変更しないログインレポートの JSON スキーマバージョン |
 | `login --json` | `profile` | `string` | 選択されたプロファイル名 |
 | `login --json` | `source` | `string` | 保持したセッションの発行元を示す `AIAND_API_KEY`、`pasted-key`、または `device-login` |
@@ -570,6 +588,8 @@ aiand config path                                # ファイルの場所
 | `<agent> on --json` | `warnings[]` | `string` | 1 つのセットアップ警告 |
 
 `<agent> on --json` では、`<agent>` は登録されているすべてのエージェント ID またはエイリアスを意味します。`agent` フィールドは、エイリアスで実行した場合も正規の登録済みエージェント ID です。`files[]` と `warnings[]` の行は、対応する配列のすべての要素に、記載した `string` 型を適用します。
+
+`models` のカタログエントリにある、表にない追加フィールドは実験的なままで、1.0 の安定性の約束の対象外です。
 
 `login --json` のこれらの行は、現在、何も変更しない次の 2 つのレポートだけを対象とします。`AIAND_API_KEY` をセッションとして使い、何も保存しない場合と、対話形式のユーザーが置き換えを拒否して既存セッションを保持する場合です。`source` は、環境変数キーのレポートでは `AIAND_API_KEY`、保持した貼り付けキーのセッションでは `pasted-key`、保持したブラウザまたはデバイスログインのセッションでは `device-login` です。これら 2 つのレポートでは、記載した 3 つのフィールドのみが安定しています。その他のすべての `login --json` 出力と、上記に記載していないログインのフィールドは、引き続き実験的です。
 
