@@ -4,6 +4,7 @@ import { authStatus } from "../auth/identity.js";
 import { bool, parse, str } from "../cli/args.js";
 import { CliError, EXIT } from "../cli/errors.js";
 import { err, fields, json, out, safeLine, style, styled, table } from "../cli/output.js";
+import { applyManagedBaseUrl } from "../endpoint-policy.js";
 import { type LoadedPolicy, readManagedPolicy } from "../policy.js";
 import { stateLabel } from "./agent.js";
 
@@ -38,6 +39,7 @@ export async function run(
   }
 
   const policy = await readPolicy();
+  applyManagedBaseUrl(policy);
   const [auth, agents] = await Promise.all([
     authStatus({
       profile: str(parsed, "profile"),
