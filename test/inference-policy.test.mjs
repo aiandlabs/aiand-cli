@@ -252,7 +252,7 @@ describe("managed telemetry inference policy through dist/index.js", { concurren
           stdin: "ignore",
         });
         assert.equal(usage.code, 0, usage.stderr);
-        assert.equal(usage.stdout, "[]\n");
+        assert.deepEqual(JSON.parse(usage.stdout), { version: 1, metrics: [] });
         assert.equal(usage.stderr, "");
         assert.deepEqual(
           requests(log).map((request) => ({ method: request.method, path: request.path })),

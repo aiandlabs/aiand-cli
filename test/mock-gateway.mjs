@@ -37,6 +37,8 @@
 //   /stub/run-metrics-slow/* the same completion, with its metrics trailer delayed 1 s.
 //   /stub/logs-json/*    /logs serves populated JSON-contract entries.
 //   /stub/logs-follow-json/* /logs serves an empty seed, then one fresh contract entry.
+//   /stub/usage-json/*   analytics endpoints serve populated JSON-contract fixtures.
+//   /stub/usage-empty/*  analytics endpoints serve empty usage fixtures.
 //   (no prefix)          happy path: 200 identity + orgs.
 //
 // POST /v1/messages answers "mock:<label> model=<model>". --log <file> appends
@@ -216,6 +218,50 @@ const LOGS_FOLLOW_CONTRACT_ENTRY = {
   created_at: "2026-09-19T12:00:03.000Z",
   version: 99,
   gateway_extra: "experimental",
+};
+
+const USAGE_CONTRACT_SUMMARY = {
+  current: { requests: 12, input_tokens: 1200, output_tokens: 345 },
+  previous: { requests: 10, input_tokens: 1000, output_tokens: 250 },
+  timeseries: [
+    { timestamp: "2026-09-18T00:00:00.000Z", tokens: 900 },
+    { timestamp: "2026-09-19T00:00:00.000Z", tokens: 645 },
+  ],
+  version: 99,
+  gateway_extra: "experimental",
+};
+
+const USAGE_CONTRACT_METRICS = [
+  {
+    metric_name: "request_success",
+    unit: "percent",
+    aggregation: "average",
+    timeseries: [
+      { timestamp: "2026-09-18T00:00:00.000Z", value: 97.5 },
+      { timestamp: "2026-09-19T00:00:00.000Z", value: 99.25 },
+    ],
+    summary: [{ display_name: "Request success", value: 98.5 }],
+    info: "Successful requests",
+    gateway_extra: "experimental",
+  },
+  {
+    metric_name: "tokens_used",
+    unit: "tokens",
+    aggregation: "sum",
+    timeseries: [
+      { timestamp: "2026-09-18T00:00:00.000Z", value: 900 },
+      { timestamp: "2026-09-19T00:00:00.000Z", value: 645 },
+    ],
+    summary: [{ display_name: "Total tokens", value: 1545 }],
+    info: null,
+    gateway_extra: { retained: true },
+  },
+];
+
+const USAGE_EMPTY_SUMMARY = {
+  current: { requests: 0, input_tokens: 0, output_tokens: 0 },
+  previous: { requests: 0, input_tokens: 0, output_tokens: 0 },
+  timeseries: [],
 };
 
 function runMetricsMode(scenario) {
@@ -517,7 +563,16 @@ function handle(req, res) {
     return reply(res, 200, { data: [], has_more: false, next_after: null, next_after_id: null });
   }
 
+  if (rest === "/analytics/summary") {
+    if (scenario === "usage-json") return reply(res, 200, USAGE_CONTRACT_SUMMARY);
+    if (scenario === "usage-empty") return reply(res, 200, USAGE_EMPTY_SUMMARY);
+    return reply(res, 404, { error: "not found" });
+  }
+
   if (rest === "/analytics/metrics") {
+    if (scenario === "usage-json") {
+      return reply(res, 200, { object: "list", data: USAGE_CONTRACT_METRICS });
+    }
     return reply(res, 200, { object: "list", data: [] });
   }
 
