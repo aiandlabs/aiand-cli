@@ -184,6 +184,14 @@ function parseJson(text) {
   }
 }
 
+// Frozen 1.0 list outputs (`models`, `logs`, `usage --metrics`) are `{ version: 1, <key>: [...] }`.
+// Returns the list only when the whole envelope matches, so this smoke also checks the contract.
+function listJson(text, key) {
+  const out = parseJson(text);
+  if (out === null || typeof out !== "object" || out.version !== 1) return null;
+  return Array.isArray(out[key]) ? out[key] : null;
+}
+
 const sleepSync = (ms) => {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 };
@@ -392,7 +400,7 @@ function loadCatalog() {
   if (catalog) return catalog;
   if (MODE === "smoke") return null;
   const r = cli(["models", "--json"], { env: mainEnv(), timeout: GATEWAY_TIMEOUT_MS });
-  catalog = parseJson(r.stdout);
+  catalog = listJson(r.stdout, "models");
   return catalog;
 }
 
@@ -1034,7 +1042,7 @@ define("auth", "auth-missing-key", (t) => {
 define("auth", "auth-public-models", (t) => {
   const r = cli(["models", "--json"], { env: noKeyEnv(), timeout: GATEWAY_TIMEOUT_MS });
   okStatus(t, r, "models --json without a key");
-  const models = parseJson(r.stdout) ?? [];
+  const models = listJson(r.stdout, "models") ?? [];
   t.ok(models.length > 0, "public catalog lists models", String(models.length));
   t.ok(
     models.every((m) => m.currency === "usd"),
@@ -1177,7 +1185,7 @@ define("run", "run-no-prompt", (t) => {
 define("models", "models-json", (t) => {
   const r = cli(["models", "--json"], { env: mainEnv(), timeout: GATEWAY_TIMEOUT_MS });
   okStatus(t, r, "models --json");
-  const models = parseJson(r.stdout) ?? [];
+  const models = listJson(r.stdout, "models") ?? [];
   t.ok(models.length > 0, "catalog non-empty", String(models.length));
   t.ok(
     models.every((m) => typeof m.id === "string" && Array.isArray(m.capabilities)),
@@ -1191,7 +1199,7 @@ define("models", "models-vision", (t) => {
     timeout: GATEWAY_TIMEOUT_MS,
   });
   okStatus(t, r, "models --capability vision --json");
-  const models = parseJson(r.stdout) ?? [];
+  const models = listJson(r.stdout, "models") ?? [];
   t.ok(models.length > 0, "vision-capable models exist", String(models.length));
   t.ok(
     models.every((m) => m.capabilities.includes("vision")),
@@ -1205,7 +1213,7 @@ define("models", "models-sort", (t) => {
     timeout: GATEWAY_TIMEOUT_MS,
   });
   okStatus(t, r, "models --sort input --json");
-  const models = parseJson(r.stdout) ?? [];
+  const models = listJson(r.stdout, "models") ?? [];
   t.ok(models.length > 0, "catalog non-empty");
   const sorted = models.every(
     (m, i, arr) => i === 0 || Number(arr[i - 1].input_per_1m) <= Number(m.input_per_1m),
@@ -1224,7 +1232,7 @@ define("models", "models-search", (t) => {
     timeout: GATEWAY_TIMEOUT_MS,
   });
   okStatus(t, r, `models --search ${query}`);
-  const results2 = parseJson(r.stdout) ?? [];
+  const results2 = listJson(r.stdout, "models") ?? [];
   t.ok(results2.length > 0, "search matched", String(results2.length));
   t.ok(
     results2.every((m) =>
@@ -1266,11 +1274,11 @@ define("logs", "logs-recent", (t) => {
       env: mainEnv(),
       timeout: GATEWAY_TIMEOUT_MS,
     });
-    const entries = parseJson(r.stdout);
+    const entries = listJson(r.stdout, "logs");
     if (r.status === 0 && Array.isArray(entries) && entries.length > 0) return { r, entries };
     return null;
   };
-  const firstEntries = parseJson(first.stdout);
+  const firstEntries = listJson(first.stdout, "logs");
   const found =
     first.status === 0 && Array.isArray(firstEntries) && firstEntries.length > 0
       ? { r: first, entries: firstEntries }
@@ -1303,7 +1311,7 @@ define("logs", "logs-errors", (t) => {
     return;
   }
   okStatus(t, r, "logs --errors --json");
-  const entries = parseJson(r.stdout) ?? [];
+  const entries = listJson(r.stdout, "logs") ?? [];
   t.ok(Array.isArray(entries), "errors output is an array", String(entries.length));
   t.ok(
     entries.every((e) => e.status_code >= 400),
@@ -1400,7 +1408,7 @@ define("usage", "usage-range", (t) => {
 define("usage", "usage-metrics", (t) => {
   const r = cli(["usage", "--metrics", "--json"], { env: mainEnv(), timeout: GATEWAY_TIMEOUT_MS });
   okStatus(t, r, "usage --metrics --json");
-  const metrics = parseJson(r.stdout) ?? [];
+  const metrics = listJson(r.stdout, "metrics") ?? [];
   t.ok(Array.isArray(metrics), "metrics output is an array", String(metrics.length));
   t.ok(
     metrics.every((m) => typeof m.metric_name === "string"),
