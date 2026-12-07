@@ -1311,10 +1311,10 @@ define("logs", "logs-errors", (t) => {
     return;
   }
   okStatus(t, r, "logs --errors --json");
-  const entries = listJson(r.stdout, "logs") ?? [];
-  t.ok(Array.isArray(entries), "errors output is an array", String(entries.length));
+  const entries = listJson(r.stdout, "logs");
+  t.ok(Array.isArray(entries), "errors output is a version 1 list", String(entries?.length ?? 0));
   t.ok(
-    entries.every((e) => e.status_code >= 400),
+    Array.isArray(entries) && entries.every((e) => e.status_code >= 400),
     "every error entry has status_code >= 400",
   );
 });
@@ -1408,10 +1408,10 @@ define("usage", "usage-range", (t) => {
 define("usage", "usage-metrics", (t) => {
   const r = cli(["usage", "--metrics", "--json"], { env: mainEnv(), timeout: GATEWAY_TIMEOUT_MS });
   okStatus(t, r, "usage --metrics --json");
-  const metrics = listJson(r.stdout, "metrics") ?? [];
-  t.ok(Array.isArray(metrics), "metrics output is an array", String(metrics.length));
+  const metrics = listJson(r.stdout, "metrics");
+  t.ok(Array.isArray(metrics), "metrics output is a version 1 list", String(metrics?.length ?? 0));
   t.ok(
-    metrics.every((m) => typeof m.metric_name === "string"),
+    Array.isArray(metrics) && metrics.every((m) => typeof m.metric_name === "string"),
     "every metric has metric_name",
   );
 });
