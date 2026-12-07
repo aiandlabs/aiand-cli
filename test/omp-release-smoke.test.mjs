@@ -175,7 +175,7 @@ async function startReleaseFixture(t, { bytes, checksumText = {}, absentNext = f
       }
     }
     response.statusCode = 500;
-    response.end(`unexpected fixture path: ${request.url}`);
+    response.end("unexpected fixture path");
   });
   await new Promise((resolve, reject) => {
     server.once("error", reject);
