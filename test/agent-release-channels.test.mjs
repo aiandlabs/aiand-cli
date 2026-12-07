@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { COPILOT_VERSION } from "../dist/agents/copilot/adapter.js";
 import { JOUZU_VERSION } from "../dist/agents/jouzu/adapter.js";
 import { PI_VERSION } from "../dist/agents/pi/adapter.js";
 import { resolveAgentRelease } from "../scripts/agent-release-channels.mjs";
@@ -24,6 +25,13 @@ const AGENTS = [
     stable: JOUZU_VERSION,
     latest: "0.2.6",
     next: "0.3.0-next.1",
+  },
+  {
+    agent: "copilot",
+    packageName: "@github/copilot",
+    stable: COPILOT_VERSION,
+    latest: "1.0.90",
+    next: "1.1.0-next.1",
   },
 ];
 
@@ -57,6 +65,7 @@ fi
 case "$2" in
   "@earendil-works/pi-coding-agent@latest") printf '%s\\n' "0.88.1" ;;
   "jouzu@latest") printf '%s\\n' "0.2.6" ;;
+  "@github/copilot@latest") printf '%s\\n' "1.0.90" ;;
   *) printf '%s\\n' "unexpected npm arguments: $*" >&2; exit 9 ;;
 esac`,
   );
@@ -76,7 +85,7 @@ esac`,
     },
   });
   assert.equal(result.error, undefined);
-  const npmArgs = readFileSync(argsPath, "utf8").trim().split("\n");
+  const npmArgs = existsSync(argsPath) ? readFileSync(argsPath, "utf8").trim().split("\n") : null;
   if (version !== undefined) assert.equal(result.stdout, `${version}\n`);
   return { result, npmArgs };
 }
@@ -172,9 +181,22 @@ test("the command prints the resolved version without host or network access", (
   assert.equal(unavailable.result.stderr, "");
   assert.deepEqual(unavailable.npmArgs, ["view", "jouzu@next", "version"]);
 
+  const copilotUnavailable = runCommand(t, "copilot", "next", { mode: "missing-next" });
+  assert.equal(copilotUnavailable.result.status, 0, copilotUnavailable.result.stderr);
+  assert.equal(copilotUnavailable.result.stdout, "");
+  assert.equal(copilotUnavailable.result.stderr, "");
+  assert.deepEqual(copilotUnavailable.npmArgs, ["view", "@github/copilot@next", "version"]);
+
   const failure = runCommand(t, "pi", "latest", { mode: "failure" });
   assert.notEqual(failure.result.status, 0);
   assert.equal(failure.result.stdout, "");
   assert.match(failure.result.stderr, /simulated registry failure/i);
   assert.deepEqual(failure.npmArgs, ["view", "@earendil-works/pi-coding-agent@latest", "version"]);
+});
+
+test("the Copilot command resolves stable from the adapter pin without invoking npm", (t) => {
+  const { result, npmArgs } = runCommand(t, "copilot", "stable", { version: COPILOT_VERSION });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, "");
+  assert.equal(npmArgs, null);
 });

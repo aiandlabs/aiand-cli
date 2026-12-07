@@ -7,7 +7,10 @@ import { describe, test } from "node:test";
 import { auditRequestLog, startSmokeDouble } from "../scripts/smoke-double.mjs";
 
 const CHOSEN_MODEL = "zai-org/glm-5.3";
-const WIRE_PATHS = ["/v1/chat/completions", "/v1/responses"];
+const CHAT_COMPLETIONS_PATH = "/v1/chat/completions";
+const WIRE_PATHS = [CHAT_COMPLETIONS_PATH, "/v1/responses"];
+const COPILOT_REQUEST_KINDS = ["main", "title/background", "subagent"];
+const HERMES_REQUEST_KINDS = ["main", "background/auxiliary", "subagent"];
 
 function auditLogFixture(t, contents) {
   const dir = mkdtempSync(join(tmpdir(), "aiand-request-audit-"));
@@ -23,6 +26,14 @@ function auditRowsFixture(t, rows) {
 
 function validAuditRow(expectedPath) {
   return { method: "POST", path: expectedPath, model: CHOSEN_MODEL };
+}
+
+function copilotAuditRow(requestKind) {
+  return { ...validAuditRow(CHAT_COMPLETIONS_PATH), copilotRequestKind: requestKind };
+}
+
+function hermesAuditRow(requestKind) {
+  return { ...validAuditRow(CHAT_COMPLETIONS_PATH), hermesRequestKind: requestKind };
 }
 
 describe("smoke double request log", () => {
@@ -246,12 +257,66 @@ describe("auditRequestLog", () => {
     }
   });
 
+  test("auditRequestLog accepts Copilot main and auxiliary requests on the chosen model", (t) => {
+    const rows = COPILOT_REQUEST_KINDS.map(copilotAuditRow);
+    const logPath = auditRowsFixture(t, rows);
+    assert.deepEqual(
+      auditRequestLog(logPath, {
+        expectedModel: CHOSEN_MODEL,
+        expectedPath: CHAT_COMPLETIONS_PATH,
+      }),
+      rows,
+    );
+  });
+
+  test("auditRequestLog rejects a wrong or missing model on every Copilot request kind", (t) => {
+    for (const requestKind of COPILOT_REQUEST_KINDS) {
+      for (const model of ["other/model", null]) {
+        const validRow = copilotAuditRow(requestKind);
+        const rows = [validRow, { ...validRow, model }];
+        const error = auditFailure(auditRowsFixture(t, rows), CHAT_COMPLETIONS_PATH);
+        const context = `${requestKind} request with model ${JSON.stringify(model)}`;
+        assert.match(error.message, /row 2/, context);
+        assert.ok(error.message.includes(JSON.stringify(model)), context);
+        assert.ok(error.message.includes(CHAT_COMPLETIONS_PATH), context);
+      }
+    }
+  });
+
+  test("auditRequestLog accepts Hermes main, background/auxiliary and subagent requests on the chosen model", (t) => {
+    const rows = HERMES_REQUEST_KINDS.map(hermesAuditRow);
+    const logPath = auditRowsFixture(t, rows);
+    assert.deepEqual(
+      auditRequestLog(logPath, {
+        expectedModel: CHOSEN_MODEL,
+        expectedPath: CHAT_COMPLETIONS_PATH,
+      }),
+      rows,
+    );
+  });
+
+  test("auditRequestLog rejects a wrong or missing model on every Hermes request kind", (t) => {
+    for (const requestKind of HERMES_REQUEST_KINDS) {
+      for (const model of ["other/model", null]) {
+        const validRow = hermesAuditRow(requestKind);
+        const rows = [validRow, { ...validRow, model }];
+        const error = auditFailure(auditRowsFixture(t, rows), CHAT_COMPLETIONS_PATH);
+        const context = `${requestKind} request with model ${JSON.stringify(model)}`;
+        assert.match(error.message, /row 2/, context);
+        assert.ok(error.message.includes(JSON.stringify(model)), context);
+        assert.ok(error.message.includes(CHAT_COMPLETIONS_PATH), context);
+      }
+    }
+  });
+
   test("auditRequestLog rejects an empty request log", (t) => {
     for (const expectedPath of WIRE_PATHS) {
       const contents = expectedPath === "/v1/responses" ? " \n" : "";
       const error = auditFailure(auditLogFixture(t, contents), expectedPath);
       assert.match(error.message, /request log is empty/);
     }
+    const whitespaceError = auditFailure(auditLogFixture(t, " \n"), CHAT_COMPLETIONS_PATH);
+    assert.match(whitespaceError.message, /request log is empty/);
   });
 
   test("auditRequestLog rejects a wrong or missing model", (t) => {
