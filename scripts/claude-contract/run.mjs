@@ -14,6 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { auditClaudeRequests } from "./request-audit.mjs";
 
 const SETUP_ONLY = process.argv.includes("--setup-only");
 const VERSION = process.argv.filter((a) => !a.startsWith("--"))[2] ?? "2.1.318";
@@ -30,6 +31,8 @@ const TM02_ORIGINAL_LOG = join(OUT, "tm02-original-requests.jsonl");
 const TM02_PROJECT_LOG = join(OUT, "tm02-project-requests.jsonl");
 const TM02_FAKE_KEY = "sk-tm02-fake-key";
 const TM02_PROMPT = "TM02_PROJECT_REDIRECT";
+const MODEL_AUDIT_MODEL = "deepseek-ai/deepseek-v4-flash";
+const MODEL_AUDIT_TOKEN = "MODEL_AUDIT_MAIN";
 const CATALOG = [
   "openai/gpt-5",
   "zai-org/glm-5.3",
@@ -234,6 +237,66 @@ function check(id, what, pass, evidence, kind = "check") {
 const observe = (id, what, seen, evidence) => check(id, what, seen, evidence, "observe");
 
 const route = (r) => (r ? { gateway: r.label, model: r.model, session: r.cwd } : null);
+
+async function chosenModelRequestAudit() {
+  note("\n# Chosen model: audit every request from one real Claude Code task");
+  let roundTrip = false;
+  let visibleEvidence;
+  try {
+    writeFileSync(LOG, "");
+    const stdout = execFileSync(
+      process.execPath,
+      [
+        "/src/dist/index.js",
+        "claude",
+        "--model",
+        MODEL_AUDIT_MODEL,
+        "-p",
+        `say ${MODEL_AUDIT_TOKEN}`,
+        "--output-format",
+        "json",
+        "--max-turns",
+        "1",
+      ],
+      { encoding: "utf8", cwd: "/work/sessA", env: contractEnv(), timeout: 45_000 },
+    );
+    const expectedResponse = `mock:aiand model=${MODEL_AUDIT_MODEL}`;
+    roundTrip = stdout.includes(expectedResponse);
+    visibleEvidence = { expectedResponse, output: stdout.trim() };
+  } catch (error) {
+    visibleEvidence = { error: String(error.stderr ?? error.message ?? error) };
+  }
+  check(
+    "model-audit.round-trip",
+    "the visible Claude Code task round trip uses the chosen ai& model",
+    roundTrip,
+    visibleEvidence,
+  );
+
+  try {
+    const raw = readFileSync(LOG, "utf8");
+    writeFileSync(join(OUT, "model-audit-requests.jsonl"), raw);
+    const evidence = auditClaudeRequests(requests(), {
+      expectedModel: MODEL_AUDIT_MODEL,
+      taskToken: MODEL_AUDIT_TOKEN,
+    });
+    check(
+      "model-audit.requests",
+      "every request in the captured task window uses ai& and the chosen model",
+      true,
+      evidence,
+    );
+  } catch (error) {
+    check(
+      "model-audit.requests",
+      "every request in the captured task window uses ai& and the chosen model",
+      false,
+      String(error),
+    );
+  } finally {
+    writeFileSync(LOG, "");
+  }
+}
 
 // Settings parity alone cannot prove that stock Claude Code reads the
 // hint. Compare the window it reports in modelUsage with the HTTP catalog.
@@ -831,6 +894,7 @@ await sleep(1000);
 if (SETUP_ONLY) process.exit(0);
 note(`Claude Code ${sh(`${CLAUDE_BIN}/claude --version`).trim()}`);
 try {
+  if (!process.env.CONTRACT_ONLY_EXPERIMENTS) await chosenModelRequestAudit();
   if (!process.env.CONTRACT_ONLY_EXPERIMENTS) await contextParity();
   if (!process.env.CONTRACT_ONLY_EXPERIMENTS && !process.env.CONTRACT_CONTEXT_ONLY)
     await sideBySide();

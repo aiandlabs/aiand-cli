@@ -6,12 +6,12 @@
 // Requires: dist/index.js built, `hermes` on PATH. Exits non-zero on any failure.
 // No live gateway or real credential is used.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { hermesAdapter } from "../dist/agents/hermes/adapter.js";
-import { startSmokeDouble } from "./smoke-double.mjs";
+import { auditRequestLog, startSmokeDouble } from "./smoke-double.mjs";
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const DIST = join(ROOT, "dist", "index.js");
@@ -31,37 +31,10 @@ function fail(message) {
 }
 
 function auditRequests(expectedModel, label) {
-  let raw;
   try {
-    raw = readFileSync(requestLog, "utf8");
+    auditRequestLog(requestLog, { expectedModel, expectedPath: "/v1/chat/completions" });
   } catch (error) {
-    fail(`${label}: could not read request log: ${error.message}`);
-    return;
-  }
-  if (raw.trim() === "") {
-    fail(`${label}: request log is empty; no chat-completions requests were recorded`);
-    return;
-  }
-
-  let rows;
-  try {
-    rows = raw.trim().split("\n").map(JSON.parse);
-  } catch {
-    fail(`${label}: malformed request log:\n${raw}`);
-    return;
-  }
-  if (
-    rows.length === 0 ||
-    !rows.every(
-      (row) =>
-        row?.method === "POST" &&
-        row.path === "/v1/chat/completions" &&
-        row.model === expectedModel,
-    )
-  ) {
-    fail(
-      `${label}: an inference request was not a /v1/chat/completions request for ${expectedModel}:\n${raw}`,
-    );
+    fail(`${label}: ${error.message}`);
     return;
   }
   process.stdout.write(`PASS ${label}\n`);

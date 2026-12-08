@@ -1,4 +1,5 @@
 import { ApiError, CliError, cancelled, SYNTHETIC_STATUS } from "../cli/errors.js";
+import { readManagedPolicy } from "../policy.js";
 import {
   gatewayNotJsonError,
   HEADERS,
@@ -85,6 +86,11 @@ export function describeEmptyResponse(input: {
 
 const METRICS_HEADER = { [HEADERS.METRICS]: "true" };
 
+async function metricsHeaders(): Promise<Record<string, string>> {
+  const policy = await readManagedPolicy();
+  return policy.settings.telemetry === false ? {} : METRICS_HEADER;
+}
+
 export function withModelHint(error: unknown, model: string): unknown {
   if (
     error instanceof ApiError &&
@@ -117,11 +123,12 @@ export async function createChatCompletion(
   meta: ChatMeta;
   raw: unknown;
 }> {
+  const metrics = await metricsHeaders();
   const response = await request(session, {
     method: "POST",
     path: "/v1/chat/completions",
     body: { ...body, stream: false },
-    headers: METRICS_HEADER,
+    headers: { ...metrics },
     signal,
   });
 
@@ -160,11 +167,12 @@ export async function streamChatCompletion(
   body: ChatRequest,
   signal?: AbortSignal,
 ): Promise<{ meta: ChatMeta; chunks: AsyncGenerator<StreamChunk> }> {
+  const metrics = await metricsHeaders();
   const response = await request(session, {
     method: "POST",
     path: "/v1/chat/completions",
     body: { ...body, stream: true },
-    headers: { ...METRICS_HEADER, Accept: "text/event-stream" },
+    headers: { ...metrics, Accept: "text/event-stream" },
     signal,
   });
 

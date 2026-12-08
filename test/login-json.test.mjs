@@ -1,62 +1,160 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { describe } from "node:test";
-import { runCli } from "./helpers.mjs";
+import { CLOSED_URL, cliEnv, runCli, withTestEnv } from "./helpers.mjs";
+
+const sandbox = withTestEnv("aiand-login-json-", (dir) => {
+  process.env.AIAND_HOME = join(dir, "home");
+  process.env.AIAND_CONFIG_DIR = join(dir, "cfg");
+  process.env.AIAND_BASE_URL = CLOSED_URL;
+  process.env.AIAND_AUTH_URL = CLOSED_URL;
+  delete process.env.AIAND_PROFILE;
+});
+
+const FAKE_TTY = new URL("./fake-tty.mjs", import.meta.url).href;
+const FIXTURE_FILES = ["config.json", "credentials.json", "credentials-plaintext.json"];
 
 function childEnv(dir, extra = {}) {
-  return {
-    ...process.env,
+  return cliEnv({
     AIAND_HOME: join(dir, "home"),
     AIAND_CONFIG_DIR: join(dir, "cfg"),
     AIAND_API_KEY: "sk-test-env-key",
+    AIAND_BASE_URL: CLOSED_URL,
+    AIAND_AUTH_URL: CLOSED_URL,
+    AIAND_KEY_STORAGE: "plaintext",
+    AIAND_PROFILE: undefined,
     NO_UPDATE_CHECK: "1",
+    NO_COLOR: "1",
     CI: "1",
     ...extra,
-  };
+  });
 }
 
-describe("login JSON", () => {
+function testDir() {
+  return mkdtempSync(join(sandbox.dir, "case-"));
+}
+
+function seedPastedSession(dir) {
+  const cfg = join(dir, "cfg");
+  mkdirSync(cfg, { recursive: true });
+  writeFileSync(
+    join(cfg, "config.json"),
+    `${JSON.stringify(
+      {
+        profile: "default",
+        profiles: { default: { apiUrl: CLOSED_URL, authUrl: CLOSED_URL } },
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  writeFileSync(
+    join(cfg, "credentials.json"),
+    `${JSON.stringify(
+      {
+        default: {
+          origin: "paste",
+          storage: "plaintext",
+          bound_to: { api_url: CLOSED_URL, auth_url: CLOSED_URL },
+          user: { id: "u-fixture", email: "pasted@example.com" },
+        },
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  writeFileSync(
+    join(cfg, "credentials-plaintext.json"),
+    `${JSON.stringify({ default: JSON.stringify({ access_token: "sk-test-pasted-key" }) }, null, 2)}\n`,
+  );
+}
+
+function fixtureSnapshot(dir) {
+  return Object.fromEntries(
+    FIXTURE_FILES.map((name) => [name, readFileSync(join(dir, "cfg", name))]),
+  );
+}
+
+function declinedReplacementEnv(dir) {
+  return childEnv(dir, {
+    AIAND_API_KEY: undefined,
+    AIAND_TEST_FAKE_TTY_STDIN: "1",
+    NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${FAKE_TTY}`].filter(Boolean).join(" "),
+  });
+}
+
+describe("login no-op JSON", () => {
   test("--json emits pure JSON with profile and AIAND_API_KEY source", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "aiand-login-json-"));
-    try {
-      const r = await runCli(["login", "--json"], { env: childEnv(dir) });
-      assert.equal(r.code, 0, `exit ${r.code}: ${r.stderr}`);
-      const parsed = JSON.parse(r.stdout);
-      assert.equal(parsed.profile, "default");
-      assert.equal(parsed.source, "AIAND_API_KEY");
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+    const dir = testDir();
+    const r = await runCli(["login", "--json"], { env: childEnv(dir) });
+    assert.equal(r.code, 0, `exit ${r.code}: ${r.stderr}`);
+    const parsed = JSON.parse(r.stdout);
+    assert.equal(parsed.version, 1);
+    assert.equal(parsed.profile, "default");
+    assert.equal(parsed.source, "AIAND_API_KEY");
   });
 
   test("--json honors --profile", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "aiand-login-json-"));
-    try {
-      const r = await runCli(["login", "--json", "--profile", "work"], { env: childEnv(dir) });
-      assert.equal(r.code, 0, `exit ${r.code}: ${r.stderr}`);
-      assert.equal(JSON.parse(r.stdout).profile, "work");
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+    const dir = testDir();
+    const r = await runCli(["login", "--json", "--profile", "work"], { env: childEnv(dir) });
+    assert.equal(r.code, 0, `exit ${r.code}: ${r.stderr}`);
+    const parsed = JSON.parse(r.stdout);
+    assert.equal(parsed.version, 1);
+    assert.equal(parsed.profile, "work");
+    assert.equal(parsed.source, "AIAND_API_KEY");
+  });
+
+  test("declining replacement with --json emits a versioned retained-session report through dist/index.js", async () => {
+    const dir = testDir();
+    seedPastedSession(dir);
+    const before = fixtureSnapshot(dir);
+
+    const r = await runCli(["login", "--json"], {
+      env: declinedReplacementEnv(dir),
+      input: "n\n",
+    });
+
+    assert.equal(r.code, 0, `exit ${r.code}: ${r.stderr}`);
+    assert.match(r.stderr, /Sign in again and replace it\?/);
+    const parsed = JSON.parse(r.stdout);
+    assert.equal(parsed.version, 1);
+    assert.equal(parsed.profile, "default");
+    assert.equal(parsed.source, "pasted-key");
+    assert.doesNotMatch(r.stdout, /Keeping the existing session\./);
+    assert.deepEqual(fixtureSnapshot(dir), before);
+  });
+
+  test("declining replacement without --json keeps the existing prose and credential", async () => {
+    const dir = testDir();
+    seedPastedSession(dir);
+    const before = fixtureSnapshot(dir);
+
+    const r = await runCli(["login"], {
+      env: declinedReplacementEnv(dir),
+      input: "n\n",
+    });
+
+    assert.equal(r.code, 0, `exit ${r.code}: ${r.stderr}`);
+    assert.match(r.stderr, /Sign in again and replace it\?/);
+    assert.match(r.stdout, /Keeping the existing session\./);
+    assert.throws(() => JSON.parse(r.stdout));
+    assert.deepEqual(fixtureSnapshot(dir), before);
   });
 
   test("human path still prints prose, not JSON", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "aiand-login-json-"));
-    try {
-      const r = await runCli(["login"], { env: childEnv(dir) });
-      assert.equal(r.code, 0, `exit ${r.code}: ${r.stderr}`);
-      assert.match(r.stdout, /AIAND_API_KEY is set/);
-      assert.throws(() => JSON.parse(r.stdout));
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+    const dir = testDir();
+    const r = await runCli(["login"], { env: childEnv(dir) });
+    assert.equal(r.code, 0, `exit ${r.code}: ${r.stderr}`);
+    assert.match(r.stdout, /AIAND_API_KEY is set/);
+    assert.throws(() => JSON.parse(r.stdout));
   });
+});
 
+describe("login device JSON", () => {
   test("device sign-in emits terminal-safe JSON with a numeric polling interval", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "aiand-login-json-"));
+    const dir = testDir();
     const orgName = "Example\u009b\u202e Org";
     const server = createServer((req, res) => {
       const path = new URL(req.url ?? "/", "http://fixture").pathname;
@@ -95,12 +193,10 @@ describe("login JSON", () => {
     const origin = `http://127.0.0.1:${server.address().port}`;
     try {
       const env = childEnv(dir, {
+        AIAND_API_KEY: undefined,
         AIAND_BASE_URL: origin,
         AIAND_AUTH_URL: origin,
-        AIAND_KEY_STORAGE: "plaintext",
       });
-      delete env.AIAND_API_KEY;
-      delete env.AIAND_PROFILE;
       const r = await runCli(["login", "--json"], { env });
       assert.equal(r.code, 0, `exit ${r.code}: ${r.stderr}`);
       const parsed = JSON.parse(r.stdout);
@@ -114,12 +210,11 @@ describe("login JSON", () => {
     } finally {
       server.closeAllConnections();
       server.close();
-      rmSync(dir, { recursive: true, force: true });
     }
   });
 
   test("device sign-in reports an invalid response for an unsupported login URL", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "aiand-login-json-"));
+    const dir = testDir();
     let tokenRequests = 0;
     const server = createServer((req, res) => {
       const path = new URL(req.url ?? "/", "http://fixture").pathname;
@@ -146,12 +241,10 @@ describe("login JSON", () => {
     const origin = `http://127.0.0.1:${server.address().port}`;
     try {
       const env = childEnv(dir, {
+        AIAND_API_KEY: undefined,
         AIAND_BASE_URL: origin,
         AIAND_AUTH_URL: origin,
-        AIAND_KEY_STORAGE: "plaintext",
       });
-      delete env.AIAND_API_KEY;
-      delete env.AIAND_PROFILE;
       const r = await runCli(["login", "--json"], { env });
       assert.equal(r.code, 1);
       assert.match(r.stderr, /invalid device-code response/);
@@ -159,7 +252,6 @@ describe("login JSON", () => {
     } finally {
       server.closeAllConnections();
       server.close();
-      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

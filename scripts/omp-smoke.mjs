@@ -15,7 +15,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { startSmokeDouble } from "./smoke-double.mjs";
+import { auditRequestLog, startSmokeDouble } from "./smoke-double.mjs";
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const DIST = join(ROOT, "dist", "index.js");
@@ -31,28 +31,13 @@ function fail(message) {
 }
 
 function auditRequests(expectedModel, label) {
-  let rawLog;
   try {
-    rawLog = readFileSync(requestLog, "utf8");
-    const requests =
-      rawLog.trim() === ""
-        ? []
-        : rawLog
-            .trimEnd()
-            .split("\n")
-            .map((line) => JSON.parse(line));
-    if (requests.length > 0 && requests.every((row) => row?.model === expectedModel)) {
-      process.stdout.write(`PASS ${label}\n`);
-    } else {
-      fail(
-        `${label}: request log must contain only ${expectedModel} requests:\n${rawLog || "(empty request log)"}`,
-      );
-    }
+    auditRequestLog(requestLog, { expectedModel, expectedPath: "/v1/chat/completions" });
   } catch (error) {
-    fail(
-      `${label}: request-log audit failed: ${error.message}${rawLog === undefined ? "" : `:\n${rawLog}`}`,
-    );
+    fail(`${label}: ${error.message}`);
+    return;
   }
+  process.stdout.write(`PASS ${label}\n`);
 }
 
 try {
@@ -109,7 +94,7 @@ try {
   try {
     writeFileSync(requestLog, "");
     const printed = execFileSync(
-      "omp",
+      process.env.OMP_SMOKE_BIN ?? "omp",
       ["--model", "aiand/zai-org/glm-5.3", "--no-session", "-p", "Say hi"],
       { env: { ...env, NO_COLOR: "1" }, encoding: "utf8", timeout: 180_000 },
     );
