@@ -27,7 +27,9 @@ function validVerificationReference(value: string): boolean {
     const parsed = /^https?:\/\//i.test(value)
       ? new URL(value)
       : new URL(value, "https://device.invalid/");
-    return parsed.protocol === "https:";
+    if (parsed.protocol === "https:") return true;
+    // verificationUrl() takes plain http from a loopback gateway, so the response must too.
+    return parsed.protocol === "http:" && isLoopbackHost(parsed.hostname.replace(/^\[|\]$/g, ""));
   } catch {
     return false;
   }

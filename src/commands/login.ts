@@ -1,5 +1,5 @@
 import { CREDENTIAL_SOURCE, classifySource } from "../auth/identity.js";
-import { browserLogin, deviceLogin, pasteLogin } from "../auth/login.js";
+import { browserLogin, deviceLogin, type OnReplace, pasteLogin } from "../auth/login.js";
 import { noteReplacedSignIn, type ReplacedSignIn, retireReplacedSignIn } from "../auth/replace.js";
 import { bool, parse, str } from "../cli/args.js";
 import { CliError } from "../cli/errors.js";
@@ -88,9 +88,24 @@ export async function run(
     }
   }
 
-  const replaced: ReplacedSignIn | null = existing
+  let replaced: ReplacedSignIn | null = existing
     ? await noteReplacedSignIn(profile.name, existing)
     : null;
+  // What the save overwrote, not what was read above: a rotation elsewhere in
+  // between leaves the old refresh token stale and the rotated key live.
+  const onReplace: OnReplace = async (overwritten) => {
+    if (!replaced || overwritten === undefined) return;
+    if (overwritten === null) {
+      replaced = null;
+      return;
+    }
+    if (overwritten.access_token === replaced.previous.access_token) return;
+    try {
+      replaced = await noteReplacedSignIn(profile.name, overwritten);
+    } catch {
+      replaced = { profile: profile.name, previous: overwritten, binding: null };
+    }
+  };
 
   // A step that fails after the new sign-in is stored must not skip retiring the old one.
   let failure: unknown;
@@ -109,11 +124,12 @@ export async function run(
         fromStdin: bool(parsed, "with-token"),
         interactive: bool(parsed, "paste"),
         json: bool(parsed, "json"),
+        onReplace,
       });
     } else if (isInteractive()) {
-      await browserLogin({ profile: profile.name, json: bool(parsed, "json") });
+      await browserLogin({ profile: profile.name, json: bool(parsed, "json"), onReplace });
     } else {
-      await deviceLogin({ profile: profile.name, json: bool(parsed, "json") });
+      await deviceLogin({ profile: profile.name, json: bool(parsed, "json"), onReplace });
     }
   }
 }

@@ -247,3 +247,23 @@ test("startDeviceAuthorization validates the parsed device-code response before 
     },
   );
 });
+
+test("a loopback http verification URL is accepted from the device-code response", async () => {
+  const body = {
+    ...completeDevice,
+    verification_uri: "http://127.0.0.1:9/activate",
+    verification_uri_complete: "",
+    interval: 0,
+  };
+  await withFetch(
+    async () => Response.json(body, { status: 200 }),
+    async () => {
+      const result = await startDeviceAuthorization("http://127.0.0.1:9");
+      assert.equal(result.verification_uri, body.verification_uri);
+    },
+  );
+  for (const uri of ["http://localhost:8787/activate", "http://[::1]:8787/activate"]) {
+    const loopback = { ...completeDevice, verification_uri: uri, verification_uri_complete: uri };
+    assert.equal(validDeviceCodeResponse(loopback).verification_uri, uri);
+  }
+});

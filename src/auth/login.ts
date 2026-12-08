@@ -31,8 +31,10 @@ import {
   bindingFor,
   CREDENTIAL_ORIGIN,
   type CredentialBinding,
+  type LoadedCredential,
   legacyBinding,
   loadConfig,
+  loadCredential,
   maskKey,
   type ResolvedProfile,
   resolveProfile,
@@ -72,7 +74,37 @@ async function rebakeAfterSignIn(
   printRebakeNotes(await rebakeForBinding(key, profile.name, binding));
 }
 
-export type DeviceLoginOptions = {
+/**
+ * Told, under the refresh lock and right after the new sign-in is saved, what
+ * it overwrote: null for nothing, undefined when that could not be read. A
+ * rotation elsewhere can replace the session between the caller's own read and
+ * this save, and only the credential overwritten here still has a live key.
+ */
+export type OnReplace = (overwritten: LoadedCredential | null | undefined) => Promise<void>;
+
+type ReplaceHook = { onReplace?: OnReplace };
+
+/** Save a sign-in under the refresh lock, so a rotation in flight elsewhere
+ * saves first and its older result can never land on top of this one. */
+function storeSignIn(
+  profileName: string,
+  credential: LoadedCredential,
+  onReplace: OnReplace | undefined,
+): ReturnType<typeof saveCredential> {
+  return withRefreshLock(profileName, async () => {
+    let overwritten: LoadedCredential | null | undefined;
+    try {
+      overwritten = await loadCredential(profileName);
+    } catch {
+      overwritten = undefined;
+    }
+    const storage = await saveCredential(profileName, credential);
+    await onReplace?.(overwritten);
+    return storage;
+  });
+}
+
+export type DeviceLoginOptions = ReplaceHook & {
   profile?: string;
   json?: boolean;
   /** Internal test seam: prompt streams for the paste fallback confirm. */
@@ -228,7 +260,7 @@ export async function browserLogin(opts: DeviceLoginOptions = {}): Promise<void>
 async function completeSignIn(
   profile: ResolvedProfile,
   tokens: TokenResponse,
-  opts: { json?: boolean },
+  opts: ReplaceHook & { json?: boolean },
 ): Promise<void> {
   // A minted key belongs to exactly one org: the token response names it, and
   // when it does not, /api/orgs lists the authenticating key's org first. No
@@ -246,10 +278,9 @@ async function completeSignIn(
   const [user, orgs] = await Promise.all([getUser(pending), listOrgs(pending)]);
   const org = tokens.org ?? orgs[0] ?? null;
 
-  // Under the refresh lock: a rotation in flight elsewhere saves first, so its
-  // older result can never land on top of this sign-in.
-  await withRefreshLock(profile.name, () =>
-    saveCredential(profile.name, {
+  await storeSignIn(
+    profile.name,
+    {
       access_token: tokens.access_token,
       refresh_token: tokens.refresh_token,
       expires_at: nowSeconds() + tokens.expires_in,
@@ -257,7 +288,8 @@ async function completeSignIn(
       bound_to,
       user,
       ...(org ? { org } : {}),
-    }),
+    },
+    opts.onReplace,
   );
 
   await activateProfile(profile.name, bound_to);
@@ -285,7 +317,7 @@ async function completeSignIn(
   ]);
 }
 
-export type PasteLoginOptions = {
+export type PasteLoginOptions = ReplaceHook & {
   profile?: string;
   /** Key supplied programmatically (tests, internal callers). */
   key?: string;
@@ -381,14 +413,16 @@ export async function pasteLogin(opts: PasteLoginOptions = {}): Promise<void> {
     credential: { access_token: key, origin: CREDENTIAL_ORIGIN.PASTE, bound_to },
   };
   const [org = null] = await listOrgs(pending);
-  const storage = await withRefreshLock(profile.name, () =>
-    saveCredential(profile.name, {
+  const storage = await storeSignIn(
+    profile.name,
+    {
       access_token: key,
       origin: CREDENTIAL_ORIGIN.PASTE,
       bound_to,
       user,
       ...(org ? { org } : {}),
-    }),
+    },
+    opts.onReplace,
   );
 
   await activateProfile(profile.name, bound_to);
