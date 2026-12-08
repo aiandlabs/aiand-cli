@@ -15,11 +15,10 @@ import { AGENTS, findAgent } from "../agents/registry.js";
 import { assertFastModelFlag, sessionCatalog } from "../agents/setup.js";
 import type { AgentAdapter } from "../agents/types.js";
 import type { Model } from "../api/models.js";
-import { assertCurrentEnvironmentKeyTarget, requireSessionKey } from "../auth/session.js";
+import { applyManagedEndpoint, requireSessionKey } from "../auth/session.js";
 import { CliError } from "../cli/errors.js";
 import { out, style } from "../cli/output.js";
 import { assertHttpsBaseUrl, assertNoV1Suffix, resolveProfile } from "../config.js";
-import { applyManagedBaseUrl } from "../endpoint-policy.js";
 import { readManagedPolicy } from "../policy.js";
 
 // Aligns agent labels with the Options column below.
@@ -221,11 +220,7 @@ export async function run(argv: string[]): Promise<void> {
   }
   if (split.fastModel !== undefined) assertFastModelFlag(adapter);
 
-  const policy = await readManagedPolicy();
-  if (split.baseUrl === undefined) {
-    assertCurrentEnvironmentKeyTarget(split.profile);
-    applyManagedBaseUrl(policy);
-  }
+  applyManagedEndpoint(await readManagedPolicy(), split.profile);
   const session = await requireSessionKey(split.profile);
 
   const profile = resolveProfile(split.profile);
