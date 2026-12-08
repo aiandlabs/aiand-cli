@@ -92,13 +92,11 @@ export async function run(
     ? await noteReplacedSignIn(profile.name, existing)
     : null;
   // What the save overwrote, not what was read above: a rotation elsewhere in
-  // between leaves the old refresh token stale and the rotated key live.
+  // between leaves the old refresh token stale and the rotated key live. With
+  // nothing overwritten, a sign-out elsewhere may not have revoked the old key,
+  // so it is still retired; the issuer answers 200 for a token already revoked.
   const onReplace: OnReplace = async (overwritten) => {
-    if (!replaced || overwritten === undefined) return;
-    if (overwritten === null) {
-      replaced = null;
-      return;
-    }
+    if (!replaced || !overwritten) return;
     if (overwritten.access_token === replaced.previous.access_token) return;
     try {
       replaced = await noteReplacedSignIn(profile.name, overwritten);
