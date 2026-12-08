@@ -8,6 +8,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { join, matchesGlob, resolve } from "node:path";
@@ -479,6 +480,94 @@ describe("pi adapter", () => {
       });
     });
     assert.equal(readFileSync(authPath()).equals(before), true);
+  });
+
+  /**
+   * Holds the Pi lock as a live run that keeps beating, while plain `off`
+   * waits on it under a fake monotonic clock. `step(ms)` moves that clock to
+   * `ms` after off started waiting and lets off poll a few times.
+   */
+  async function holdPiLockDuringOff(t, body) {
+    const { withFileLock } = await import("../dist/filelock.js");
+    const lock = join(process.env.AIAND_CONFIG_DIR, "locks", "agent-pi");
+    const started = performance.now();
+    let clock = started;
+    t.mock.method(performance, "now", () => clock);
+    let settled = false;
+    let outcome;
+    await withFileLock(lock, async () => {
+      const disabling = piAdapter.disable().then(
+        (result) => ({ result }),
+        (error) => ({ error }),
+      );
+      outcome = disabling.finally(() => {
+        settled = true;
+      });
+      const step = async (ms) => {
+        clock = started + ms;
+        const beat = new Date();
+        utimesSync(lock, beat, beat);
+        await new Promise((r) => setTimeout(r, 300));
+      };
+      await body({ step, isSettled: () => settled, outcome });
+    });
+    return outcome;
+  }
+
+  /** Real-time bound, so a wait that never ends fails the test instead of hanging it. */
+  const settlesWithin = (promise, ms, what) =>
+    Promise.race([
+      promise,
+      new Promise((_, reject) => setTimeout(() => reject(new Error(what)), ms)),
+    ]);
+
+  test("plain off gives up on a live holder after its default wait and leaves the files alone", async (t) => {
+    const { OFF_AGENT_LOCK_WAIT_MS } = await import("../dist/agents/pi/lock.js");
+    seedUserFiles();
+    await piAdapter.enable(enableInput());
+    const files = [modelsPath(), authPath(), settingsPath(), addedRecord()];
+    const before = files.map((file) => readFileSync(file));
+
+    await holdPiLockDuringOff(t, async ({ step, isSettled, outcome }) => {
+      await step(0);
+      assert.equal(isSettled(), false, "off ran while another run held the lock");
+      await step(OFF_AGENT_LOCK_WAIT_MS - 1);
+      assert.equal(isSettled(), false, "off gave up before its default wait");
+      await step(OFF_AGENT_LOCK_WAIT_MS);
+      const { error } = await settlesWithin(
+        outcome,
+        5_000,
+        "plain off was still waiting on the lock after its default wait",
+      );
+      assert.ok(error, "off ran while another run held the lock");
+      assert.equal(error.name, "CliError");
+      assert.notEqual(error.exitCode, 0);
+      assert.match(error.message, /Another aiand run is still changing the Pi config/);
+    });
+
+    files.forEach((file, i) => {
+      assert.equal(readFileSync(file).equals(before[i]), true, `${file} changed`);
+    });
+  });
+
+  test("plain off proceeds when a live holder releases inside its default wait", async (t) => {
+    const { OFF_AGENT_LOCK_WAIT_MS } = await import("../dist/agents/pi/lock.js");
+    const { LOCK_HUNG_MS } = await import("../dist/filelock.js");
+    assert.ok(
+      OFF_AGENT_LOCK_WAIT_MS > LOCK_HUNG_MS,
+      "a hung holder must be reclaimed before plain off gives up",
+    );
+    seedUserFiles();
+    await piAdapter.enable(enableInput());
+
+    const outcome = await holdPiLockDuringOff(t, async ({ step, isSettled }) => {
+      await step(OFF_AGENT_LOCK_WAIT_MS - 1);
+      assert.equal(isSettled(), false, "off ran while another run held the lock");
+    });
+    const { result, error } = await settlesWithin(outcome, 5_000, "off never took the lock");
+    assert.equal(error, undefined);
+    assert.equal(result.stripped, true);
+    assert.equal(readJson(authPath()).aiand, undefined);
   });
 
   test("off: unlinks files it created, keeps ones the user had", async () => {

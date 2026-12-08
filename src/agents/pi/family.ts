@@ -28,7 +28,7 @@ import type {
   ProbeDetail,
   ProbeResult,
 } from "../types.js";
-import { withAgentConfigLock } from "./lock.js";
+import { OFF_AGENT_LOCK_WAIT_MS, withAgentConfigLock } from "./lock.js";
 import {
   aiandProvider,
   dropPiProvider,
@@ -632,7 +632,8 @@ export function createPiFamily(spec: PiFamilySpec): PiFamilyCore {
     bakedBaseUrl: async () => (await probeDetail()).baseUrl,
     enableGuard,
     enable: (input) => withAgentConfigLock(spec, () => enableUnlocked(input)),
-    disable: (input) => withAgentConfigLock(spec, disableUnlocked, input?.lockWaitMs),
+    disable: (input) =>
+      withAgentConfigLock(spec, disableUnlocked, input?.lockWaitMs ?? OFF_AGENT_LOCK_WAIT_MS),
     refreshKey: (input) => withAgentConfigLock(spec, () => refreshKeyUnlocked(input)),
   };
 }
