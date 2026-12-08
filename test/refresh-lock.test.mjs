@@ -380,3 +380,25 @@ test("a request retries with the current key after the profile changes sign-in",
     },
   );
 });
+
+test("a lock path left as a link to nothing is cleared instead of waited on forever", async () => {
+  const { withFileLock } = await import("../dist/filelock.js");
+  const dir = mkdtempSync(join(env.dir, "dangling-lock-"));
+  const lockPath = join(dir, "locks", "refresh-default");
+  const target = join(dir, "gone");
+  await fsp.mkdir(join(dir, "locks"));
+  await fsp.symlink(target, lockPath);
+
+  let timer;
+  const ran = await Promise.race([
+    withFileLock(lockPath, async () => true),
+    new Promise((resolve) => {
+      timer = setTimeout(() => resolve(false), 2_000);
+    }),
+  ]);
+  clearTimeout(timer);
+
+  assert.equal(ran, true, "the lock was never taken");
+  await assert.rejects(fsp.access(target), { code: "ENOENT" });
+  await assert.rejects(fsp.lstat(lockPath), { code: "ENOENT" });
+});
