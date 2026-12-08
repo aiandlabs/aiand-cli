@@ -4,6 +4,8 @@ import { authStatus } from "../auth/identity.js";
 import { bool, parse, str } from "../cli/args.js";
 import { CliError, EXIT } from "../cli/errors.js";
 import { err, fields, json, out, safeLine, style, styled, table } from "../cli/output.js";
+import { applyManagedBaseUrl } from "../endpoint-policy.js";
+import { type LoadedPolicy, readManagedPolicy } from "../policy.js";
 import { stateLabel } from "./agent.js";
 
 export const help = `${style.bold("aiand status")} -- sign-in state at a glance
@@ -24,7 +26,10 @@ Exit codes
 Shows who you are signed in as, where the active key comes from, which
 storage tier holds it, and whether coding agents are wired to ai&.`;
 
-export async function run(argv: string[]): Promise<void> {
+export async function run(
+  argv: string[],
+  readPolicy: () => Promise<LoadedPolicy> = readManagedPolicy,
+): Promise<void> {
   const parsed = parse(argv, { local: { type: "boolean", default: false } });
   if (bool(parsed, "help")) return out(help);
   if (parsed.positionals.length > 0) {
@@ -33,6 +38,8 @@ export async function run(argv: string[]): Promise<void> {
     });
   }
 
+  const policy = await readPolicy();
+  applyManagedBaseUrl(policy);
   const [auth, agents] = await Promise.all([
     authStatus({
       profile: str(parsed, "profile"),
@@ -42,7 +49,7 @@ export async function run(argv: string[]): Promise<void> {
   ]);
 
   if (bool(parsed, "json")) {
-    json({ auth, agents });
+    json({ version: 1, auth, agents, locks: policy.sources });
     // Set the exit code and return rather than throw, so stdout stays pure
     // JSON. Only a reachable signed-out profile exits 1.
     if (!auth.signed_in && auth.reachable) process.exitCode = EXIT.ERROR;
@@ -54,6 +61,7 @@ export async function run(argv: string[]): Promise<void> {
     // not false-fail during an outage. The key is unverified, not absent.
     out(style.yellow("Gateway unreachable."));
     err(style.dim("Check your network and retry."));
+    printManagedPolicy(policy);
     printAgents(agents);
     return;
   }
@@ -61,6 +69,7 @@ export async function run(argv: string[]): Promise<void> {
   if (!auth.signed_in) {
     out(style.yellow("Not signed in."));
     err(style.dim(auth.reason ? safeLine(auth.reason) : "Run `aiand login` first."));
+    printManagedPolicy(policy);
     printAgents(agents);
     process.exitCode = EXIT.ERROR;
     return;
@@ -76,7 +85,19 @@ export async function run(argv: string[]): Promise<void> {
   ]);
   if (auth.storage_notice) err(style.yellow(`Note: ${auth.storage_notice}`));
 
+  printManagedPolicy(policy);
   printAgents(agents);
+}
+
+function printManagedPolicy(policy: LoadedPolicy): void {
+  const locks = Object.entries(policy.sources);
+  if (locks.length === 0) return;
+  out("");
+  out(style.bold("Managed policy"));
+  table(locks, [
+    { header: "setting", value: ([setting]) => setting },
+    { header: "locked by", value: ([, source]) => source },
+  ]);
 }
 
 function printAgents(agents: AgentStatusResult[]): void {

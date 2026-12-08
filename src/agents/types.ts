@@ -124,6 +124,11 @@ export type AgentAdapter = {
   // every other adapter keeps the catalog-membership error for it.
   sessionLaunch?(input: SessionLaunchInput): Promise<SessionLaunch>;
   openExtras?(input: { args: string[]; profileModel?: string }): Promise<OpenExtras>;
+  refreshModels?(): Promise<string[]>;
+  // ^ open on an already-routed agent: bring the model map `on` wrote up to
+  // the gateway's current one, touching nothing else and leaving a block the
+  // user edited alone. Never throws; resolves notes to print (empty when nothing
+  // needed saying).
   disable(input?: DisableInput): Promise<undefined | DisableResult>;
   // ^ Subtract marked aiand writes; never a snapshot rewind.
   bakedBaseUrl?(): Promise<string | undefined>;

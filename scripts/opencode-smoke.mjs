@@ -10,7 +10,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { startSmokeDouble } from "./smoke-double.mjs";
+import { auditRequestLog, startSmokeDouble } from "./smoke-double.mjs";
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const DIST = join(ROOT, "dist", "index.js");
@@ -46,27 +46,10 @@ function fail(message) {
 }
 
 function auditRequests(expectedModel, label) {
-  let raw;
   try {
-    raw = readFileSync(requestLog, "utf8");
+    auditRequestLog(requestLog, { expectedModel, expectedPath: "/v1/chat/completions" });
   } catch (error) {
-    fail(`${label}: could not read request log: ${error.message}`);
-    return;
-  }
-  if (raw.trim() === "") {
-    fail(`${label}: request log is empty; no completion requests were recorded`);
-    return;
-  }
-
-  let rows;
-  try {
-    rows = raw.trim().split("\n").map(JSON.parse);
-  } catch {
-    fail(`${label}: malformed request log:\n${raw}`);
-    return;
-  }
-  if (rows.length === 0 || !rows.every((row) => row?.model === expectedModel)) {
-    fail(`${label}: a completion request did not use ${expectedModel}:\n${raw}`);
+    fail(`${label}: ${error.message}`);
     return;
   }
   process.stdout.write(`PASS ${label}\n`);

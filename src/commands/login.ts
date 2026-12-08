@@ -1,11 +1,13 @@
-import { CREDENTIAL_SOURCE } from "../auth/identity.js";
+import { CREDENTIAL_SOURCE, classifySource } from "../auth/identity.js";
 import { browserLogin, deviceLogin, pasteLogin } from "../auth/login.js";
 import { noteReplacedSignIn, type ReplacedSignIn, retireReplacedSignIn } from "../auth/replace.js";
 import { bool, parse, str } from "../cli/args.js";
 import { CliError } from "../cli/errors.js";
 import { json, out, safeLine, style } from "../cli/output.js";
 import { confirm, isInteractive } from "../cli/prompt.js";
-import { loadCredential, resolveProfile } from "../config.js";
+import { loadCredential } from "../config.js";
+import { resolveProfileWithPolicy } from "../endpoint-policy.js";
+import { type LoadedPolicy, readManagedPolicy } from "../policy.js";
 
 export const help = `${style.bold("aiand login")} -- sign in with a browser approval, or store a key you already have
 
@@ -32,7 +34,10 @@ stored, the key the old session minted is revoked where it was issued, as
 one is stored keeps the old session; a step that fails after that still
 revokes the old key.`;
 
-export async function run(argv: string[]): Promise<void> {
+export async function run(
+  argv: string[],
+  readPolicy: () => Promise<LoadedPolicy> = readManagedPolicy,
+): Promise<void> {
   const parsed = parse(argv, {
     force: { type: "boolean", default: false },
     "keep-remote": { type: "boolean", default: false },
@@ -47,13 +52,13 @@ export async function run(argv: string[]): Promise<void> {
   }
 
   const pasteMode = bool(parsed, "paste") || bool(parsed, "with-token");
-  const profile = resolveProfile(str(parsed, "profile"));
+  const profile = await resolveProfileWithPolicy(str(parsed, "profile"), readPolicy);
 
   // CI mode: the environment key is the session — nothing stored, nothing done.
   // Whitespace-only reads as unset (same normalization as openSession).
   if (process.env.AIAND_API_KEY?.trim()) {
     if (bool(parsed, "json")) {
-      return json({ profile: profile.name, source: CREDENTIAL_SOURCE.ENV });
+      return json({ version: 1, profile: profile.name, source: CREDENTIAL_SOURCE.ENV });
     }
     out(style.yellow("AIAND_API_KEY is set — using it as the session. Nothing stored."));
     return;
@@ -70,6 +75,9 @@ export async function run(argv: string[]): Promise<void> {
         },
       );
       if (!again) {
+        if (bool(parsed, "json")) {
+          return json({ version: 1, profile: profile.name, source: classifySource(existing) });
+        }
         out("Keeping the existing session.");
         return;
       }
