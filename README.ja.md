@@ -536,7 +536,7 @@ aiand config path                                # ファイルの場所
 
 以下の表に記載した必須フィールド、リテラルのスキーマバージョン、フィールドの型と意味は、2.0 まで安定しています。表に記載したドキュメントには新しいフィールドを追加できます。利用側は、知らないフィールドを無視しなければなりません。必須フィールドの削除や改名、リテラルバージョンの変更、記載済みフィールドの型や意味の変更には、新しいメジャーバージョンが必要です。
 
-`object` 型は null でも配列でもない JSON オブジェクトを表します。`array` 型は JSON 配列を表します。`profiles[].name` のような表記は、`profiles` 配列の各要素が、記載した型の `name` フィールドを持つオブジェクトでなければならないことを意味します。`number` 型は JSON 数値です。`nullable string` 型は JSON 文字列または `null`、`nullable number` 型は JSON 数値または `null`、`nullable array` 型は JSON 配列または `null` です。`optional string`、`optional array`、`optional boolean`、または `optional number` のパスは省略できますが、null にはできず、存在する場合は必ず記載した型でなければなりません。`warnings[]` のような省略可能な配列要素パスでは、親が存在する場合は配列であり、すべての要素が記載した型でなければなりません。特に、存在する `warnings` 配列には文字列だけを含めなければなりません。
+`object` 型は null でも配列でもない JSON オブジェクトを表し、`nullable object` 型はそのような JSON オブジェクトまたは `null` を表します。`array` 型は JSON 配列を表します。`profiles[].name` のような表記は、`profiles` 配列の各要素が、記載した型の `name` フィールドを持つオブジェクトでなければならないことを意味します。`number` 型は JSON 数値です。`nullable string` 型は JSON 文字列または `null`、`nullable number` 型は JSON 数値または `null`、`nullable array` 型は JSON 配列または `null` です。`optional string`、`optional array`、`optional boolean`、または `optional number` のパスは省略できますが、null にはできず、存在する場合は必ず記載した型でなければなりません。`warnings[]` のような省略可能な配列要素パスでは、親が存在する場合は配列であり、すべての要素が記載した型でなければなりません。特に、存在する `warnings` 配列には文字列だけを含めなければなりません。
 
 `usage --json` では、ゲートウェイのサマリーデータは CLI が管理する `version` と並ぶトップレベルに保持されます。`usage --metrics --json` は、メトリクスがない場合の `metrics: []` を含め、常に `{ "version": 1, "metrics": [...] }` のバージョン付きエンベロープを使います。いずれのゲートウェイ分析ペイロードでも、表にない追加フィールドは出力に保持されますが、実験的なものであり、1.0 の安定性の約束の対象外です。
 
@@ -677,6 +677,15 @@ aiand config path                                # ファイルの場所
 | `login --json` | `version` | `1` | 何も変更しないログインレポートの JSON スキーマバージョン |
 | `login --json` | `profile` | `string` | 選択されたプロファイル名 |
 | `login --json` | `source` | `string` | 保持したセッションの発行元を示す `AIAND_API_KEY`、`pasted-key`、または `device-login` |
+| `login --force --json` | `version` | `1` | ブラウザまたはデバイスによるサインイン成功レポートの JSON スキーマバージョン |
+| `login --force --json` | `profile` | `string` | 選択されたプロファイル名 |
+| `login --force --json` | `user` | `object` | サインインしたユーザー |
+| `login --force --json` | `user.id` | `string` | サインインしたユーザーの識別子 |
+| `login --force --json` | `user.email` | `string` | サインインしたユーザーのメールアドレス |
+| `login --force --json` | `org` | `nullable object` | 発行されたキーの組織。報告する組織がない場合は `null` |
+| `login --force --json` | `org.id` | `string` | `org` が null でない場合の、発行されたキーの組織識別子 |
+| `login --force --json` | `org.name` | `string` | `org` が null でない場合の、発行されたキーの組織名 |
+| `login --force --json` | `key` | `string` | マスク済みの発行キー。マスクされていない認証情報は含まない |
 | `login --with-token --json` | `version` | `1` | 貼り付けキーによるサインイン成功レポートの JSON スキーマバージョン |
 | `login --with-token --json` | `profile` | `string` | 選択されたプロファイル名 |
 | `login --with-token --json` | `source` | `string` | このレポートでは常に `pasted-key` |
@@ -787,9 +796,11 @@ aiand config path                                # ファイルの場所
 
 `run --json` のデフォルトのストリーミングモードは、`run --no-stream --json` と同じ補完の形を再構成します。`choices[].message.reasoning_content` は推論が存在する場合に含まれます。`cost`、`currency`、`inference_ms` は、ストリーミングの metrics イベントまたは非ストリーミングのレスポンスヘッダーからメトリクスが利用可能な場合に含まれます。表にないゲートウェイ由来の補完・メッセージ・使用量の追加フィールドは実験的なままで、1.0 の安定性の約束の対象外です。
 
-`login --json` のこれらの行は、現在、何も変更しない次の 2 つのレポートだけを対象とします。`AIAND_API_KEY` をセッションとして使い、何も保存しない場合と、対話形式のユーザーが置き換えを拒否して既存セッションを保持する場合です。`source` は、環境変数キーのレポートでは `AIAND_API_KEY`、保持した貼り付けキーのセッションでは `pasted-key`、保持したブラウザまたはデバイスログインのセッションでは `device-login` です。これら 2 つのレポートでは、記載した 3 つのフィールドのみが安定しています。その他のすべての `login --json` 出力と、上記に記載していないログインのフィールドは、引き続き実験的です。
+`login --json` のこれらの行は、現在、何も変更しない次の 2 つのレポートだけを対象とします。`AIAND_API_KEY` をセッションとして使い、何も保存しない場合と、対話形式のユーザーが置き換えを拒否して既存セッションを保持する場合です。`source` は、環境変数キーのレポートでは `AIAND_API_KEY`、保持した貼り付けキーのセッションでは `pasted-key`、保持したブラウザまたはデバイスログインのセッションでは `device-login` です。これらの何も変更しないレポートでは、記載した 3 つのフィールドのみが安定しています。
 
-`login --with-token --json` では、貼り付けキーによるサインインが成功した場合、この 4 つのフィールドがすべて必須で、安定しています。`source` は常に `pasted-key` で、`storage` は貼り付けキーを保持するストレージ層の ID です。`login --paste --json` も同じ構造です。このレポートにオプションのフィールドはありません。記載していないフィールド、およびまだ表に記載していないブラウザまたはデバイスのサインイン成功レポートは、引き続き実験的です。
+`login --force --json` では、ブラウザまたはデバイスによる新規サインインが成功した場合、記載したすべてのフィールドが必須で、安定しています。これらの行は、上記の何も変更しないレポートではなく、ブラウザまたはデバイスによるサインインを実行する新規の `login --json` が出力するレポートも定義します。`user` とそのネストされた `id`、`email` フィールドは常に存在します。`org` は `null` の場合があります。null でない場合は、ネストされた `id` と `name` フィールドが必須です。`key` にはマスク済みの発行キーだけを含めます。このレポート内の、表にない追加フィールドは実験的なままで、1.0 の安定性の約束の対象外です。
+
+`login --with-token --json` では、貼り付けキーによるサインインが成功した場合、この 4 つのフィールドがすべて必須で、安定しています。`source` は常に `pasted-key` で、`storage` は貼り付けキーを保持するストレージ層の ID です。`login --paste --json` も同じ構造です。このレポートにオプションのフィールドはありません。この貼り付けキーのレポートにある、表にない追加フィールドは実験的なままです。ブラウザまたはデバイスによるサインイン成功時には、この貼り付けキーの構造ではなく、上記の別の `login --force --json` レポートを使います。
 
 このコントラクトの対象は、上記のドキュメントとフィールドだけです。表にないすべての `--json` 出力(その他のログイン出力を含む)は実験的なままで、1.0 の安定性の約束の対象外です。
 

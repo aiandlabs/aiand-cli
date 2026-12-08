@@ -45,8 +45,9 @@
 // one JSON line per request, --label names this gateway, --cert/--key serve HTTPS.
 //
 // Response shapes match src/api/account.ts (/api/user, /api/orgs) and
-// src/api/device.ts rotateTokens (/auth/device/token) exactly, and the 429
-// headers match src/api/client.ts HEADERS.RATE_LIMIT_POLICY plus Retry-After.
+// src/api/device.ts startDeviceAuthorization (/auth/device/code) and token
+// polling/rotation (/auth/device/token) exactly, and the 429 headers match
+// src/api/client.ts HEADERS.RATE_LIMIT_POLICY plus Retry-After.
 // /v1/models returns a small catalog that includes the curated preferred
 // default (zai-org/glm-5.3). POST /v1/chat/completions echoes the request
 // model so run/chat default-resolution tests can assert what the CLI sent.
@@ -64,6 +65,14 @@ const HAPPY_USER = { id: "u1", email: "happy@example.com" };
 const HAPPY_ORGS = [{ id: "org_1", name: "Happy Org" }];
 const REFRESH_USER = { id: "u1", email: "refreshed@example.com" };
 const REFRESH_ORGS = [{ id: "org_1", name: "Refreshed Org" }];
+const DEVICE_CODE_RESPONSE = {
+  device_code: "mock-device-code",
+  user_code: "BCDF-GHJK",
+  verification_uri: "/auth/device?user_code=BCDF-GHJK",
+  verification_uri_complete: "",
+  expires_in: 600,
+  interval: 0,
+};
 const TWO_ORGS = [
   { id: "org_1", name: "First Org" },
   { id: "org_2", name: "Second Org" },
@@ -521,6 +530,13 @@ function handle(req, res) {
     if (scenario === "two-orgs") return reply(res, 200, isUser ? HAPPY_USER : TWO_ORGS);
     if (scenario === "hostile") return reply(res, 200, isUser ? HOSTILE_USER : HOSTILE_ORGS);
     return reply(res, 200, isUser ? HAPPY_USER : HAPPY_ORGS);
+  }
+
+  if (rest === "/auth/device/code" && req.method === "POST") {
+    handleBody(req, () => {
+      if (!res.writableEnded) reply(res, 200, DEVICE_CODE_RESPONSE);
+    });
+    return;
   }
 
   if (rest === "/auth/device/token" && req.method === "POST") {

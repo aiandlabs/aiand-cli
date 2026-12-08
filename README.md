@@ -756,8 +756,9 @@ and consumers must ignore fields they do not know. Removing or renaming a
 required field, changing the literal version, or changing a listed field's type
 or meaning requires a new major version.
 
-An `object` field is a non-null, non-array JSON object. An `array` field is a
-JSON array. A field such as `profiles[].name` applies to every element of the
+An `object` field is a non-null, non-array JSON object; a `nullable object`
+field is either such an object or `null`. An `array` field is a JSON array. A
+field such as `profiles[].name` applies to every element of the
 `profiles` array: each element must be an object that owns a `name` field of the
 stated type. A `number` field is a JSON number. A
 `nullable string` field is either a JSON string or `null`; a `nullable number`
@@ -913,6 +914,15 @@ promise.
 | `login --json` | `version` | `1` | The JSON-schema version of a no-op login report |
 | `login --json` | `profile` | `string` | The selected profile name |
 | `login --json` | `source` | `string` | `AIAND_API_KEY`, `pasted-key`, or `device-login`, identifying the retained session's source |
+| `login --force --json` | `version` | `1` | The JSON-schema version of a successful browser/device sign-in report |
+| `login --force --json` | `profile` | `string` | The selected profile name |
+| `login --force --json` | `user` | `object` | The signed-in user |
+| `login --force --json` | `user.id` | `string` | The signed-in user identifier |
+| `login --force --json` | `user.email` | `string` | The signed-in user's email address |
+| `login --force --json` | `org` | `nullable object` | The minted key's organization, or `null` when none is reported |
+| `login --force --json` | `org.id` | `string` | The minted key's organization identifier when `org` is non-null |
+| `login --force --json` | `org.name` | `string` | The minted key's organization name when `org` is non-null |
+| `login --force --json` | `key` | `string` | The masked minted key, never the unmasked credential |
 | `login --with-token --json` | `version` | `1` | The JSON-schema version of a successful pasted-key sign-in report |
 | `login --with-token --json` | `profile` | `string` | The selected profile name |
 | `login --with-token --json` | `source` | `string` | Always `pasted-key` for this report |
@@ -1092,15 +1102,23 @@ using `AIAND_API_KEY` as the session without storing anything, and retaining
 an existing session after the interactive user declines to replace it.
 `source` is `AIAND_API_KEY` in the environment-key report, `pasted-key` for a
 retained pasted-key session, or `device-login` for a retained browser/device
-session. Only the three listed fields are stable in these two reports. All
-other `login --json` output and every login field not listed above remain
-experimental.
+session. Only the three listed fields are stable in these no-op reports.
+
+For `login --force --json`, all listed fields are required and stable for a
+successful fresh browser/device sign-in. The rows also define the report written
+by a fresh `login --json` that performs browser/device sign-in, rather than one
+of the no-op reports above. `user` and its nested `id` and `email` fields are
+always present. `org` may be `null`; when it is non-null, its nested `id` and
+`name` fields are required. `key` contains only the masked minted key. Unlisted
+additive fields anywhere in this report remain experimental and outside the 1.0
+stability promise.
 
 For `login --with-token --json`, all four fields are required and stable for a
 successful pasted-key sign-in. `source` is always `pasted-key`, and `storage` is
 the storage-tier id holding the pasted key. `login --paste --json` has the same
-shape. This report has no optional fields. Unlisted fields and the still-unlisted
-browser/device sign-in success reports remain experimental.
+shape. This report has no optional fields. Unlisted additive fields in this
+pasted-key report remain experimental. A successful browser/device sign-in uses
+the separate `login --force --json` report above, not this pasted-key shape.
 
 Only the documents and fields described above are covered by this contract.
 Every unlisted `--json` output, including all other login output, remains

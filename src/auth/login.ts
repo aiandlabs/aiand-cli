@@ -265,6 +265,7 @@ async function completeSignIn(
     return out(
       JSON.stringify(
         {
+          version: 1,
           profile: profile.name,
           user,
           org: org ?? null,

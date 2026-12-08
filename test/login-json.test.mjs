@@ -21,6 +21,8 @@ const sandbox = withTestEnv("aiand-login-json-", (dir) => {
 
 const FAKE_TTY = new URL("./fake-tty.mjs", import.meta.url).href;
 const FIXTURE_FILES = ["config.json", "credentials.json", "credentials-plaintext.json"];
+const DEVICE_ACCESS_TOKEN = "sk-new-mock-token";
+const DEVICE_REFRESH_TOKEN = "rt-new-mock-token";
 
 function childEnv(dir, extra = {}) {
   return cliEnv({
@@ -98,6 +100,57 @@ function declinedReplacementEnv(dir) {
     NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${FAKE_TTY}`].filter(Boolean).join(" "),
   });
 }
+
+describe("login browser/device JSON", () => {
+  test("non-interactive device --json emits a versioned sign-in report through dist/index.js", async () => {
+    await withMockGateway(async ({ url }) => {
+      const dir = testDir();
+      const result = await runCli(["login", "--json"], {
+        env: childEnv(dir, {
+          AIAND_API_KEY: undefined,
+          AIAND_BASE_URL: url,
+          AIAND_AUTH_URL: url,
+        }),
+      });
+
+      assert.equal(result.code, 0, `exit ${result.code}: ${result.stderr}`);
+      const output = JSON.parse(result.stdout);
+      assert.equal(output.version, 1);
+      assert.equal(output.profile, "default");
+      assert.equal(output.user.id, "u1");
+      assert.equal(output.user.email, "happy@example.com");
+      assert.equal(output.org.id, "org_1");
+      assert.equal(output.org.name, "Happy Org");
+      assert.equal(output.key, "sk-new-...oken");
+      assert.equal(
+        Object.hasOwn(output, "source"),
+        false,
+        "the fresh sign-in report has no source",
+      );
+      assert.equal(result.stdout.includes(DEVICE_ACCESS_TOKEN), false, "stdout masks the key");
+      assert.equal(
+        result.stderr.includes(DEVICE_ACCESS_TOKEN),
+        false,
+        "stderr never exposes the key",
+      );
+      assert.doesNotMatch(result.stdout, /Your code|Approve at/);
+      assert.match(result.stderr, /Your code\s+BCDF-GHJK/);
+      assert.match(result.stderr, /Approve at\s+.*\/auth\/device\?user_code=BCDF-GHJK/);
+
+      const metadata = JSON.parse(readFileSync(join(dir, "cfg", "credentials.json"), "utf8"));
+      assert.equal(metadata.default.origin, "device");
+      assert.equal(metadata.default.storage, "plaintext");
+      assert.equal(metadata.default.user.id, "u1");
+      assert.equal(metadata.default.org.id, "org_1");
+      const plaintext = JSON.parse(
+        readFileSync(join(dir, "cfg", "credentials-plaintext.json"), "utf8"),
+      );
+      const stored = JSON.parse(plaintext.default);
+      assert.equal(stored.access_token, DEVICE_ACCESS_TOKEN);
+      assert.equal(stored.refresh_token, DEVICE_REFRESH_TOKEN);
+    });
+  });
+});
 
 describe("login pasted-key output", () => {
   test("--with-token --json emits a versioned pasted-key report through dist/index.js", async () => {

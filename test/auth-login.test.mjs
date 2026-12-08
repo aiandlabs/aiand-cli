@@ -74,8 +74,10 @@ describe("auth login integration (serial)", { concurrency: 1 }, () => {
         const stdout = cliStdout(captured);
         // Throws on any leading prose — the --json stdout contract.
         const parsed = JSON.parse(stdout);
+        assert.equal(parsed.version, 1);
         assert.equal(parsed.profile, "default");
         assert.equal(parsed.user.email, STUB_USER_EMAIL);
+        assert.equal(parsed.org, null, "the empty-org fixture reports null");
         assert.ok(!stdout.includes("Your code"), "no code block on stdout");
         assert.ok(!stdout.includes("Approve at"), "no URL block on stdout");
         const stderr = captured.log.err.join("");
@@ -350,6 +352,39 @@ describe("auth login integration (serial)", { concurrency: 1 }, () => {
         assert.ok(captured.log.out.join("").includes("Signed in."));
         assert.equal(cred.access_token, MINTED_ACCESS_TOKEN);
         assert.equal(cred.origin, "device");
+        assert.equal(cred.org.name, "Second");
+      } finally {
+        captured.restore();
+      }
+    });
+
+    test("json: browser sign-in emits the same versioned minted-key report", async () => {
+      const captured = captureOutput();
+      try {
+        await authLogin.browserLogin({
+          profile: "default",
+          json: true,
+          open: browserOpener(),
+          timeoutMs: CALLBACK_WAIT_MS,
+        });
+
+        const parsed = JSON.parse(cliStdout(captured));
+        assert.equal(parsed.version, 1);
+        assert.equal(parsed.profile, "default");
+        assert.equal(parsed.user.id, "u1");
+        assert.equal(parsed.user.email, STUB_USER_EMAIL);
+        assert.equal(parsed.org.id, "org_2");
+        assert.equal(parsed.org.name, "Second");
+        assert.equal(parsed.key, "sk-***");
+        assert.equal(Object.hasOwn(parsed, "source"), false);
+
+        const cred = await config.loadCredential("default");
+        assert.equal(cred.access_token, MINTED_ACCESS_TOKEN);
+        assert.equal(cred.refresh_token, MINTED_REFRESH_TOKEN);
+        assert.equal(cred.origin, "device");
+        assert.equal(cred.user.id, "u1");
+        assert.equal(cred.user.email, STUB_USER_EMAIL);
+        assert.equal(cred.org.id, "org_2");
         assert.equal(cred.org.name, "Second");
       } finally {
         captured.restore();

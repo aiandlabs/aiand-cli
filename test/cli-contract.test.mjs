@@ -1097,7 +1097,8 @@ function readJsonContract(url, heading) {
         type !== "optional array" &&
         type !== "nullable array" &&
         type !== "boolean" &&
-        type !== "object") ||
+        type !== "object" &&
+        type !== "nullable object") ||
       cells[3] === ""
     ) {
       throw new Error(`Malformed JSON output contract row in ${url}: ${line}`);
@@ -1314,6 +1315,15 @@ const stableJsonManifest = [
   { invocation: "login --json", field: "version", type: "1" },
   { invocation: "login --json", field: "profile", type: "string" },
   { invocation: "login --json", field: "source", type: "string" },
+  { invocation: "login --force --json", field: "version", type: "1" },
+  { invocation: "login --force --json", field: "profile", type: "string" },
+  { invocation: "login --force --json", field: "user", type: "object" },
+  { invocation: "login --force --json", field: "user.id", type: "string" },
+  { invocation: "login --force --json", field: "user.email", type: "string" },
+  { invocation: "login --force --json", field: "org", type: "nullable object" },
+  { invocation: "login --force --json", field: "org.id", type: "string" },
+  { invocation: "login --force --json", field: "org.name", type: "string" },
+  { invocation: "login --force --json", field: "key", type: "string" },
   { invocation: "login --with-token --json", field: "version", type: "1" },
   { invocation: "login --with-token --json", field: "profile", type: "string" },
   { invocation: "login --with-token --json", field: "source", type: "string" },
@@ -1513,6 +1523,7 @@ async function jsonContractDocument(invocation) {
   const initJson = invocation === "init opencode codex --json";
   const restoreJson = invocation === "restore opencode --force --json";
   const override = mkdtempSync(join(sandbox.dir, "json-contract-"));
+  const deviceLoginJson = invocation === "login --force --json";
   const pastedKeyLogin = invocation === "login --with-token --json";
   let result;
   if (logsJson || logsFollowJson) {
@@ -1575,6 +1586,21 @@ async function jsonContractDocument(invocation) {
           stdin: "ignore",
         },
       );
+    });
+  } else if (deviceLoginJson) {
+    await withMockGateway(async ({ url }) => {
+      result = await runCli(invocation.split(/\s+/), {
+        env: cliEnv({
+          AIAND_CONFIG_DIR: override,
+          AIAND_HOME: join(override, "home"),
+          AIAND_PROFILE: undefined,
+          AIAND_API_KEY: undefined,
+          AIAND_KEY_STORAGE: "plaintext",
+          AIAND_BASE_URL: url,
+          AIAND_AUTH_URL: url,
+        }),
+        stdin: "ignore",
+      });
     });
   } else if (pastedKeyLogin) {
     await withMockGateway(async ({ url }) => {
@@ -1734,6 +1760,16 @@ async function jsonContractDocument(invocation) {
     assert.equal(output.id, "log-contract-follow", `${invocation} returns the fresh entry`);
     assert.equal(output.gateway_extra, "experimental", `${invocation} permits additive fields`);
   }
+  if (deviceLoginJson) {
+    assert.equal(output.version, 1);
+    assert.equal(output.profile, "default");
+    assert.equal(output.user.id, "u1");
+    assert.equal(output.user.email, "happy@example.com");
+    assert.equal(output.org.id, "org_1");
+    assert.equal(output.org.name, "Happy Org");
+    assert.equal(output.key, "sk-new-...oken");
+    assert.equal(Object.hasOwn(output, "source"), false);
+  }
   if (initJson) {
     assert.equal(output.version, 1);
     assert.ok(Array.isArray(output.agents), `${invocation} agents is an array`);
@@ -1823,8 +1859,16 @@ async function jsonContractDocument(invocation) {
  * @param {string} invocation
  * @param {Set<string>} optionalArrayParents
  * @param {string} prefix
+ * @param {Set<string>} nullableObjects
  */
-function assertJsonField(output, row, invocation, optionalArrayParents = new Set(), prefix = "") {
+function assertJsonField(
+  output,
+  row,
+  invocation,
+  optionalArrayParents = new Set(),
+  prefix = "",
+  nullableObjects = new Set(),
+) {
   const optional = row.type.startsWith("optional ");
   const type = optional ? row.type.slice("optional ".length) : row.type;
   const segments = row.field.split(".");
@@ -1859,6 +1903,7 @@ function assertJsonField(output, row, invocation, optionalArrayParents = new Set
           elementInvocation,
           optionalArrayParents,
           `${currentPath}.`,
+          nullableObjects,
         );
       } else {
         assertJsonField(
@@ -1866,6 +1911,8 @@ function assertJsonField(output, row, invocation, optionalArrayParents = new Set
           { ...row, field: "value" },
           elementInvocation,
           optionalArrayParents,
+          "",
+          nullableObjects,
         );
       }
     }
@@ -1873,6 +1920,7 @@ function assertJsonField(output, row, invocation, optionalArrayParents = new Set
   }
 
   if (remainingPath) {
+    if (value === null && nullableObjects.has(currentPath)) return;
     assert.ok(
       value !== null && typeof value === "object" && !Array.isArray(value),
       `${invocation} ${currentPath} is an object`,
@@ -1883,6 +1931,7 @@ function assertJsonField(output, row, invocation, optionalArrayParents = new Set
       `${invocation} ${field}`,
       optionalArrayParents,
       `${currentPath}.`,
+      nullableObjects,
     );
     return;
   }
@@ -1918,6 +1967,12 @@ function assertJsonField(output, row, invocation, optionalArrayParents = new Set
         `${invocation} ${row.field} is an object`,
       );
       break;
+    case "nullable object":
+      assert.ok(
+        value === null || (typeof value === "object" && !Array.isArray(value)),
+        `${invocation} ${row.field} is a nullable object`,
+      );
+      break;
     case "array":
       assert.ok(Array.isArray(value), `${invocation} ${row.field} is an array`);
       break;
@@ -1944,11 +1999,33 @@ for (const invocation of new Set(englishJson.map((row) => row.invocation))) {
     const optionalArrayParents = new Set(
       rows.filter((row) => row.type === "optional array").map((row) => `${row.field}[]`),
     );
+    const nullableObjects = new Set(
+      rows.filter((row) => row.type === "nullable object").map((row) => row.field),
+    );
     for (const row of rows) {
-      assertJsonField(output, row, invocation, optionalArrayParents);
+      assertJsonField(output, row, invocation, optionalArrayParents, "", nullableObjects);
     }
   });
 }
+
+test("JSON output login --force --json reference permits extensions and a null org", () => {
+  const invocation = "login --force --json";
+  const rows = englishJson.filter((candidate) => candidate.invocation === invocation);
+  const nullableObjects = new Set(
+    rows.filter((row) => row.type === "nullable object").map((row) => row.field),
+  );
+  const output = {
+    version: 1,
+    profile: "default",
+    user: { id: "u1", email: "happy@example.com", experimental_user_field: true },
+    org: null,
+    key: "sk-new-...oken",
+    experimental_top_level_field: { retained: true },
+  };
+  for (const row of rows) {
+    assertJsonField(output, row, invocation, new Set(), "", nullableObjects);
+  }
+});
 
 test("stable JSON manifest matches both READMEs", () => {
   assertStableRows(
