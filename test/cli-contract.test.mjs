@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { constants, homedir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -9,19 +10,52 @@ import { agentHelp } from "../dist/commands/agent.js";
 import { COMMANDS, findCommand } from "../dist/commands/index.js";
 import { configDir, configPath, credentialsPath } from "../dist/config.js";
 import {
+  LINUX_POLICY_PATH,
+  MACOS_POLICY_PATH,
+  WINDOWS_MACHINE_POLICY_KEY,
+  WINDOWS_USER_POLICY_KEY,
+} from "../dist/policy.js";
+import {
+  BIN,
   CLOSED_URL,
+  catalogModel,
   cliEnv,
   FAKE_API_KEY,
+  harnessEnv,
   hermeticPath,
   plantStub,
   runCli,
   seedCatalogCache,
+  waitFor,
   withEnv,
   withMockGateway,
   withTestEnv,
 } from "./helpers.mjs";
 
 const { EXIT } = await import("../dist/cli/errors.js");
+const { VERSION } = await import("../dist/api/client.js");
+
+/**
+ * @template T
+ * @param {string} label
+ * @param {readonly T[]} manifest
+ * @param {ReadonlyArray<readonly [string, readonly T[]]>} inventories
+ * @param {(rows: readonly T[]) => T[]} normalize
+ */
+function assertStableRows(label, manifest, inventories, normalize) {
+  const expected = normalize(manifest);
+  for (const [name, rows] of inventories) {
+    assert.deepEqual(normalize(rows), expected, `${label}: ${name} differs from the 1.0 manifest`);
+  }
+}
+
+/**
+ * @param {ReadonlyArray<{ key: string, code: number }>} rows
+ * @returns {Array<{ key: string, code: number }>}
+ */
+function normalizeExits(rows) {
+  return rows.map(({ key, code }) => ({ key, code })).sort((a, b) => a.key.localeCompare(b.key));
+}
 
 /**
  * @param {URL} url
@@ -150,7 +184,7 @@ function readDispatchContract(url, heading) {
 }
 
 /**
- * @param {Array<{ kind: "command" | "agent", name: string, aliases: string[] }>} rows
+ * @param {ReadonlyArray<{ kind: "command" | "agent", name: string, aliases: string[] }>} rows
  * @returns {Array<{ kind: "command" | "agent", name: string, aliases: string[] }>}
  */
 function normalizeDispatch(rows) {
@@ -179,16 +213,17 @@ function runtimeDispatchContract() {
 
 const english = readExitContract(new URL("../README.md", import.meta.url), "Exit codes");
 const japanese = readExitContract(new URL("../README.ja.md", import.meta.url), "終了コード");
-const original = {
-  OK: 0,
-  ERROR: 1,
-  NOT_SIGNED_IN: 2,
-  LOGIN_DENIED: 3,
-  BUG: 70,
-  NOT_FOUND: 127,
-  INTERRUPTED: 130,
-  SIGTERM: 143,
-};
+// Literal 1.0 manifest: append new pairs; never rewrite or reorder enrolled rows.
+const stableExitManifest = [
+  { key: "OK", code: 0 },
+  { key: "ERROR", code: 1 },
+  { key: "NOT_SIGNED_IN", code: 2 },
+  { key: "LOGIN_DENIED", code: 3 },
+  { key: "BUG", code: 70 },
+  { key: "NOT_FOUND", code: 127 },
+  { key: "INTERRUPTED", code: 130 },
+  { key: "SIGTERM", code: 143 },
+];
 
 for (const { key, code } of english) {
   test(`exit contract ${key} is ${code}`, () => {
@@ -201,23 +236,23 @@ for (const { key, code } of english) {
   });
 }
 
-test("exit-code references agree in English and Japanese", () => {
-  const byKey = (a, b) => a.key.localeCompare(b.key);
-  assert.deepEqual([...english].sort(byKey), [...japanese].sort(byKey));
-});
-
-test("the original exit-code reference is only extended", () => {
-  for (const [language, rows] of [
-    ["English", english],
-    ["Japanese", japanese],
-  ]) {
-    for (const [key, code] of Object.entries(original)) {
-      assert.ok(
-        rows.some((row) => row.key === key && row.code === code),
-        `${language} retains ${key} as ${code}`,
-      );
-    }
-  }
+test("stable exit-code manifest matches runtime and both READMEs", () => {
+  assertStableRows(
+    "exit codes",
+    stableExitManifest,
+    [
+      ["English", english],
+      ["Japanese", japanese],
+      [
+        "runtime",
+        [
+          ...Object.entries(EXIT).map(([key, code]) => ({ key, code })),
+          { key: "SIGTERM", code: 128 + constants.signals.SIGTERM },
+        ],
+      ],
+    ],
+    normalizeExits,
+  );
 });
 
 const englishDispatch = readDispatchContract(
@@ -229,9 +264,8 @@ const japaneseDispatch = readDispatchContract(
   "コマンド名とエージェント名のコントラクト",
 );
 
-// Frozen pre-1.0 baseline: a pure addition updates the registries and both references,
-// but does not rewrite or regenerate originalDispatch.
-const originalDispatch = [
+// Literal 1.0 manifest: append owners and extend an existing owner's aliases in place.
+const stableDispatchManifest = [
   { kind: "command", name: "login", aliases: [] },
   { kind: "command", name: "logout", aliases: [] },
   { kind: "command", name: "whoami", aliases: [] },
@@ -274,32 +308,17 @@ for (const { kind, name, aliases } of englishDispatch) {
   });
 }
 
-test("English dispatch reference matches the command and agent registries", () => {
-  assert.deepEqual(normalizeDispatch(englishDispatch), runtimeDispatchContract());
-});
-
-test("command and agent name references agree in English and Japanese", () => {
-  assert.deepEqual(normalizeDispatch(englishDispatch), normalizeDispatch(japaneseDispatch));
-});
-
-test("the original command and agent name reference is only extended", () => {
-  for (const [inventory, rows] of [
-    ["English", englishDispatch],
-    ["Japanese", japaneseDispatch],
-    ["runtime", runtimeDispatchContract()],
-  ]) {
-    for (const originalRow of originalDispatch) {
-      assert.ok(
-        rows.some(
-          (row) =>
-            row.kind === originalRow.kind &&
-            row.name === originalRow.name &&
-            originalRow.aliases.every((alias) => row.aliases.includes(alias)),
-        ),
-        `${inventory} retains ${originalRow.kind}:${originalRow.name} and its original aliases`,
-      );
-    }
-  }
+test("stable dispatch manifest matches runtime and both READMEs", () => {
+  assertStableRows(
+    "dispatch",
+    stableDispatchManifest,
+    [
+      ["English", englishDispatch],
+      ["Japanese", japaneseDispatch],
+      ["runtime", runtimeDispatchContract()],
+    ],
+    normalizeDispatch,
+  );
 });
 
 test("command and agent names and aliases have one dispatch owner", () => {
@@ -445,7 +464,7 @@ function readHelpFlags(owner, help, heading = "Options") {
 }
 
 /**
- * @param {FlagRow[]} rows
+ * @param {ReadonlyArray<FlagRow>} rows
  * @returns {FlagRow[]}
  */
 function normalizeFlags(rows) {
@@ -476,9 +495,8 @@ const japaneseFlags = readFlagContract(
   "フラグのコントラクト",
 );
 
-// Frozen pre-1.0 baseline: a pure addition updates the help and both references,
-// but does not rewrite or regenerate originalFlags.
-const originalFlags = [
+// Literal 1.0 manifest: append rows in help and both references; never rewrite enrolled rows.
+const stableFlagManifest = [
   { owner: "top-level", long: "--profile", short: null, takesValue: true },
   { owner: "top-level", long: "--base-url", short: null, takesValue: true },
   { owner: "top-level", long: "--json", short: null, takesValue: false },
@@ -605,36 +623,162 @@ const originalFlags = [
   { owner: "agent:jouzu", long: "--profile", short: null, takesValue: true },
   { owner: "agent:jouzu", long: "--base-url", short: null, takesValue: true },
   { owner: "agent:jouzu", long: "--help", short: "-h", takesValue: false },
+  // #5086 Config command flags are stable and exercised by the probes below.
+  { owner: "command:config", long: "--profile", short: null, takesValue: true },
+  { owner: "command:config", long: "--base-url", short: null, takesValue: true },
+  { owner: "command:config", long: "--json", short: null, takesValue: false },
+  { owner: "command:config", long: "--help", short: "-h", takesValue: false },
 ];
 
-test("English flag reference matches top-level, command, and agent help", async () => {
-  assert.deepEqual(normalizeFlags(englishFlags), normalizeFlags(await runtimeFlagContract()));
+test("stable flag manifest matches runtime and both READMEs", async () => {
+  assertStableRows(
+    "flags",
+    stableFlagManifest,
+    [
+      ["English", englishFlags],
+      ["Japanese", japaneseFlags],
+      ["runtime", await runtimeFlagContract()],
+    ],
+    normalizeFlags,
+  );
 });
 
-test("flag references agree in English and Japanese", () => {
-  assert.deepEqual(normalizeFlags(englishFlags), normalizeFlags(japaneseFlags));
-});
+/**
+ * Build a real dist/index.js invocation for one stable flag.
+ *
+ * @param {FlagRow} row
+ * @param {"long" | "short" | "invalid"} mode
+ * @returns {string[]}
+ */
+function flagProbeArgs(row, mode) {
+  const flag = mode === "short" ? row.short : row.long;
+  assert.ok(flag, `${row.owner} ${row.long} has a ${mode} spelling`);
+  const fixture = row.long === "--base-url" ? CLOSED_URL : "flag-probe-fixture";
+  const valid = row.takesValue
+    ? mode === "short"
+      ? [flag, fixture]
+      : [`${flag}=${fixture}`]
+    : [flag];
+  const invalid = row.takesValue ? flag : `${flag}=flag-probe-fixture`;
 
-test("the original flag reference is only extended", async () => {
-  for (const [inventory, rows] of [
-    ["English", englishFlags],
-    ["Japanese", japaneseFlags],
-    ["runtime", await runtimeFlagContract()],
-  ]) {
-    for (const originalRow of originalFlags) {
-      assert.ok(
-        rows.some(
-          (row) =>
-            row.owner === originalRow.owner &&
-            row.long === originalRow.long &&
-            row.short === originalRow.short &&
-            row.takesValue === originalRow.takesValue,
-        ),
-        `${inventory} retains ${originalRow.owner} ${originalRow.long} with its original short alias and value arity`,
-      );
-    }
+  // These flags belong to top-level dispatch, which handles help/version before
+  // looking up a command. Leading globals still go through splitLeadingGlobals.
+  if (row.owner === "top-level") {
+    if (mode === "invalid") return [invalid];
+    if (row.long === "--help" || row.long === "--version") return [flag];
+    return [...valid, "--help"];
   }
-});
+
+  const separator = row.owner.indexOf(":");
+  const kind = row.owner.slice(0, separator);
+  const name = row.owner.slice(separator + 1);
+  if (name === "run-agent") {
+    // splitInvocation deliberately passes --help=<value> through instead of
+    // treating it as help. An unknown agent fails before detect/sign-in/launch.
+    if (mode === "invalid" && row.long === "--help") {
+      return [name, "flag-probe-not-an-agent", invalid];
+    }
+    if (mode === "invalid") return [name, "--help", invalid];
+    if (row.long === "--help") return [name, flag];
+    return [name, "--help", ...valid];
+  }
+
+  // Direct agents only use their strict parser when the first argument is help
+  // or a verb. Put help first so every later token is parsed before its return.
+  if (kind === "agent" || kind === "command") {
+    if (mode === "invalid") return [name, "--help", invalid];
+    if (row.long === "--help") return [name, flag];
+    return [name, "--help", ...valid];
+  }
+  throw new Error(`Unknown flag owner ${row.owner}`);
+}
+
+/** Return the usage block printed by the flag owner's real help path. */
+function flagUsage(owner) {
+  if (owner === "top-level") {
+    return "Usage\n  aiand <command> [options]\n  aiand <agent> [args…]\n  aiand <agent> on|off|status [options]";
+  }
+
+  const separator = owner.indexOf(":");
+  const kind = owner.slice(0, separator);
+  const name = owner.slice(separator + 1);
+  const command = kind === "command" ? findCommand(name) : undefined;
+  const agent = kind === "agent" ? findAgent(name) : undefined;
+  assert.ok(command || agent, `${owner} has a runtime help owner`);
+  const lines = stripVTControlCharacters(command?.help ?? agentHelp(agent)).split("\n");
+  const start = lines.indexOf("Usage");
+  assert.notEqual(start, -1, `${owner} help has a usage block`);
+  const remainder = lines.slice(start + 1);
+  const end = remainder.indexOf("");
+  return lines.slice(start, end === -1 ? lines.length : start + 1 + end).join("\n");
+}
+
+/** Run one parser probe with a fresh, fully isolated home and endpoint fixture. */
+async function runFlagProbe(row, mode) {
+  const dir = mkdtempSync(join(sandbox.dir, "flag-probe-"));
+  const rawEnv = {
+    ...harnessEnv(),
+    HOME: dir,
+    USERPROFILE: dir,
+    XDG_CONFIG_HOME: join(dir, "xdg-config"),
+    XDG_DATA_HOME: join(dir, "xdg-data"),
+    AIAND_HOME: join(dir, "home"),
+    AIAND_CONFIG_DIR: join(dir, "config"),
+    AIAND_API_KEY: undefined,
+    AIAND_PROFILE: undefined,
+    AIAND_BASE_URL: CLOSED_URL,
+    AIAND_AUTH_URL: CLOSED_URL,
+    AIAND_ALLOW_KEY_TO: CLOSED_URL,
+    AIAND_NO_BROWSER: "1",
+    AIAND_UPDATE_CHECK: "0",
+    NO_UPDATE_CHECK: "1",
+    CI: "1",
+    NO_COLOR: "1",
+    PATH: hermeticPath(),
+  };
+  const env = Object.fromEntries(Object.entries(rawEnv).filter(([, value]) => value !== undefined));
+  return runCli(flagProbeArgs(row, mode), { env, stdin: "ignore" });
+}
+
+/** Check that a failed parse prints neither the owner's help nor a bug stack. */
+function assertFlagFailure(row, result, flag) {
+  const expectedCode = row.owner === "top-level" && !row.takesValue ? EXIT.NOT_FOUND : EXIT.ERROR;
+  assert.equal(result.code, expectedCode, `${flag}: ${result.stdout}${result.stderr}`);
+  assert.equal(result.stdout, "", `${flag} does not print help`);
+  const output = stripVTControlCharacters(`${result.stdout}${result.stderr}`);
+  assert.ok(!output.includes(flagUsage(row.owner)), `${flag} does not print the owner's usage`);
+  if (!row.takesValue) assert.doesNotMatch(output, /(?:^|\n)Usage(?::|\n)/);
+  assert.doesNotMatch(output, /Unexpected error|\n\s+at /);
+}
+
+// #5083 Every documented stable row is enrolled in these real-entry-point probes.
+for (const row of englishFlags) {
+  test(`stable flag parsing ${row.owner} ${row.long}`, async () => {
+    for (const mode of row.short === null ? ["long"] : ["long", "short"]) {
+      const result = await runFlagProbe(row, mode);
+      assert.equal(result.code, 0, `${mode}: ${result.stdout}${result.stderr}`);
+      assert.equal(result.stderr, "", `${mode} prints no warnings`);
+      if (row.owner === "top-level" && row.long === "--version") {
+        assert.equal(result.stdout, `${VERSION}\n`);
+        continue;
+      }
+      const output = stripVTControlCharacters(result.stdout);
+      assert.ok(output.includes(flagUsage(row.owner)), `${mode} prints the owner's usage text`);
+    }
+  });
+
+  test(`stable flag value arity ${row.owner} ${row.long}`, async () => {
+    const flags = row.takesValue && row.short !== null ? [row.long, row.short] : [row.long];
+    for (const flag of flags) {
+      const probeRow = flag === row.long ? row : { ...row, long: flag, short: null };
+      const result = await runFlagProbe(probeRow, "invalid");
+      assertFlagFailure(row, result, flag);
+      if (row.takesValue || (row.owner !== "command:run-agent" && row.owner !== "top-level")) {
+        assert.ok(result.stderr.includes(flag), `${flag} is named in the parser error`);
+      }
+    }
+  });
+}
 
 /** @typedef {{ key: string, path: string }} PathRow */
 
@@ -699,7 +843,7 @@ function readPathContract(url, heading) {
 }
 
 /**
- * @param {PathRow[]} rows
+ * @param {ReadonlyArray<PathRow>} rows
  * @returns {PathRow[]}
  */
 function normalizePaths(rows) {
@@ -715,14 +859,20 @@ const japanesePaths = readPathContract(
   "設定ファイルの場所のコントラクト",
 );
 
-// Frozen pre-1.0 baseline: a pure addition updates both references,
-// but does not rewrite or regenerate originalPaths.
-const originalPaths = [
+// Literal 1.0 manifest: append new locations; never rewrite or reorder enrolled rows.
+const stablePathManifest = [
   { key: "config-dir.override", path: "$AIAND_CONFIG_DIR" },
   { key: "config-dir.xdg", path: "$XDG_CONFIG_HOME/aiand" },
   { key: "config-dir.home", path: "~/.config/aiand" },
   { key: "config-file", path: "<config-dir>/config.json" },
   { key: "credentials-file", path: "<config-dir>/credentials.json" },
+  { key: "managed-policy.linux", path: "/etc/aiand/policy.json" },
+  {
+    key: "managed-policy.macos",
+    path: "/Library/Managed Preferences/com.aiand.cli.plist",
+  },
+  { key: "managed-policy.windows-user", path: "HKCU\\Software\\Policies\\aiand\\cli" },
+  { key: "managed-policy.windows-machine", path: "HKLM\\Software\\Policies\\aiand\\cli" },
 ];
 
 /** @param {string} key */
@@ -732,74 +882,122 @@ function documentedPath(key) {
   return row.path;
 }
 
-test("config-file-location references agree in English and Japanese", () => {
-  assert.deepEqual(normalizePaths(englishPaths), normalizePaths(japanesePaths));
-});
-
-test("the original config-file-location reference is only extended", () => {
-  for (const [language, rows] of [
-    ["English", englishPaths],
-    ["Japanese", japanesePaths],
-  ]) {
-    for (const originalRow of originalPaths) {
-      assert.ok(
-        rows.some((row) => row.key === originalRow.key && row.path === originalRow.path),
-        `${language} retains ${originalRow.key} as ${originalRow.path}`,
+/** @type {Record<string, { path: string, check: () => void | Promise<void> }>} */
+const pathOwners = {
+  "config-dir.override": {
+    path: "$AIAND_CONFIG_DIR",
+    check: async () => {
+      const home = join(sandbox.dir, "directory-home");
+      const override = join(sandbox.dir, "directory-override");
+      const xdg = join(sandbox.dir, "directory-xdg");
+      await withEnv(
+        { AIAND_CONFIG_DIR: override, XDG_CONFIG_HOME: xdg, HOME: home, USERPROFILE: home },
+        () => {
+          assert.equal(documentedPath("config-dir.override"), "$AIAND_CONFIG_DIR");
+          assert.equal(configDir(), override);
+        },
       );
-    }
-  }
+    },
+  },
+  "config-dir.xdg": {
+    path: "$XDG_CONFIG_HOME/aiand",
+    check: async () => {
+      const home = join(sandbox.dir, "directory-home");
+      const xdg = join(sandbox.dir, "directory-xdg");
+      await withEnv(
+        { AIAND_CONFIG_DIR: undefined, XDG_CONFIG_HOME: xdg, HOME: home, USERPROFILE: home },
+        () => {
+          const documented = documentedPath("config-dir.xdg");
+          const prefix = "$XDG_CONFIG_HOME/";
+          assert.ok(documented.startsWith(prefix), "XDG row uses the documented variable");
+          assert.equal(configDir(), join(xdg, ...documented.slice(prefix.length).split("/")));
+        },
+      );
+    },
+  },
+  "config-dir.home": {
+    path: "~/.config/aiand",
+    check: async () => {
+      const home = join(sandbox.dir, "directory-home");
+      await withEnv(
+        {
+          AIAND_CONFIG_DIR: undefined,
+          XDG_CONFIG_HOME: undefined,
+          HOME: home,
+          USERPROFILE: home,
+        },
+        () => {
+          assert.equal(documentedPath("config-dir.home"), "~/.config/aiand");
+          assert.equal(configDir(), join(homedir(), ".config", "aiand"));
+        },
+      );
+    },
+  },
+  "config-file": {
+    path: "<config-dir>/config.json",
+    check: async () => {
+      const override = join(sandbox.dir, "config-file-override");
+      await withEnv({ AIAND_CONFIG_DIR: override }, () => {
+        const prefix = "<config-dir>/";
+        const documented = documentedPath("config-file");
+        assert.ok(documented.startsWith(prefix), "config-file is beneath <config-dir>");
+        assert.equal(configPath(), join(override, documented.slice(prefix.length)));
+      });
+    },
+  },
+  "credentials-file": {
+    path: "<config-dir>/credentials.json",
+    check: async () => {
+      const override = join(sandbox.dir, "credentials-file-override");
+      await withEnv({ AIAND_CONFIG_DIR: override }, () => {
+        const prefix = "<config-dir>/";
+        const documented = documentedPath("credentials-file");
+        assert.ok(documented.startsWith(prefix), "credentials-file is beneath <config-dir>");
+        assert.equal(credentialsPath(), join(override, documented.slice(prefix.length)));
+      });
+    },
+  },
+  "managed-policy.linux": {
+    path: LINUX_POLICY_PATH,
+    check: () => assert.equal(documentedPath("managed-policy.linux"), LINUX_POLICY_PATH),
+  },
+  "managed-policy.macos": {
+    path: MACOS_POLICY_PATH,
+    check: () => assert.equal(documentedPath("managed-policy.macos"), MACOS_POLICY_PATH),
+  },
+  "managed-policy.windows-user": {
+    path: WINDOWS_USER_POLICY_KEY,
+    check: () =>
+      assert.equal(documentedPath("managed-policy.windows-user"), WINDOWS_USER_POLICY_KEY),
+  },
+  "managed-policy.windows-machine": {
+    path: WINDOWS_MACHINE_POLICY_KEY,
+    check: () =>
+      assert.equal(documentedPath("managed-policy.windows-machine"), WINDOWS_MACHINE_POLICY_KEY),
+  },
+};
+
+test("stable path manifest matches runtime owners and both READMEs", () => {
+  assertStableRows(
+    "paths",
+    stablePathManifest,
+    [
+      ["English", englishPaths],
+      ["Japanese", japanesePaths],
+      ["runtime owners", Object.entries(pathOwners).map(([key, { path }]) => ({ key, path }))],
+    ],
+    normalizePaths,
+  );
 });
 
-test("config directory resolves each documented location", async () => {
-  const home = join(sandbox.dir, "directory-home");
-  const override = join(sandbox.dir, "directory-override");
-  const xdg = join(sandbox.dir, "directory-xdg");
-
-  await withEnv(
-    { AIAND_CONFIG_DIR: override, XDG_CONFIG_HOME: xdg, HOME: home, USERPROFILE: home },
-    () => {
-      assert.equal(documentedPath("config-dir.override"), "$AIAND_CONFIG_DIR");
-      assert.equal(configDir(), override);
-    },
-  );
-
-  await withEnv(
-    { AIAND_CONFIG_DIR: undefined, XDG_CONFIG_HOME: xdg, HOME: home, USERPROFILE: home },
-    () => {
-      const documented = documentedPath("config-dir.xdg");
-      const prefix = "$XDG_CONFIG_HOME/";
-      assert.ok(documented.startsWith(prefix), "XDG row uses the documented variable");
-      assert.equal(configDir(), join(xdg, ...documented.slice(prefix.length).split("/")));
-    },
-  );
-
-  await withEnv(
-    {
-      AIAND_CONFIG_DIR: undefined,
-      XDG_CONFIG_HOME: undefined,
-      HOME: home,
-      USERPROFILE: home,
-    },
-    () => {
-      assert.equal(documentedPath("config-dir.home"), "~/.config/aiand");
-      assert.equal(configDir(), join(homedir(), ".config", "aiand"));
-    },
-  );
-});
-
-test("config and credential paths match the documented locations", async () => {
-  const override = join(sandbox.dir, "file-override");
-  await withEnv({ AIAND_CONFIG_DIR: override }, () => {
-    const filename = (key) => {
-      const prefix = "<config-dir>/";
-      const documented = documentedPath(key);
-      assert.ok(documented.startsWith(prefix), `${key} is beneath <config-dir>`);
-      return documented.slice(prefix.length);
-    };
-    assert.equal(configPath(), join(override, filename("config-file")));
-    assert.equal(credentialsPath(), join(override, filename("credentials-file")));
+for (const { key } of englishPaths) {
+  test(`path contract ${key} matches its runtime owner`, async () => {
+    const owner = pathOwners[key];
+    assert.ok(owner, `${key} has a runtime owner`);
+    assert.equal(documentedPath(key), owner.path);
+    await owner.check();
   });
-});
+}
 
 test("file-valued AIAND_CONFIG_DIR is a usage error", async () => {
   const path = join(sandbox.dir, "file-config-dir");
@@ -890,11 +1088,16 @@ function readJsonContract(url, heading) {
       (type !== "1" &&
         type !== "string" &&
         type !== "nullable string" &&
+        type !== "optional string" &&
+        type !== "optional boolean" &&
+        type !== "optional number" &&
         type !== "number" &&
         type !== "nullable number" &&
         type !== "array" &&
+        type !== "optional array" &&
         type !== "nullable array" &&
-        type !== "boolean") ||
+        type !== "boolean" &&
+        type !== "object") ||
       cells[3] === ""
     ) {
       throw new Error(`Malformed JSON output contract row in ${url}: ${line}`);
@@ -911,7 +1114,7 @@ function readJsonContract(url, heading) {
 }
 
 /**
- * @param {JsonRow[]} rows
+ * @param {ReadonlyArray<JsonRow>} rows
  * @returns {JsonRow[]}
  */
 function normalizeJson(rows) {
@@ -934,8 +1137,8 @@ const japaneseJson = readJsonContract(
   "JSON 出力コントラクト",
 );
 
-// Frozen 1.0 baseline: additions update both references, but never regenerate this list.
-const originalJson = [
+// Literal 1.0 manifest: append rows in both references; never rewrite or reorder enrolled rows.
+const stableJsonManifest = [
   { invocation: "config --json", field: "version", type: "1" },
   { invocation: "config --json", field: "name", type: "string" },
   { invocation: "config --json", field: "apiUrl", type: "string" },
@@ -957,6 +1160,44 @@ const originalJson = [
   { invocation: "config profiles --json", field: "profiles[].name", type: "string" },
   { invocation: "config profiles --json", field: "profiles[].active", type: "boolean" },
   { invocation: "config profiles --json", field: "profiles[].signed_in", type: "boolean" },
+  { invocation: "usage --json", field: "version", type: "1" },
+  { invocation: "usage --json", field: "current.requests", type: "number" },
+  { invocation: "usage --json", field: "current.input_tokens", type: "number" },
+  { invocation: "usage --json", field: "current.output_tokens", type: "number" },
+  { invocation: "usage --json", field: "previous.requests", type: "number" },
+  { invocation: "usage --json", field: "previous.input_tokens", type: "number" },
+  { invocation: "usage --json", field: "previous.output_tokens", type: "number" },
+  { invocation: "usage --json", field: "timeseries", type: "array" },
+  { invocation: "usage --json", field: "timeseries[].timestamp", type: "string" },
+  { invocation: "usage --json", field: "timeseries[].tokens", type: "number" },
+  { invocation: "usage --metrics --json", field: "version", type: "1" },
+  { invocation: "usage --metrics --json", field: "metrics", type: "array" },
+  { invocation: "usage --metrics --json", field: "metrics[].metric_name", type: "string" },
+  { invocation: "usage --metrics --json", field: "metrics[].unit", type: "string" },
+  { invocation: "usage --metrics --json", field: "metrics[].aggregation", type: "string" },
+  { invocation: "usage --metrics --json", field: "metrics[].timeseries", type: "array" },
+  {
+    invocation: "usage --metrics --json",
+    field: "metrics[].timeseries[].timestamp",
+    type: "string",
+  },
+  {
+    invocation: "usage --metrics --json",
+    field: "metrics[].timeseries[].value",
+    type: "number",
+  },
+  { invocation: "usage --metrics --json", field: "metrics[].summary", type: "array" },
+  {
+    invocation: "usage --metrics --json",
+    field: "metrics[].summary[].display_name",
+    type: "string",
+  },
+  {
+    invocation: "usage --metrics --json",
+    field: "metrics[].summary[].value",
+    type: "number",
+  },
+  { invocation: "usage --metrics --json", field: "metrics[].info", type: "nullable string" },
   { invocation: "models --json", field: "version", type: "1" },
   { invocation: "models --json", field: "models", type: "array" },
   { invocation: "models --json", field: "models[].id", type: "string" },
@@ -983,6 +1224,93 @@ const originalJson = [
     field: "models[].cached_input_per_1m",
     type: "nullable string",
   },
+  { invocation: "logs --json", field: "version", type: "1" },
+  { invocation: "logs --json", field: "logs", type: "array" },
+  { invocation: "logs --json", field: "logs[].id", type: "string" },
+  { invocation: "logs --json", field: "logs[].model", type: "string" },
+  { invocation: "logs --json", field: "logs[].api_key", type: "string" },
+  { invocation: "logs --json", field: "logs[].status_code", type: "number" },
+  { invocation: "logs --json", field: "logs[].ttft_ms", type: "nullable number" },
+  { invocation: "logs --json", field: "logs[].latency_ms", type: "nullable number" },
+  { invocation: "logs --json", field: "logs[].input_tokens", type: "nullable number" },
+  { invocation: "logs --json", field: "logs[].output_tokens", type: "nullable number" },
+  { invocation: "logs --json", field: "logs[].cached_tokens", type: "nullable number" },
+  { invocation: "logs --json", field: "logs[].cost", type: "nullable string" },
+  { invocation: "logs --json", field: "logs[].currency", type: "nullable string" },
+  { invocation: "logs --json", field: "logs[].created_at", type: "string" },
+  { invocation: "logs --follow --json", field: "version", type: "1" },
+  { invocation: "logs --follow --json", field: "id", type: "string" },
+  { invocation: "logs --follow --json", field: "model", type: "string" },
+  { invocation: "logs --follow --json", field: "api_key", type: "string" },
+  { invocation: "logs --follow --json", field: "status_code", type: "number" },
+  { invocation: "logs --follow --json", field: "ttft_ms", type: "nullable number" },
+  { invocation: "logs --follow --json", field: "latency_ms", type: "nullable number" },
+  { invocation: "logs --follow --json", field: "input_tokens", type: "nullable number" },
+  { invocation: "logs --follow --json", field: "output_tokens", type: "nullable number" },
+  { invocation: "logs --follow --json", field: "cached_tokens", type: "nullable number" },
+  { invocation: "logs --follow --json", field: "cost", type: "nullable string" },
+  { invocation: "logs --follow --json", field: "currency", type: "nullable string" },
+  { invocation: "logs --follow --json", field: "created_at", type: "string" },
+  { invocation: "run --json", field: "version", type: "1" },
+  { invocation: "run --json", field: "id", type: "string" },
+  { invocation: "run --json", field: "object", type: "string" },
+  { invocation: "run --json", field: "created", type: "number" },
+  { invocation: "run --json", field: "model", type: "string" },
+  { invocation: "run --json", field: "choices", type: "array" },
+  { invocation: "run --json", field: "choices[].index", type: "number" },
+  { invocation: "run --json", field: "choices[].message.role", type: "string" },
+  { invocation: "run --json", field: "choices[].message.content", type: "string" },
+  {
+    invocation: "run --json",
+    field: "choices[].message.reasoning_content",
+    type: "string",
+  },
+  { invocation: "run --json", field: "choices[].finish_reason", type: "string" },
+  { invocation: "run --json", field: "usage.prompt_tokens", type: "number" },
+  { invocation: "run --json", field: "usage.completion_tokens", type: "number" },
+  { invocation: "run --json", field: "usage.total_tokens", type: "number" },
+  {
+    invocation: "run --json",
+    field: "usage.prompt_tokens_details.cached_tokens",
+    type: "number",
+  },
+  { invocation: "run --json", field: "cost", type: "number" },
+  { invocation: "run --json", field: "currency", type: "string" },
+  { invocation: "run --json", field: "inference_ms", type: "number" },
+  { invocation: "run --no-stream --json", field: "version", type: "1" },
+  { invocation: "run --no-stream --json", field: "id", type: "string" },
+  { invocation: "run --no-stream --json", field: "object", type: "string" },
+  { invocation: "run --no-stream --json", field: "created", type: "number" },
+  { invocation: "run --no-stream --json", field: "model", type: "string" },
+  { invocation: "run --no-stream --json", field: "choices", type: "array" },
+  { invocation: "run --no-stream --json", field: "choices[].index", type: "number" },
+  { invocation: "run --no-stream --json", field: "choices[].message.role", type: "string" },
+  { invocation: "run --no-stream --json", field: "choices[].message.content", type: "string" },
+  {
+    invocation: "run --no-stream --json",
+    field: "choices[].message.reasoning_content",
+    type: "string",
+  },
+  {
+    invocation: "run --no-stream --json",
+    field: "choices[].finish_reason",
+    type: "string",
+  },
+  { invocation: "run --no-stream --json", field: "usage.prompt_tokens", type: "number" },
+  {
+    invocation: "run --no-stream --json",
+    field: "usage.completion_tokens",
+    type: "number",
+  },
+  { invocation: "run --no-stream --json", field: "usage.total_tokens", type: "number" },
+  {
+    invocation: "run --no-stream --json",
+    field: "usage.prompt_tokens_details.cached_tokens",
+    type: "number",
+  },
+  { invocation: "run --no-stream --json", field: "cost", type: "number" },
+  { invocation: "run --no-stream --json", field: "currency", type: "string" },
+  { invocation: "run --no-stream --json", field: "inference_ms", type: "number" },
   { invocation: "login --json", field: "version", type: "1" },
   { invocation: "login --json", field: "profile", type: "string" },
   { invocation: "login --json", field: "source", type: "string" },
@@ -998,7 +1326,174 @@ const originalJson = [
   { invocation: "<agent> on --json", field: "files[]", type: "string" },
   { invocation: "<agent> on --json", field: "warnings", type: "array" },
   { invocation: "<agent> on --json", field: "warnings[]", type: "string" },
+  {
+    invocation: "config set api-url https://api.example.com --json",
+    field: "version",
+    type: "1",
+  },
+  {
+    invocation: "config set api-url https://api.example.com --json",
+    field: "profile",
+    type: "string",
+  },
+  {
+    invocation: "config set api-url https://api.example.com --json",
+    field: "key",
+    type: "string",
+  },
+  {
+    invocation: "config set api-url https://api.example.com --json",
+    field: "value",
+    type: "string",
+  },
+  {
+    invocation: "config set auth-url https://auth.example.com --json",
+    field: "version",
+    type: "1",
+  },
+  {
+    invocation: "config set auth-url https://auth.example.com --json",
+    field: "profile",
+    type: "string",
+  },
+  {
+    invocation: "config set auth-url https://auth.example.com --json",
+    field: "key",
+    type: "string",
+  },
+  {
+    invocation: "config set auth-url https://auth.example.com --json",
+    field: "value",
+    type: "string",
+  },
+  { invocation: "<agent> off --json", field: "version", type: "1" },
+  { invocation: "<agent> off --json", field: "agent", type: "string" },
+  { invocation: "<agent> off --json", field: "state", type: "string" },
+  { invocation: "<agent> off --json", field: "note", type: "optional string" },
+  { invocation: "<agent> off --json", field: "warnings", type: "optional array" },
+  { invocation: "<agent> off --json", field: "warnings[]", type: "optional string" },
+  { invocation: "<agent> status --json", field: "version", type: "1" },
+  { invocation: "<agent> status --json", field: "agent", type: "string" },
+  { invocation: "<agent> status --json", field: "installed", type: "boolean" },
+  { invocation: "<agent> status --json", field: "binary", type: "nullable string" },
+  { invocation: "<agent> status --json", field: "state", type: "string" },
+  { invocation: "<agent> status --json", field: "model", type: "nullable string" },
+  { invocation: "<agent> status --json", field: "error", type: "optional string" },
+  { invocation: "<agent> status --json", field: "hint", type: "optional string" },
+  { invocation: "<agent> status --json", field: "baseUrl", type: "optional string" },
+  { invocation: "<agent> status --json", field: "slots", type: "optional array" },
+  { invocation: "<agent> status --json", field: "warnings", type: "optional array" },
+  { invocation: "<agent> status --json", field: "slots[].key", type: "string" },
+  { invocation: "<agent> status --json", field: "slots[].label", type: "string" },
+  { invocation: "<agent> status --json", field: "slots[].model", type: "nullable string" },
+  { invocation: "<agent> status --json", field: "warnings[]", type: "optional string" },
+  { invocation: "status --json", field: "version", type: "1" },
+  { invocation: "status --json", field: "auth", type: "object" },
+  { invocation: "status --json", field: "agents", type: "array" },
+  { invocation: "status --json", field: "locks", type: "object" },
+  { invocation: "status --json", field: "auth.signed_in", type: "boolean" },
+  { invocation: "status --json", field: "auth.reachable", type: "boolean" },
+  { invocation: "status --json", field: "auth.profile", type: "string" },
+  { invocation: "status --json", field: "auth.email", type: "nullable string" },
+  { invocation: "status --json", field: "auth.org", type: "nullable string" },
+  { invocation: "status --json", field: "auth.key", type: "nullable string" },
+  { invocation: "status --json", field: "auth.source", type: "nullable string" },
+  { invocation: "status --json", field: "auth.storage", type: "nullable string" },
+  { invocation: "status --json", field: "auth.storage_tier", type: "nullable string" },
+  { invocation: "status --json", field: "auth.storage_notice", type: "nullable string" },
+  { invocation: "status --json", field: "auth.reason", type: "nullable string" },
+  { invocation: "status --json", field: "agents[].version", type: "1" },
+  { invocation: "status --json", field: "agents[].agent", type: "string" },
+  { invocation: "status --json", field: "agents[].installed", type: "boolean" },
+  { invocation: "status --json", field: "agents[].binary", type: "nullable string" },
+  { invocation: "status --json", field: "agents[].state", type: "string" },
+  { invocation: "status --json", field: "agents[].model", type: "nullable string" },
+  { invocation: "status --json", field: "agents[].error", type: "optional string" },
+  { invocation: "status --json", field: "agents[].hint", type: "optional string" },
+  { invocation: "status --json", field: "agents[].baseUrl", type: "optional string" },
+  { invocation: "status --json", field: "agents[].slots", type: "optional array" },
+  { invocation: "status --json", field: "agents[].warnings", type: "optional array" },
+  { invocation: "status --json", field: "agents[].slots[].key", type: "string" },
+  { invocation: "status --json", field: "agents[].slots[].label", type: "string" },
+  { invocation: "status --json", field: "agents[].slots[].model", type: "nullable string" },
+  { invocation: "status --json", field: "agents[].warnings[]", type: "optional string" },
+  { invocation: "status --json", field: "locks.baseUrl", type: "optional string" },
+  { invocation: "status --json", field: "locks.allowedModels", type: "optional string" },
+  { invocation: "status --json", field: "locks.allowedAgents", type: "optional string" },
+  { invocation: "status --json", field: "locks.telemetry", type: "optional string" },
+  { invocation: "status --json", field: "locks.selfUpdate", type: "optional string" },
+  { invocation: "init opencode codex --json", field: "version", type: "1" },
+  { invocation: "init opencode codex --json", field: "agents", type: "array" },
+  { invocation: "init opencode codex --json", field: "message", type: "optional string" },
+  { invocation: "init opencode codex --json", field: "detected", type: "optional array" },
+  { invocation: "init opencode codex --json", field: "detected[]", type: "optional string" },
+  { invocation: "init opencode codex --json", field: "agents[].agent", type: "string" },
+  { invocation: "init opencode codex --json", field: "agents[].state", type: "string" },
+  { invocation: "init opencode codex --json", field: "agents[].note", type: "optional string" },
+  { invocation: "init opencode codex --json", field: "agents[].model", type: "optional string" },
+  { invocation: "init opencode codex --json", field: "agents[].failed", type: "optional boolean" },
+  { invocation: "init opencode codex --json", field: "agents[].hint", type: "optional string" },
+  {
+    invocation: "init opencode codex --json",
+    field: "agents[].exit_code",
+    type: "optional number",
+  },
+  { invocation: "init opencode codex --json", field: "agents[].warnings", type: "optional array" },
+  {
+    invocation: "init opencode codex --json",
+    field: "agents[].warnings[]",
+    type: "optional string",
+  },
+  { invocation: "restore opencode --force --json", field: "version", type: "1" },
+  { invocation: "restore opencode --force --json", field: "agent", type: "string" },
+  { invocation: "restore opencode --force --json", field: "state", type: "string" },
+  {
+    invocation: "restore opencode --force --json",
+    field: "not_captured",
+    type: "optional array",
+  },
+  {
+    invocation: "restore opencode --force --json",
+    field: "not_captured[]",
+    type: "optional string",
+  },
+  { invocation: "restore opencode --force --json", field: "kept", type: "optional array" },
+  { invocation: "restore opencode --force --json", field: "kept[]", type: "optional string" },
 ];
+
+async function runFollowJsonContract(env) {
+  const child = spawn(process.execPath, [BIN, "logs", "--follow", "--json", "--interval", "1"], {
+    env,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stdout = "";
+  let stderr = "";
+  let code;
+  child.stdout.on("data", (chunk) => {
+    stdout += chunk;
+  });
+  child.stderr.on("data", (chunk) => {
+    stderr += chunk;
+  });
+  const closed = new Promise((resolve) => {
+    child.once("close", (exitCode) => {
+      code = exitCode;
+      resolve(exitCode);
+    });
+  });
+  try {
+    await waitFor(() => stdout.includes("\n") || code !== undefined);
+    if (code === undefined) child.kill("SIGINT");
+    const exitCode = await closed;
+    return {
+      code: exitCode ?? 1,
+      stdout: stdout.replaceAll("\r\n", "\n"),
+      stderr: stderr.replaceAll("\r\n", "\n"),
+    };
+  } finally {
+    child.kill("SIGKILL");
+  }
+}
 
 /**
  * @param {string} invocation
@@ -1006,45 +1501,51 @@ const originalJson = [
  */
 async function jsonContractDocument(invocation) {
   const agentOn = invocation === "<agent> on --json";
+  const runJson = invocation === "run --json" || invocation === "run --no-stream --json";
+  const logsJson = invocation === "logs --json";
+  const logsFollowJson = invocation === "logs --follow --json";
+  const usageJson = invocation === "usage --json" || invocation === "usage --metrics --json";
+  const usageSummaryJson = invocation === "usage --json";
+  const usageMetricsJson = invocation === "usage --metrics --json";
+  const agentOff = invocation === "<agent> off --json";
+  const agentStatus = invocation === "<agent> status --json";
+  const topLevelStatus = invocation === "status --json";
+  const initJson = invocation === "init opencode codex --json";
+  const restoreJson = invocation === "restore opencode --force --json";
   const override = mkdtempSync(join(sandbox.dir, "json-contract-"));
   const pastedKeyLogin = invocation === "login --with-token --json";
-  const run = (url) => {
-    let args = invocation.split(/\s+/);
-    let env = cliEnv({
-      AIAND_HOME: join(override, "home"),
-      AIAND_CONFIG_DIR: override,
-      AIAND_PROFILE: undefined,
-      AIAND_API_KEY: invocation === "login --json" ? "sk-test-contract-key" : undefined,
-      AIAND_KEY_STORAGE: pastedKeyLogin ? "plaintext" : undefined,
-      ...(url ? { AIAND_BASE_URL: url, AIAND_AUTH_URL: url } : {}),
-    });
-
-    if (agentOn) {
-      const home = join(override, "home");
-      const config = join(override, "config");
-      const bin = join(override, "bin");
-      plantStub(bin, "opencode");
-      seedCatalogCache(config);
-      args = ["opencode", "on", "--json"];
-      env = cliEnv({
-        AIAND_HOME: home,
-        AIAND_CONFIG_DIR: config,
+  let result;
+  if (logsJson || logsFollowJson) {
+    await withMockGateway(async ({ url }) => {
+      const env = cliEnv({
+        AIAND_CONFIG_DIR: override,
+        AIAND_HOME: join(override, "home"),
         AIAND_PROFILE: undefined,
         AIAND_API_KEY: FAKE_API_KEY,
-        AIAND_ALLOW_KEY_TO: CLOSED_URL,
-        AIAND_BASE_URL: CLOSED_URL,
-        PATH: hermeticPath(bin, "/usr/bin"),
+        AIAND_AUTH_URL: undefined,
+        AIAND_ALLOW_KEY_TO: url,
+        AIAND_BASE_URL: `${url}/stub/${logsFollowJson ? "logs-follow-json" : "logs-json"}`,
       });
-    }
-
-    return runCli(args, {
-      env,
-      input: pastedKeyLogin ? "sk-test-contract-pasted-key\n" : undefined,
+      result = logsFollowJson
+        ? await runFollowJsonContract(env)
+        : await runCli(["logs", "--json"], { env, stdin: "ignore" });
     });
-  };
-
-  let result;
-  if (invocation === "models --json") {
+  } else if (usageJson) {
+    await withMockGateway(async ({ url }) => {
+      result = await runCli(invocation.split(/\s+/), {
+        env: cliEnv({
+          AIAND_CONFIG_DIR: override,
+          AIAND_HOME: join(override, "home"),
+          AIAND_PROFILE: undefined,
+          AIAND_API_KEY: FAKE_API_KEY,
+          AIAND_AUTH_URL: undefined,
+          AIAND_ALLOW_KEY_TO: url,
+          AIAND_BASE_URL: `${url}/stub/usage-json`,
+        }),
+        stdin: "ignore",
+      });
+    });
+  } else if (invocation === "models --json") {
     await withMockGateway(async ({ url }) => {
       result = await runCli(invocation.split(/\s+/), {
         env: cliEnv({
@@ -1057,23 +1558,207 @@ async function jsonContractDocument(invocation) {
         }),
       });
     });
+  } else if (runJson) {
+    await withMockGateway(async ({ url }) => {
+      result = await runCli(
+        ["run", "-m", "m/run-metrics", ...invocation.split(/\s+/).slice(1), "hi"],
+        {
+          env: cliEnv({
+            AIAND_CONFIG_DIR: override,
+            AIAND_HOME: join(override, "home"),
+            AIAND_PROFILE: undefined,
+            AIAND_API_KEY: FAKE_API_KEY,
+            AIAND_AUTH_URL: undefined,
+            AIAND_ALLOW_KEY_TO: url,
+            AIAND_BASE_URL: `${url}/stub/run-metrics`,
+          }),
+          stdin: "ignore",
+        },
+      );
+    });
   } else if (pastedKeyLogin) {
     await withMockGateway(async ({ url }) => {
-      result = await run(url);
+      result = await runCli(invocation.split(/\s+/), {
+        env: cliEnv({
+          AIAND_CONFIG_DIR: override,
+          AIAND_HOME: join(override, "home"),
+          AIAND_PROFILE: undefined,
+          AIAND_API_KEY: undefined,
+          AIAND_KEY_STORAGE: "plaintext",
+          AIAND_BASE_URL: url,
+          AIAND_AUTH_URL: url,
+        }),
+        input: "sk-test-contract-pasted-key\n",
+      });
     });
   } else {
-    result = await run();
-  }
+    let args = invocation.split(/\s+/);
+    let env = cliEnv({
+      AIAND_HOME: join(override, "home"),
+      AIAND_CONFIG_DIR: override,
+      AIAND_PROFILE: undefined,
+      AIAND_API_KEY: invocation === "login --json" ? "sk-test-contract-key" : undefined,
+    });
 
-  assert.equal(result.code, 0, result.stderr);
+    if (restoreJson) {
+      const home = join(override, "home");
+      const config = join(override, "config");
+      const managed = join(home, ".config", "opencode", "opencode.json");
+      const unmanaged = join(home, "legacy", "opencode.json");
+      mkdirSync(join(home, ".config", "opencode"), { recursive: true });
+      mkdirSync(join(config, "snapshots", "opencode"), { recursive: true });
+      writeFileSync(managed, '{"provider":{"aiand":{"options":{"x-aiand":true}}}}\n');
+      writeFileSync(
+        join(config, "snapshots", "opencode", "latest.json"),
+        `${JSON.stringify(
+          {
+            createdAt: "2026-01-01T00:00:00.000Z",
+            files: [
+              { path: managed, existed: true, wired: true },
+              { path: unmanaged, existed: false },
+            ],
+          },
+          null,
+          2,
+        )}\n`,
+      );
+      env = cliEnv({
+        HOME: home,
+        USERPROFILE: home,
+        AIAND_HOME: home,
+        AIAND_CONFIG_DIR: config,
+        AIAND_PROFILE: undefined,
+        AIAND_API_KEY: undefined,
+        AIAND_ALLOW_KEY_TO: CLOSED_URL,
+        AIAND_BASE_URL: CLOSED_URL,
+        AIAND_AUTH_URL: CLOSED_URL,
+      });
+    } else if (agentOn || agentOff || agentStatus || topLevelStatus || initJson) {
+      const agent = agentOn || initJson ? "opencode" : "claude";
+      const home = join(override, "home");
+      const config = join(override, "config");
+      const bin = join(override, "bin");
+      plantStub(bin, agent);
+      seedCatalogCache(
+        config,
+        agentStatus || topLevelStatus
+          ? {
+              models: [
+                catalogModel("moonshotai/kimi-k3", {
+                  context_window: 1048576,
+                  capabilities: ["tool_calling", "vision"],
+                }),
+                catalogModel("deepseek-ai/deepseek-v4.1-flash-1017", {
+                  context_window: 262144,
+                }),
+              ],
+            }
+          : {},
+      );
+      args = initJson ? invocation.split(/\s+/) : [agent, "on", "--json"];
+      env = cliEnv({
+        HOME: home,
+        USERPROFILE: home,
+        AIAND_HOME: home,
+        AIAND_CONFIG_DIR: config,
+        AIAND_PROFILE: undefined,
+        AIAND_API_KEY: FAKE_API_KEY,
+        AIAND_ALLOW_KEY_TO: CLOSED_URL,
+        AIAND_BASE_URL: CLOSED_URL,
+        AIAND_AUTH_URL: CLOSED_URL,
+        CLAUDE_CONFIG_DIR: undefined,
+        COPILOT_HOME: join(override, "copilot-home"),
+        PATH: hermeticPath(bin, "/usr/bin"),
+      });
+      if (agentOff || agentStatus || topLevelStatus) {
+        const on = await runCli(args, { env });
+        assert.equal(on.code, 0, on.stderr);
+        args = topLevelStatus
+          ? ["status", "--json", "--local"]
+          : [agent, agentOff ? "off" : "status", "--json"];
+      }
+    }
+
+    result = await runCli(args, { env });
+  }
+  assert.equal(result.code, initJson ? 127 : 0, result.stderr);
+  if (runJson || logsJson || logsFollowJson || usageJson) assert.equal(result.stderr, "");
   const output = JSON.parse(result.stdout);
   assert.ok(
     output !== null && typeof output === "object" && !Array.isArray(output),
     `${invocation} returns a JSON object`,
   );
+  if (runJson) {
+    assert.ok(
+      Array.isArray(output.choices) && output.choices.length > 0,
+      `${invocation} uses a nonempty choices fixture`,
+    );
+  }
   if (invocation === "models --json") {
     assert.ok(Array.isArray(output.models), `${invocation} models is an array`);
     assert.equal(output.models.length, 2, `${invocation} uses a populated catalog fixture`);
+  }
+  if (usageSummaryJson) {
+    assert.ok(
+      Array.isArray(output.timeseries) && output.timeseries.length > 0,
+      `${invocation} uses a populated timeseries fixture`,
+    );
+    assert.equal(output.gateway_extra, "experimental", `${invocation} permits additive fields`);
+  }
+  if (usageMetricsJson) {
+    assert.ok(
+      Array.isArray(output.metrics) && output.metrics.length > 0,
+      `${invocation} uses a populated metrics fixture`,
+    );
+    for (const metric of output.metrics) {
+      assert.ok(
+        Array.isArray(metric.timeseries) && metric.timeseries.length > 0,
+        `${invocation} ${metric.metric_name} has a populated timeseries fixture`,
+      );
+      assert.ok(
+        Array.isArray(metric.summary) && metric.summary.length > 0,
+        `${invocation} ${metric.metric_name} has a populated summary fixture`,
+      );
+    }
+    assert.deepEqual(
+      output.metrics.map((metric) => metric.gateway_extra),
+      ["experimental", { retained: true }],
+      `${invocation} permits additive fields`,
+    );
+  }
+  if (logsJson) {
+    assert.ok(Array.isArray(output.logs), `${invocation} logs is an array`);
+    assert.equal(output.logs.length, 2, `${invocation} uses a populated logs fixture`);
+  }
+  if (logsFollowJson) {
+    assert.equal(output.id, "log-contract-follow", `${invocation} returns the fresh entry`);
+    assert.equal(output.gateway_extra, "experimental", `${invocation} permits additive fields`);
+  }
+  if (initJson) {
+    assert.equal(output.version, 1);
+    assert.ok(Array.isArray(output.agents), `${invocation} agents is an array`);
+    assert.equal(output.agents.length, 2);
+    const [opencode, codex] = output.agents;
+    assert.equal(opencode.agent, "opencode");
+    assert.equal(opencode.state, "on");
+    assert.equal(typeof opencode.model, "string");
+    assert.ok(Array.isArray(opencode.warnings) && opencode.warnings.length > 0);
+    assert.equal(codex.agent, "codex");
+    assert.equal(codex.state, "off");
+    assert.equal(typeof codex.note, "string");
+    assert.match(codex.note, /is not installed/);
+    assert.equal(codex.failed, true);
+    assert.equal(typeof codex.hint, "string");
+    assert.equal(codex.exit_code, 127);
+  }
+  if (restoreJson) {
+    assert.equal(output.version, 1);
+    assert.equal(output.agent, "opencode");
+    assert.equal(output.state, "restored");
+    assert.deepEqual(output.not_captured, [
+      join(override, "home", ".config", "opencode", "opencode.json"),
+    ]);
+    assert.deepEqual(output.kept, [join(override, "home", "legacy", "opencode.json")]);
   }
   if (agentOn) {
     assert.equal(output.version, 1);
@@ -1083,6 +1768,52 @@ async function jsonContractDocument(invocation) {
       assert.ok(Array.isArray(output[field]) && output[field].length > 0, `${field} is nonempty`);
     }
   }
+  if (agentOff) {
+    assert.equal(output.version, 1);
+    assert.equal(output.agent, "claude");
+    assert.equal(output.state, "off");
+    assert.ok(
+      Array.isArray(output.warnings) && output.warnings.length > 0,
+      "Claude off warnings are nonempty",
+    );
+    for (const warning of output.warnings) {
+      assert.equal(typeof warning, "string", "Claude off warnings contain only strings");
+    }
+  }
+  if (agentStatus) {
+    assert.equal(output.version, 1);
+    assert.equal(output.agent, "claude");
+    assert.equal(output.installed, true);
+    assert.equal(typeof output.binary, "string");
+    assert.equal(output.state, "on");
+    assert.equal(output.model, "moonshotai/kimi-k3");
+    for (const field of ["slots", "warnings"]) {
+      assert.ok(
+        Array.isArray(output[field]) && output[field].length > 0,
+        `Claude status ${field} is nonempty`,
+      );
+    }
+  }
+  if (topLevelStatus) {
+    assert.equal(output.version, 1);
+    assert.equal(output.auth.signed_in, true);
+    assert.equal(output.auth.reachable, true);
+    assert.ok(Array.isArray(output.agents) && output.agents.length > 0);
+    assert.ok(output.agents.every((agent) => agent.version === 1));
+    const claude = output.agents.find((agent) => agent.agent === "claude");
+    assert.ok(claude, "the registry includes Claude");
+    assert.equal(claude.state, "on");
+    for (const field of ["slots", "warnings"]) {
+      assert.ok(
+        Array.isArray(claude[field]) && claude[field].length > 0,
+        `top-level Claude status ${field} is nonempty`,
+      );
+    }
+    assert.ok(
+      output.agents.some((agent) => agent.agent !== "claude" && !Object.hasOwn(agent, "slots")),
+      "another registry entry omits the optional slots parent",
+    );
+  }
   return output;
 }
 
@@ -1090,50 +1821,73 @@ async function jsonContractDocument(invocation) {
  * @param {Record<string, unknown>} output
  * @param {JsonRow} row
  * @param {string} invocation
+ * @param {Set<string>} optionalArrayParents
+ * @param {string} prefix
  */
-function assertJsonField(output, row, invocation) {
-  const primitiveArrayPath = /^([A-Za-z_][A-Za-z0-9_]*)\[\]$/.exec(row.field);
-  if (primitiveArrayPath) {
-    const [, arrayField] = primitiveArrayPath;
-    assert.ok(Object.hasOwn(output, arrayField), `${invocation} includes ${arrayField}`);
-    const elements = output[arrayField];
-    assert.ok(Array.isArray(elements), `${invocation} ${arrayField} is an array`);
-    for (const [index, element] of elements.entries()) {
-      assertJsonField(
-        { value: element },
-        { ...row, field: "value" },
-        `${invocation} ${arrayField}[${index}]`,
-      );
-    }
-    return;
-  }
-
-  const elementPath = /^([A-Za-z_][A-Za-z0-9_]*)\[\]\.([A-Za-z_][A-Za-z0-9_]*)$/.exec(row.field);
-  if (elementPath) {
-    const [, arrayField, elementField] = elementPath;
-    assert.ok(Object.hasOwn(output, arrayField), `${invocation} includes ${arrayField}`);
-    const elements = output[arrayField];
-    assert.ok(Array.isArray(elements), `${invocation} ${arrayField} is an array`);
-    for (const [index, element] of elements.entries()) {
-      assert.ok(
-        element !== null && typeof element === "object" && !Array.isArray(element),
-        `${invocation} ${arrayField}[${index}] is an object`,
-      );
-      assertJsonField(
-        element,
-        { ...row, field: elementField },
-        `${invocation} ${arrayField}[${index}]`,
-      );
-    }
-    return;
-  }
-
-  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(row.field)) {
+function assertJsonField(output, row, invocation, optionalArrayParents = new Set(), prefix = "") {
+  const optional = row.type.startsWith("optional ");
+  const type = optional ? row.type.slice("optional ".length) : row.type;
+  const segments = row.field.split(".");
+  const segment = /^([A-Za-z_][A-Za-z0-9_]*)(\[\])?$/.exec(segments[0] ?? "");
+  if (!segment) {
     throw new Error(`Unsupported documented field path ${row.field} for ${invocation}`);
   }
-  assert.ok(Object.hasOwn(output, row.field), `${invocation} includes ${row.field}`);
-  const value = output[row.field];
-  switch (row.type) {
+  const [, field, arrayMarker] = segment;
+  const currentPath = `${prefix}${field}${arrayMarker ? "[]" : ""}`;
+  if (!Object.hasOwn(output, field)) {
+    assert.ok(
+      optional || optionalArrayParents.has(currentPath),
+      `${invocation} includes ${currentPath}`,
+    );
+    return;
+  }
+  const value = output[field];
+  const remainingPath = segments.slice(1).join(".");
+
+  if (arrayMarker) {
+    assert.ok(Array.isArray(value), `${invocation} ${currentPath} is an array`);
+    for (const [index, element] of value.entries()) {
+      const elementInvocation = `${invocation} ${field}[${index}]`;
+      if (remainingPath) {
+        assert.ok(
+          element !== null && typeof element === "object" && !Array.isArray(element),
+          `${elementInvocation} is an object`,
+        );
+        assertJsonField(
+          element,
+          { ...row, field: remainingPath },
+          elementInvocation,
+          optionalArrayParents,
+          `${currentPath}.`,
+        );
+      } else {
+        assertJsonField(
+          { value: element },
+          { ...row, field: "value" },
+          elementInvocation,
+          optionalArrayParents,
+        );
+      }
+    }
+    return;
+  }
+
+  if (remainingPath) {
+    assert.ok(
+      value !== null && typeof value === "object" && !Array.isArray(value),
+      `${invocation} ${currentPath} is an object`,
+    );
+    assertJsonField(
+      value,
+      { ...row, field: remainingPath },
+      `${invocation} ${field}`,
+      optionalArrayParents,
+      `${currentPath}.`,
+    );
+    return;
+  }
+
+  switch (type) {
     case "1":
       assert.equal(value, 1, `${invocation} ${row.field} is literal 1`);
       break;
@@ -1158,6 +1912,12 @@ function assertJsonField(output, row, invocation) {
     case "boolean":
       assert.equal(typeof value, "boolean", `${invocation} ${row.field} is a boolean`);
       break;
+    case "object":
+      assert.ok(
+        value !== null && typeof value === "object" && !Array.isArray(value),
+        `${invocation} ${row.field} is an object`,
+      );
+      break;
     case "array":
       assert.ok(Array.isArray(value), `${invocation} ${row.field} is an array`);
       break;
@@ -1173,33 +1933,114 @@ function assertJsonField(output, row, invocation) {
 }
 
 for (const invocation of new Set(englishJson.map((row) => row.invocation))) {
-  test(`JSON output ${invocation} matches its reference`, async () => {
+  test(`JSON output ${invocation} matches its reference`, {
+    skip:
+      process.platform === "win32" &&
+      invocation === "logs --follow --json" &&
+      "Windows has no SIGINT to send a child: kill() ends it outright",
+  }, async () => {
     const output = await jsonContractDocument(invocation);
-    for (const row of englishJson.filter((candidate) => candidate.invocation === invocation)) {
-      assertJsonField(output, row, invocation);
+    const rows = englishJson.filter((candidate) => candidate.invocation === invocation);
+    const optionalArrayParents = new Set(
+      rows.filter((row) => row.type === "optional array").map((row) => `${row.field}[]`),
+    );
+    for (const row of rows) {
+      assertJsonField(output, row, invocation, optionalArrayParents);
     }
   });
 }
 
-test("JSON-output references agree in English and Japanese", () => {
-  assert.deepEqual(normalizeJson(englishJson), normalizeJson(japaneseJson));
+test("stable JSON manifest matches both READMEs", () => {
+  assertStableRows(
+    "JSON fields",
+    stableJsonManifest,
+    [
+      ["English", englishJson],
+      ["Japanese", japaneseJson],
+    ],
+    normalizeJson,
+  );
 });
 
-test("the original JSON-output reference is only extended", () => {
-  for (const [language, rows] of [
-    ["English", englishJson],
-    ["Japanese", japaneseJson],
-  ]) {
-    for (const originalRow of originalJson) {
-      assert.ok(
-        rows.some(
-          (row) =>
-            row.invocation === originalRow.invocation &&
-            row.field === originalRow.field &&
-            row.type === originalRow.type,
-        ),
-        `${language} retains ${originalRow.invocation} ${originalRow.field} as ${originalRow.type}`,
-      );
-    }
-  }
-});
+const stableContractMutations = [
+  {
+    family: "command",
+    hasRuntime: true,
+    normalize: normalizeDispatch,
+    base: [{ kind: "command", name: "status", aliases: [] }],
+    addition: { kind: "command", name: "audit", aliases: [] },
+    changed: { kind: "agent", name: "audit", aliases: [] },
+  },
+  {
+    family: "alias",
+    hasRuntime: true,
+    normalize: normalizeDispatch,
+    base: [{ kind: "command", name: "status", aliases: [] }],
+    addition: { kind: "command", name: "status", aliases: ["st"] },
+    changed: { kind: "command", name: "status", aliases: ["stat"] },
+  },
+  {
+    family: "flag",
+    hasRuntime: true,
+    normalize: normalizeFlags,
+    base: [{ owner: "command:status", long: "--json", short: null, takesValue: false }],
+    addition: { owner: "command:status", long: "--verbose", short: null, takesValue: false },
+    changed: { owner: "command:status", long: "--verbose", short: null, takesValue: true },
+  },
+  {
+    family: "exit code",
+    hasRuntime: true,
+    normalize: normalizeExits,
+    base: [{ key: "OK", code: 0 }],
+    addition: { key: "AUDIT_FAILED", code: 42 },
+    changed: { key: "AUDIT_FAILED", code: 43 },
+  },
+  {
+    family: "path",
+    hasRuntime: true,
+    normalize: normalizePaths,
+    base: [{ key: "config-file", path: "<config-dir>/config.json" }],
+    addition: { key: "audit-file", path: "<config-dir>/audit.json" },
+    changed: { key: "audit-file", path: "<config-dir>/renamed-audit.json" },
+  },
+  {
+    family: "JSON field",
+    hasRuntime: false,
+    normalize: normalizeJson,
+    base: [{ invocation: "status --json", field: "version", type: "1" }],
+    addition: { invocation: "status --json", field: "audit", type: "string" },
+    changed: { invocation: "status --json", field: "audit", type: "number" },
+  },
+];
+
+for (const { family, hasRuntime, normalize, base, addition, changed } of stableContractMutations) {
+  const inventoryNames = ["English", "Japanese", ...(hasRuntime ? ["runtime"] : [])];
+  const surface = (addedRow) => (family === "alias" ? [addedRow] : [...base, addedRow]);
+  const inventories = (rows) => inventoryNames.map((name) => [name, structuredClone(rows)]);
+  const enrolled = surface(addition);
+
+  test(`stable contract mutation ${family} accepts a coordinated addition`, () => {
+    assertStableRows(family, enrolled, inventories(enrolled), normalize);
+  });
+
+  test(`stable contract mutation ${family} requires manifest enrollment`, () => {
+    assert.throws(
+      () => assertStableRows(family, base, inventories(enrolled), normalize),
+      /differs from the 1\.0 manifest/,
+    );
+  });
+
+  test(`stable contract mutation ${family} rejects coordinated removal of an enrolled addition`, () => {
+    assert.throws(
+      () => assertStableRows(family, enrolled, inventories(base), normalize),
+      /differs from the 1\.0 manifest/,
+    );
+  });
+
+  test(`stable contract mutation ${family} rejects a coordinated change to an enrolled row`, () => {
+    assert.throws(
+      () => assertStableRows(family, enrolled, inventories(surface(changed)), normalize),
+      /differs from the 1\.0 manifest/,
+    );
+  });
+}

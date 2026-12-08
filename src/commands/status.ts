@@ -49,7 +49,7 @@ export async function run(
   ]);
 
   if (bool(parsed, "json")) {
-    json({ auth, agents, locks: policy.sources });
+    json({ version: 1, auth, agents, locks: policy.sources });
     // Set the exit code and return rather than throw, so stdout stays pure
     // JSON. Only a reachable signed-out profile exits 1.
     if (!auth.signed_in && auth.reachable) process.exitCode = EXIT.ERROR;

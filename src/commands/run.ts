@@ -248,6 +248,7 @@ function withJsonMetrics(raw: unknown, meta: ChatMeta): Record<string, unknown> 
   if (meta.inferenceMs !== undefined && Number.isFinite(meta.inferenceMs)) {
     completion.inference_ms = meta.inferenceMs;
   }
+  completion.version = 1;
   return completion;
 }
 
