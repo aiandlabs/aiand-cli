@@ -805,7 +805,7 @@ describe("managed inference and status baseUrl", { concurrency: 1 }, () => {
 
 // #5074
 describe("managed agent and Launcher baseUrl", { concurrency: 1 }, () => {
-  test("managed and explicit base URLs route aiand opencode on and run-agent with their bound credential through dist/index.js", async () => {
+  test("managed baseUrl wins for aiand opencode on and run-agent over stored, environment, and --base-url values through dist/index.js", async () => {
     for (const kind of ["stored-only", "environment-only", "flag-only"]) {
       const root = sandbox(`managed-agent-${kind}-`);
       await withGatewayPair(root, async ({ managed, competing, managedLog, competingLog }) => {
@@ -815,36 +815,104 @@ describe("managed agent and Launcher baseUrl", { concurrency: 1 }, () => {
           credential: { url: managed.url },
         });
         if (kind === "stored-only") seedStoredProfile(cli, competing.url);
-        if (kind === "flag-only") seedDefaultCredential(cli, competing.url);
         const env =
           kind === "environment-only"
             ? { ...cli.env, AIAND_BASE_URL: competing.url, AIAND_AUTH_URL: competing.url }
             : cli.env;
         const endpointArgs = kind === "flag-only" ? ["--base-url", competing.url] : [];
-        const selected = kind === "flag-only" ? competing : managed;
-        const selectedLog = kind === "flag-only" ? competingLog : managedLog;
-        const unusedLog = kind === "flag-only" ? managedLog : competingLog;
 
         const launched = await runCli(["run-agent", "opencode", ...endpointArgs], { env });
         assert.equal(launched.code, 0, launched.stderr);
         const injected = capturedOpencodeConfig(cli);
-        assert.equal(injected.provider.aiand.options.baseURL, `${selected.url}/v1`);
+        assert.equal(injected.provider.aiand.options.baseURL, `${managed.url}/v1`);
         const keyFile = injected.provider.aiand.options.apiKey.slice("{file:".length, -1);
         assert.equal(existsSync(keyFile), false, "the live key overlay was removed");
         assertNoOpencodeSetup(cli);
-        assertOnlyCatalogRequest(selectedLog, `Bearer ${FAKE_API_KEY}`);
+        assertOnlyCatalogRequest(managedLog, `Bearer ${FAKE_API_KEY}`);
 
-        const beforeOn = requests(selectedLog).length;
+        const beforeOn = requests(managedLog).length;
         const enabled = await runCli(["opencode", "on", "--json", ...endpointArgs], { env });
         assert.equal(enabled.code, 0, enabled.stderr);
         const wired = JSON.parse(readFileSync(opencodeConfigPath(cli), "utf8"));
-        assert.equal(wired.provider.aiand.options.baseURL, `${selected.url}/v1`);
+        assert.equal(wired.provider.aiand.options.baseURL, `${managed.url}/v1`);
         assert.equal(wired.provider.aiand.options.apiKey, FAKE_API_KEY);
-        assertOpencodeOnRequests(selectedLog, `Bearer ${FAKE_API_KEY}`, beforeOn);
-        assert.deepEqual(requests(unusedLog), []);
+        assertOpencodeOnRequests(managedLog, `Bearer ${FAKE_API_KEY}`, beforeOn);
+        assert.deepEqual(requests(competingLog), []);
       });
     }
   });
+
+  const flagCases = {
+    "aiand claude on": {
+      args: (url) => ["claude", "on", "--base-url", url],
+      check: (cli, managed) => {
+        const settings = JSON.parse(
+          readFileSync(join(cli.home, ".claude", "settings.json"), "utf8"),
+        );
+        assert.equal(settings.env.ANTHROPIC_BASE_URL, managed.url);
+        assertNoAgentInvocation(cli);
+      },
+    },
+    "aiand init opencode": {
+      args: (url) => ["init", "opencode", "--base-url", url],
+      check: (cli, managed) => {
+        const wired = JSON.parse(readFileSync(opencodeConfigPath(cli), "utf8"));
+        assert.equal(wired.provider.aiand.options.baseURL, `${managed.url}/v1`);
+        assertNoAgentInvocation(cli);
+      },
+    },
+    "aiand run-agent claude": {
+      args: (url) => ["run-agent", "claude", "--base-url", url],
+      check: (cli, managed) => {
+        const overlay = JSON.parse(readFileSync(`${cli.capture}.overlay`, "utf8"));
+        assert.equal(overlay.env.ANTHROPIC_BASE_URL, managed.url);
+        assert.equal(existsSync(join(cli.cfg, "wired.json")), false);
+      },
+    },
+    "a bare aiand claude open": {
+      args: (url) => ["--base-url", url, "claude"],
+      check: (cli, managed) => {
+        const overlay = JSON.parse(readFileSync(`${cli.capture}.overlay`, "utf8"));
+        assert.equal(overlay.env.ANTHROPIC_BASE_URL, managed.url);
+      },
+    },
+    "a bare aiand opencode open": {
+      args: (url) => ["--base-url", url, "opencode"],
+      check: (cli, managed) => {
+        const wired = JSON.parse(readFileSync(opencodeConfigPath(cli), "utf8"));
+        assert.equal(wired.provider.aiand.options.baseURL, `${managed.url}/v1`);
+      },
+    },
+    "a bare aiand copilot open with --model": {
+      args: (url) => ["--base-url", url, "copilot", "--model", "zai-org/glm-5.3"],
+      check: (cli, managed) => {
+        const provider = JSON.parse(
+          readFileSync(join(cli.home, ".copilot", "providers.json"), "utf8"),
+        );
+        assert.equal(provider.providers[0].baseUrl, `${managed.url}/v1`);
+        assert.equal(provider.providers[0].apiKey, FAKE_API_KEY);
+      },
+    },
+  };
+  for (const [name, { args, check }] of Object.entries(flagCases)) {
+    test(`managed baseUrl wins over --base-url for ${name} through dist/index.js`, async () => {
+      const root = sandbox("managed-agent-flag-");
+      await withGatewayPair(root, async ({ managed, competing, managedLog, competingLog }) => {
+        const cli = windowsAgentCli({
+          root,
+          managedBaseUrl: managed.url,
+          credential: { url: managed.url },
+        });
+
+        const result = await runCli(args(competing.url), { env: cli.env });
+
+        assert.equal(result.code, 0, `${name}: ${result.stderr}`);
+        check(cli, managed);
+        assert.ok(requests(managedLog).length > 0, `${name}: the managed gateway was used`);
+        assert.deepEqual(requests(competingLog), [], `${name}: --base-url was not contacted`);
+      });
+    });
+  }
 
   test("bare agent opens and Copilot signed-in catalog validation use only the managed baseUrl through dist/index.js", async () => {
     {
