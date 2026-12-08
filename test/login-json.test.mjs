@@ -2,7 +2,14 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test, { describe } from "node:test";
-import { CLOSED_URL, cliEnv, runCli, withTestEnv } from "./helpers.mjs";
+import {
+  CLOSED_URL,
+  cliEnv,
+  FAKE_API_KEY,
+  runCli,
+  withMockGateway,
+  withTestEnv,
+} from "./helpers.mjs";
 
 const sandbox = withTestEnv("aiand-login-json-", (dir) => {
   process.env.AIAND_HOME = join(dir, "home");
@@ -28,6 +35,14 @@ function childEnv(dir, extra = {}) {
     NO_COLOR: "1",
     CI: "1",
     ...extra,
+  });
+}
+
+function pastedKeyEnv(dir, url) {
+  return childEnv(dir, {
+    AIAND_API_KEY: undefined,
+    AIAND_BASE_URL: url,
+    AIAND_AUTH_URL: url,
   });
 }
 
@@ -83,6 +98,72 @@ function declinedReplacementEnv(dir) {
     NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${FAKE_TTY}`].filter(Boolean).join(" "),
   });
 }
+
+describe("login pasted-key output", () => {
+  test("--with-token --json emits a versioned pasted-key report through dist/index.js", async () => {
+    await withMockGateway(async ({ url }) => {
+      const dir = testDir();
+      const result = await runCli(["login", "--with-token", "--json"], {
+        env: pastedKeyEnv(dir, url),
+        input: `${FAKE_API_KEY}\n`,
+      });
+
+      assert.equal(result.code, 0, `exit ${result.code}: ${result.stderr}`);
+      const output = JSON.parse(result.stdout);
+      assert.equal(output.version, 1);
+      assert.equal(output.profile, "default");
+      assert.equal(output.source, "pasted-key");
+      assert.equal(output.storage, "plaintext");
+
+      const metadata = JSON.parse(readFileSync(join(dir, "cfg", "credentials.json"), "utf8"));
+      assert.equal(metadata.default.origin, "paste");
+      assert.equal(metadata.default.storage, "plaintext");
+      const plaintext = JSON.parse(
+        readFileSync(join(dir, "cfg", "credentials-plaintext.json"), "utf8"),
+      );
+      assert.equal(JSON.parse(plaintext.default).access_token, FAKE_API_KEY);
+      assert.equal(result.stdout.includes(FAKE_API_KEY), false, "stdout does not expose the key");
+      assert.equal(result.stderr.includes(FAKE_API_KEY), false, "stderr does not expose the key");
+    });
+  });
+
+  test("--with-token --json escapes terminal controls in the profile name", async () => {
+    await withMockGateway(async ({ url }) => {
+      const dir = testDir();
+      const profile = "x\u009b[2J\u007f‮ \u{E0000}y";
+      const result = await runCli(["login", "--with-token", "--json", "--profile", profile], {
+        env: pastedKeyEnv(dir, url),
+        input: `${FAKE_API_KEY}\n`,
+      });
+
+      assert.equal(result.code, 0, `exit ${result.code}: ${result.stderr}`);
+      for (const character of ["\u009b", "\u007f", "‮", " ", "\u{E0000}"]) {
+        assert.equal(
+          result.stdout.includes(character),
+          false,
+          `stdout carries raw ${JSON.stringify(character)}`,
+        );
+      }
+      const output = JSON.parse(result.stdout);
+      assert.equal(output.version, 1);
+      assert.equal(output.profile, profile);
+    });
+  });
+
+  test("--with-token without --json keeps the signed-in prose through dist/index.js", async () => {
+    await withMockGateway(async ({ url }) => {
+      const dir = testDir();
+      const result = await runCli(["login", "--with-token"], {
+        env: pastedKeyEnv(dir, url),
+        input: `${FAKE_API_KEY}\n`,
+      });
+
+      assert.equal(result.code, 0, `exit ${result.code}: ${result.stderr}`);
+      assert.match(result.stdout, /Signed in with a pasted key\./);
+      assert.throws(() => JSON.parse(result.stdout));
+    });
+  });
+});
 
 describe("login no-op JSON", () => {
   test("--json emits pure JSON with profile and AIAND_API_KEY source", async () => {
