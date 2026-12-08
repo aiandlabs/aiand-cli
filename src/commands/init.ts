@@ -177,7 +177,13 @@ async function runOnAll(
   baseUrl?: string,
 ): Promise<void> {
   if (targets.length === 0 && skipped.length === 0) {
-    if (jsonOut) return json({ agents: [], message: "No coding agents detected on this machine." });
+    if (jsonOut) {
+      return json({
+        version: 1,
+        agents: [],
+        message: "No coding agents detected on this machine.",
+      });
+    }
     out("No coding agents detected on this machine.");
     out(style.dim("Install one, then re-run `aiand init --all`."));
     return;
@@ -197,7 +203,7 @@ async function runOnAll(
     });
   }
   failBatchIfNeeded(results);
-  if (jsonOut) return json({ agents: results });
+  if (jsonOut) return json({ version: 1, agents: results });
   for (const result of results) {
     emitInitLine(
       result,
@@ -211,7 +217,7 @@ async function runOff(names: string[], jsonOut: boolean, force: boolean): Promis
   // still wired, so a leftover snapshot never makes an off agent a target.
   const targets = names.length > 0 ? resolveNames(names) : await routedAgents("include");
   if (targets.length === 0 && names.length === 0) {
-    if (jsonOut) return json({ agents: [] });
+    if (jsonOut) return json({ version: 1, agents: [] });
     out("No agents are currently wired to ai&.");
     return;
   }
@@ -220,7 +226,7 @@ async function runOff(names: string[], jsonOut: boolean, force: boolean): Promis
     results.push(await isolateWire(adapter.id, "on", () => wireOff(adapter, force)));
   }
   failBatchIfNeeded(results);
-  if (jsonOut) return json({ agents: results });
+  if (jsonOut) return json({ version: 1, agents: results });
   for (const result of results) {
     emitInitLine(result, `  ${style.dim(result.agent)} — off`);
   }
@@ -245,12 +251,14 @@ async function runInteractive(
   // pipe, with stdout exclusively JSON.
   if (jsonOut && detected.length === 0) {
     return json({
+      version: 1,
       agents: [],
       message: "No coding agents detected on this machine. Install one and re-run aiand init.",
     });
   }
   if (jsonOut) {
     return json({
+      version: 1,
       agents: [],
       message: isInteractive()
         ? "Pass --all or name agents to wire them."

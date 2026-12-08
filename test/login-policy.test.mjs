@@ -390,7 +390,7 @@ describe("managed login baseUrl", { concurrency: 1 }, () => {
 function assertPublicModels(result) {
   assert.equal(result.code, 0, result.stderr);
   assert.deepEqual(
-    JSON.parse(result.stdout).map((model) => model.id),
+    JSON.parse(result.stdout).models.map((model) => model.id),
     ["deepseek-ai/deepseek-v4-flash", "openai/gpt-5", "zai-org/glm-5.3"],
   );
 }
@@ -444,7 +444,7 @@ describe("managed catalog and config baseUrl", { concurrency: 1 }, () => {
         const models = await runCli(["models", "--json", ...endpointArgs], { env });
         assert.equal(models.code, 0, models.stderr);
         assert.ok(
-          JSON.parse(models.stdout).some((model) => model.id === "meta/muse-spark-open"),
+          JSON.parse(models.stdout).models.some((model) => model.id === "meta/muse-spark-open"),
           "the managed signed-in catalog was returned",
         );
 

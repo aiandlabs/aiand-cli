@@ -48,6 +48,7 @@ export type AgentOnResult = {
 };
 
 export type AgentOffResult = {
+  version: 1;
   agent: string;
   state: "off";
   note?: string;
@@ -55,6 +56,7 @@ export type AgentOffResult = {
 };
 
 export type AgentStatusResult = {
+  version: 1;
   agent: string;
   installed: boolean;
   binary: string | null;
@@ -309,6 +311,7 @@ export async function agentOff(
   const notes = result.notes?.filter(Boolean) ?? [];
   if (!result.stripped && notes.length === 0) {
     return {
+      version: 1,
       agent: adapter.id,
       state: "off",
       note: "Already your own config — nothing to turn off.",
@@ -319,9 +322,9 @@ export async function agentOff(
     // `note` is one string by contract (agent.ts prints a single dim line, init
     // embeds it as `agent — note`, JSON carries it scalar), so a moved-dir strip
     // per file plus an edited-value note must stay readable: "; " separated.
-    return { agent: adapter.id, state: "off", note: notes.join("; "), ...warnings };
+    return { version: 1, agent: adapter.id, state: "off", note: notes.join("; "), ...warnings };
   }
-  return { agent: adapter.id, state: "off", ...warnings };
+  return { version: 1, agent: adapter.id, state: "off", ...warnings };
 }
 
 /**
@@ -333,6 +336,7 @@ export async function agentStatus(adapter: AgentAdapter): Promise<AgentStatusRes
   const probe = await adapter.probe();
   if (probe.statusError) {
     return {
+      version: 1,
       agent: adapter.id,
       installed: detected.installed,
       binary: detected.path,
@@ -344,6 +348,7 @@ export async function agentStatus(adapter: AgentAdapter): Promise<AgentStatusRes
   }
   const slots = probe.active ? await adapter.modelSlots?.() : undefined;
   return {
+    version: 1,
     agent: adapter.id,
     installed: detected.installed,
     binary: detected.path,

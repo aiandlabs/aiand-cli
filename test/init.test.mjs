@@ -301,6 +301,47 @@ describe("on: JSON output", () => {
   });
 });
 
+describe("off: JSON output", () => {
+  test("opencode off --json owns version 1, preserves clean subtractive off, and leaves plain off unchanged", async () => {
+    plantOpencodeStub();
+    writeSettings();
+    const path = stubsOnlyPath();
+
+    const on = await cli(["opencode", "on", "--json"], { env: { PATH: path } });
+    assert.equal(on.code, 0, on.stderr);
+    const result = await cli(["opencode", "off", "--json"], { env: { PATH: path } });
+    assert.equal(result.code, 0, result.stderr);
+    const output = JSON.parse(result.stdout);
+    assert.equal(output.version, 1);
+    assert.equal(output.agent, "opencode");
+    assert.equal(output.state, "off");
+    assert.equal(Object.hasOwn(output, "note"), false);
+    assert.equal(Object.hasOwn(output, "warnings"), false);
+    assert.equal(readFileSync(settingsPath(), "utf8"), ORIGINAL_SETTINGS);
+
+    const rewired = await cli(["opencode", "on"], { env: { PATH: path } });
+    assert.equal(rewired.code, 0, rewired.stderr);
+    const plain = await cli(["opencode", "off"], { env: { PATH: path } });
+    assert.equal(plain.code, 0, plain.stderr);
+    assert.equal(plain.stdout.trim(), "OpenCode is off.");
+    assert.throws(() => JSON.parse(plain.stdout));
+    assert.doesNotMatch(plain.stdout, /"version"\s*:/);
+    assert.equal(readFileSync(settingsPath(), "utf8"), ORIGINAL_SETTINGS);
+    assert.equal(assertAiandStripped(readFileSync(settingsPath(), "utf8")).theme, "dark");
+  });
+
+  test("code alias off --json owns version 1 and preserves the no-op note", async () => {
+    const result = await cli(["code", "off", "--json"]);
+    assert.equal(result.code, 0, result.stderr);
+    const output = JSON.parse(result.stdout);
+    assert.equal(output.version, 1);
+    assert.equal(output.agent, "opencode");
+    assert.equal(output.state, "off");
+    assert.equal(output.note, "Already your own config — nothing to turn off.");
+    assert.equal(Object.hasOwn(output, "warnings"), false);
+  });
+});
+
 // --- on: explicit --model ------------------------------------------------------
 
 describe("on: explicit --model", () => {
@@ -534,11 +575,24 @@ describe("init: detection", () => {
     const { code, stdout } = await cli(["init", "--json"], { env: { PATH: noAgentsPath() } });
     assert.equal(code, 0);
     const parsed = JSON.parse(stdout);
+    assert.equal(parsed.version, 1);
     assert.deepEqual(parsed.agents, []);
     assert.equal(
       parsed.message,
       "No coding agents detected on this machine. Install one and re-run aiand init.",
     );
+  });
+
+  test("init --all --json with zero detected owns version 1 and preserves the empty message document", async () => {
+    const { code, stdout } = await cli(["init", "--all", "--json"], {
+      env: { PATH: noAgentsPath() },
+    });
+    assert.equal(code, 0);
+    assert.deepEqual(JSON.parse(stdout), {
+      version: 1,
+      agents: [],
+      message: "No coding agents detected on this machine.",
+    });
   });
 
   test("non-TTY init --json with detected agents is unchanged", async () => {
@@ -547,6 +601,7 @@ describe("init: detection", () => {
     const { code, stdout } = await cli(["init", "--json"], { env: { PATH: stubsOnlyPath() } });
     assert.equal(code, 0);
     assert.deepEqual(JSON.parse(stdout), {
+      version: 1,
       agents: [],
       message: "Non-interactive: pass --all or name agents.",
       detected: ["opencode"],
@@ -557,8 +612,12 @@ describe("init: detection", () => {
     const { outChunks, jsonChunks, err } = await runInitOnTty(["--json"], { path: noAgentsPath() });
     assert.equal(jsonChunks.length, 1, `one JSON write, got: ${JSON.stringify(outChunks)}`);
     const parsed = JSON.parse(jsonChunks[0]);
+    assert.equal(parsed.version, 1);
     assert.deepEqual(parsed.agents, []);
-    assert.match(parsed.message, /No coding agents detected/);
+    assert.equal(
+      parsed.message,
+      "No coding agents detected on this machine. Install one and re-run aiand init.",
+    );
     assert.ok(
       outChunks.every((c) => !c.includes("Which agents")),
       "no checkbox chrome",
@@ -573,7 +632,9 @@ describe("init: detection", () => {
     });
     assert.equal(jsonChunks.length, 1, `one JSON write, got: ${JSON.stringify(outChunks)}`);
     const parsed = JSON.parse(jsonChunks[0]);
+    assert.equal(parsed.version, 1);
     assert.deepEqual(parsed.agents, []);
+    assert.equal(parsed.message, "Pass --all or name agents to wire them.");
     assert.deepEqual(parsed.detected, ["opencode"]);
     assert.ok(
       outChunks.every((c) => !c.includes("Which agents")),
@@ -594,6 +655,7 @@ describe("init: detection", () => {
       });
       assert.equal(code, 0);
       assert.deepEqual(JSON.parse(stdout), {
+        version: 1,
         agents: [],
         message: "Non-interactive: pass --all or name agents.",
         detected: ["hermes"],
@@ -623,7 +685,9 @@ describe("init: failures", () => {
       env: { PATH: noAgentsPath() },
     });
     assert.equal(code, 127);
-    const [row] = JSON.parse(stdout).agents;
+    const parsed = JSON.parse(stdout);
+    assert.equal(parsed.version, 1);
+    const [row] = parsed.agents;
     assert.equal(row.agent, "opencode");
     assert.equal(row.failed, true);
     assert.equal(row.exit_code, 127);
@@ -647,7 +711,9 @@ describe("init: failures", () => {
       env: { PATH: stubsOnlyPath(), AIAND_API_KEY: "" },
     });
     assert.equal(code, 2);
-    const [row] = JSON.parse(stdout).agents;
+    const parsed = JSON.parse(stdout);
+    assert.equal(parsed.version, 1);
+    const [row] = parsed.agents;
     assert.equal(row.failed, true);
     assert.equal(row.exit_code, 2);
     assert.match(row.note, /Not logged in/);
@@ -693,7 +759,12 @@ describe("init: warnings", () => {
     plantOpencodeStub();
     const { code, stdout } = await cli(["init", "opencode", "--json"], { withStubs: true });
     assert.equal(code, 0);
-    const [row] = JSON.parse(stdout).agents;
+    const parsed = JSON.parse(stdout);
+    assert.equal(parsed.version, 1);
+    const [row] = parsed.agents;
+    assert.equal(row.agent, "opencode");
+    assert.equal(row.state, "on");
+    assert.equal(row.model, "aiand/zai-org/glm-5.3");
     assert.equal(row.failed, undefined);
     assert.ok(
       (row.warnings ?? []).some((w) => /text-only and can't take images/.test(w)),
@@ -705,6 +776,33 @@ describe("init: warnings", () => {
 // --- init / on / off / restore round-trips -----------------------------------------
 
 describe("init: wiring round-trips", () => {
+  test("init --off --json with no routed agents owns version 1 and preserves the empty document", async () => {
+    const { code, stdout } = await cli(["init", "--off", "--json"], {
+      env: { PATH: noAgentsPath() },
+    });
+    assert.equal(code, 0);
+    assert.deepEqual(JSON.parse(stdout), { version: 1, agents: [] });
+  });
+
+  test("init --off opencode --json owns version 1 and preserves subtractive off", async () => {
+    plantOpencodeStub();
+    writeSettings();
+    const path = stubsOnlyPath();
+
+    const on = await cli(["init", "opencode", "--json"], { env: { PATH: path } });
+    assert.equal(on.code, 0, on.stderr);
+    assert.notEqual(readFileSync(settingsPath(), "utf8"), ORIGINAL_SETTINGS);
+
+    const off = await cli(["init", "--off", "opencode", "--json"], { env: { PATH: path } });
+    assert.equal(off.code, 0, off.stderr);
+    assert.deepEqual(JSON.parse(off.stdout), {
+      version: 1,
+      agents: [{ agent: "opencode", state: "off" }],
+    });
+    assert.equal(readFileSync(settingsPath(), "utf8"), ORIGINAL_SETTINGS);
+    assert.equal(assertAiandStripped(readFileSync(settingsPath(), "utf8")).theme, "dark");
+  });
+
   test("init --off with no routed agents -> friendly no-op, exit 0", async () => {
     const { code, stdout } = await cli(["init", "--off"]);
     assert.equal(code, 0);
@@ -761,11 +859,18 @@ describe("init: wiring round-trips", () => {
     const { code, stdout } = await cli(["init", "--all", "--json"], { env: { PATH: path } });
     assert.equal(code, 0);
     const parsed = JSON.parse(stdout);
+    assert.equal(parsed.version, 1);
     const byId = Object.fromEntries(parsed.agents.map((row) => [row.agent, row]));
     assert.equal(byId.opencode.state, "on", "wiring agent still wires");
+    assert.equal(byId.opencode.model, "aiand/zai-org/glm-5.3");
+    assert.ok(byId.opencode.warnings.some((warning) => /text-only/.test(warning)));
+    const wired = JSON.parse(readFileSync(settingsPath(), "utf8"));
+    assert.equal(wired.provider.aiand.options["x-aiand"], true);
+    assert.equal(wired.theme, "dark");
 
     const off = await cli(["init", "--off"], { env: { PATH: path } });
     assert.equal(off.code, 0);
+    assert.equal(readFileSync(settingsPath(), "utf8"), ORIGINAL_SETTINGS);
     assert.equal(assertAiandStripped(readFileSync(settingsPath(), "utf8")).theme, "dark");
   });
 
@@ -799,6 +904,39 @@ describe("init: wiring round-trips", () => {
 
     const restored = await cli(["restore", "opencode", "--force"], { withStubs: true });
     assert.equal(restored.code, 0);
+    assert.equal(readFileSync(settingsPath(), "utf8"), ORIGINAL_SETTINGS);
+  });
+
+  test("restore --force --json owns version 1 and preserves the snapshot result and plain restore", async () => {
+    plantOpencodeStub();
+    writeSettings();
+
+    const onResult = await cli(["init", "opencode"], { withStubs: true });
+    assert.equal(onResult.code, 0, onResult.stderr);
+    const wiredBytes = readFileSync(settingsPath(), "utf8");
+    assert.notEqual(wiredBytes, ORIGINAL_SETTINGS);
+
+    const refused = await cli(["restore", "opencode", "--json"], { withStubs: true });
+    assert.notEqual(refused.code, 0);
+    assert.match(refused.stderr, /Restore overwrites current config files\./);
+    assert.match(refused.stderr, /--force/);
+    assert.equal(readFileSync(settingsPath(), "utf8"), wiredBytes);
+
+    const restored = await cli(["restore", "opencode", "--force", "--json"], {
+      withStubs: true,
+    });
+    assert.equal(restored.code, 0, restored.stderr);
+    const output = JSON.parse(restored.stdout);
+    assert.deepEqual(output, { version: 1, agent: "opencode", state: "restored" });
+    assert.equal(Object.hasOwn(output, "not_captured"), false);
+    assert.equal(Object.hasOwn(output, "kept"), false);
+    assert.equal(readFileSync(settingsPath(), "utf8"), ORIGINAL_SETTINGS);
+
+    const onAgain = await cli(["init", "opencode"], { withStubs: true });
+    assert.equal(onAgain.code, 0, onAgain.stderr);
+    const plain = await cli(["restore", "opencode", "--force"], { withStubs: true });
+    assert.equal(plain.code, 0, plain.stderr);
+    assert.equal(plain.stdout, "OpenCode config restored from snapshot.\n");
     assert.equal(readFileSync(settingsPath(), "utf8"), ORIGINAL_SETTINGS);
   });
 

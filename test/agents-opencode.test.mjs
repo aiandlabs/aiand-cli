@@ -508,6 +508,7 @@ describe("opencode adapter", () => {
     const jsonStatus = await runCli(["opencode", "status", "--json"], { env });
     assert.equal(jsonStatus.code, 0, jsonStatus.stderr);
     const parsed = JSON.parse(jsonStatus.stdout);
+    assert.equal(parsed.version, 1);
     assert.equal(parsed.state, "changed");
     assert.equal(parsed.baseUrl, "https://moved.example.com/custom/v1");
 
@@ -538,6 +539,7 @@ describe("opencode adapter", () => {
     });
     assert.equal(status.code, 0, status.stderr);
     const parsed = JSON.parse(status.stdout);
+    assert.equal(parsed.version, 1);
     assert.equal(parsed.state, "on");
     assert.equal(parsed.baseUrl, undefined);
     rmSync(configPath(), { force: true });
