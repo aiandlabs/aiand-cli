@@ -8,6 +8,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -447,6 +448,34 @@ describe("pi adapter", () => {
       assert.equal(ran, false, `ran under a lock for ${JSON.stringify(id)}`);
     }
     assert.equal(existsSync(outside), false);
+  });
+
+  test("the agent lock refuses a symlinked locks directory and writes nothing through it", async () => {
+    const { withAgentConfigLock } = await import("../dist/agents/pi/lock.js");
+    const locks = join(process.env.AIAND_CONFIG_DIR, "locks");
+    const elsewhere = join(resolve(process.env.AIAND_CONFIG_DIR), "..", "elsewhere-locks");
+    rmSync(locks, { recursive: true, force: true });
+    rmSync(elsewhere, { recursive: true, force: true });
+    mkdirSync(elsewhere);
+    symlinkSync(elsewhere, locks);
+    try {
+      let ran = false;
+      await assert.rejects(
+        withAgentConfigLock({ id: "pi", label: "Pi" }, async () => {
+          ran = true;
+        }),
+        (error) => {
+          assert.equal(error.name, "CliError");
+          assert.match(error.message, /config lock: .*locks is not a directory/);
+          return true;
+        },
+      );
+      assert.equal(ran, false);
+      assert.deepEqual(readdirSync(elsewhere), []);
+    } finally {
+      rmSync(locks, { force: true });
+      rmSync(elsewhere, { recursive: true, force: true });
+    }
   });
 
   test("off waits for a slow holder of the agent lock instead of running unlocked", async () => {

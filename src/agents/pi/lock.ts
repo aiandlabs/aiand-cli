@@ -1,3 +1,4 @@
+import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { CliError } from "../../cli/errors.js";
 import { configDir } from "../../config.js";
@@ -29,7 +30,16 @@ export async function withAgentConfigLock<T>(
       `Cannot take the ${agent.label} config lock: its id is not a valid agent id (a-z, 0-9, -).`,
     );
   }
-  const lockPath = join(configDir(), "locks", `agent-${agent.id}`);
+  const locks = join(configDir(), "locks");
+  // A symlinked `locks` would put the lock file, and logout --all's cleanup of
+  // it, in whatever directory the link names.
+  const locksInfo = await lstat(locks).catch(() => null);
+  if (locksInfo !== null && !locksInfo.isDirectory()) {
+    throw new CliError(`Cannot take the ${agent.label} config lock: ${locks} is not a directory.`, {
+      hint: "Remove it, then try again. aiand creates the directory itself.",
+    });
+  }
+  const lockPath = join(locks, `agent-${agent.id}`);
   const options = lockWaitMs === undefined ? {} : { acquireTimeoutMs: lockWaitMs };
   let acquired = false;
   try {

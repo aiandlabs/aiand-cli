@@ -173,10 +173,10 @@ async function shouldKeepAgentLock(path: string, stealGuard = false): Promise<bo
 /** Remove finished agent locks before the shared config wipe handles every other entry. */
 export async function wipeConfigDir(real: string, plan: WipePlan): Promise<WipeResult> {
   const dir = join(real, "locks");
-  const names = await readdir(dir).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return [];
-    throw error;
-  });
+  // Only a real directory: readdir would follow a symlinked `locks` into
+  // another directory and unlink its agent-* files.
+  const isDir = (await lstat(dir).catch(() => null))?.isDirectory() ?? false;
+  const names = isDir ? await readdir(dir) : [];
   for (const name of names) {
     const agentLock = AGENT_LOCK_FILE.exec(name);
     if (agentLock === null) continue;

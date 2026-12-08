@@ -241,6 +241,25 @@ describe("logout --all (serial)", { concurrency: 1 }, () => {
     assert.deepEqual(result, { removed: true, left: [], kept: [] });
   });
 
+  test("a symlinked locks directory is left alone, and nothing it points at is deleted", async () => {
+    const { wipeConfigDir } = await import("../dist/commands/logout-all-flow.js");
+    const real = join(dir, "symlinked-locks");
+    const elsewhere = join(dir, "symlinked-locks-target");
+    mkdirSync(real, { recursive: true });
+    mkdirSync(elsewhere, { recursive: true });
+    writeFileSync(join(real, ".aiand-config"), "123");
+    const victim = join(elsewhere, "agent-pi");
+    writeFileSync(victim, "2147483646 0123456789abcdef");
+    const old = new Date(Date.now() - 3_600_000);
+    utimesSync(victim, old, old);
+    symlinkSync(elsewhere, join(real, "locks"));
+
+    const result = await wipeConfigDir(real, { keep: new Set(), keepSnapshots: new Set() });
+
+    assert.deepEqual(result, { removed: false, left: ["locks"], kept: [] });
+    assert.equal(existsSync(victim), true);
+  });
+
   test("error text in the report is one clean line with no key in it", async () => {
     // A credentials.json entry that cannot be read quotes its profile name in the
     // error, and the name carries a key and terminal escapes.
