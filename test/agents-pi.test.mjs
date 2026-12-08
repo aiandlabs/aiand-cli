@@ -427,6 +427,27 @@ describe("pi adapter", () => {
     assert.equal(existsSync(lock), true);
   });
 
+  test("the agent lock refuses an id that would put its file outside the locks directory", async () => {
+    const { withAgentConfigLock } = await import("../dist/agents/pi/lock.js");
+    const outside = join(resolve(process.env.AIAND_CONFIG_DIR), "..", "escaped-lock");
+    rmSync(outside, { recursive: true, force: true });
+    for (const id of ["x/../../../escaped-lock", "..", "a\\b", "Pi", ""]) {
+      let ran = false;
+      await assert.rejects(
+        withAgentConfigLock({ id, label: "Odd" }, async () => {
+          ran = true;
+        }),
+        (error) => {
+          assert.equal(error.name, "CliError");
+          assert.match(error.message, /its id is not a valid agent id/);
+          return true;
+        },
+      );
+      assert.equal(ran, false, `ran under a lock for ${JSON.stringify(id)}`);
+    }
+    assert.equal(existsSync(outside), false);
+  });
+
   test("off waits for a slow holder of the agent lock instead of running unlocked", async () => {
     const { withFileLock } = await import("../dist/filelock.js");
     seedUserFiles();
