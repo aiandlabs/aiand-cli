@@ -86,9 +86,13 @@ function emitInitLine(result: InitResult, okLine: string): void {
 
 async function wireOn(
   adapter: AgentAdapter,
-  opts: { profile?: string; force?: boolean } = {},
+  opts: { profile?: string; force?: boolean; baseUrl?: string } = {},
 ): Promise<InitResult> {
-  const result = await agentOn(adapter, { profile: opts.profile, force: opts.force });
+  const result = await agentOn(adapter, {
+    profile: opts.profile,
+    force: opts.force,
+    baseUrl: opts.baseUrl,
+  });
   return {
     agent: result.agent,
     state: result.state,
@@ -112,13 +116,16 @@ export async function run(argv: string[]): Promise<void> {
 
   const jsonOut = bool(parsed, "json");
   const profile = str(parsed, "profile");
+  const baseUrl = str(parsed, "base-url");
 
   if (bool(parsed, "off")) return runOff(parsed.positionals, jsonOut, bool(parsed, "force"));
 
   const named = parsed.positionals;
   const force = bool(parsed, "force");
   if (bool(parsed, "all") || named.length > 0) {
-    if (named.length > 0) return runOnAll(resolveNames(named), jsonOut, [], profile, force);
+    if (named.length > 0) {
+      return runOnAll(resolveNames(named), jsonOut, [], profile, force, baseUrl);
+    }
     // Batch wiring skips launcher-only adapters: `on` is
     // refused for them by the engine, so including them would abort the
     // whole batch. They are reported, not wired.
@@ -129,11 +136,12 @@ export async function run(argv: string[]): Promise<void> {
       detected.filter((adapter) => adapter.launcherOnly),
       profile,
       force,
+      baseUrl,
     );
   }
 
   // Bare `aiand init` (interactive): pick from installed agents.
-  return runInteractive(jsonOut, profile, force);
+  return runInteractive(jsonOut, profile, force, baseUrl);
 }
 
 function resolveNames(names: string[]): AgentAdapter[] {
@@ -166,6 +174,7 @@ async function runOnAll(
   skipped: AgentAdapter[] = [],
   profile?: string,
   force?: boolean,
+  baseUrl?: string,
 ): Promise<void> {
   if (targets.length === 0 && skipped.length === 0) {
     if (jsonOut) {
@@ -182,7 +191,9 @@ async function runOnAll(
 
   const results: InitResult[] = [];
   for (const adapter of targets) {
-    results.push(await isolateWire(adapter.id, "off", () => wireOn(adapter, { profile, force })));
+    results.push(
+      await isolateWire(adapter.id, "off", () => wireOn(adapter, { profile, force, baseUrl })),
+    );
   }
   for (const adapter of skipped) {
     results.push({
@@ -227,7 +238,12 @@ function printInstallHints(adapters: AgentAdapter[]): void {
   }
 }
 
-async function runInteractive(jsonOut: boolean, profile?: string, force?: boolean): Promise<void> {
+async function runInteractive(
+  jsonOut: boolean,
+  profile?: string,
+  force?: boolean,
+  baseUrl?: string,
+): Promise<void> {
   const detected = installedAgents();
   const missing = AGENTS.filter((adapter) => !detected.includes(adapter));
 
@@ -299,7 +315,9 @@ async function runInteractive(jsonOut: boolean, profile?: string, force?: boolea
   }
   const results: InitResult[] = [];
   for (const adapter of targets) {
-    const result = await isolateWire(adapter.id, "off", () => wireOn(adapter, { profile, force }));
+    const result = await isolateWire(adapter.id, "off", () =>
+      wireOn(adapter, { profile, force, baseUrl }),
+    );
     results.push(result);
     emitInitLine(
       result,

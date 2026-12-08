@@ -4,8 +4,6 @@ import { NotLoggedInError } from "../cli/errors.js";
 import { confirm, isInteractive } from "../cli/prompt.js";
 import * as login from "../commands/login.js";
 import { resolveProfile } from "../config.js";
-import { applyManagedBaseUrl } from "../endpoint-policy.js";
-import type { LoadedPolicy } from "../policy.js";
 
 export type ResolvedSession = {
   key: string;
@@ -13,15 +11,9 @@ export type ResolvedSession = {
   credential: Session["credential"];
 };
 
-/**
- * Install a managed base URL over --base-url, the environment and the stored
- * profile, as `login`, `run` and `models` do. An environment key is checked
- * first against the endpoint selected without the policy, so a key refused
- * there is not sent on to the managed host instead.
- */
-export function applyManagedEndpoint(policy: LoadedPolicy, profileOverride?: string): void {
+/** Check an environment key against the endpoint selected before managed policy. */
+export function assertCurrentEnvironmentKeyTarget(profileOverride?: string): void {
   if (envApiKey()) assertEnvKeyTarget(resolveProfile(profileOverride).apiUrl);
-  applyManagedBaseUrl(policy);
 }
 
 /**
