@@ -127,6 +127,29 @@ describe("login pasted-key output", () => {
     });
   });
 
+  test("--with-token --json escapes terminal controls in the profile name", async () => {
+    await withMockGateway(async ({ url }) => {
+      const dir = testDir();
+      const profile = "x\u009b[2J\u007f‮ \u{E0000}y";
+      const result = await runCli(["login", "--with-token", "--json", "--profile", profile], {
+        env: pastedKeyEnv(dir, url),
+        input: `${FAKE_API_KEY}\n`,
+      });
+
+      assert.equal(result.code, 0, `exit ${result.code}: ${result.stderr}`);
+      for (const character of ["\u009b", "\u007f", "‮", " ", "\u{E0000}"]) {
+        assert.equal(
+          result.stdout.includes(character),
+          false,
+          `stdout carries raw ${JSON.stringify(character)}`,
+        );
+      }
+      const output = JSON.parse(result.stdout);
+      assert.equal(output.version, 1);
+      assert.equal(output.profile, profile);
+    });
+  });
+
   test("--with-token without --json keeps the signed-in prose through dist/index.js", async () => {
     await withMockGateway(async ({ url }) => {
       const dir = testDir();

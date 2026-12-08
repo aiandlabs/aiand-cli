@@ -52,7 +52,7 @@ async function pasteLoginWithVersion(opts: PasteLoginOptions): Promise<void> {
   }
 
   const report = JSON.parse(document) as Record<string, unknown>;
-  out(JSON.stringify({ version: 1, ...report }, null, 2));
+  json({ version: 1, ...report });
 }
 
 export async function run(
