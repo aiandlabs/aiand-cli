@@ -443,6 +443,7 @@ export async function logoutAll(opts: LogoutAllOptions = {}): Promise<void> {
 
   if (opts.json) {
     return json({
+      version: 1,
       complete,
       profiles,
       ...(pasted.length > 0 ? { console_url: CONSOLE_KEYS_URL } : {}),

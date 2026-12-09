@@ -1478,6 +1478,122 @@ const stableJsonManifest = [
   { invocation: "logout --json", field: "revoked", type: "boolean" },
   { invocation: "logout --json", field: "signed_in", type: "boolean" },
   { invocation: "logout --json", field: "note", type: "optional string" },
+  { invocation: "logout --all --force --json", field: "version", type: "1" },
+  { invocation: "logout --all --force --json", field: "complete", type: "boolean" },
+  { invocation: "logout --all --force --json", field: "profiles", type: "array" },
+  {
+    invocation: "logout --all --force --json",
+    field: "profiles[].profile",
+    type: "string",
+  },
+  { invocation: "logout --all --force --json", field: "profiles[].source", type: "string" },
+  {
+    invocation: "logout --all --force --json",
+    field: "profiles[].revoked",
+    type: "boolean",
+  },
+  {
+    invocation: "logout --all --force --json",
+    field: "profiles[].kept",
+    type: "optional boolean",
+  },
+  {
+    invocation: "logout --all --force --json",
+    field: "profiles[].error",
+    type: "optional string",
+  },
+  {
+    invocation: "logout --all --force --json",
+    field: "profiles[].http_status",
+    type: "optional number",
+  },
+  {
+    invocation: "logout --all --force --json",
+    field: "console_url",
+    type: "optional string",
+  },
+  { invocation: "logout --all --force --json", field: "agents", type: "array" },
+  { invocation: "logout --all --force --json", field: "agents[].agent", type: "string" },
+  {
+    invocation: "logout --all --force --json",
+    field: "agents[].stripped",
+    type: "boolean",
+  },
+  {
+    invocation: "logout --all --force --json",
+    field: "agents[].error",
+    type: "optional string",
+  },
+  {
+    invocation: "logout --all --force --json",
+    field: "agents[].notes",
+    type: "optional array",
+  },
+  {
+    invocation: "logout --all --force --json",
+    field: "agents[].notes[]",
+    type: "optional string",
+  },
+  {
+    invocation: "logout --all --force --json",
+    field: "keys_left_on_disk",
+    type: "array",
+  },
+  {
+    invocation: "logout --all --force --json",
+    field: "keys_left_on_disk[]",
+    type: "string",
+  },
+  { invocation: "logout --all --force --json", field: "overlays", type: "object" },
+  { invocation: "logout --all --force --json", field: "overlays.removed", type: "number" },
+  { invocation: "logout --all --force --json", field: "overlays.in_use", type: "array" },
+  {
+    invocation: "logout --all --force --json",
+    field: "overlays.in_use[]",
+    type: "string",
+  },
+  {
+    invocation: "logout --all --force --json",
+    field: "overlays.unmarked_with_key",
+    type: "array",
+  },
+  {
+    invocation: "logout --all --force --json",
+    field: "overlays.unmarked_with_key[]",
+    type: "string",
+  },
+  { invocation: "logout --all --force --json", field: "overlays.failed", type: "array" },
+  {
+    invocation: "logout --all --force --json",
+    field: "overlays.failed[].dir",
+    type: "string",
+  },
+  {
+    invocation: "logout --all --force --json",
+    field: "overlays.failed[].reason",
+    type: "string",
+  },
+  { invocation: "logout --all --force --json", field: "config_dir", type: "object" },
+  { invocation: "logout --all --force --json", field: "config_dir.path", type: "string" },
+  {
+    invocation: "logout --all --force --json",
+    field: "config_dir.removed",
+    type: "boolean",
+  },
+  { invocation: "logout --all --force --json", field: "config_dir.left", type: "array" },
+  {
+    invocation: "logout --all --force --json",
+    field: "config_dir.left[]",
+    type: "string",
+  },
+  { invocation: "logout --all --force --json", field: "config_dir.kept", type: "array" },
+  {
+    invocation: "logout --all --force --json",
+    field: "config_dir.kept[]",
+    type: "string",
+  },
+  { invocation: "logout --all --force --json", field: "problems", type: "array" },
+  { invocation: "logout --all --force --json", field: "problems[]", type: "string" },
 ];
 
 async function runFollowJsonContract(env) {
@@ -1536,6 +1652,7 @@ async function jsonContractDocument(invocation) {
   const pastedKeyLogin = invocation === "login --with-token --json";
   const successfulLogoutJson = invocation === "logout --profile default --json";
   const signedOutLogoutJson = invocation === "logout --json";
+  const logoutAllJson = invocation === "logout --all --force --json";
   let result;
   if (logsJson || logsFollowJson) {
     await withMockGateway(async ({ url }) => {
@@ -1627,6 +1744,45 @@ async function jsonContractDocument(invocation) {
         }),
         input: "sk-test-contract-pasted-key\n",
       });
+    });
+  } else if (logoutAllJson) {
+    const home = join(override, "home");
+    const config = join(home, ".config", "aiand");
+    mkdirSync(config, { recursive: true });
+    writeFileSync(
+      join(config, "config.json"),
+      JSON.stringify({ profile: "default", profiles: { default: {} } }),
+    );
+    writeFileSync(
+      join(config, "credentials.json"),
+      JSON.stringify({
+        default: {
+          origin: "paste",
+          storage: "plaintext",
+          bound_to: { api_url: CLOSED_URL, auth_url: CLOSED_URL },
+        },
+      }),
+    );
+    writeFileSync(
+      join(config, "credentials-plaintext.json"),
+      JSON.stringify({
+        default: JSON.stringify({ access_token: "sk-test-contract-logout-all-pasted-key" }),
+      }),
+    );
+    result = await runCli(invocation.split(/\s+/), {
+      env: cliEnv({
+        HOME: home,
+        USERPROFILE: home,
+        AIAND_HOME: home,
+        AIAND_CONFIG_DIR: config,
+        AIAND_PROFILE: undefined,
+        AIAND_API_KEY: undefined,
+        AIAND_KEY_STORAGE: "plaintext",
+        AIAND_ALLOW_KEY_TO: CLOSED_URL,
+        AIAND_BASE_URL: CLOSED_URL,
+        AIAND_AUTH_URL: CLOSED_URL,
+      }),
+      stdin: "ignore",
     });
   } else if (successfulLogoutJson || signedOutLogoutJson) {
     const home = join(override, "home");
@@ -1828,6 +1984,17 @@ async function jsonContractDocument(invocation) {
     assert.equal(output.profile, "default");
     assert.equal(output.revoked, false);
     assert.equal(output.source, "pasted-key");
+  }
+  if (logoutAllJson) {
+    assert.equal(output.version, 1);
+    assert.equal(output.complete, true);
+    assert.ok(Array.isArray(output.profiles), `${invocation} profiles is an array`);
+    assert.deepEqual(
+      output.profiles.map((profile) => [profile.profile, profile.source, profile.revoked]),
+      [["default", "pasted-key", false]],
+      `${invocation} uses a populated pasted-key profile fixture`,
+    );
+    assert.equal(output.console_url, "https://console.aiand.com/api-keys");
   }
   if (signedOutLogoutJson) {
     assert.equal(output.version, 1);
@@ -2073,6 +2240,80 @@ for (const invocation of new Set(englishJson.map((row) => row.invocation))) {
     }
   });
 }
+
+test("JSON output logout --all --force --json reference permits extensions and omitted optional fields", () => {
+  const invocation = "logout --all --force --json";
+  const rows = englishJson.filter((candidate) => candidate.invocation === invocation);
+  const optionalArrayParents = new Set(
+    rows.filter((row) => row.type === "optional array").map((row) => `${row.field}[]`),
+  );
+  const check = (output) => {
+    for (const row of rows) {
+      assertJsonField(output, row, invocation, optionalArrayParents);
+    }
+  };
+
+  check({
+    version: 1,
+    complete: false,
+    profiles: [
+      {
+        profile: "work",
+        source: "device-login",
+        revoked: false,
+        kept: true,
+        error: "The issuer answered HTTP 500",
+        http_status: 500,
+        experimental_profile_field: true,
+      },
+      { profile: "mine", source: "pasted-key", revoked: false },
+    ],
+    console_url: "https://console.aiand.com/api-keys",
+    agents: [
+      {
+        agent: "opencode",
+        stripped: false,
+        error: "Could not strip settings",
+        notes: ["Restore the saved settings"],
+        experimental_agent_field: { retained: true },
+      },
+    ],
+    keys_left_on_disk: ["/fixture/agent/settings.json"],
+    overlays: {
+      removed: 2,
+      in_use: ["/fixture/overlays/live"],
+      unmarked_with_key: ["/fixture/overlays/legacy"],
+      failed: [
+        {
+          dir: "/fixture/overlays/failed",
+          reason: "Permission denied",
+          experimental_failed_overlay_field: true,
+        },
+      ],
+      experimental_overlay_field: [],
+    },
+    config_dir: {
+      path: "~/.config/aiand",
+      removed: false,
+      left: ["other-file"],
+      kept: ["credentials.json"],
+      experimental_config_dir_field: null,
+    },
+    problems: ["Could not finish cleanup"],
+    experimental_top_level_field: { retained: true },
+  });
+
+  check({
+    version: 1,
+    complete: true,
+    profiles: [{ profile: "default", source: "device-login", revoked: true }],
+    agents: [{ agent: "opencode", stripped: true }],
+    keys_left_on_disk: [],
+    overlays: { removed: 0, in_use: [], unmarked_with_key: [], failed: [] },
+    config_dir: { path: "~/.config/aiand", removed: true, left: [], kept: [] },
+    problems: [],
+  });
+});
 
 test("JSON output login --force --json reference permits extensions and a null org", () => {
   const invocation = "login --force --json";

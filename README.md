@@ -936,6 +936,42 @@ promise.
 | `logout --json` | `revoked` | `boolean` | Always `false`: the issuer did not confirm a revocation in this signed-out report |
 | `logout --json` | `signed_in` | `boolean` | Always `false`: the selected profile has no stored sign-in, even if an environment key still supplies a session |
 | `logout --json` | `note` | `optional string` | Present only while a nonblank `AIAND_API_KEY` is present, with the exact value `AIAND_API_KEY still applies until unset`; omitted otherwise |
+| `logout --all --force --json` | `version` | `1` | The CLI-owned JSON-schema version of every complete or partial all-profile logout report |
+| `logout --all --force --json` | `complete` | `boolean` | Whether aggregate cleanup completed fully, rather than whether revocation alone succeeded |
+| `logout --all --force --json` | `profiles` | `array` | The per-profile sign-in and revocation outcomes used by installers to identify unrevoked keys |
+| `logout --all --force --json` | `profiles[].profile` | `string` | The profile name whose credential and revocation outcome this row reports |
+| `logout --all --force --json` | `profiles[].source` | `string` | The credential source: `device-login` for a browser/device-minted key, `pasted-key` for a pasted key, or `unknown` when the stored credential could not be classified |
+| `logout --all --force --json` | `profiles[].revoked` | `boolean` | Whether the issuer confirmed revocation of this profile's minted key, rather than only local credential removal; pasted keys remain `false` |
+| `logout --all --force --json` | `profiles[].kept` | `optional boolean` | Present as `true` when an unreadable sign-in or failed revocation keeps the credential for a later revocation retry |
+| `logout --all --force --json` | `profiles[].error` | `optional string` | The diagnostic for an unreadable credential, a missing refresh token, an unproven issuer, or a failed revocation |
+| `logout --all --force --json` | `profiles[].http_status` | `optional number` | The HTTP status returned by the issuer when it answered the revocation request |
+| `logout --all --force --json` | `console_url` | `optional string` | Present exactly when at least one `pasted-key` profile is reported, with the console page for revoking pasted keys |
+| `logout --all --force --json` | `agents` | `array` | The per-agent wiring-removal outcomes |
+| `logout --all --force --json` | `agents[].agent` | `string` | The canonical registered agent id |
+| `logout --all --force --json` | `agents[].stripped` | `boolean` | Whether the adapter removed its ai& wiring |
+| `logout --all --force --json` | `agents[].error` | `optional string` | The diagnostic for an agent whose wiring could not be stripped |
+| `logout --all --force --json` | `agents[].notes` | `optional array` | Adapter-provided cleanup notes, omitted when there are none |
+| `logout --all --force --json` | `agents[].notes[]` | `optional string` | One adapter-provided cleanup note |
+| `logout --all --force --json` | `keys_left_on_disk` | `array` | Managed agent-file paths that still contain an ai& key after cleanup |
+| `logout --all --force --json` | `keys_left_on_disk[]` | `string` | One managed agent-file path that still contains an ai& key |
+| `logout --all --force --json` | `overlays` | `object` | The leftover session-overlay cleanup summary |
+| `logout --all --force --json` | `overlays.removed` | `number` | The number of leftover session overlays deleted |
+| `logout --all --force --json` | `overlays.in_use` | `array` | Session-overlay directories still used by running aiand sessions |
+| `logout --all --force --json` | `overlays.in_use[]` | `string` | One in-use session-overlay directory |
+| `logout --all --force --json` | `overlays.unmarked_with_key` | `array` | Unmarked legacy session directories that still contain an ai& key and must be deleted manually |
+| `logout --all --force --json` | `overlays.unmarked_with_key[]` | `string` | One unmarked legacy session directory that still contains an ai& key |
+| `logout --all --force --json` | `overlays.failed` | `array` | Session-overlay directories that could not be deleted |
+| `logout --all --force --json` | `overlays.failed[].dir` | `string` | The session-overlay directory that could not be deleted |
+| `logout --all --force --json` | `overlays.failed[].reason` | `string` | Why the session-overlay directory could not be deleted |
+| `logout --all --force --json` | `config_dir` | `object` | The final state of the selected config directory |
+| `logout --all --force --json` | `config_dir.path` | `string` | The canonical config-directory path, or its resolved selected path when none existed |
+| `logout --all --force --json` | `config_dir.removed` | `boolean` | Whether the config directory was removed |
+| `logout --all --force --json` | `config_dir.left` | `array` | Entries not owned by aiand that were left in place and prevented complete directory removal |
+| `logout --all --force --json` | `config_dir.left[]` | `string` | One entry left in the config directory |
+| `logout --all --force --json` | `config_dir.kept` | `array` | Sign-in or snapshot entries retained for a revocation retry or unfinished agent cleanup |
+| `logout --all --force --json` | `config_dir.kept[]` | `string` | One sign-in or snapshot entry retained in the config directory |
+| `logout --all --force --json` | `problems` | `array` | Operational credential, overlay, and config-cleanup diagnostics that make installers fail closed |
+| `logout --all --force --json` | `problems[]` | `string` | One operational cleanup diagnostic |
 | `init opencode codex --json` | `version` | `1` | The CLI-owned top-level JSON-schema version |
 | `init opencode codex --json` | `agents` | `array` | The per-agent setup results |
 | `init opencode codex --json` | `message` | `optional string` | Discovery guidance, omitted from result batches |
@@ -1148,6 +1184,27 @@ unset`; it is omitted otherwise. All listed fields in both logout reports,
 including the optional `note`, are stable until 2.0. Unlisted additive fields
 in either result are experimental, extension-only, and outside the 1.0
 stability promise, and consumers must ignore fields they do not know.
+
+The `logout --all --force --json` rows define both result-valued all-profile
+logout branches. `complete` is the aggregate cleanup result, not a
+revocation-only flag: it also accounts for unreadable credentials and config,
+agent-strip failures, keys left on disk, in-use or failed overlays, unmarked
+legacy overlays holding keys, target changes, undeleted config entries, and
+`problems`. A pasted key is removed locally but remains valid remotely and has
+`revoked: false`; its presence alone does not make cleanup incomplete. A complete
+report has `complete: true` and exits 0. A partial report has `complete: false`
+and is still printed as JSON to stdout before the command exits 1. `console_url`
+is present exactly when at least one `pasted-key` profile is reported. On partial
+profile rows, `kept: true` means the sign-in was retained for a revocation retry,
+`error` explains the credential or revocation failure, and `http_status` records
+the issuer's response status when it answered. Preflight refusals remain errors,
+not result-valued reports, and emit no such JSON document.
+
+All listed fields in the all-profile report, including optional fields and array
+elements, are stable until 2.0. Additional unlisted fields anywhere in the
+report, including nested profile, agent, overlay, failed-overlay, and
+config-directory objects, are experimental, extension-only, and outside the 1.0
+stability promise; consumers must ignore fields they do not know.
 
 Only the documents and fields described above are covered by this contract.
 Every unlisted `--json` output, including all other login output, remains
