@@ -169,14 +169,6 @@ export async function withFileLock<T>(
   const acquireStarted = performance.now();
   let lastPoll = acquireStarted;
   for (;;) {
-    if (
-      options.acquireTimeoutMs !== undefined &&
-      performance.now() - acquireStarted >= options.acquireTimeoutMs
-    ) {
-      throw Object.assign(new Error(`Timed out acquiring file lock: ${lockPath}`), {
-        code: FILE_LOCK_TIMEOUT,
-      });
-    }
     try {
       const handle = await open(lockPath, "wx", PRIVATE_FILE_MODE);
       await handle.writeFile(ours);
@@ -184,6 +176,15 @@ export async function withFileLock<T>(
       break;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      // Judged only after an attempt, so a free lock is always taken, whatever the wait.
+      if (
+        options.acquireTimeoutMs !== undefined &&
+        performance.now() - acquireStarted >= options.acquireTimeoutMs
+      ) {
+        throw Object.assign(new Error(`Timed out acquiring file lock: ${lockPath}`), {
+          code: FILE_LOCK_TIMEOUT,
+        });
+      }
       const polling = performance.now();
       if (polling - lastPoll > LOCK_WATCH_GAP_MS) watch.restart();
       // A lock that vanishes between the open and these reads is not stale, it

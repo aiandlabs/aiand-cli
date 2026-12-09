@@ -478,6 +478,13 @@ describe("pi adapter", () => {
     }
   });
 
+  test("off with no lock wait still takes a free lock and strips the key", async () => {
+    await piAdapter.enable(enableInput());
+    const result = await piAdapter.disable({ lockWaitMs: 0 });
+    assert.equal(result.stripped, true);
+    assert.equal(JSON.parse(readFileSync(authPath(), "utf8")).aiand, undefined);
+  });
+
   test("off waits for a slow holder of the agent lock instead of running unlocked", async () => {
     const { withFileLock } = await import("../dist/filelock.js");
     seedUserFiles();
