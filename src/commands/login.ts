@@ -1,5 +1,11 @@
 import { CREDENTIAL_SOURCE, classifySource } from "../auth/identity.js";
-import { browserLogin, deviceLogin, type OnReplace, pasteLogin } from "../auth/login.js";
+import {
+  browserLogin,
+  deviceLogin,
+  type OnReplace,
+  type PasteLoginOptions,
+  pasteLogin,
+} from "../auth/login.js";
 import { noteReplacedSignIn, type ReplacedSignIn, retireReplacedSignIn } from "../auth/replace.js";
 import { bool, parse, str } from "../cli/args.js";
 import { CliError } from "../cli/errors.js";
@@ -33,6 +39,27 @@ stored, the key the old session minted is revoked where it was issued, as
 \`aiand logout\` would. A sign-in that fails or is cancelled before the new
 one is stored keeps the old session; a step that fails after that still
 revokes the old key.`;
+
+/** Add the pasted-key JSON schema version at the command boundary, without
+ * changing the shared sign-in operation or its human-readable output. */
+async function pasteLoginWithVersion(opts: PasteLoginOptions): Promise<void> {
+  if (!opts.json) return pasteLogin(opts);
+
+  const write = process.stdout.write;
+  let document = "";
+  process.stdout.write = ((chunk: string | Uint8Array) => {
+    document += String(chunk);
+    return true;
+  }) as typeof process.stdout.write;
+  try {
+    await pasteLogin(opts);
+  } finally {
+    process.stdout.write = write;
+  }
+
+  const report = JSON.parse(document) as Record<string, unknown>;
+  json({ version: 1, ...report });
+}
 
 export async function run(
   argv: string[],
@@ -117,7 +144,7 @@ export async function run(
 
   async function signIn(): Promise<void> {
     if (pasteMode) {
-      await pasteLogin({
+      await pasteLoginWithVersion({
         profile: profile.name,
         fromStdin: bool(parsed, "with-token"),
         interactive: bool(parsed, "paste"),

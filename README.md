@@ -913,6 +913,10 @@ promise.
 | `login --json` | `version` | `1` | The JSON-schema version of a no-op login report |
 | `login --json` | `profile` | `string` | The selected profile name |
 | `login --json` | `source` | `string` | `AIAND_API_KEY`, `pasted-key`, or `device-login`, identifying the retained session's source |
+| `login --with-token --json` | `version` | `1` | The JSON-schema version of a successful pasted-key sign-in report |
+| `login --with-token --json` | `profile` | `string` | The selected profile name |
+| `login --with-token --json` | `source` | `string` | Always `pasted-key` for this report |
+| `login --with-token --json` | `storage` | `string` | The storage-tier id holding the pasted key |
 | `init opencode codex --json` | `version` | `1` | The CLI-owned top-level JSON-schema version |
 | `init opencode codex --json` | `agents` | `array` | The per-agent setup results |
 | `init opencode codex --json` | `message` | `optional string` | Discovery guidance, omitted from result batches |
@@ -1091,6 +1095,12 @@ retained pasted-key session, or `device-login` for a retained browser/device
 session. Only the three listed fields are stable in these two reports. All
 other `login --json` output and every login field not listed above remain
 experimental.
+
+For `login --with-token --json`, all four fields are required and stable for a
+successful pasted-key sign-in. `source` is always `pasted-key`, and `storage` is
+the storage-tier id holding the pasted key. `login --paste --json` has the same
+shape. This report has no optional fields. Unlisted fields and the still-unlisted
+browser/device sign-in success reports remain experimental.
 
 Only the documents and fields described above are covered by this contract.
 Every unlisted `--json` output, including all other login output, remains
