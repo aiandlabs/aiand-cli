@@ -55,7 +55,7 @@ async function signInWithVersion<T extends { json?: boolean }>(
   }
 
   const report = JSON.parse(document) as Record<string, unknown>;
-  json({ version: 1, ...report });
+  json({ ...report, version: 1 });
 }
 
 export async function run(
