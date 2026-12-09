@@ -168,6 +168,7 @@ export async function withFileLock<T>(
   await mkdir(dirname(lockPath), { recursive: true, mode: PRIVATE_DIR_MODE });
   const acquireStarted = performance.now();
   let lastPoll = acquireStarted;
+  let vanished = 0;
   for (;;) {
     try {
       const handle = await open(lockPath, "wx", PRIVATE_FILE_MODE);
@@ -176,15 +177,6 @@ export async function withFileLock<T>(
       break;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      // Judged only after an attempt, so a free lock is always taken, whatever the wait.
-      if (
-        options.acquireTimeoutMs !== undefined &&
-        performance.now() - acquireStarted >= options.acquireTimeoutMs
-      ) {
-        throw Object.assign(new Error(`Timed out acquiring file lock: ${lockPath}`), {
-          code: FILE_LOCK_TIMEOUT,
-        });
-      }
       const polling = performance.now();
       if (polling - lastPoll > LOCK_WATCH_GAP_MS) watch.restart();
       // A lock that vanishes between the open and these reads is not stale, it
@@ -193,12 +185,35 @@ export async function withFileLock<T>(
         readFile(lockPath, "utf8").catch(missingAsNull),
         stat(lockPath).catch(missingAsNull),
       ]);
-      if (text === null || info === null) continue;
+      if (text === null || info === null) {
+        if (
+          vanished > 0 &&
+          options.acquireTimeoutMs !== undefined &&
+          performance.now() - acquireStarted >= options.acquireTimeoutMs
+        ) {
+          throw Object.assign(new Error(`Timed out acquiring file lock: ${lockPath}`), {
+            code: FILE_LOCK_TIMEOUT,
+          });
+        }
+        vanished += 1;
+        continue;
+      }
+      vanished = 0;
       if (performance.now() - polling > LOCK_WATCH_GAP_MS) watch.restart();
       const stole = isStale(text, info.mtimeMs) && (await stealLock(lockPath, text, isStale));
       // Stamped before the pause, so a stop during it shows as a gap.
       lastPoll = performance.now();
-      if (!stole) await new Promise((resolve) => setTimeout(resolve, 50));
+      if (stole) continue;
+      // Judged after trying a stale steal, so a free or dead lock is always taken, whatever the wait.
+      if (
+        options.acquireTimeoutMs !== undefined &&
+        performance.now() - acquireStarted >= options.acquireTimeoutMs
+      ) {
+        throw Object.assign(new Error(`Timed out acquiring file lock: ${lockPath}`), {
+          code: FILE_LOCK_TIMEOUT,
+        });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
     }
   }
   const heartbeat = setInterval(() => {

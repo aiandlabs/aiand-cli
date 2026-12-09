@@ -166,7 +166,7 @@ async function shouldKeepAgentLock(path: string, stealGuard = false): Promise<bo
   const maxAge = stealGuard ? STEAL_GUARD_MS : LOCK_HUNG_MS;
   if (text === "") return age < (stealGuard ? STEAL_GUARD_MS : LOCK_UNREADABLE_GRACE_MS);
   const pid = Number(stealGuard ? text : text.split(" ")[0]);
-  if (!Number.isInteger(pid) || pid <= 0) return !stealGuard;
+  if (!Number.isInteger(pid) || pid <= 0) return stealGuard ? age <= STEAL_GUARD_MS : true;
   return age < maxAge && holderAlive(pid);
 }
 

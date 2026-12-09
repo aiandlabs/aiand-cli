@@ -429,6 +429,18 @@ describe("pi adapter", () => {
     assert.equal(existsSync(lock), true);
   });
 
+  test("off: reclaims a dead agent lock even with zero wait", async () => {
+    seedUserFiles();
+    await piAdapter.enable(enableInput());
+    const lock = join(process.env.AIAND_CONFIG_DIR, "locks", "agent-pi");
+    mkdirSync(join(process.env.AIAND_CONFIG_DIR, "locks"), { recursive: true });
+    writeFileSync(lock, "2147483646 0123456789abcdef");
+
+    const result = await piAdapter.disable({ lockWaitMs: 0 });
+    assert.equal(result.stripped, true);
+    assert.equal(readJson(authPath()).aiand, undefined);
+  });
+
   test("the agent lock refuses an id that would put its file outside the locks directory", async () => {
     const { withAgentConfigLock } = await import("../dist/agents/pi/lock.js");
     const outside = join(resolve(process.env.AIAND_CONFIG_DIR), "..", "escaped-lock");

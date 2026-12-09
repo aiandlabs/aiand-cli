@@ -920,7 +920,10 @@ describe("logout --all only wipes a directory that proves it is aiand's (serial)
     mkdirSync(join(cfg, "locks"), { recursive: true });
     writeFileSync(join(cfg, "locks", "refresh-default"), "123");
     writeFileSync(join(cfg, "locks", "agent-pi"), `${DEAD_PID} 0123456789abcdef`);
-    writeFileSync(join(cfg, "locks", "agent-pi.steal"), "stale");
+    const expiredGuard = join(cfg, "locks", "agent-pi.steal");
+    writeFileSync(expiredGuard, "stale");
+    const expiredAt = new Date(Date.now() - 60_000);
+    utimesSync(expiredGuard, expiredAt, expiredAt);
     writeFileSync(join(cfg, "locks", "agent-jouzu"), `${DEAD_PID} 0123456789abcdef`);
     writeFileSync(join(cfg, "locks", "agent-copilot-app"), `${DEAD_PID} 0123456789abcdef`);
     writeFileSync(join(cfg, "locks", "agent-notes"), "keep\n");
@@ -967,6 +970,19 @@ describe("logout --all only wipes a directory that proves it is aiand's (serial)
     const result = await wipeConfigDir(cfg, { keep: new Set(), keepSnapshots: new Set() });
 
     assert.equal(readFileSync(guard, "utf8"), String(process.pid));
+    assert.deepEqual(result.left, ["locks/agent-pi.steal"]);
+  });
+
+  test("agent lock cleanup keeps a fresh steal guard with unreadable pid until the grace period passes", async () => {
+    await config.saveConfig({ profile: "default", profiles: { default: {} } });
+    const guard = join(cfg, "locks", "agent-pi.steal");
+    mkdirSync(dirname(guard), { recursive: true });
+    writeFileSync(guard, "invalid-pid");
+
+    const { wipeConfigDir } = await import("../dist/commands/logout-all-flow.js");
+    const result = await wipeConfigDir(cfg, { keep: new Set(), keepSnapshots: new Set() });
+
+    assert.equal(readFileSync(guard, "utf8"), "invalid-pid");
     assert.deepEqual(result.left, ["locks/agent-pi.steal"]);
   });
 
