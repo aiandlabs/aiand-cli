@@ -6,13 +6,25 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 const DEFAULT_ADAPTER_PATH = join(ROOT, "src", "agents", "claude", "adapter.ts");
-const CLAUDE_CODE_VERSION_RE = /\bexport\s+const\s+CLAUDE_CODE_VERSION\s*=\s*["']([^"']+)["']\s*;/;
+// SemVer 2.0.0, with no shell metacharacters, ranges, or whitespace.
+const SEMVER =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+const CLAUDE_CODE_VERSION_LINE_RE =
+  /^export\s+const\s+CLAUDE_CODE_VERSION\s*=\s*["']([^"']+)["']\s*;(?:\s*\/\/[^\n]*)?$/gm;
 
-function nonEmptyString(value, label) {
+function stripBlockComments(source) {
+  return source.replace(/\/\*[\s\S]*?\*\//g, "");
+}
+
+function exactSemver(value, label) {
   if (typeof value !== "string" || value.trim() === "") {
     throw new Error(`${label} must be a non-empty string`);
   }
-  return value.trim();
+  const trimmed = value.trim();
+  if (!SEMVER.test(trimmed)) {
+    throw new Error(`${label} must be an exact semantic version: ${JSON.stringify(value)}`);
+  }
+  return trimmed;
 }
 
 /**
@@ -23,20 +35,25 @@ export function resolveClaudeCodeContractMatrix({ adapterSource, distTags }) {
   if (typeof adapterSource !== "string") {
     throw new Error("adapterSource must be a string");
   }
-  const match = CLAUDE_CODE_VERSION_RE.exec(adapterSource);
-  const stable = nonEmptyString(match?.[1], "CLAUDE_CODE_VERSION in src/agents/claude/adapter.ts");
+  const matches = [...stripBlockComments(adapterSource).matchAll(CLAUDE_CODE_VERSION_LINE_RE)];
+  if (matches.length !== 1) {
+    throw new Error(
+      `CLAUDE_CODE_VERSION in src/agents/claude/adapter.ts must appear exactly once (found ${matches.length})`,
+    );
+  }
+  const stable = exactSemver(matches[0][1], "CLAUDE_CODE_VERSION in src/agents/claude/adapter.ts");
 
   if (distTags === null || typeof distTags !== "object" || Array.isArray(distTags)) {
     throw new Error("npm dist-tags must be an object");
   }
-  const latest = nonEmptyString(distTags.latest, "npm dist-tag latest");
+  const latest = exactSemver(distTags.latest, "npm dist-tag latest");
 
   const entries = [
     { channel: "stable", version: stable },
     { channel: "latest", version: latest },
   ];
   if (Object.hasOwn(distTags, "next")) {
-    const next = nonEmptyString(distTags.next, "npm dist-tag next");
+    const next = exactSemver(distTags.next, "npm dist-tag next");
     entries.push({ channel: "next", version: next });
   }
   return entries;

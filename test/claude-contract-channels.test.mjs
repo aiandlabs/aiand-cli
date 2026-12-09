@@ -98,6 +98,35 @@ describe("Claude Code contract channel resolver", () => {
     );
   });
 
+  test("rejects non-semver versions and ignores commented CLAUDE_CODE_VERSION lines", () => {
+    assert.throws(
+      () =>
+        resolveClaudeCodeContractMatrix({
+          adapterSource: SAMPLE_ADAPTER,
+          distTags: { latest: "1.0.0; echo pwn" },
+        }),
+      /semantic version/,
+    );
+    assert.throws(
+      () =>
+        resolveClaudeCodeContractMatrix({
+          adapterSource: SAMPLE_ADAPTER,
+          distTags: { latest: "2.2.5", next: "2.3.0 $(id)" },
+        }),
+      /semantic version/,
+    );
+    const commented = [
+      '// export const CLAUDE_CODE_VERSION = "9.9.9";',
+      '/* export const CLAUDE_CODE_VERSION = "8.8.8"; */',
+      SAMPLE_ADAPTER,
+    ].join("\n");
+    const matrix = resolveClaudeCodeContractMatrix({
+      adapterSource: commented,
+      distTags: { latest: "2.2.5" },
+    });
+    assert.deepEqual(matrix[0], { channel: "stable", version: "2.1.312" });
+  });
+
   test("the matrix CLI emits GitHub matrix JSON from local fixtures", () => {
     const dir = mkdtempSync(join(tmpdir(), "aiand-claude-channels-"));
     try {
