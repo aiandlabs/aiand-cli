@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, open, readFile, stat, unlink, utimes } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, stat, unlink, utimes } from "node:fs/promises";
 import { dirname } from "node:path";
 import { PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from "./fsutil.js";
 
@@ -179,7 +179,15 @@ export async function withFileLock<T>(
         readFile(lockPath, "utf8").catch(missingAsNull),
         stat(lockPath).catch(missingAsNull),
       ]);
-      if (text === null || info === null) continue;
+      if (text === null || info === null) {
+        // aiand never makes a link here. One whose target is gone would read as
+        // missing forever and never become free, so remove the link (not what
+        // it names) and try again.
+        if ((await lstat(lockPath).catch(() => null))?.isSymbolicLink()) {
+          await unlink(lockPath).catch(() => {});
+        }
+        continue;
+      }
       if (performance.now() - polling > LOCK_WATCH_GAP_MS) watch.restart();
       const stole = isStale(text, info.mtimeMs) && (await stealLock(lockPath, text, isStale));
       // Stamped before the pause, so a stop during it shows as a gap.
