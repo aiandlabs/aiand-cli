@@ -1469,6 +1469,15 @@ const stableJsonManifest = [
   },
   { invocation: "restore opencode --force --json", field: "kept", type: "optional array" },
   { invocation: "restore opencode --force --json", field: "kept[]", type: "optional string" },
+  { invocation: "logout --profile default --json", field: "version", type: "1" },
+  { invocation: "logout --profile default --json", field: "profile", type: "string" },
+  { invocation: "logout --profile default --json", field: "revoked", type: "boolean" },
+  { invocation: "logout --profile default --json", field: "source", type: "string" },
+  { invocation: "logout --json", field: "version", type: "1" },
+  { invocation: "logout --json", field: "profile", type: "string" },
+  { invocation: "logout --json", field: "revoked", type: "boolean" },
+  { invocation: "logout --json", field: "signed_in", type: "boolean" },
+  { invocation: "logout --json", field: "note", type: "optional string" },
 ];
 
 async function runFollowJsonContract(env) {
@@ -1525,6 +1534,8 @@ async function jsonContractDocument(invocation) {
   const override = mkdtempSync(join(sandbox.dir, "json-contract-"));
   const deviceLoginJson = invocation === "login --force --json";
   const pastedKeyLogin = invocation === "login --with-token --json";
+  const successfulLogoutJson = invocation === "logout --profile default --json";
+  const signedOutLogoutJson = invocation === "logout --json";
   let result;
   if (logsJson || logsFollowJson) {
     await withMockGateway(async ({ url }) => {
@@ -1616,6 +1627,48 @@ async function jsonContractDocument(invocation) {
         }),
         input: "sk-test-contract-pasted-key\n",
       });
+    });
+  } else if (successfulLogoutJson || signedOutLogoutJson) {
+    const home = join(override, "home");
+    const config = join(override, "config");
+    mkdirSync(home, { recursive: true });
+    if (successfulLogoutJson) {
+      mkdirSync(config, { recursive: true });
+      writeFileSync(
+        join(config, "config.json"),
+        JSON.stringify({ profile: "default", profiles: { default: {} } }),
+      );
+      writeFileSync(
+        join(config, "credentials.json"),
+        JSON.stringify({
+          default: {
+            origin: "paste",
+            storage: "plaintext",
+            bound_to: { api_url: CLOSED_URL, auth_url: CLOSED_URL },
+          },
+        }),
+      );
+      writeFileSync(
+        join(config, "credentials-plaintext.json"),
+        JSON.stringify({
+          default: JSON.stringify({ access_token: "sk-test-contract-logout-pasted-key" }),
+        }),
+      );
+    }
+    result = await runCli(invocation.split(/\s+/), {
+      env: cliEnv({
+        HOME: home,
+        USERPROFILE: home,
+        AIAND_HOME: home,
+        AIAND_CONFIG_DIR: config,
+        AIAND_PROFILE: undefined,
+        AIAND_API_KEY: undefined,
+        AIAND_KEY_STORAGE: "plaintext",
+        AIAND_ALLOW_KEY_TO: CLOSED_URL,
+        AIAND_BASE_URL: CLOSED_URL,
+        AIAND_AUTH_URL: CLOSED_URL,
+      }),
+      stdin: "ignore",
     });
   } else {
     let args = invocation.split(/\s+/);
@@ -1769,6 +1822,19 @@ async function jsonContractDocument(invocation) {
     assert.equal(output.org.name, "Happy Org");
     assert.equal(output.key, "sk-new-...oken");
     assert.equal(Object.hasOwn(output, "source"), false);
+  }
+  if (successfulLogoutJson) {
+    assert.equal(output.version, 1);
+    assert.equal(output.profile, "default");
+    assert.equal(output.revoked, false);
+    assert.equal(output.source, "pasted-key");
+  }
+  if (signedOutLogoutJson) {
+    assert.equal(output.version, 1);
+    assert.equal(output.profile, "default");
+    assert.equal(output.revoked, false);
+    assert.equal(output.signed_in, false);
+    assert.equal(Object.hasOwn(output, "note"), false);
   }
   if (initJson) {
     assert.equal(output.version, 1);
@@ -2024,6 +2090,21 @@ test("JSON output login --force --json reference permits extensions and a null o
   };
   for (const row of rows) {
     assertJsonField(output, row, invocation, new Set(), "", nullableObjects);
+  }
+});
+
+test("JSON output logout --json reference permits extensions and an omitted note", () => {
+  const invocation = "logout --json";
+  const rows = englishJson.filter((candidate) => candidate.invocation === invocation);
+  const output = {
+    version: 1,
+    profile: "default",
+    revoked: false,
+    signed_in: false,
+    experimental_top_level_field: { retained: true },
+  };
+  for (const row of rows) {
+    assertJsonField(output, row, invocation);
   }
 });
 
