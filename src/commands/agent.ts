@@ -17,7 +17,7 @@ import { applyManagedEndpoint, requireSessionKey } from "../auth/session.js";
 import { bool, type Parsed, parse, str } from "../cli/args.js";
 import { CliError } from "../cli/errors.js";
 import { err, fields, json, out, printNotes, safeLine, style, styled } from "../cli/output.js";
-import { agentHome, resolveProfile } from "../config.js";
+import { agentHome, normalizeBaseUrl, resolveProfile } from "../config.js";
 import { readManagedPolicy } from "../policy.js";
 import { run as runSession } from "./run-agent.js";
 
@@ -116,19 +116,30 @@ async function runOpen(
   const target = parse(globalArgs);
   const profile = str(target, "profile");
   const retarget = profile !== undefined || str(target, "base-url") !== undefined;
-  await installIfMissing(adapter);
   if (adapter.openLaunchesSession) {
+    await installIfMissing(adapter);
     const flags = ["profile", "base-url"].flatMap((flag) => {
       const value = str(target, flag);
       return value === undefined ? [] : [`--${flag}`, value];
     });
     return runSession([adapter.id, ...flags, "--", ...passthrough]);
   }
+  const policy = await readManagedPolicy();
+  applyManagedEndpoint(policy, profile);
+  await installIfMissing(adapter);
   const probe = retarget ? undefined : await adapter.probe();
-  if (adapter.id === "copilot" && probe?.active) {
+  let restoreManagedRoute = false;
+  if (policy.settings.baseUrl !== undefined && probe?.active) {
+    const bakedBaseUrl = await adapter.bakedBaseUrl?.().catch(() => undefined);
+    const bakedOrigin =
+      bakedBaseUrl === undefined
+        ? undefined
+        : normalizeBaseUrl(bakedBaseUrl.replace(/\/v1\/*$/, ""));
+    restoreManagedRoute = bakedOrigin !== normalizeBaseUrl(resolveProfile(profile).apiUrl);
+  }
+  if (adapter.id === "copilot" && probe?.active && !restoreManagedRoute) {
     const [requestedModel] = takeFlagValues(passthrough, ["--model"]).values.slice(-1);
     if (requestedModel !== undefined) {
-      applyManagedEndpoint(await readManagedPolicy(), profile);
       const { key } = await requireSessionKey(profile);
       const { apiUrl } = resolveProfile(profile);
       const signedInCatalog = await sessionCatalog(key, apiUrl);
@@ -142,26 +153,30 @@ async function runOpen(
       }
     }
   }
-  if (retarget || !probe?.active) {
+  if (retarget || !probe?.active || restoreManagedRoute) {
     // A model in the agent's own args is the one to wire, not our default:
     // otherwise later plain launches stay on a model the user never picked.
     const [launchModel] = takeFlagValues(
       passthrough,
       adapter.launchModelFlags ?? ["--model"],
     ).values.slice(-1);
-    const result = await agentOn(adapter, {
-      profile,
-      launchModel,
-      // Copilot's raw catalog id must be rejected, not silently replaced by a
-      // default. Keep native on the existing launch-model path.
-      ...(adapter.id === "copilot" && launchModel !== undefined && launchModel !== "native"
-        ? { model: launchModel }
-        : {}),
-    });
+    const result = await agentOn(
+      adapter,
+      {
+        profile,
+        launchModel,
+        // Copilot's raw catalog id must be rejected, not silently replaced by a
+        // default. Keep native on the existing launch-model path.
+        ...(adapter.id === "copilot" && launchModel !== undefined && launchModel !== "native"
+          ? { model: launchModel }
+          : {}),
+      },
+      async () => policy,
+    );
     err(style.green(`${adapter.label} is now using ai&.`));
     printNotes(result.warnings);
   } else {
-    await requireSessionKey();
+    await requireSessionKey(profile);
     printNotes((await adapter.refreshModels?.()) ?? []);
   }
   if (adapter.configOnly) {
