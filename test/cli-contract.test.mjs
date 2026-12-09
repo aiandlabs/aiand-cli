@@ -1314,6 +1314,10 @@ const stableJsonManifest = [
   { invocation: "login --json", field: "version", type: "1" },
   { invocation: "login --json", field: "profile", type: "string" },
   { invocation: "login --json", field: "source", type: "string" },
+  { invocation: "login --with-token --json", field: "version", type: "1" },
+  { invocation: "login --with-token --json", field: "profile", type: "string" },
+  { invocation: "login --with-token --json", field: "source", type: "string" },
+  { invocation: "login --with-token --json", field: "storage", type: "string" },
   { invocation: "<agent> on --json", field: "version", type: "1" },
   { invocation: "<agent> on --json", field: "agent", type: "string" },
   { invocation: "<agent> on --json", field: "state", type: "string" },
@@ -1509,6 +1513,7 @@ async function jsonContractDocument(invocation) {
   const initJson = invocation === "init opencode codex --json";
   const restoreJson = invocation === "restore opencode --force --json";
   const override = mkdtempSync(join(sandbox.dir, "json-contract-"));
+  const pastedKeyLogin = invocation === "login --with-token --json";
   let result;
   if (logsJson || logsFollowJson) {
     await withMockGateway(async ({ url }) => {
@@ -1571,9 +1576,25 @@ async function jsonContractDocument(invocation) {
         },
       );
     });
+  } else if (pastedKeyLogin) {
+    await withMockGateway(async ({ url }) => {
+      result = await runCli(invocation.split(/\s+/), {
+        env: cliEnv({
+          AIAND_CONFIG_DIR: override,
+          AIAND_HOME: join(override, "home"),
+          AIAND_PROFILE: undefined,
+          AIAND_API_KEY: undefined,
+          AIAND_KEY_STORAGE: "plaintext",
+          AIAND_BASE_URL: url,
+          AIAND_AUTH_URL: url,
+        }),
+        input: "sk-test-contract-pasted-key\n",
+      });
+    });
   } else {
     let args = invocation.split(/\s+/);
     let env = cliEnv({
+      AIAND_HOME: join(override, "home"),
       AIAND_CONFIG_DIR: override,
       AIAND_PROFILE: undefined,
       AIAND_API_KEY: invocation === "login --json" ? "sk-test-contract-key" : undefined,
