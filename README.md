@@ -911,6 +911,40 @@ promise.
 | `run --no-stream --json` | `cost` | `number` | The completion cost when metrics are available |
 | `run --no-stream --json` | `currency` | `string` | The cost currency when metrics are available |
 | `run --no-stream --json` | `inference_ms` | `number` | The inference time in milliseconds when metrics are available |
+| `whoami --json` | `version` | `1` | The CLI-owned JSON-schema version of a successful gateway-verified identity report |
+| `whoami --json` | `profile` | `string` | The selected profile name |
+| `whoami --json` | `api_url` | `string` | The resolved API base URL |
+| `whoami --json` | `auth_url` | `string` | The resolved authentication base URL |
+| `whoami --json` | `user` | `nullable object` | The gateway-verified user, or `null` when unavailable |
+| `whoami --json` | `user.id` | `string` | The user identifier when `user` is non-null |
+| `whoami --json` | `user.email` | `string` | The user's email address when `user` is non-null |
+| `whoami --json` | `org` | `nullable object` | The selected organization, or `null` when unavailable |
+| `whoami --json` | `org.id` | `string` | The selected organization identifier when `org` is non-null |
+| `whoami --json` | `org.name` | `string` | The selected organization name when `org` is non-null |
+| `whoami --json` | `organizations` | `array` | The gateway-reported organizations, which may be empty |
+| `whoami --json` | `organizations[].id` | `string` | The organization identifier for each entry |
+| `whoami --json` | `organizations[].name` | `string` | The organization name for each entry |
+| `whoami --json` | `key` | `string` | The masked session key, never the unmasked credential |
+| `whoami --json` | `key_expires_at` | `nullable string` | The stored key expiry as an ISO 8601 timestamp, or `null` when unavailable |
+| `whoami --json` | `source` | `string` | The session key source: `AIAND_API_KEY`, `pasted-key`, or `device-login` |
+| `whoami --json` | `storage` | `nullable string` | The key-storage tier id, or `null` when unavailable |
+| `whoami --local --json` | `version` | `1` | The CLI-owned JSON-schema version of a successful cached identity report |
+| `whoami --local --json` | `profile` | `string` | The selected profile name |
+| `whoami --local --json` | `api_url` | `string` | The resolved API base URL |
+| `whoami --local --json` | `auth_url` | `string` | The resolved authentication base URL |
+| `whoami --local --json` | `user` | `nullable object` | The cached user, or `null` when unavailable |
+| `whoami --local --json` | `user.id` | `string` | The cached user identifier when `user` is non-null |
+| `whoami --local --json` | `user.email` | `string` | The cached user's email address when `user` is non-null |
+| `whoami --local --json` | `org` | `nullable object` | The cached organization, or `null` when unavailable |
+| `whoami --local --json` | `org.id` | `string` | The cached organization identifier when `org` is non-null |
+| `whoami --local --json` | `org.name` | `string` | The cached organization name when `org` is non-null |
+| `whoami --local --json` | `organizations` | `array` | The cached organization, if any, as a zero-or-one-entry array |
+| `whoami --local --json` | `organizations[].id` | `string` | The cached organization identifier for each entry |
+| `whoami --local --json` | `organizations[].name` | `string` | The cached organization name for each entry |
+| `whoami --local --json` | `key` | `string` | The masked session key, never the unmasked credential |
+| `whoami --local --json` | `key_expires_at` | `nullable string` | The cached key expiry as an ISO 8601 timestamp, or `null` when unavailable |
+| `whoami --local --json` | `source` | `string` | The session key source: `AIAND_API_KEY`, `pasted-key`, or `device-login` |
+| `whoami --local --json` | `storage` | `nullable string` | The cached key-storage tier id, or `null` when unavailable |
 | `login --json` | `version` | `1` | The JSON-schema version of a no-op login report |
 | `login --json` | `profile` | `string` | The selected profile name |
 | `login --json` | `source` | `string` | `AIAND_API_KEY`, `pasted-key`, or `device-login`, identifying the retained session's source |
@@ -1141,6 +1175,27 @@ included when reasoning is present. `cost`, `currency`, and `inference_ms` are
 included when metrics are available from the streaming metrics event or the
 non-streaming response headers. Unlisted additive gateway completion, message,
 and usage fields remain experimental and outside the 1.0 stability promise.
+
+A successful `whoami --json` report verifies the session key with the gateway and
+reports the gateway-verified user and organization list. A successful
+`whoami --local --json` report instead reads the stored identity cache and cached
+expiry without contacting or re-verifying with the gateway; for a stored
+credential, `organizations` contains only the cached organization, if any. Both
+reports retain the selected profile and resolved endpoints and mask the key. The
+`user`, `org`, `key_expires_at`, and `storage` fields are nullable. When `user` or
+`org` is non-null, its listed nested fields are required. Every entry in
+`organizations` must have the listed `id` and `name` fields; the array itself may
+be empty.
+
+For an `AIAND_API_KEY` session, `source` is exactly `AIAND_API_KEY`; because that
+key has no stored credential, both `key_expires_at` and `storage` are `null` even
+when a separate cached sign-in remains on disk. A stored pasted key can also have
+a null expiry when none was recorded. Stored sessions otherwise report
+`pasted-key` or `device-login` and their storage-tier id when available. All
+listed fields and the literal numeric `version: 1` are stable until 2.0. Unlisted
+additive fields at every level, including the top-level report, `user`, `org`,
+and each organization entry, are experimental, extension-only, and outside the
+1.0 stability promise; consumers must ignore fields they do not know.
 
 For `login --json`, these rows currently describe only the two no-op reports:
 using `AIAND_API_KEY` as the session without storing anything, and retaining
