@@ -48,6 +48,10 @@ jobs:
               fs.appendFileSync(out, "skip=true\n");
               process.exit(0);
             }
+            const semver = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+            if (typeof entry.version !== "string" || !semver.test(entry.version)) {
+              throw new Error(`${entry.agent}@${entry.channel} is not an exact semantic version: ${JSON.stringify(entry.version)}`);
+            }
             console.log(`${entry.agent} release: channel=${entry.channel} package=${entry.packageName} version=${entry.version}`);
             fs.appendFileSync(out, `skip=false\npackage=${entry.packageName}\nversion=${entry.version}\n`);
           '

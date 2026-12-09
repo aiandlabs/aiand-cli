@@ -10,6 +10,9 @@ const AGENTS = {
   codex: { packageName: "@openai/codex", stableVersion: CODEX_VERSION },
 };
 const ABSENT_NEXT_SKIP = "npm dist-tag next is absent";
+// SemVer 2.0.0, including prerelease and build identifiers, with no ranges or shell metacharacters.
+const SEMVER =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 
 function npmDistTags(packageName) {
   const stdout = execFileSync("npm", ["view", packageName, "dist-tags", "--json"], {
@@ -26,8 +29,8 @@ export function selectReleaseChannels({ agent, packageName, stableVersion, distT
   }
 
   const { latest } = distTags;
-  if (typeof latest !== "string" || latest.trim() === "") {
-    throw new Error("npm dist-tag latest must be a non-blank string");
+  if (typeof latest !== "string" || latest.trim() === "" || !SEMVER.test(latest)) {
+    throw new Error("npm dist-tag latest must be an exact semantic version");
   }
 
   const channels = [
@@ -46,8 +49,8 @@ export function selectReleaseChannels({ agent, packageName, stableVersion, distT
   }
 
   const { next } = distTags;
-  if (typeof next !== "string" || next.trim() === "") {
-    throw new Error("npm dist-tag next must be a non-blank string when present");
+  if (typeof next !== "string" || next.trim() === "" || !SEMVER.test(next)) {
+    throw new Error("npm dist-tag next must be an exact semantic version when present");
   }
   channels.push({ agent, channel: "next", packageName, version: next, skip: null });
   return channels;

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
@@ -59,13 +59,27 @@ export function resolveClaudeCodeContractMatrix({ adapterSource, distTags }) {
   return entries;
 }
 
+function readRegularAdapterFile(adapterPath = DEFAULT_ADAPTER_PATH, root = ROOT) {
+  const stat = lstatSync(adapterPath);
+  if (!stat.isFile() || stat.isSymbolicLink()) {
+    throw new Error(`${adapterPath} must be a regular file, not a symlink`);
+  }
+  const realRoot = realpathSync(root);
+  const realFile = realpathSync(adapterPath);
+  const rel = relative(realRoot, realFile);
+  if (rel.startsWith("..") || rel === "") {
+    throw new Error(`${adapterPath} resolves outside the repository root`);
+  }
+  return readFileSync(realFile, "utf8");
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const args = process.argv.slice(2);
     if (args.length !== 1) {
       throw new Error("usage: channels.mjs <dist-tags.json>");
     }
-    const adapterSource = readFileSync(DEFAULT_ADAPTER_PATH, "utf8");
+    const adapterSource = readRegularAdapterFile();
     const distTags = JSON.parse(readFileSync(args[0], "utf8"));
     const include = resolveClaudeCodeContractMatrix({ adapterSource, distTags });
     process.stdout.write(`${JSON.stringify({ include })}\n`);
