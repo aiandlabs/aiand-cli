@@ -477,7 +477,10 @@ function handle(req, res) {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
   const { scenario, rest } = splitScenario(url.pathname);
 
-  if (logFile && (req.method !== "POST" || rest === "/auth/device/token")) {
+  if (
+    logFile &&
+    (req.method !== "POST" || rest === "/auth/device/code" || rest === "/auth/device/token")
+  ) {
     logRequest(req, url.pathname, "");
   }
 
@@ -521,6 +524,21 @@ function handle(req, res) {
     if (scenario === "two-orgs") return reply(res, 200, isUser ? HAPPY_USER : TWO_ORGS);
     if (scenario === "hostile") return reply(res, 200, isUser ? HOSTILE_USER : HOSTILE_ORGS);
     return reply(res, 200, isUser ? HAPPY_USER : HAPPY_ORGS);
+  }
+
+  if (rest === "/auth/device/code" && req.method === "POST") {
+    handleBody(req, () => {
+      if (res.writableEnded) return;
+      reply(res, 200, {
+        device_code: "dc-mock-device",
+        user_code: "BCDF-GHJK",
+        verification_uri: "/auth/device?user_code=BCDF-GHJK",
+        verification_uri_complete: "",
+        expires_in: 600,
+        interval: 0,
+      });
+    });
+    return;
   }
 
   if (rest === "/auth/device/token" && req.method === "POST") {
@@ -574,6 +592,23 @@ function handle(req, res) {
       return reply(res, 200, { object: "list", data: USAGE_CONTRACT_METRICS });
     }
     return reply(res, 200, { object: "list", data: [] });
+  }
+
+  if (rest === "/v1/api.json") {
+    return reply(res, 200, {
+      opencode: {
+        models: Object.fromEntries(
+          SIGNED_IN_CATALOG.map((model) => [
+            model.id,
+            {
+              id: model.id,
+              name: model.name,
+              limit: { context: model.context_window, output: model.max_output_tokens },
+            },
+          ]),
+        ),
+      },
+    });
   }
 
   if (rest === "/v1/models") {
