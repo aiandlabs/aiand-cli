@@ -94,7 +94,7 @@ function seed(signIns) {
   return { home, cfg };
 }
 
-function cli(box, args) {
+function cli(box, args, environment = {}) {
   return runCli(args, {
     env: cliEnv({
       HOME: box.home,
@@ -104,6 +104,7 @@ function cli(box, args) {
       AIAND_API_KEY: undefined,
       AIAND_BASE_URL: "http://127.0.0.1:9",
       AIAND_AUTH_URL: undefined,
+      ...environment,
     }),
     stdin: "ignore",
   });
@@ -294,19 +295,50 @@ describe("logout --profile <name> --json, as install.sh reads it", () => {
     });
     const revoked = await cli(box, ["logout", "--profile", "default", "--json"]);
     assert.equal(revoked.code, 0);
+    const revokedReport = JSON.parse(revoked.stdout);
+    assert.equal(revokedReport.version, 1);
+    assert.equal(revokedReport.profile, "default");
+    assert.equal(revokedReport.revoked, true);
+    assert.equal(revokedReport.source, "device-login");
     assert.deepEqual(installerVerdict(revoked.stdout), []);
 
     const pasted = await cli(box, ["logout", "--profile", "mine", "--json"]);
     assert.equal(pasted.code, 0);
+    const pastedReport = JSON.parse(pasted.stdout);
+    assert.equal(pastedReport.version, 1);
+    assert.equal(pastedReport.profile, "mine");
+    assert.equal(pastedReport.revoked, false);
+    assert.equal(pastedReport.source, "pasted-key");
     assert.deepEqual(installerVerdict(pasted.stdout), []);
 
     const gone = await cli(box, ["logout", "--profile", "default", "--json"]);
-    assert.deepEqual(JSON.parse(gone.stdout).signed_in, false);
+    assert.equal(gone.code, 0);
+    const goneReport = JSON.parse(gone.stdout);
+    assert.equal(goneReport.version, 1);
+    assert.equal(goneReport.profile, "default");
+    assert.equal(goneReport.revoked, false);
+    assert.equal(goneReport.signed_in, false);
+    assert.equal(Object.hasOwn(goneReport, "note"), false);
     assert.deepEqual(installerVerdict(gone.stdout), []);
 
     const refused = await cli(box, ["logout", "--profile", "work", "--json"]);
     assert.notEqual(refused.code, 0);
+    assert.equal(refused.stdout, "");
     assert.equal(installerVerdict(refused.stdout), "unreadable");
+  });
+
+  test("signed-out JSON includes the Env-key note through dist/index.js", async () => {
+    const box = seed({});
+    const result = await cli(box, ["logout", "--json"], {
+      AIAND_API_KEY: "sk-test-env-contract-key",
+    });
+    assert.equal(result.code, 0, result.stderr);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.version, 1);
+    assert.equal(report.profile, "default");
+    assert.equal(report.revoked, false);
+    assert.equal(report.signed_in, false);
+    assert.equal(report.note, "AIAND_API_KEY still applies until unset");
   });
 });
 

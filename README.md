@@ -927,6 +927,15 @@ promise.
 | `login --with-token --json` | `profile` | `string` | The selected profile name |
 | `login --with-token --json` | `source` | `string` | Always `pasted-key` for this report |
 | `login --with-token --json` | `storage` | `string` | The storage-tier id holding the pasted key |
+| `logout --profile default --json` | `version` | `1` | The CLI-owned JSON-schema version of a successful single-profile logout report |
+| `logout --profile default --json` | `profile` | `string` | The selected profile name |
+| `logout --profile default --json` | `revoked` | `boolean` | Whether the issuer confirmed revocation of the profile's minted key, rather than only local credential removal |
+| `logout --profile default --json` | `source` | `string` | The removed credential's source: `device-login` for a browser/device-minted key or `pasted-key` for a pasted key |
+| `logout --json` | `version` | `1` | The CLI-owned JSON-schema version of a signed-out single-profile logout report |
+| `logout --json` | `profile` | `string` | The selected profile name |
+| `logout --json` | `revoked` | `boolean` | Always `false`: the issuer did not confirm a revocation in this signed-out report |
+| `logout --json` | `signed_in` | `boolean` | Always `false`: the selected profile has no stored sign-in, even if an environment key still supplies a session |
+| `logout --json` | `note` | `optional string` | Present only while a nonblank `AIAND_API_KEY` is present, with the exact value `AIAND_API_KEY still applies until unset`; omitted otherwise |
 | `init opencode codex --json` | `version` | `1` | The CLI-owned top-level JSON-schema version |
 | `init opencode codex --json` | `agents` | `array` | The per-agent setup results |
 | `init opencode codex --json` | `message` | `optional string` | Discovery guidance, omitted from result batches |
@@ -1119,6 +1128,26 @@ the storage-tier id holding the pasted key. `login --paste --json` has the same
 shape. This report has no optional fields. Unlisted additive fields in this
 pasted-key report remain experimental. A successful browser/device sign-in uses
 the separate `login --force --json` report above, not this pasted-key shape.
+
+The `logout --profile default --json` rows define the successful result-valued
+branch for any single-profile logout, including other names passed to
+`--profile`. Its `revoked` value is `true` only when the issuer confirmed
+revocation of the minted key; clearing a credential locally alone does not make
+it `true`. Its `source` value distinguishes the removed `device-login` minted
+key from a `pasted-key`. A pasted-key logout therefore reports `revoked: false`
+and `source: "pasted-key"` after removing the credential locally.
+
+The `logout --json` rows define the other result-valued branch, reported when
+the selected profile is already signed out. The same signed-out shape applies
+when `--profile` names a profile. It has `revoked: false` and `signed_in: false`;
+`revoked` retains the issuer-confirmation meaning above, while `signed_in`
+reports the absence of a stored sign-in and does not deny that an environment
+key still supplies a session. The optional `note` appears only while a nonblank
+`AIAND_API_KEY` is present and is exactly `AIAND_API_KEY still applies until
+unset`; it is omitted otherwise. All listed fields in both logout reports,
+including the optional `note`, are stable until 2.0. Unlisted additive fields
+in either result are experimental, extension-only, and outside the 1.0
+stability promise, and consumers must ignore fields they do not know.
 
 Only the documents and fields described above are covered by this contract.
 Every unlisted `--json` output, including all other login output, remains

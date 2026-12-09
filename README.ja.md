@@ -690,6 +690,15 @@ aiand config path                                # ファイルの場所
 | `login --with-token --json` | `profile` | `string` | 選択されたプロファイル名 |
 | `login --with-token --json` | `source` | `string` | このレポートでは常に `pasted-key` |
 | `login --with-token --json` | `storage` | `string` | 貼り付けキーを保持するストレージ層の ID |
+| `logout --profile default --json` | `version` | `1` | 単一プロファイルのログアウト成功レポートについて、CLI が管理する JSON スキーマバージョン |
+| `logout --profile default --json` | `profile` | `string` | 選択されたプロファイル名 |
+| `logout --profile default --json` | `revoked` | `boolean` | ローカルの認証情報の削除だけでなく、発行元がプロファイルの発行キーの失効を確認したかどうか |
+| `logout --profile default --json` | `source` | `string` | 削除した認証情報のソース。ブラウザまたはデバイスで発行されたキーは `device-login`、貼り付けキーは `pasted-key` |
+| `logout --json` | `version` | `1` | 単一プロファイルのサインアウト済みログアウトレポートについて、CLI が管理する JSON スキーマバージョン |
+| `logout --json` | `profile` | `string` | 選択されたプロファイル名 |
+| `logout --json` | `revoked` | `boolean` | 常に `false`。このサインアウト済みレポートでは発行元が失効を確認していない |
+| `logout --json` | `signed_in` | `boolean` | 常に `false`。環境変数キーがセッションを提供している場合でも、選択されたプロファイルに保存済みサインインがない |
+| `logout --json` | `note` | `optional string` | 空白でない `AIAND_API_KEY` が存在する間だけ、正確な値 `AIAND_API_KEY still applies until unset` で存在し、それ以外では省略 |
 | `init opencode codex --json` | `version` | `1` | CLI が管理するトップレベルの JSON スキーマバージョン |
 | `init opencode codex --json` | `agents` | `array` | エージェントごとのセットアップ結果 |
 | `init opencode codex --json` | `message` | `optional string` | 検出に関する案内。結果バッチでは省略 |
@@ -801,6 +810,10 @@ aiand config path                                # ファイルの場所
 `login --force --json` では、ブラウザまたはデバイスによる新規サインインが成功した場合、記載したすべてのフィールドが必須で、安定しています。これらの行は、上記の何も変更しないレポートではなく、ブラウザまたはデバイスによるサインインを実行する新規の `login --json` が出力するレポートも定義します。`user` とそのネストされた `id`、`email` フィールドは常に存在します。`org` は `null` の場合があります。null でない場合は、ネストされた `id` と `name` フィールドが必須です。`key` にはマスク済みの発行キーだけを含めます。このレポート内の、表にない追加フィールドは実験的なままで、1.0 の安定性の約束の対象外です。
 
 `login --with-token --json` では、貼り付けキーによるサインインが成功した場合、この 4 つのフィールドがすべて必須で、安定しています。`source` は常に `pasted-key` で、`storage` は貼り付けキーを保持するストレージ層の ID です。`login --paste --json` も同じ構造です。このレポートにオプションのフィールドはありません。この貼り付けキーのレポートにある、表にない追加フィールドは実験的なままです。ブラウザまたはデバイスによるサインイン成功時には、この貼り付けキーの構造ではなく、上記の別の `login --force --json` レポートを使います。
+
+`logout --profile default --json` の行は、`--profile` に他の名前を渡した場合も含め、あらゆる単一プロファイルのログアウトについて、成功した結果を値とする分岐を定義します。その `revoked` の値は、発行元が発行キーの失効を確認した場合だけ `true` です。ローカルの認証情報を削除しただけでは `true` になりません。その `source` の値は、削除した `device-login` の発行キーと `pasted-key` を区別します。したがって、貼り付けキーのログアウトでは、ローカルの認証情報を削除した後に `revoked: false`、`source: "pasted-key"` を報告します。
+
+`logout --json` の行は、選択されたプロファイルがすでにサインアウト済みの場合に報告される、もう 1 つの結果を値とする分岐を定義します。`--profile` でプロファイル名を指定した場合も、同じサインアウト済みの構造が適用されます。この分岐は `revoked: false`、`signed_in: false` を持ちます。`revoked` は上記の発行元による確認という意味を保持し、`signed_in` は保存済みサインインがないことを報告するもので、環境変数キーがセッションを提供していないことを意味するものではありません。省略可能な `note` は空白でない `AIAND_API_KEY` が存在する間だけ現れ、値は正確に `AIAND_API_KEY still applies until unset` で、それ以外では省略されます。省略可能な `note` を含む両方のログアウトレポートの記載済みフィールドはすべて、2.0 まで安定しています。どちらの結果でも、表にない追加フィールドは実験的な拡張専用のもので、1.0 の安定性の約束の対象外です。利用側は、知らないフィールドを無視しなければなりません。
 
 このコントラクトの対象は、上記のドキュメントとフィールドだけです。表にないすべての `--json` 出力(その他のログイン出力を含む)は実験的なままで、1.0 の安定性の約束の対象外です。
 
