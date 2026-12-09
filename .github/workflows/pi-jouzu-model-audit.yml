@@ -1,0 +1,85 @@
+name: Pi and Jouzu nightly model audit
+
+# Run the offline Pi and Jouzu request-model audits against each release channel.
+on:
+  schedule:
+    - cron: "43 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      JOUZU_NO_UPDATE: "1"
+    strategy:
+      fail-fast: false
+      matrix:
+        agent: [pi, jouzu]
+        channel: [stable, latest, next]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.23.4
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - name: Resolve release channel
+        id: release
+        env:
+          AGENT: ${{ matrix.agent }}
+          CHANNEL: ${{ matrix.channel }}
+        run: |
+          set -euo pipefail
+          version="$(node scripts/agent-release-channels.mjs "$AGENT" "$CHANNEL")"
+          if [ -z "$version" ]; then
+            if [ "$CHANNEL" = "next" ]; then
+              printf 'SKIP %s next: no published next dist-tag is available\n' "$AGENT"
+              printf 'skip=true\n' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            printf 'FAIL %s %s resolved no version\n' "$AGENT" "$CHANNEL" >&2
+            exit 1
+          fi
+          case "$AGENT" in
+            pi) pkg="@earendil-works/pi-coding-agent" ;;
+            jouzu) pkg="jouzu" ;;
+            *) printf 'unknown agent: %s\n' "$AGENT" >&2; exit 1 ;;
+          esac
+          printf '%s release: channel=%s package=%s version=%s\n' "$AGENT" "$CHANNEL" "$pkg" "$version"
+          printf 'skip=false\npackage=%s\nversion=%s\n' "$pkg" "$version" >> "$GITHUB_OUTPUT"
+      - name: Install and verify selected release
+        if: steps.release.outputs.skip != 'true'
+        env:
+          AGENT: ${{ matrix.agent }}
+          PACKAGE: ${{ steps.release.outputs.package }}
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          # Override .npmrc min-release-age only for this ephemeral audit install so
+          # newly published latest/next releases are tested without changing repo policy.
+          NPM_CONFIG_MIN_RELEASE_AGE=0 npm install -g --ignore-scripts "${PACKAGE}@${VERSION}"
+          actual="$("$AGENT" --version 2>&1)"
+          printf '%s --version: %s\n' "$AGENT" "$actual"
+          ACTUAL="$actual" node -e '
+            const expected = process.env.VERSION;
+            const actual = process.env.ACTUAL ?? "";
+            const escaped = expected.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            const token = new RegExp(`(?<![0-9A-Za-z.+-])${escaped}(?![0-9A-Za-z+-])(?!\\.[0-9A-Za-z])`);
+            if (!token.test(actual)) {
+              throw new Error(`expected ${process.env.AGENT} version ${expected}, got ${JSON.stringify(actual.trim())}`);
+            }
+          '
+      - name: Run offline smoke and request-model audit
+        if: steps.release.outputs.skip != 'true'
+        env:
+          AGENT: ${{ matrix.agent }}
+        run: |
+          set -euo pipefail
+          node "scripts/${AGENT}-smoke.mjs"

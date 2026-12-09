@@ -1,0 +1,84 @@
+name: OpenCode and Codex nightly model audit
+
+# Run the offline OpenCode and Codex request-model audits against each release channel.
+on:
+  schedule:
+    - cron: "33 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        agent: [opencode, codex]
+        channel: [stable, latest, next]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.23.4
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - name: Resolve release channel
+        id: release
+        env:
+          AGENT: ${{ matrix.agent }}
+          CHANNEL: ${{ matrix.channel }}
+        run: |
+          set -euo pipefail
+          node scripts/release-channels.mjs "$AGENT" > "$RUNNER_TEMP/channels.json"
+          node -e '
+            const fs = require("node:fs");
+            const channels = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/channels.json`, "utf8"));
+            const entry = channels.find((item) => item.channel === process.env.CHANNEL);
+            if (!entry) throw new Error(`missing channel ${process.env.CHANNEL}`);
+            const out = process.env.GITHUB_OUTPUT;
+            if (entry.version === null) {
+              if (entry.channel !== "next") throw new Error(`${entry.agent}@${entry.channel} is unavailable`);
+              console.log(`SKIP ${entry.agent} ${entry.channel}: ${entry.skip}`);
+              fs.appendFileSync(out, "skip=true\n");
+              process.exit(0);
+            }
+            console.log(`${entry.agent} release: channel=${entry.channel} package=${entry.packageName} version=${entry.version}`);
+            fs.appendFileSync(out, `skip=false\npackage=${entry.packageName}\nversion=${entry.version}\n`);
+          '
+      - name: Install and verify selected release
+        if: steps.release.outputs.skip != 'true'
+        env:
+          AGENT: ${{ matrix.agent }}
+          PACKAGE: ${{ steps.release.outputs.package }}
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          # Override .npmrc min-release-age only for this ephemeral audit install so
+          # newly published latest/next releases are tested without changing repo policy.
+          # opencode-ai requires its postinstall to link the platform binary; this job
+          # carries no live gateway key or other secret.
+          NPM_CONFIG_MIN_RELEASE_AGE=0 npm install -g "${PACKAGE}@${VERSION}"
+          actual="$("$AGENT" --version 2>&1)"
+          printf '%s --version: %s\n' "$AGENT" "$actual"
+          ACTUAL="$actual" node -e '
+            const expected = process.env.VERSION;
+            const actual = process.env.ACTUAL ?? "";
+            const escaped = expected.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            const token = new RegExp(`(?<![0-9A-Za-z.+-])${escaped}(?![0-9A-Za-z+-])(?!\\.[0-9A-Za-z])`);
+            if (!token.test(actual)) {
+              throw new Error(`expected ${process.env.AGENT} version ${expected}, got ${JSON.stringify(actual.trim())}`);
+            }
+          '
+      - name: Run offline smoke and request-model audit
+        if: steps.release.outputs.skip != 'true'
+        env:
+          AGENT: ${{ matrix.agent }}
+        run: |
+          set -euo pipefail
+          node "scripts/${AGENT}-smoke.mjs"

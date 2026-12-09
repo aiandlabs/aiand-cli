@@ -1,0 +1,61 @@
+#!/usr/bin/env node
+
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
+const DEFAULT_ADAPTER_PATH = join(ROOT, "src", "agents", "claude", "adapter.ts");
+const CLAUDE_CODE_VERSION_RE = /\bexport\s+const\s+CLAUDE_CODE_VERSION\s*=\s*["']([^"']+)["']\s*;/;
+
+function nonEmptyString(value, label) {
+  if (typeof value !== "string" || value.trim() === "") {
+    throw new Error(`${label} must be a non-empty string`);
+  }
+  return value.trim();
+}
+
+/**
+ * Resolve the Claude Code contract matrix from the adapter's pinned installer
+ * version (`stable`) and npm's `dist-tags` (`latest` and optional `next`).
+ */
+export function resolveClaudeCodeContractMatrix({ adapterSource, distTags }) {
+  if (typeof adapterSource !== "string") {
+    throw new Error("adapterSource must be a string");
+  }
+  const match = CLAUDE_CODE_VERSION_RE.exec(adapterSource);
+  const stable = nonEmptyString(match?.[1], "CLAUDE_CODE_VERSION in src/agents/claude/adapter.ts");
+
+  if (distTags === null || typeof distTags !== "object" || Array.isArray(distTags)) {
+    throw new Error("npm dist-tags must be an object");
+  }
+  const latest = nonEmptyString(distTags.latest, "npm dist-tag latest");
+
+  const entries = [
+    { channel: "stable", version: stable },
+    { channel: "latest", version: latest },
+  ];
+  if (Object.hasOwn(distTags, "next")) {
+    const next = nonEmptyString(distTags.next, "npm dist-tag next");
+    entries.push({ channel: "next", version: next });
+  }
+  return entries;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    const args = process.argv.slice(2);
+    if (args.length !== 1) {
+      throw new Error("usage: channels.mjs <dist-tags.json>");
+    }
+    const adapterSource = readFileSync(DEFAULT_ADAPTER_PATH, "utf8");
+    const distTags = JSON.parse(readFileSync(args[0], "utf8"));
+    const include = resolveClaudeCodeContractMatrix({ adapterSource, distTags });
+    process.stdout.write(`${JSON.stringify({ include })}\n`);
+  } catch (error) {
+    process.stderr.write(
+      `claude-contract-channels: ${error instanceof Error ? error.message : String(error)}\n`,
+    );
+    process.exitCode = 1;
+  }
+}

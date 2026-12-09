@@ -3,10 +3,11 @@ name: Claude Code contract
 # aiand claude relies on undocumented Claude Code settings behaviour; catch releases that change it.
 on:
   schedule:
-    - cron: "23 6 * * 1"
+    - cron: "23 6 * * *"
   workflow_dispatch:
   pull_request:
     paths:
+      - ".github/workflows/claude-contract.yml"
       - "src/agents/claude/**"
       - "src/agents/launch.ts"
       - "src/commands/agent.ts"
@@ -18,34 +19,74 @@ permissions:
   contents: read
 
 jobs:
-  contract:
+  matrix:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        tag: [stable, latest, next]
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.resolve.outputs.matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22
+          node-version: 22.23.4
+          cache: npm
+      - name: Resolve Claude Code release channels
+        id: resolve
+        run: |
+          set -euo pipefail
+          npm view @anthropic-ai/claude-code dist-tags --json > "$RUNNER_TEMP/dist-tags.json"
+          matrix="$(node scripts/claude-contract/channels.mjs "$RUNNER_TEMP/dist-tags.json")"
+          printf 'Claude Code contract matrix: %s\n' "$matrix"
+          printf 'matrix=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
+
+  contract:
+    needs: matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.matrix.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.23.4
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm run build
-      - name: Resolve Claude Code ${{ matrix.tag }}
-        id: version
-        run: echo "version=$(npm view @anthropic-ai/claude-code@${{ matrix.tag }} version)" >> "$GITHUB_OUTPUT"
-      - run: docker build -t aiand-claude-contract --build-arg VERSIONS=${{ steps.version.outputs.version }} scripts/claude-contract
-      - run: |
+      - name: Record resolved channel and version
+        env:
+          CHANNEL: ${{ matrix.channel }}
+          VERSION: ${{ matrix.version }}
+        run: |
+          set -euo pipefail
           mkdir -p contract-out
+          node -e '
+            const fs = require("node:fs");
+            const payload = { channel: process.env.CHANNEL, version: process.env.VERSION };
+            fs.writeFileSync("contract-out/resolved.json", `${JSON.stringify(payload, null, 2)}\n`);
+            console.log(`Claude Code release: channel=${payload.channel} version=${payload.version}`);
+          '
+      - name: Build contract container
+        env:
+          VERSION: ${{ matrix.version }}
+        run: |
+          set -euo pipefail
+          docker build -t aiand-claude-contract --build-arg "VERSIONS=$VERSION" scripts/claude-contract
+      - name: Run contract suite
+        env:
+          VERSION: ${{ matrix.version }}
+        run: |
+          set -euo pipefail
           docker run --rm --network none -e CONTRACT_OUT=/out \
             -v "$PWD:/src:ro" -v "$PWD/contract-out:/out" \
-            aiand-claude-contract node /src/scripts/claude-contract/run.mjs ${{ steps.version.outputs.version }}
+            aiand-claude-contract node /src/scripts/claude-contract/run.mjs "$VERSION"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: claude-contract-${{ matrix.tag }}
+          name: claude-contract-${{ matrix.channel }}
           path: contract-out/
