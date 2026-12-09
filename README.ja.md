@@ -699,6 +699,42 @@ aiand config path                                # ファイルの場所
 | `logout --json` | `revoked` | `boolean` | 常に `false`。このサインアウト済みレポートでは発行元が失効を確認していない |
 | `logout --json` | `signed_in` | `boolean` | 常に `false`。環境変数キーがセッションを提供している場合でも、選択されたプロファイルに保存済みサインインがない |
 | `logout --json` | `note` | `optional string` | 空白でない `AIAND_API_KEY` が存在する間だけ、正確な値 `AIAND_API_KEY still applies until unset` で存在し、それ以外では省略 |
+| `logout --all --force --json` | `version` | `1` | 全プロファイルのログアウトの完了レポートと部分レポートについて、CLI が管理する JSON スキーマバージョン |
+| `logout --all --force --json` | `complete` | `boolean` | revoke だけが成功したかではなく、集計されたクリーンアップ全体が完全に完了したかどうか |
+| `logout --all --force --json` | `profiles` | `array` | インストーラーが未 revoke のキーを特定するために使う、プロファイルごとのサインインと revoke の結果 |
+| `logout --all --force --json` | `profiles[].profile` | `string` | この行が認証情報と revoke の結果を報告するプロファイル名 |
+| `logout --all --force --json` | `profiles[].source` | `string` | 認証情報のソース。ブラウザまたはデバイスで発行されたキーは `device-login`、貼り付けキーは `pasted-key`、保存済み認証情報を分類できない場合は `unknown` |
+| `logout --all --force --json` | `profiles[].revoked` | `boolean` | ローカルの認証情報の削除だけでなく、発行元がこのプロファイルの発行キーの失効を確認したかどうか。貼り付けキーでは常に `false` |
+| `logout --all --force --json` | `profiles[].kept` | `optional boolean` | 読み取れないサインインまたは revoke の失敗により、後で revoke を再試行するため認証情報を保持する場合に `true` として存在 |
+| `logout --all --force --json` | `profiles[].error` | `optional string` | 認証情報を読み取れない場合、リフレッシュトークンがない場合、発行元を証明できない場合、または revoke に失敗した場合の診断メッセージ |
+| `logout --all --force --json` | `profiles[].http_status` | `optional number` | 発行元が revoke リクエストに応答した場合の HTTP ステータス |
+| `logout --all --force --json` | `console_url` | `optional string` | `pasted-key` のプロファイルが少なくとも 1 つ報告される場合にだけ存在し、貼り付けキーを revoke するコンソールページを示す |
+| `logout --all --force --json` | `agents` | `array` | エージェントごとの配線解除の結果 |
+| `logout --all --force --json` | `agents[].agent` | `string` | 正規の登録済みエージェント ID |
+| `logout --all --force --json` | `agents[].stripped` | `boolean` | アダプターが ai& 配線を解除したかどうか |
+| `logout --all --force --json` | `agents[].error` | `optional string` | 配線を解除できなかったエージェントの診断メッセージ |
+| `logout --all --force --json` | `agents[].notes` | `optional array` | アダプターが提供するクリーンアップの注記。ない場合は省略 |
+| `logout --all --force --json` | `agents[].notes[]` | `optional string` | アダプターが提供する 1 つのクリーンアップ注記 |
+| `logout --all --force --json` | `keys_left_on_disk` | `array` | クリーンアップ後も ai& キーが残っているエージェント管理ファイルのパス |
+| `logout --all --force --json` | `keys_left_on_disk[]` | `string` | ai& キーが残っている 1 つのエージェント管理ファイルのパス |
+| `logout --all --force --json` | `overlays` | `object` | 残ったセッションオーバーレイのクリーンアップサマリー |
+| `logout --all --force --json` | `overlays.removed` | `number` | 削除された残存セッションオーバーレイの数 |
+| `logout --all --force --json` | `overlays.in_use` | `array` | 実行中の aiand セッションがまだ使用しているセッションオーバーレイのディレクトリ |
+| `logout --all --force --json` | `overlays.in_use[]` | `string` | 使用中の 1 つのセッションオーバーレイディレクトリ |
+| `logout --all --force --json` | `overlays.unmarked_with_key` | `array` | ai& キーが残っていて手動で削除する必要がある、マーカーのない旧セッションディレクトリ |
+| `logout --all --force --json` | `overlays.unmarked_with_key[]` | `string` | ai& キーが残っている、マーカーのない 1 つの旧セッションディレクトリ |
+| `logout --all --force --json` | `overlays.failed` | `array` | 削除できなかったセッションオーバーレイのディレクトリ |
+| `logout --all --force --json` | `overlays.failed[].dir` | `string` | 削除できなかったセッションオーバーレイのディレクトリ |
+| `logout --all --force --json` | `overlays.failed[].reason` | `string` | セッションオーバーレイのディレクトリを削除できなかった理由 |
+| `logout --all --force --json` | `config_dir` | `object` | 選択された設定ディレクトリの最終状態 |
+| `logout --all --force --json` | `config_dir.path` | `string` | 正規化された設定ディレクトリのパス。存在しなかった場合は解決された選択パス |
+| `logout --all --force --json` | `config_dir.removed` | `boolean` | 設定ディレクトリが削除されたかどうか |
+| `logout --all --force --json` | `config_dir.left` | `array` | aiand が所有しないため残され、設定ディレクトリの完全な削除を妨げたエントリ |
+| `logout --all --force --json` | `config_dir.left[]` | `string` | 設定ディレクトリに残された 1 つのエントリ |
+| `logout --all --force --json` | `config_dir.kept` | `array` | revoke の再試行または未完了のエージェントクリーンアップのため保持されたサインインまたはスナップショットのエントリ |
+| `logout --all --force --json` | `config_dir.kept[]` | `string` | 設定ディレクトリに保持された 1 つのサインインまたはスナップショットのエントリ |
+| `logout --all --force --json` | `problems` | `array` | インストーラーをフェイルクローズさせる、認証情報・オーバーレイ・設定クリーンアップの操作上の診断メッセージ |
+| `logout --all --force --json` | `problems[]` | `string` | 1 つの操作上のクリーンアップ診断メッセージ |
 | `init opencode codex --json` | `version` | `1` | CLI が管理するトップレベルの JSON スキーマバージョン |
 | `init opencode codex --json` | `agents` | `array` | エージェントごとのセットアップ結果 |
 | `init opencode codex --json` | `message` | `optional string` | 検出に関する案内。結果バッチでは省略 |
@@ -814,6 +850,10 @@ aiand config path                                # ファイルの場所
 `logout --profile default --json` の行は、`--profile` に他の名前を渡した場合も含め、あらゆる単一プロファイルのログアウトについて、成功した結果を値とする分岐を定義します。その `revoked` の値は、発行元が発行キーの失効を確認した場合だけ `true` です。ローカルの認証情報を削除しただけでは `true` になりません。その `source` の値は、削除した `device-login` の発行キーと `pasted-key` を区別します。したがって、貼り付けキーのログアウトでは、ローカルの認証情報を削除した後に `revoked: false`、`source: "pasted-key"` を報告します。
 
 `logout --json` の行は、選択されたプロファイルがすでにサインアウト済みの場合に報告される、もう 1 つの結果を値とする分岐を定義します。`--profile` でプロファイル名を指定した場合も、同じサインアウト済みの構造が適用されます。この分岐は `revoked: false`、`signed_in: false` を持ちます。`revoked` は上記の発行元による確認という意味を保持し、`signed_in` は保存済みサインインがないことを報告するもので、環境変数キーがセッションを提供していないことを意味するものではありません。省略可能な `note` は空白でない `AIAND_API_KEY` が存在する間だけ現れ、値は正確に `AIAND_API_KEY still applies until unset` で、それ以外では省略されます。省略可能な `note` を含む両方のログアウトレポートの記載済みフィールドはすべて、2.0 まで安定しています。どちらの結果でも、表にない追加フィールドは実験的な拡張専用のもので、1.0 の安定性の約束の対象外です。利用側は、知らないフィールドを無視しなければなりません。
+
+`logout --all --force --json` の行は、全プロファイルのログアウトについて、結果を値とする両方の分岐を定義します。`complete` は revoke だけのフラグではなく、集計されたクリーンアップの結果です。読み取れない認証情報と設定、エージェントの配線解除の失敗、ディスクに残ったキー、使用中または削除に失敗したオーバーレイ、キーを保持するマーカーのない旧オーバーレイ、対象の変更、削除されなかった設定エントリ、`problems` も考慮します。貼り付けキーはローカルでは削除されますが、リモートでは有効なままで、`revoked: false` になります。貼り付けキーがあるだけではクリーンアップは未完了になりません。完了レポートは `complete: true` で、終了コード 0 です。部分レポートは `complete: false` ですが、終了コード 1 で終了する前に JSON が stdout に出力されます。`console_url` は `pasted-key` のプロファイルが少なくとも 1 つ報告される場合にだけ存在します。部分レポートのプロファイル行では、`kept: true` は revoke を再試行するためサインインを保持したことを、`error` は認証情報または revoke の失敗の説明を、`http_status` は発行元が応答した場合の HTTP ステータスを示します。事前確認による拒否は、結果を値とするレポートではなくエラーのままで、この JSON ドキュメントは出力されません。
+
+全プロファイルのレポートに記載したフィールドは、省略可能なフィールドと配列要素を含め、すべて 2.0 まで安定しています。ネストされたプロファイル、エージェント、オーバーレイ、削除失敗オーバーレイ、設定ディレクトリの各オブジェクトを含むレポート内のどこにあっても、表にない追加フィールドは実験的な拡張専用のもので、1.0 の安定性の約束の対象外です。利用側は、知らないフィールドを無視しなければなりません。
 
 このコントラクトの対象は、上記のドキュメントとフィールドだけです。表にないすべての `--json` 出力(その他のログイン出力を含む)は実験的なままで、1.0 の安定性の約束の対象外です。
 

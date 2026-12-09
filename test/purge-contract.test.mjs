@@ -102,6 +102,7 @@ function cli(box, args, environment = {}) {
       AIAND_HOME: box.home,
       AIAND_CONFIG_DIR: box.cfg,
       AIAND_API_KEY: undefined,
+      AIAND_KEY_STORAGE: "plaintext",
       AIAND_BASE_URL: "http://127.0.0.1:9",
       AIAND_AUTH_URL: undefined,
       ...environment,
@@ -120,6 +121,8 @@ describe("logout --all --force --json, as install.sh reads it", () => {
     const { code, stdout } = await cli(box, ["logout", "--all", "--force", "--json"]);
     assert.equal(code, 0);
     const report = JSON.parse(stdout);
+    assert.equal(report.version, 1);
+    assert.equal(report.complete, true);
     assert.deepEqual(
       report.profiles.map((p) => [p.profile, p.source, p.revoked]),
       [
@@ -128,6 +131,7 @@ describe("logout --all --force --json, as install.sh reads it", () => {
         ["mine", "pasted-key", false],
       ],
     );
+    assert.equal(report.console_url, "https://console.aiand.com/api-keys");
     assert.deepEqual(installerVerdict(stdout), []);
   });
 
@@ -138,6 +142,16 @@ describe("logout --all --force --json, as install.sh reads it", () => {
     });
     const { code, stdout } = await cli(box, ["logout", "--all", "--force", "--json"]);
     assert.equal(code, 1);
+    const report = JSON.parse(stdout);
+    assert.equal(report.version, 1);
+    assert.equal(report.complete, false);
+    assert.equal(Object.hasOwn(report, "console_url"), false);
+    const work = report.profiles.find((profile) => profile.profile === "work");
+    assert.ok(work, "the report names the work profile");
+    assert.equal(work.revoked, false);
+    assert.equal(work.kept, true);
+    assert.equal(work.http_status, 500);
+    assert.match(work.error, /HTTP 500/);
     assert.deepEqual(installerVerdict(stdout), ["work"]);
   });
 
