@@ -45,9 +45,8 @@
 // one JSON line per request, --label names this gateway, --cert/--key serve HTTPS.
 //
 // Response shapes match src/api/account.ts (/api/user, /api/orgs) and
-// src/api/device.ts startDeviceAuthorization (/auth/device/code) and token
-// polling/rotation (/auth/device/token) exactly, and the 429 headers match
-// src/api/client.ts HEADERS.RATE_LIMIT_POLICY plus Retry-After.
+// src/api/device.ts rotateTokens (/auth/device/token) exactly, and the 429
+// headers match src/api/client.ts HEADERS.RATE_LIMIT_POLICY plus Retry-After.
 // /v1/models returns a small catalog that includes the curated preferred
 // default (zai-org/glm-5.3). POST /v1/chat/completions echoes the request
 // model so run/chat default-resolution tests can assert what the CLI sent.
@@ -65,14 +64,6 @@ const HAPPY_USER = { id: "u1", email: "happy@example.com" };
 const HAPPY_ORGS = [{ id: "org_1", name: "Happy Org" }];
 const REFRESH_USER = { id: "u1", email: "refreshed@example.com" };
 const REFRESH_ORGS = [{ id: "org_1", name: "Refreshed Org" }];
-const DEVICE_CODE_RESPONSE = {
-  device_code: "mock-device-code",
-  user_code: "BCDF-GHJK",
-  verification_uri: "/auth/device?user_code=BCDF-GHJK",
-  verification_uri_complete: "",
-  expires_in: 600,
-  interval: 0,
-};
 const TWO_ORGS = [
   { id: "org_1", name: "First Org" },
   { id: "org_2", name: "Second Org" },
@@ -486,7 +477,10 @@ function handle(req, res) {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
   const { scenario, rest } = splitScenario(url.pathname);
 
-  if (logFile && (req.method !== "POST" || rest === "/auth/device/token")) {
+  if (
+    logFile &&
+    (req.method !== "POST" || rest === "/auth/device/code" || rest === "/auth/device/token")
+  ) {
     logRequest(req, url.pathname, "");
   }
 
@@ -534,7 +528,15 @@ function handle(req, res) {
 
   if (rest === "/auth/device/code" && req.method === "POST") {
     handleBody(req, () => {
-      if (!res.writableEnded) reply(res, 200, DEVICE_CODE_RESPONSE);
+      if (res.writableEnded) return;
+      reply(res, 200, {
+        device_code: "dc-mock-device",
+        user_code: "BCDF-GHJK",
+        verification_uri: "/auth/device?user_code=BCDF-GHJK",
+        verification_uri_complete: "",
+        expires_in: 600,
+        interval: 0,
+      });
     });
     return;
   }
@@ -590,6 +592,23 @@ function handle(req, res) {
       return reply(res, 200, { object: "list", data: USAGE_CONTRACT_METRICS });
     }
     return reply(res, 200, { object: "list", data: [] });
+  }
+
+  if (rest === "/v1/api.json") {
+    return reply(res, 200, {
+      opencode: {
+        models: Object.fromEntries(
+          SIGNED_IN_CATALOG.map((model) => [
+            model.id,
+            {
+              id: model.id,
+              name: model.name,
+              limit: { context: model.context_window, output: model.max_output_tokens },
+            },
+          ]),
+        ),
+      },
+    });
   }
 
   if (rest === "/v1/models") {

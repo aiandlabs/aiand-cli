@@ -13,11 +13,12 @@ import {
 import { AGENTS } from "../agents/registry.js";
 import { agentOff, agentOn, agentStatus, sessionCatalog } from "../agents/setup.js";
 import type { AgentAdapter, Verb } from "../agents/types.js";
-import { requireSessionKey } from "../auth/session.js";
+import { applyManagedEndpoint, requireSessionKey } from "../auth/session.js";
 import { bool, type Parsed, parse, str } from "../cli/args.js";
 import { CliError } from "../cli/errors.js";
 import { err, fields, json, out, printNotes, safeLine, style, styled } from "../cli/output.js";
 import { agentHome, resolveProfile } from "../config.js";
+import { readManagedPolicy } from "../policy.js";
 import { run as runSession } from "./run-agent.js";
 
 const VERBS: Verb[] = ["on", "off", "status"];
@@ -127,8 +128,9 @@ async function runOpen(
   if (adapter.id === "copilot" && probe?.active) {
     const [requestedModel] = takeFlagValues(passthrough, ["--model"]).values.slice(-1);
     if (requestedModel !== undefined) {
-      const { apiUrl } = resolveProfile(profile);
+      applyManagedEndpoint(await readManagedPolicy(), profile);
       const { key } = await requireSessionKey(profile);
+      const { apiUrl } = resolveProfile(profile);
       const signedInCatalog = await sessionCatalog(key, apiUrl);
       const catalog = toolCallingCatalog(signedInCatalog ?? (await getCatalog(apiUrl)));
       const validateModel: typeof validateCatalogModel = validateAllowedCatalogModel;
