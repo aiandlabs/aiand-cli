@@ -1312,6 +1312,40 @@ const stableJsonManifest = [
   { invocation: "run --no-stream --json", field: "cost", type: "number" },
   { invocation: "run --no-stream --json", field: "currency", type: "string" },
   { invocation: "run --no-stream --json", field: "inference_ms", type: "number" },
+  { invocation: "whoami --json", field: "version", type: "1" },
+  { invocation: "whoami --json", field: "profile", type: "string" },
+  { invocation: "whoami --json", field: "api_url", type: "string" },
+  { invocation: "whoami --json", field: "auth_url", type: "string" },
+  { invocation: "whoami --json", field: "user", type: "nullable object" },
+  { invocation: "whoami --json", field: "user.id", type: "string" },
+  { invocation: "whoami --json", field: "user.email", type: "string" },
+  { invocation: "whoami --json", field: "org", type: "nullable object" },
+  { invocation: "whoami --json", field: "org.id", type: "string" },
+  { invocation: "whoami --json", field: "org.name", type: "string" },
+  { invocation: "whoami --json", field: "organizations", type: "array" },
+  { invocation: "whoami --json", field: "organizations[].id", type: "string" },
+  { invocation: "whoami --json", field: "organizations[].name", type: "string" },
+  { invocation: "whoami --json", field: "key", type: "string" },
+  { invocation: "whoami --json", field: "key_expires_at", type: "nullable string" },
+  { invocation: "whoami --json", field: "source", type: "string" },
+  { invocation: "whoami --json", field: "storage", type: "nullable string" },
+  { invocation: "whoami --local --json", field: "version", type: "1" },
+  { invocation: "whoami --local --json", field: "profile", type: "string" },
+  { invocation: "whoami --local --json", field: "api_url", type: "string" },
+  { invocation: "whoami --local --json", field: "auth_url", type: "string" },
+  { invocation: "whoami --local --json", field: "user", type: "nullable object" },
+  { invocation: "whoami --local --json", field: "user.id", type: "string" },
+  { invocation: "whoami --local --json", field: "user.email", type: "string" },
+  { invocation: "whoami --local --json", field: "org", type: "nullable object" },
+  { invocation: "whoami --local --json", field: "org.id", type: "string" },
+  { invocation: "whoami --local --json", field: "org.name", type: "string" },
+  { invocation: "whoami --local --json", field: "organizations", type: "array" },
+  { invocation: "whoami --local --json", field: "organizations[].id", type: "string" },
+  { invocation: "whoami --local --json", field: "organizations[].name", type: "string" },
+  { invocation: "whoami --local --json", field: "key", type: "string" },
+  { invocation: "whoami --local --json", field: "key_expires_at", type: "nullable string" },
+  { invocation: "whoami --local --json", field: "source", type: "string" },
+  { invocation: "whoami --local --json", field: "storage", type: "nullable string" },
   { invocation: "login --json", field: "version", type: "1" },
   { invocation: "login --json", field: "profile", type: "string" },
   { invocation: "login --json", field: "source", type: "string" },
@@ -1635,6 +1669,10 @@ async function runFollowJsonContract(env) {
  * @returns {Promise<Record<string, unknown>>}
  */
 async function jsonContractDocument(invocation) {
+  const whoamiRemoteJson = invocation === "whoami --json";
+  const whoamiLocalJson = invocation === "whoami --local --json";
+  const whoamiLocalKey = "sk-test-contract-whoami-local-pasted-key";
+  const whoamiExpiresAt = 1893456000;
   const agentOn = invocation === "<agent> on --json";
   const runJson = invocation === "run --json" || invocation === "run --no-stream --json";
   const logsJson = invocation === "logs --json";
@@ -1654,7 +1692,62 @@ async function jsonContractDocument(invocation) {
   const signedOutLogoutJson = invocation === "logout --json";
   const logoutAllJson = invocation === "logout --all --force --json";
   let result;
-  if (logsJson || logsFollowJson) {
+  if (whoamiRemoteJson) {
+    await withMockGateway(async ({ url }) => {
+      const home = join(override, "home");
+      result = await runCli(invocation.split(/\s+/), {
+        env: cliEnv({
+          HOME: home,
+          USERPROFILE: home,
+          AIAND_HOME: home,
+          AIAND_CONFIG_DIR: override,
+          AIAND_PROFILE: undefined,
+          AIAND_API_KEY: FAKE_API_KEY,
+          AIAND_AUTH_URL: `${url}/stub/two-orgs`,
+          AIAND_ALLOW_KEY_TO: url,
+          AIAND_BASE_URL: `${url}/stub/two-orgs`,
+        }),
+        stdin: "ignore",
+      });
+    });
+  } else if (whoamiLocalJson) {
+    const home = join(override, "home");
+    const config = join(override, "config");
+    mkdirSync(home, { recursive: true });
+    mkdirSync(config, { recursive: true });
+    writeFileSync(
+      join(config, "credentials.json"),
+      JSON.stringify({
+        default: {
+          origin: "paste",
+          storage: "plaintext",
+          bound_to: { api_url: CLOSED_URL, auth_url: CLOSED_URL },
+          expires_at: whoamiExpiresAt,
+          user: { id: "u1", email: "cached@example.com" },
+          org: { id: "org_2", name: "Cached Org" },
+        },
+      }),
+    );
+    writeFileSync(
+      join(config, "credentials-plaintext.json"),
+      JSON.stringify({ default: JSON.stringify({ access_token: whoamiLocalKey }) }),
+    );
+    result = await runCli(invocation.split(/\s+/), {
+      env: cliEnv({
+        HOME: home,
+        USERPROFILE: home,
+        AIAND_HOME: home,
+        AIAND_CONFIG_DIR: config,
+        AIAND_PROFILE: undefined,
+        AIAND_API_KEY: undefined,
+        AIAND_KEY_STORAGE: "plaintext",
+        AIAND_ALLOW_KEY_TO: CLOSED_URL,
+        AIAND_BASE_URL: CLOSED_URL,
+        AIAND_AUTH_URL: CLOSED_URL,
+      }),
+      stdin: "ignore",
+    });
+  } else if (logsJson || logsFollowJson) {
     await withMockGateway(async ({ url }) => {
       const env = cliEnv({
         AIAND_CONFIG_DIR: override,
@@ -1923,6 +2016,32 @@ async function jsonContractDocument(invocation) {
     output !== null && typeof output === "object" && !Array.isArray(output),
     `${invocation} returns a JSON object`,
   );
+  if (whoamiRemoteJson || whoamiLocalJson) {
+    assert.equal(output.version, 1);
+    assert.equal(output.profile, "default");
+    assert.equal(output.source, whoamiRemoteJson ? "AIAND_API_KEY" : "pasted-key");
+    assert.equal(output.storage, whoamiRemoteJson ? null : "plaintext");
+    assert.equal(
+      output.key_expires_at,
+      whoamiRemoteJson ? null : new Date(whoamiExpiresAt * 1000).toISOString(),
+    );
+    assert.equal(output.user.id, "u1");
+    assert.equal(output.user.email, whoamiRemoteJson ? "happy@example.com" : "cached@example.com");
+    assert.equal(output.org.id, whoamiRemoteJson ? "org_1" : "org_2");
+    assert.equal(output.org.name, whoamiRemoteJson ? "First Org" : "Cached Org");
+    assert.deepEqual(
+      output.organizations.map(({ id, name }) => ({ id, name })),
+      whoamiRemoteJson
+        ? [
+            { id: "org_1", name: "First Org" },
+            { id: "org_2", name: "Second Org" },
+          ]
+        : [{ id: "org_2", name: "Cached Org" }],
+      `${invocation} uses a nonempty organization fixture`,
+    );
+    const unmaskedKey = whoamiRemoteJson ? FAKE_API_KEY : whoamiLocalKey;
+    assert.equal(result.stdout.includes(unmaskedKey), false, `${invocation} masks the fixture key`);
+  }
   if (runJson) {
     assert.ok(
       Array.isArray(output.choices) && output.choices.length > 0,
@@ -2313,6 +2432,58 @@ test("JSON output logout --all --force --json reference permits extensions and o
     config_dir: { path: "~/.config/aiand", removed: true, left: [], kept: [] },
     problems: [],
   });
+});
+
+test("JSON output whoami --local --json reference permits extensions and nullable identity fields", () => {
+  const invocation = "whoami --local --json";
+  const rows = englishJson.filter((candidate) => candidate.invocation === invocation);
+  const nullableObjects = new Set(
+    rows.filter((row) => row.type === "nullable object").map((row) => row.field),
+  );
+  const check = (output) => {
+    for (const row of rows) {
+      assertJsonField(output, row, invocation, new Set(), "", nullableObjects);
+    }
+  };
+  const extended = {
+    version: 1,
+    profile: "default",
+    api_url: "http://127.0.0.1:9",
+    auth_url: "http://127.0.0.1:9",
+    user: { id: "u1", email: "cached@example.com", experimental_user_field: true },
+    org: { id: "org_2", name: "Cached Org", experimental_org_field: { retained: true } },
+    organizations: [
+      { id: "org_2", name: "Cached Org", experimental_organization_field: ["retained"] },
+    ],
+    key: "sk-test-...-key",
+    key_expires_at: "2030-01-01T00:00:00.000Z",
+    source: "pasted-key",
+    storage: "plaintext",
+    experimental_top_level_field: { retained: true },
+  };
+  check(extended);
+  check({
+    ...extended,
+    user: null,
+    org: null,
+    organizations: [],
+    key_expires_at: null,
+    source: "AIAND_API_KEY",
+    storage: null,
+  });
+
+  const missingProfile = structuredClone(extended);
+  delete missingProfile.profile;
+  assert.throws(() => check(missingProfile), /includes profile/);
+  assert.throws(() => check({ ...extended, version: 2 }), /version is literal 1/);
+  assert.throws(
+    () => check({ ...extended, user: { email: "cached@example.com", user_id: "u1" } }),
+    /user includes user\.id/,
+  );
+  assert.throws(
+    () => check({ ...extended, organizations: [{ id: "org_2", name: 2 }] }),
+    /name is a string/,
+  );
 });
 
 test("JSON output login --force --json reference permits extensions and a null org", () => {

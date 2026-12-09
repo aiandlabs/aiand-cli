@@ -674,6 +674,40 @@ aiand config path                                # ファイルの場所
 | `run --no-stream --json` | `cost` | `number` | メトリクスが利用可能な場合の補完コスト |
 | `run --no-stream --json` | `currency` | `string` | メトリクスが利用可能な場合のコスト通貨 |
 | `run --no-stream --json` | `inference_ms` | `number` | メトリクスが利用可能な場合の推論時間(ミリ秒) |
+| `whoami --json` | `version` | `1` | ゲートウェイで検証した ID レポート成功時について、CLI が管理する JSON スキーマバージョン |
+| `whoami --json` | `profile` | `string` | 選択されたプロファイル名 |
+| `whoami --json` | `api_url` | `string` | 解決された API ベース URL |
+| `whoami --json` | `auth_url` | `string` | 解決された認証ベース URL |
+| `whoami --json` | `user` | `nullable object` | ゲートウェイで検証したユーザー。利用できない場合は `null` |
+| `whoami --json` | `user.id` | `string` | `user` が null でない場合のユーザー識別子 |
+| `whoami --json` | `user.email` | `string` | `user` が null でない場合のユーザーのメールアドレス |
+| `whoami --json` | `org` | `nullable object` | 選択された組織。利用できない場合は `null` |
+| `whoami --json` | `org.id` | `string` | `org` が null でない場合の、選択された組織識別子 |
+| `whoami --json` | `org.name` | `string` | `org` が null でない場合の、選択された組織名 |
+| `whoami --json` | `organizations` | `array` | ゲートウェイが報告する組織。空の場合がある |
+| `whoami --json` | `organizations[].id` | `string` | 各エントリの組織識別子 |
+| `whoami --json` | `organizations[].name` | `string` | 各エントリの組織名 |
+| `whoami --json` | `key` | `string` | マスク済みのセッションキー。マスクされていない認証情報は含まない |
+| `whoami --json` | `key_expires_at` | `nullable string` | 保存されたキーの有効期限を表す ISO 8601 タイムスタンプ。利用できない場合は `null` |
+| `whoami --json` | `source` | `string` | セッションキーの発行元: `AIAND_API_KEY`、`pasted-key`、または `device-login` |
+| `whoami --json` | `storage` | `nullable string` | キーストレージ層の ID。利用できない場合は `null` |
+| `whoami --local --json` | `version` | `1` | キャッシュ済み ID レポート成功時について、CLI が管理する JSON スキーマバージョン |
+| `whoami --local --json` | `profile` | `string` | 選択されたプロファイル名 |
+| `whoami --local --json` | `api_url` | `string` | 解決された API ベース URL |
+| `whoami --local --json` | `auth_url` | `string` | 解決された認証ベース URL |
+| `whoami --local --json` | `user` | `nullable object` | キャッシュ済みユーザー。利用できない場合は `null` |
+| `whoami --local --json` | `user.id` | `string` | `user` が null でない場合のキャッシュ済みユーザー識別子 |
+| `whoami --local --json` | `user.email` | `string` | `user` が null でない場合のキャッシュ済みユーザーのメールアドレス |
+| `whoami --local --json` | `org` | `nullable object` | キャッシュ済み組織。利用できない場合は `null` |
+| `whoami --local --json` | `org.id` | `string` | `org` が null でない場合のキャッシュ済み組織識別子 |
+| `whoami --local --json` | `org.name` | `string` | `org` が null でない場合のキャッシュ済み組織名 |
+| `whoami --local --json` | `organizations` | `array` | キャッシュ済み組織がある場合はその組織だけを含む、0 または 1 エントリの配列 |
+| `whoami --local --json` | `organizations[].id` | `string` | 各エントリのキャッシュ済み組織識別子 |
+| `whoami --local --json` | `organizations[].name` | `string` | 各エントリのキャッシュ済み組織名 |
+| `whoami --local --json` | `key` | `string` | マスク済みのセッションキー。マスクされていない認証情報は含まない |
+| `whoami --local --json` | `key_expires_at` | `nullable string` | キャッシュ済みキーの有効期限を表す ISO 8601 タイムスタンプ。利用できない場合は `null` |
+| `whoami --local --json` | `source` | `string` | セッションキーの発行元: `AIAND_API_KEY`、`pasted-key`、または `device-login` |
+| `whoami --local --json` | `storage` | `nullable string` | キャッシュ済みキーストレージ層の ID。利用できない場合は `null` |
 | `login --json` | `version` | `1` | 何も変更しないログインレポートの JSON スキーマバージョン |
 | `login --json` | `profile` | `string` | 選択されたプロファイル名 |
 | `login --json` | `source` | `string` | 保持したセッションの発行元を示す `AIAND_API_KEY`、`pasted-key`、または `device-login` |
@@ -840,6 +874,10 @@ aiand config path                                # ファイルの場所
 `logs --json` は、トップレベルの `version` と `logs` 配列を持つ 1 つの JSON ドキュメントを出力します。エントリがない場合も `{ "version": 1, "logs": [] }` を出力します。一方、`logs --follow --json` は、初期シードの後に見つかった新しいエントリごとに独立した 1 つの NDJSON オブジェクトを出力します。各レコードは独自のトップレベルの `version` を持ち、単一ドキュメントの `logs` エンベロープでは包まれません。表にないゲートウェイ由来のログエントリの追加フィールドは、どちらのモードでも実験的なままで、1.0 の安定性の約束の対象外です。
 
 `run --json` のデフォルトのストリーミングモードは、`run --no-stream --json` と同じ補完の形を再構成します。`choices[].message.reasoning_content` は推論が存在する場合に含まれます。`cost`、`currency`、`inference_ms` は、ストリーミングの metrics イベントまたは非ストリーミングのレスポンスヘッダーからメトリクスが利用可能な場合に含まれます。表にないゲートウェイ由来の補完・メッセージ・使用量の追加フィールドは実験的なままで、1.0 の安定性の約束の対象外です。
+
+`whoami --json` の成功レポートは、セッションキーをゲートウェイで検証し、ゲートウェイで検証したユーザーと組織一覧を報告します。一方、`whoami --local --json` の成功レポートは、ゲートウェイへの接続や再検証を行わず、保存されたアイデンティティキャッシュとキャッシュ済みの有効期限を読み取ります。保存済み認証情報では、`organizations` にはキャッシュ済み組織がある場合にその組織だけが含まれます。どちらのレポートでも、選択したプロファイルと解決したエンドポイントを保持し、キーをマスクします。`user`、`org`、`key_expires_at`、`storage` フィールドは nullable です。`user` または `org` が null でない場合は、記載したネストされたフィールドが必須です。`organizations` の各エントリには、記載した `id` と `name` フィールドが必要です(配列自体は空でも構いません)。
+
+`AIAND_API_KEY` セッションでは、`source` は正確に `AIAND_API_KEY` です。このキーには保存済み認証情報がないため、別のキャッシュ済みサインインがディスクに残っていても、`key_expires_at` と `storage` はどちらも `null` です。保存された貼り付けキーでも、有効期限が記録されていなければ null になります。それ以外の保存済みセッションでは、`pasted-key` または `device-login` と、利用可能な場合はストレージ層の ID を報告します。記載したすべてのフィールドと数値リテラルの `version: 1` は、2.0 まで安定しています。トップレベルのレポート、`user`、`org`、各組織エントリを含むあらゆるレベルにある、表にない追加フィールドは実験的な拡張専用のもので、1.0 の安定性の約束の対象外です。利用側は、知らないフィールドを無視しなければなりません。
 
 `login --json` のこれらの行は、現在、何も変更しない次の 2 つのレポートだけを対象とします。`AIAND_API_KEY` をセッションとして使い、何も保存しない場合と、対話形式のユーザーが置き換えを拒否して既存セッションを保持する場合です。`source` は、環境変数キーのレポートでは `AIAND_API_KEY`、保持した貼り付けキーのセッションでは `pasted-key`、保持したブラウザまたはデバイスログインのセッションでは `device-login` です。これらの何も変更しないレポートでは、記載した 3 つのフィールドのみが安定しています。
 
