@@ -51,7 +51,8 @@ import { deleteSecret } from "../secrets.js";
 const WIPE_OUTSIDE_HOME_ENV = "AIAND_WIPE_OUTSIDE_HOME";
 /** How long `logout --all` waits on an agent's config lock before reporting that agent unfinished. */
 const LOGOUT_ALL_AGENT_LOCK_WAIT_MS = 10_000;
-const AGENT_LOCK_FILE = /^agent-[a-z0-9][a-z0-9-]*(\.steal)?$/;
+const AGENT_LOCK_FILE = /^agent-([a-z0-9][a-z0-9-]*)(\.steal)?$/;
+const KNOWN_AGENT_IDS = new Set(AGENTS.map((agent) => agent.id));
 
 export type LogoutAllOptions = {
   force?: boolean;
@@ -179,9 +180,9 @@ export async function wipeConfigDir(real: string, plan: WipePlan): Promise<WipeR
   const names = isDir ? await readdir(dir) : [];
   for (const name of names) {
     const agentLock = AGENT_LOCK_FILE.exec(name);
-    if (agentLock === null) continue;
+    if (!agentLock?.[1] || !KNOWN_AGENT_IDS.has(agentLock[1])) continue;
     const path = join(dir, name);
-    if (await shouldKeepAgentLock(path, agentLock[1] === ".steal")) continue;
+    if (await shouldKeepAgentLock(path, agentLock[2] === ".steal")) continue;
     await unlink(path).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "ENOENT") throw error;
     });

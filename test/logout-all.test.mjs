@@ -926,12 +926,16 @@ describe("logout --all only wipes a directory that proves it is aiand's (serial)
     utimesSync(expiredGuard, expiredAt, expiredAt);
     writeFileSync(join(cfg, "locks", "agent-jouzu"), `${DEAD_PID} 0123456789abcdef`);
     writeFileSync(join(cfg, "locks", "agent-copilot-app"), `${DEAD_PID} 0123456789abcdef`);
+    const foreignAgentLike = join(cfg, "locks", "agent-userdata");
+    writeFileSync(foreignAgentLike, `${DEAD_PID} 0123456789abcdef`);
+    utimesSync(foreignAgentLike, expiredAt, expiredAt);
     writeFileSync(join(cfg, "locks", "agent-notes"), "keep\n");
     writeFileSync(join(cfg, "locks", "important"), "keep\n");
     const captured = await runAll({ json: true }, logoutAllCommand);
     const report = JSON.parse(cliStdout(captured));
     assert.equal(readFileSync(join(cfg, "locks", "important"), "utf8"), "keep\n");
     assert.equal(readFileSync(join(cfg, "locks", "agent-notes"), "utf8"), "keep\n");
+    assert.equal(readFileSync(foreignAgentLike, "utf8"), `${DEAD_PID} 0123456789abcdef`);
     assert.equal(existsSync(join(cfg, "locks", "refresh-default")), false);
     assert.equal(existsSync(join(cfg, "locks", "agent-pi")), false);
     assert.equal(existsSync(join(cfg, "locks", "agent-pi.steal")), false);
@@ -939,7 +943,11 @@ describe("logout --all only wipes a directory that proves it is aiand's (serial)
     assert.equal(existsSync(join(cfg, "locks", "agent-copilot-app")), false);
     assert.equal(existsSync(join(cfg, "config.json")), false);
     assert.equal(report.config_dir.removed, false);
-    assert.deepEqual(report.config_dir.left, ["locks/agent-notes", "locks/important"]);
+    assert.deepEqual(report.config_dir.left, [
+      "locks/agent-notes",
+      "locks/agent-userdata",
+      "locks/important",
+    ]);
   });
 
   test("agent lock cleanup respects a live holder's heartbeat", async () => {
