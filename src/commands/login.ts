@@ -1,11 +1,5 @@
 import { CREDENTIAL_SOURCE, classifySource } from "../auth/identity.js";
-import {
-  browserLogin,
-  deviceLogin,
-  type OnReplace,
-  type PasteLoginOptions,
-  pasteLogin,
-} from "../auth/login.js";
+import { browserLogin, deviceLogin, type OnReplace, pasteLogin } from "../auth/login.js";
 import { noteReplacedSignIn, type ReplacedSignIn, retireReplacedSignIn } from "../auth/replace.js";
 import { bool, parse, str } from "../cli/args.js";
 import { CliError } from "../cli/errors.js";
@@ -40,10 +34,13 @@ stored, the key the old session minted is revoked where it was issued, as
 one is stored keeps the old session; a step that fails after that still
 revokes the old key.`;
 
-/** Add the pasted-key JSON schema version at the command boundary, without
- * changing the shared sign-in operation or its human-readable output. */
-async function pasteLoginWithVersion(opts: PasteLoginOptions): Promise<void> {
-  if (!opts.json) return pasteLogin(opts);
+/** Add the fresh-sign-in JSON schema version at the command boundary, without
+ * changing the shared sign-in operations or their human-readable output. */
+async function signInWithVersion<T extends { json?: boolean }>(
+  signIn: (opts: T) => Promise<void>,
+  opts: T,
+): Promise<void> {
+  if (!opts.json) return signIn(opts);
 
   const write = process.stdout.write;
   let document = "";
@@ -52,13 +49,14 @@ async function pasteLoginWithVersion(opts: PasteLoginOptions): Promise<void> {
     return true;
   }) as typeof process.stdout.write;
   try {
-    await pasteLogin(opts);
+    await signIn(opts);
   } finally {
     process.stdout.write = write;
   }
 
   const report = JSON.parse(document) as Record<string, unknown>;
-  json({ version: 1, ...report });
+  report.version = 1;
+  json(report);
 }
 
 export async function run(
@@ -144,7 +142,7 @@ export async function run(
 
   async function signIn(): Promise<void> {
     if (pasteMode) {
-      await pasteLoginWithVersion({
+      await signInWithVersion(pasteLogin, {
         profile: profile.name,
         fromStdin: bool(parsed, "with-token"),
         interactive: bool(parsed, "paste"),
@@ -152,9 +150,17 @@ export async function run(
         onReplace,
       });
     } else if (isInteractive()) {
-      await browserLogin({ profile: profile.name, json: bool(parsed, "json"), onReplace });
+      await signInWithVersion(browserLogin, {
+        profile: profile.name,
+        json: bool(parsed, "json"),
+        onReplace,
+      });
     } else {
-      await deviceLogin({ profile: profile.name, json: bool(parsed, "json"), onReplace });
+      await signInWithVersion(deviceLogin, {
+        profile: profile.name,
+        json: bool(parsed, "json"),
+        onReplace,
+      });
     }
   }
 }
