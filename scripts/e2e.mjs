@@ -569,7 +569,7 @@ try {
   check(
     "pi off reports its lock path clearly when locks is a file",
     !piOffWithFileLockDir.ok &&
-      /Cannot take the Pi config lock: .*agent-pi is not a file/.test(piOffWithFileLockDir.err) &&
+      /Cannot take the Pi config lock: .*locks is not a directory/.test(piOffWithFileLockDir.err) &&
       !piOffWithFileLockDir.err.includes("EEXIST"),
     piOffWithFileLockDir.err,
   );
