@@ -387,6 +387,54 @@ describe("managed login baseUrl", { concurrency: 1 }, () => {
   });
 });
 
+// #5108
+describe("managed nested login profile resolution", { concurrency: 1 }, () => {
+  test("aiand key export re-resolves the managed profile after nested device login through dist/index.js", async () => {
+    const root = sandbox("managed-key-export-nested-login-");
+    await withGatewayPair(root, async ({ managed, competing, managedLog, competingLog }) => {
+      const cli = windowsLoginCli({ root, managedBaseUrl: `${managed.url}/` });
+      seedStoredProfile(cli, competing.url);
+      const env = {
+        ...cli.env,
+        AIAND_TEST_FAKE_TTY_STDIN: "1",
+        NODE_OPTIONS: [cli.env.NODE_OPTIONS, FAKE_TTY_PRELOAD].filter(Boolean).join(" "),
+        SSH_CONNECTION: "127.0.0.1 1 127.0.0.1 2",
+      };
+
+      const result = await runCli(["key", "export"], { env, input: "y\n" });
+
+      assert.equal(result.code, 0, result.stderr);
+      assert.match(result.stdout, /Signed in\./);
+      assert.equal(result.stdout.trimEnd().split(/\r?\n/).at(-1), "sk-new-mock-token");
+      assert.match(result.stderr, /Not signed in\. Run aiand login now\?/);
+      assert.match(result.stderr, /SSH session detected — signing in with a device code\./);
+      assert.deepEqual(
+        requests(managedLog)
+          .map((request) => request.path)
+          .sort(),
+        ["/api/orgs", "/api/user", "/auth/device/code", "/auth/device/token"].sort(),
+      );
+      assert.deepEqual(requests(competingLog), []);
+
+      const config = JSON.parse(readFileSync(join(cli.cfg, "config.json"), "utf8"));
+      assert.equal(config.profile, "default");
+      assert.equal(config.profiles.default.apiUrl, managed.url);
+      assert.equal(config.profiles.default.authUrl, managed.url);
+      const credentials = JSON.parse(readFileSync(join(cli.cfg, "credentials.json"), "utf8"));
+      assert.deepEqual(credentials.default.bound_to, {
+        api_url: managed.url,
+        auth_url: managed.url,
+      });
+      const plaintext = JSON.parse(
+        readFileSync(join(cli.cfg, "credentials-plaintext.json"), "utf8"),
+      );
+      const secret = JSON.parse(plaintext.default);
+      assert.equal(secret.access_token, "sk-new-mock-token");
+      assert.equal(secret.refresh_token, "rt-new-mock-token");
+    });
+  });
+});
+
 function assertPublicModels(result) {
   assert.equal(result.code, 0, result.stderr);
   assert.deepEqual(

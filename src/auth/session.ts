@@ -44,6 +44,6 @@ export async function requireSessionKey(profileOverride?: string): Promise<Resol
     if (!wantsLogin) throw error;
 
     await login.run(profileOverride ? ["--profile", profileOverride] : []);
-    return toKey(await openSession(profile));
+    return toKey(await openSession(resolveProfile(profileOverride)));
   }
 }
