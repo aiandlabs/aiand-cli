@@ -4,6 +4,23 @@ Node 22+, TypeScript, plain `tsc`, zero runtime dependencies. Domain
 vocabulary lives in [CONTEXT.md](CONTEXT.md); use its terms in code, docs,
 and commit messages.
 
+## Discuss changes before opening a PR
+
+For a small, self-contained fix, open a PR with the user impact and a focused
+regression test. Check open issues and PRs first, and link any related work.
+If there is an active PR for the same behavior, add your evidence there so
+the maintainers can coordinate the changes.
+
+For changes that touch sign-in, agent wiring, release and installer behavior,
+or CI, start with an issue so maintainers can agree on scope and rollout.
+If two fixes are independently useful, send separate PRs. In the PR
+description, list the checks you ran and name other open PRs that overlap or
+need to land first. Store any video or log evidence with its test conditions
+and use synthetic data or redact credentials before sharing it.
+
+If you suspect a security issue, report it through [SECURITY.md](SECURITY.md)
+before opening a public issue or PR.
+
 ## Build from source
 
 ```bash

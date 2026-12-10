@@ -8,6 +8,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -35,7 +36,7 @@ const CHANGELOG = `# Changelog
 `;
 
 function temporaryDirectory(t) {
-  const directory = mkdtempSync(join(tmpdir(), "aiand-release-notes-"));
+  const directory = mkdtempSync(join(realpathSync(tmpdir()), "aiand-release-notes-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   return directory;
 }
