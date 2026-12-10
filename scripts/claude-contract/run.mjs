@@ -34,6 +34,30 @@ const TM02_PROMPT = "TM02_PROJECT_REDIRECT";
 const MODEL_AUDIT_MODEL = "deepseek-ai/deepseek-v4-flash";
 const MODEL_AUDIT_TOKEN = "MODEL_AUDIT_MAIN";
 const MODEL_AUDIT_TOOL_TOKEN = "MODEL_AUDIT_TOOL_CHECK";
+// Read-only startup control-plane GETs that Claude Code sends directly to
+// api.anthropic.com when CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC is unset.
+// Never allowed to carry the ai& key, a model, or a prompt.
+const ANTHROPIC_STARTUP_CONTROL_PLANE = new Set([
+  "/api/claude_cli/bootstrap",
+  "/api/claude_code_penguin_mode",
+  "/api/directory/server-urls",
+  "/mcp-registry/v0/servers",
+]);
+
+function isAnthropicStartupControlPlaneGet(row) {
+  const auth = typeof row.auth === "string" ? row.auth : "";
+  const prompt = typeof row.prompt === "string" ? row.prompt : "";
+  const hasModel = row.model !== null && row.model !== undefined && row.model !== "";
+  const path = typeof row.path === "string" ? row.path.split("?")[0] : "";
+  return (
+    row.label === "anthropic" &&
+    row.method === "GET" &&
+    ANTHROPIC_STARTUP_CONTROL_PLANE.has(path) &&
+    !hasModel &&
+    prompt === "" &&
+    !auth.includes("sk-aiand-mock")
+  );
+}
 const CATALOG = [
   "openai/gpt-5",
   "zai-org/glm-5.3",
@@ -297,11 +321,24 @@ async function chosenModelRequestAudit() {
   try {
     const raw = readFileSync(LOG, "utf8");
     writeFileSync(join(OUT, "model-audit-requests.jsonl"), raw);
-    const evidence = auditClaudeRequests(requests(), {
-      expectedModel: MODEL_AUDIT_MODEL,
-      taskToken: MODEL_AUDIT_TOKEN,
-      requiredClasses: ["main", "title_background", "auto_mode_safety_check"],
-    });
+    const allRows = requests();
+    const anthropicControlPlaneGets = [];
+    const auditRows = [];
+    for (const row of allRows) {
+      if (isAnthropicStartupControlPlaneGet(row)) {
+        anthropicControlPlaneGets.push(`${row.method} ${row.path}`);
+      } else {
+        auditRows.push(row);
+      }
+    }
+    const evidence = {
+      ...auditClaudeRequests(auditRows, {
+        expectedModel: MODEL_AUDIT_MODEL,
+        taskToken: MODEL_AUDIT_TOKEN,
+        requiredClasses: ["main", "title_background", "auto_mode_safety_check"],
+      }),
+      ...(anthropicControlPlaneGets.length > 0 ? { anthropicControlPlaneGets } : {}),
+    };
     writeFileSync(
       join(OUT, "model-audit-summary.json"),
       `${JSON.stringify({ expectedModel: MODEL_AUDIT_MODEL, taskToken: MODEL_AUDIT_TOKEN, ...evidence }, null, 2)}\n`,
