@@ -40,6 +40,11 @@ export type ManagedPolicy = {
    * installers read it from these same admin-owned locations themselves.
    */
   downloadMirror?: string;
+  /**
+   * The PAC file URL every request is routed by, or `auto` for WPAD. Ignored
+   * while HTTPS_PROXY or HTTP_PROXY is set.
+   */
+  proxyPac?: string;
 };
 
 /** @public setting names that can be locked by managed policy */
@@ -131,6 +136,10 @@ function validatePolicySettings(source: string, entries: [string, unknown][]): L
           throw invalidSetting(source, key);
         }
         settings.downloadMirror = value;
+        break;
+      case "proxyPac":
+        if (!isPolicyText(value)) throw invalidSetting(source, key);
+        settings.proxyPac = value;
         break;
       default:
         throw new CliError(`Managed policy "${source}" has an unknown "${key}" setting.`);
@@ -263,6 +272,7 @@ function registrySetting(key: string, name: string, type: string, data: string):
   switch (name) {
     case "baseUrl":
     case "downloadMirror":
+    case "proxyPac":
       if (type !== "REG_SZ") throw invalidSetting(key, name);
       return data;
     case "allowedModels":

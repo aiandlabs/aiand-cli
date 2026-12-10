@@ -11,6 +11,16 @@ these words exactly.
 agent's native wire format, so the CLI never runs a local proxy, translator,
 or daemon to serve one. _Avoid:_ relay, proxy.
 
+**Proxy bridge** - a loopback listener an `aiand` command runs, only while it
+runs, when the corporate proxy comes from system settings (PAC, WPAD, a fixed
+proxy) or wants sign-in (NTLM, Negotiate). The command relaunches itself with
+`HTTPS_PROXY` and `HTTP_PROXY` pointing at it, and agents it opens inherit that.
+For https it opens CONNECT tunnels without decrypting TLS; for plain http it
+forwards ordinary absolute-form requests (8 MB body limit, and through a
+corporate proxy only for plain fetches with no body, only basic headers, and no
+credentials or token-like values in headers, path or query), never translating
+any agent wire format. Lives in `src/net/`. _Avoid:_ local proxy, relay.
+
 **Wire format** - the request/response dialect an agent speaks: OpenAI-compatible chat
 (OpenCode, Pi, Jouzu, Oh My Pi, the Copilot CLI, the Copilot app, and Hermes through
 its dedicated `aiand` provider) or Anthropic Messages
