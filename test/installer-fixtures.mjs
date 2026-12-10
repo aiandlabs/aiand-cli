@@ -15,6 +15,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -103,7 +104,9 @@ export function stubTarball(version, extra = [], { name = "@aiand/cli", pkgVersi
  * that status, `<path>.redirect` with a 302 to the URL inside, `<path>.stream`
  * streams that many MiB of filler in 1 MiB chunks with no content-length (and
  * `streamed` counts what was written), `<path>.declare` announces that many MiB
- * in content-length and then stalls. Everything else is a file or a 404.
+ * in content-length and then stalls. A directory holding `packument.json`
+ * answers with it, which is how `npm pack` reads `/npm/@aiand%2fcli`.
+ * Everything else is a file or a 404.
  */
 export async function startReleaseDouble(root) {
   const double = { root, streamed: 0, base: "", requests: [], close: () => {} };
@@ -142,6 +145,11 @@ export async function startReleaseDouble(root) {
       return void pump();
     }
     const stat = statSync(file, { throwIfNoEntry: false });
+    if (stat?.isDirectory() && exists(join(file, "packument.json"))) {
+      return void res
+        .writeHead(200, { "content-type": "application/json" })
+        .end(readFileSync(join(file, "packument.json")));
+    }
     if (!stat || stat.isDirectory()) return void res.writeHead(404).end("not found");
     res.writeHead(200).end(readFileSync(file));
   });
@@ -261,19 +269,26 @@ export function publishToDouble(
   mkdirSync(join(npmDir, "-"), { recursive: true });
   writeFileSync(join(npmDir, "-", `cli-${version}.tgz`), served ?? real);
   const { dist = {}, ...rest } = manifest;
-  writeFileSync(
-    join(npmDir, version),
-    JSON.stringify({
-      name: "@aiand/cli",
-      version,
-      ...rest,
-      dist: {
-        integrity: sha512(npmIntegrityOf ?? real),
-        tarball: `${double.base}/npm/@aiand/cli/-/cli-${version}.tgz`,
-        ...dist,
-      },
-    }),
-  );
+  const versionManifest = {
+    name: "@aiand/cli",
+    version,
+    ...rest,
+    dist: {
+      integrity: sha512(npmIntegrityOf ?? real),
+      tarball: `${double.base}/npm/@aiand/cli/-/cli-${version}.tgz`,
+      ...dist,
+    },
+  };
+  writeFileSync(join(npmDir, version), JSON.stringify(versionManifest));
+  // The whole-package document `npm pack` reads, with every version published so far.
+  const packumentPath = join(npmDir, "packument.json");
+  const packument = existsSync(packumentPath)
+    ? JSON.parse(readFileSync(packumentPath, "utf8"))
+    : { name: "@aiand/cli", "dist-tags": {}, versions: {}, time: {} };
+  packument.versions[version] = versionManifest;
+  packument["dist-tags"].latest = version;
+  packument.time[version] = "2020-01-01T00:00:00.000Z";
+  writeFileSync(packumentPath, JSON.stringify(packument));
   const relDir = join(double.root, "rel", "download", `v${version}`);
   mkdirSync(relDir, { recursive: true });
   let releaseSums = sums;
@@ -313,7 +328,7 @@ export function publishToDouble(
 
 /** A throwaway directory; `cleanup` removes it. */
 export function caseDir() {
-  const dir = mkdtempSync(join(tmpdir(), "aiand-installer-test-"));
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "aiand-installer-test-")));
   return { dir, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
@@ -530,7 +545,15 @@ export function controlledNodePath(dir, mode = "none") {
 export function runInstaller(
   kind,
   dir,
-  { args = [], env = {}, path, installerPath = "", timeoutMs = 120_000, piped = false } = {},
+  {
+    args = [],
+    env = {},
+    path,
+    installerPath = "",
+    timeoutMs = 120_000,
+    bash = "bash",
+    piped = false,
+  } = {},
 ) {
   const home = join(dir, "home");
   mkdirSync(home, { recursive: true });
@@ -563,7 +586,7 @@ export function runInstaller(
   const language = kind === "ps1-clm" ? "ConstrainedLanguage" : process.env.AIAND_TEST_PS_LANGUAGE;
   const [cmd, argv] =
     kind === "sh"
-      ? ["bash", [installer, ...args]]
+      ? [bash, [installer, ...args]]
       : [
           PWSH,
           [

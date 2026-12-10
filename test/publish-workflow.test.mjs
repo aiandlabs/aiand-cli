@@ -16,12 +16,14 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { describe } from "node:test";
+import { buildOfflineBundles } from "../scripts/offline-bundle.mjs";
 
 const root = join(import.meta.dirname, "..");
 const workflow = readFileSync(join(root, ".github", "workflows", "publish.yml"), "utf8");
@@ -184,13 +186,14 @@ const RELEASE_STEP = /- name: Create the GitHub release\n {8}run: \|\n([\s\S]*?)
   .replace(/^ {10}/gm, "");
 
 const PACKAGES = ["aiand-1.2.3-win32-x64.msi", "aiand-1.2.3-darwin.pkg"];
-const OWN_ASSETS = [TGZ, "SHA256SUMS", "install.sh", "install.ps1", ...PACKAGES];
+const BUNDLES = ["aiand-offline-1.2.3-linux-x64.tar.gz", "SHA256SUMS.offline"];
+const OWN_ASSETS = [TGZ, "SHA256SUMS", "install.sh", "install.ps1", ...PACKAGES, ...BUNDLES];
 
 /**
  * Run the release step against a stub `gh`. `draft` is the assets already on a
  * draft release (the pack step uploaded the tarball), or null for no release.
  */
-function releaseStep({ draft, packages = PACKAGES }) {
+function releaseStep({ draft, packages = PACKAGES, bundles = BUNDLES }) {
   assert.ok(RELEASE_STEP, "found the release step in publish.yml");
   const dir = mkdtempSync(join(tmpdir(), "aiand-release-"));
   try {
@@ -203,7 +206,22 @@ function releaseStep({ draft, packages = PACKAGES }) {
     mkdirSync(out, { recursive: true });
     for (const name of ["SHA256SUMS", "install.sh", "install.ps1", ...PACKAGES])
       writeFileSync(join(out, name), `fresh ${name}`);
-    writeFileSync(join(out, "packages.list"), packages.map((name) => `${name}\n`).join(""));
+    writeFileSync(join(dir, "tmp", "packages.list"), packages.map((name) => `${name}\n`).join(""));
+    mkdirSync(join(dir, "tmp", "offline"));
+    for (const name of bundles.filter((entry) => !entry.includes("/"))) {
+      writeFileSync(join(dir, "tmp", "offline", name), `fresh ${name}`);
+    }
+    // A file this run did not build, left in the directory: never attached.
+    if (bundles.length > 0) writeFileSync(join(dir, "tmp", "offline", "stale.txt"), "stale");
+    if (bundles.includes("SHA256SUMS.offline")) {
+      writeFileSync(
+        join(dir, "tmp", "offline", "SHA256SUMS.offline"),
+        bundles
+          .filter((name) => name !== "SHA256SUMS.offline")
+          .map((name) => `${"0".repeat(64)}  ${name}\n`)
+          .join(""),
+      );
+    }
     if (draft) {
       writeFileSync(join(dir, "exists"), "");
       for (const name of draft) writeFileSync(join(assets, name), `attached ${name}`);
@@ -293,13 +311,12 @@ function packagesStep(built) {
       encoding: "utf8",
       env: { PATH: `${bin}:${process.env.PATH}`, GITHUB_REF_NAME: "v1.2.3", RUNNER_TEMP: dir },
     });
-    const read = (name) =>
-      existsSync(join(out, name)) ? readFileSync(join(out, name), "utf8") : "";
+    const read = (path) => (existsSync(path) ? readFileSync(path, "utf8") : "");
     return {
       status: run.status,
       output: run.stderr + run.stdout,
-      sums: read("SHA256SUMS"),
-      list: read("packages.list").split("\n").filter(Boolean),
+      sums: read(join(out, "SHA256SUMS")),
+      list: read(join(dir, "packages.list")).split("\n").filter(Boolean),
     };
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -336,6 +353,77 @@ test("a missing package stops the release before anything is published", () => {
   assert.ok(
     workflow.indexOf("- name: Add the packages") < workflow.indexOf("- name: Publish to npm"),
     "the packages are checked before npm publish",
+  );
+});
+
+test("a SHA256SUMS.offline naming a path outside the offline directory is refused", () => {
+  for (const name of [
+    "aiand-offline-../../evil.tar.gz",
+    "aiand-offline-1.2.3-linux-x64/../../evil.tar.gz",
+    "aiand-offline-1.2.3..-linux-x64.tar.gz",
+    "aiand-offline-1.2.3-plan9-x64.tar.gz",
+  ]) {
+    const r = releaseStep({ draft: [TGZ], bundles: ["SHA256SUMS.offline", name] });
+    assert.notEqual(r.status, 0, name);
+    assert.match(r.output, /which is not an offline bundle/, name);
+    assert.ok(!r.published, name);
+  }
+});
+
+test("a release without offline bundles is not published", () => {
+  const r = releaseStep({ draft: [TGZ], bundles: [] });
+  assert.notEqual(r.status, 0);
+  assert.match(r.output, /no offline bundles were built/);
+  assert.ok(!r.published);
+});
+
+test("offline bundles build from a release directory that includes the enterprise packages", () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "aiand-release-offline-")));
+  try {
+    const out = join(dir, "release");
+    const packages = join(dir, "packages");
+    const offline = join(dir, "offline");
+    mkdirSync(out);
+    mkdirSync(packages);
+    const core = [
+      [TGZ, "tarball-bytes"],
+      ["install.sh", "#!/bin/sh\n"],
+      ["install.ps1", "# ps1\n"],
+    ];
+    for (const [name, body] of core) writeFileSync(join(out, name), body);
+    writeFileSync(
+      join(out, "SHA256SUMS"),
+      core
+        .map(([name, body]) => `${createHash("sha256").update(body).digest("hex")}  ${name}\n`)
+        .join(""),
+    );
+    for (const name of ALL_PACKAGES) writeFileSync(join(packages, name), `bytes of ${name}`);
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "sha256sum"), '#!/bin/sh\nshasum -a 256 "$@"\n');
+    chmodSync(join(bin, "sha256sum"), 0o755);
+    const run = spawnSync("bash", ["-c", PACKAGES_STEP], {
+      encoding: "utf8",
+      env: { PATH: `${bin}:${process.env.PATH}`, GITHUB_REF_NAME: "v1.2.3", RUNNER_TEMP: dir },
+    });
+    assert.equal(run.status, 0, run.stderr + run.stdout);
+    const written = buildOfflineBundles(out, offline);
+    assert.ok(written.length > 0);
+    assert.ok(existsSync(join(offline, "SHA256SUMS.offline")));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the offline bundles are built from the packed release before it is created", () => {
+  const build = workflow.indexOf("- name: Build the offline bundles");
+  const packages = workflow.indexOf("- name: Add the packages to the release files");
+  const stage = workflow.indexOf("- name: Stage the release tarball and SHA256SUMS");
+  assert.ok(stage >= 0 && packages > stage && build > packages);
+  assert.ok(build < workflow.indexOf("- name: Create the GitHub release"));
+  assert.match(
+    workflow,
+    /node scripts\/offline-bundle\.mjs "\$RUNNER_TEMP\/release" "\$RUNNER_TEMP\/offline"/,
   );
 });
 

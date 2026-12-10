@@ -16,5 +16,6 @@
   ],
   "telemetry": false,
   "selfUpdate": false,
+  "downloadMirror": "https://artifactory.example.com/artifactory/github-aiand-cli/releases",
   "proxyPac": "https://proxy.example.com/proxy.pac"
 }

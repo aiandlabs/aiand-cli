@@ -170,6 +170,31 @@ export const POLICY_SETTINGS = [
     },
   },
   {
+    name: "downloadMirror",
+    kind: "text",
+    example: "https://artifactory.example.com/artifactory/github-aiand-cli/releases",
+    en: {
+      title: "Installer download mirror URL",
+      label: "Mirror base URL",
+      explain: [
+        "The https base URL that install.sh and install.ps1 download release files from (for example https://artifactory.example.com/artifactory/github-aiand-cli/releases). Use https with no credentials, query or fragment.",
+        "Enabled: installs and updates use this mirror without a flag; `--mirror` naming a different URL is refused. `--from` offline bundles stay available.",
+        "Disabled or Not configured: installers download from GitHub releases unless `--mirror` is given.",
+        `Registry value: downloadMirror (REG_SZ) under ${REGISTRY_KEY}.`,
+      ],
+    },
+    ja: {
+      title: "インストーラーのダウンロードミラー URL",
+      label: "ミラーのベース URL",
+      explain: [
+        "install.sh と install.ps1 がリリースファイルをダウンロードする https のベース URL です（例: https://artifactory.example.com/artifactory/github-aiand-cli/releases）。認証情報・クエリ・フラグメントのない https URL を指定します。",
+        "有効: インストールと更新はフラグなしでこのミラーを使い、別の URL を指定した `--mirror` は拒否されます。`--from` によるオフラインバンドルは引き続き使えます。",
+        "無効または未構成: `--mirror` を指定しない限り GitHub リリースからダウンロードします。",
+        `レジストリ値: ${REGISTRY_KEY} の downloadMirror（REG_SZ）。`,
+      ],
+    },
+  },
+  {
     name: "proxyPac",
     kind: "text",
     example: "https://proxy.example.com/proxy.pac",

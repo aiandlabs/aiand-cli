@@ -147,24 +147,33 @@ function releaseErrorValue(value) {
     .replaceAll("##[", "\\u0023\\u0023\\u005b");
 }
 
+/** The platforms scripts/build-prebuilt.mjs builds, with their executable names. */
+export const PREBUILT_PLATFORMS = [
+  ["darwin-arm64", "aiand-darwin-arm64"],
+  ["darwin-x64", "aiand-darwin-x64"],
+  ["linux-x64", "aiand-linux-x64"],
+  ["linux-arm64", "aiand-linux-arm64"],
+  ["win32-x64", "aiand-win32-x64.exe"],
+];
+
 /** Validate a prebuilt release directory and return its assets and SHA256SUMS body. */
-export function prebuiltReleaseManifest(directory, version) {
+export function prebuiltReleaseManifest(directory, version, { requirePrebuilts = true } = {}) {
   const match = SEMVER.exec(version);
   if (!match || match[0] !== version) {
     throw new Error(`version ${releaseErrorValue(version)} is not x.y.z`);
   }
-  const inputs = [
-    `aiand-cli-${version}.tgz`,
-    "install.sh",
-    "install.ps1",
-    "aiand-darwin-arm64",
-    "aiand-darwin-x64",
-    "aiand-linux-x64",
-    "aiand-linux-arm64",
-    "aiand-win32-x64.exe",
+  const coreInputs = [`aiand-cli-${version}.tgz`, "install.sh", "install.ps1"];
+  const prebuiltNames = PREBUILT_PLATFORMS.map(([, name]) => name);
+  const packageNames = [
+    `aiand-${version}-win32-x64.msi`,
+    `aiand-${version}-win32-arm64.msi`,
+    `aiand-${version}-win32-x64.msix`,
+    `aiand-${version}-win32-arm64.msix`,
+    `aiand-${version}-darwin.pkg`,
+    `aiand-policy-templates-${version}.zip`,
+    `aiand-winget-${version}.zip`,
   ];
-  const assets = [...inputs, "SHA256SUMS"];
-  const allowed = new Set(assets);
+  const allowed = new Set([...coreInputs, ...prebuiltNames, ...packageNames, "SHA256SUMS"]);
   const root = resolve(directory);
   let canonicalRoot;
   try {
@@ -188,7 +197,23 @@ export function prebuiltReleaseManifest(directory, version) {
   const previousSums = statReleaseAsset(root, "SHA256SUMS", false);
   if (previousSums) validateReleaseAsset("SHA256SUMS", previousSums);
 
-  for (const name of inputs) validateReleaseAsset(name, statReleaseAsset(root, name));
+  const inputs = [...coreInputs];
+  for (const name of coreInputs) validateReleaseAsset(name, statReleaseAsset(root, name));
+  for (const name of prebuiltNames) {
+    const stat = statReleaseAsset(root, name, requirePrebuilts);
+    if (stat) {
+      validateReleaseAsset(name, stat);
+      inputs.push(name);
+    }
+  }
+  for (const name of packageNames) {
+    const stat = statReleaseAsset(root, name, false);
+    if (stat) {
+      validateReleaseAsset(name, stat);
+      inputs.push(name);
+    }
+  }
+  const assets = [...inputs, "SHA256SUMS"];
 
   const sha256sums = inputs
     .map((name) => {

@@ -52,6 +52,14 @@ Enabled: self-update is allowed.
 Not configured: users decide.
 
 Registry value: selfUpdate (REG_DWORD, 0 or 1) under Software\Policies\aiand\cli.</string>
+      <string id="downloadMirror">Installer download mirror URL</string>
+      <string id="downloadMirror_Explain">The https base URL that install.sh and install.ps1 download release files from (for example https://artifactory.example.com/artifactory/github-aiand-cli/releases). Use https with no credentials, query or fragment.
+
+Enabled: installs and updates use this mirror without a flag; &quot;--mirror&quot; naming a different URL is refused. &quot;--from&quot; offline bundles stay available.
+
+Disabled or Not configured: installers download from GitHub releases unless &quot;--mirror&quot; is given.
+
+Registry value: downloadMirror (REG_SZ) under Software\Policies\aiand\cli.</string>
       <string id="proxyPac">Proxy auto-configuration (PAC) URL</string>
       <string id="proxyPac_Explain">The PAC file URL every request is routed by (for example https://proxy.example.com/proxy.pac), or &quot;auto&quot; for WPAD. Ignored while HTTPS_PROXY or HTTP_PROXY is set.
 
@@ -65,6 +73,7 @@ Registry value: proxyPac (REG_SZ) under Software\Policies\aiand\cli.</string>
       <presentation id="baseUrl"><textBox refId="baseUrl"><label>Endpoint URL</label></textBox></presentation>
       <presentation id="allowedModels"><multiTextBox refId="allowedModels">Model ids, one per line</multiTextBox></presentation>
       <presentation id="allowedAgents"><multiTextBox refId="allowedAgents">Agent ids, one per line</multiTextBox></presentation>
+      <presentation id="downloadMirror"><textBox refId="downloadMirror"><label>Mirror base URL</label></textBox></presentation>
       <presentation id="proxyPac"><textBox refId="proxyPac"><label>PAC URL or auto</label></textBox></presentation>
     </presentationTable>
   </resources>

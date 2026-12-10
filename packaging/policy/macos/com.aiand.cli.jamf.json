@@ -50,10 +50,18 @@
       "property_order": 25,
       "type": "boolean"
     },
+    "downloadMirror": {
+      "title": "Installer download mirror URL",
+      "description": "The https base URL that install.sh and install.ps1 download release files from (for example https://artifactory.example.com/artifactory/github-aiand-cli/releases). Use https with no credentials, query or fragment. Enabled: installs and updates use this mirror without a flag; \"--mirror\" naming a different URL is refused. \"--from\" offline bundles stay available. Disabled or Not configured: installers download from GitHub releases unless \"--mirror\" is given.",
+      "property_order": 30,
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^\\S(.*\\S)?$"
+    },
     "proxyPac": {
       "title": "Proxy auto-configuration (PAC) URL",
       "description": "The PAC file URL every request is routed by (for example https://proxy.example.com/proxy.pac), or \"auto\" for WPAD. Ignored while HTTPS_PROXY or HTTP_PROXY is set. Enabled: the CLI routes requests through this PAC configuration, overriding AIAND_PROXY_PAC and the operating system's proxy settings. Disabled or Not configured: the CLI reads AIAND_PROXY_PAC, then the operating system's proxy settings.",
-      "property_order": 30,
+      "property_order": 35,
       "type": "string",
       "minLength": 1,
       "pattern": "^\\S(.*\\S)?$"

@@ -52,6 +52,14 @@
 未構成: ユーザーが決めます。
 
 レジストリ値: Software\Policies\aiand\cli の selfUpdate（REG_DWORD、0 または 1）。</string>
+      <string id="downloadMirror">インストーラーのダウンロードミラー URL</string>
+      <string id="downloadMirror_Explain">install.sh と install.ps1 がリリースファイルをダウンロードする https のベース URL です（例: https://artifactory.example.com/artifactory/github-aiand-cli/releases）。認証情報・クエリ・フラグメントのない https URL を指定します。
+
+有効: インストールと更新はフラグなしでこのミラーを使い、別の URL を指定した 「--mirror」 は拒否されます。「--from」 によるオフラインバンドルは引き続き使えます。
+
+無効または未構成: 「--mirror」 を指定しない限り GitHub リリースからダウンロードします。
+
+レジストリ値: Software\Policies\aiand\cli の downloadMirror（REG_SZ）。</string>
       <string id="proxyPac">プロキシ自動構成 (PAC) URL</string>
       <string id="proxyPac_Explain">すべてのリクエストの経路を決める PAC ファイルの URL（例: https://proxy.example.com/proxy.pac）、または WPAD を使う 「auto」 です。HTTPS_PROXY または HTTP_PROXY が設定されている間は無視されます。
 
@@ -65,6 +73,7 @@
       <presentation id="baseUrl"><textBox refId="baseUrl"><label>エンドポイント URL</label></textBox></presentation>
       <presentation id="allowedModels"><multiTextBox refId="allowedModels">モデル ID（1 行に 1 つ）</multiTextBox></presentation>
       <presentation id="allowedAgents"><multiTextBox refId="allowedAgents">エージェント ID（1 行に 1 つ）</multiTextBox></presentation>
+      <presentation id="downloadMirror"><textBox refId="downloadMirror"><label>ミラーのベース URL</label></textBox></presentation>
       <presentation id="proxyPac"><textBox refId="proxyPac"><label>PAC の URL または auto</label></textBox></presentation>
     </presentationTable>
   </resources>

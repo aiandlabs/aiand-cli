@@ -44,6 +44,11 @@
       <enabledValue><decimal value="1" /></enabledValue>
       <disabledValue><decimal value="0" /></disabledValue>
     </policy>
+    <policy name="downloadMirror" class="Both" displayName="$(string.downloadMirror)" explainText="$(string.downloadMirror_Explain)" presentation="$(presentation.downloadMirror)" key="Software\Policies\aiand\cli">
+      <parentCategory ref="aiandCli" />
+      <supportedOn ref="SUPPORTED_aiandCli" />
+      <elements><text id="downloadMirror" valueName="downloadMirror" required="true" maxLength="2048" /></elements>
+    </policy>
     <policy name="proxyPac" class="Both" displayName="$(string.proxyPac)" explainText="$(string.proxyPac_Explain)" presentation="$(presentation.proxyPac)" key="Software\Policies\aiand\cli">
       <parentCategory ref="aiandCli" />
       <supportedOn ref="SUPPORTED_aiandCli" />

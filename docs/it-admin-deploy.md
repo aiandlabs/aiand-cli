@@ -220,13 +220,14 @@ allowedAgents  HKLM\Software\Policies\aiand\cli
 | `allowedAgents` | `REG_MULTI_SZ` | array of strings | The coding agents that may be set up (`aiand <agent> on`, `aiand init`, opening an agent): `opencode`, `claude`, `codex`, `pi`, `omp`, `copilot`, `copilot-app`, `hermes`, `jouzu`. An empty list blocks all setup; turning an agent off and `aiand status` stay available. |
 | `telemetry` | `REG_DWORD` `0` or `1` | boolean | `0`/`false` omits optional `X-Aiand-Metrics` inference request metadata from `aiand run` and `aiand chat` (the CLI has no separate telemetry reporter). |
 | `selfUpdate` | `REG_DWORD` `0` or `1` | boolean | `0`/`false` turns update notices off; IT deploys new versions. |
+| `downloadMirror` | `REG_SZ` | string | The `https://` base URL that `install.sh` and `install.ps1` download release files from (for example `https://artifactory.example.com/artifactory/github-aiand-cli/releases`), with no credentials, query or fragment. |
 | `proxyPac` | `REG_SZ` | string | The PAC file URL every request is routed by (for example `https://proxy.example.com/proxy.pac`), or `auto` for WPAD. Ignored while `HTTPS_PROXY` or `HTTP_PROXY` is set. |
 
 A setting that is absent is not managed. Every string must be non-empty, with
 no spaces around it.
 
 `aiand status` reports every setting above as locked as soon as it is set, and
-the CLI enforces all six settings.
+the CLI enforces all seven settings.
 
 ### Bad policy stops the CLI
 
