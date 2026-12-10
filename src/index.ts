@@ -104,8 +104,8 @@ function shellQuote(value: string): string {
  * Background housekeeping shown only on an interactive terminal with a real
  * command (never --version, never --json, never CI). Update notice and
  * version-change notes both go to stderr as dim lines so they never pollute
- * a command's stdout. Any failure is swallowed — housekeeping never breaks a
- * command.
+ * a command's stdout. Registry/cache and version-change failures degrade
+ * quietly, while managed-policy failures reach the top-level error handler.
  */
 async function runSystemHousekeeping(): Promise<void> {
   const interactive =
@@ -115,7 +115,7 @@ async function runSystemHousekeeping(): Promise<void> {
   if (!interactive) return;
 
   const [update, notes] = await Promise.all([
-    checkForUpdate().catch(() => undefined),
+    checkForUpdate(),
     finalizeOnVersionChange().catch(() => []),
   ]);
   if (update) {

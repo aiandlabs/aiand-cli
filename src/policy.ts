@@ -25,8 +25,9 @@ export type ManagedPolicy = {
    */
   allowedModels?: string[];
   /**
-   * Allowlist of registered agent ids that may be set up. Later enforcement
-   * must still check membership against the agent registry.
+   * Canonical registered agent ids that permanent setup may wire, including
+   * through `init` and opening an agent. Aliases are invalid; an empty list
+   * denies all permanent setup. `off` and status remain available.
    */
   allowedAgents?: string[];
   /** Explicitly false disables telemetry. */
@@ -54,6 +55,25 @@ export type PolicyFileSystem = {
   lstat(path: string): { isFile(): boolean; uid: number };
   readFile(path: string): string;
 };
+
+/** Read administrator-managed policy from the current platform's fixed location. */
+export async function readManagedPolicy(options?: {
+  platform?: NodeJS.Platform;
+  readLinux?: typeof readLinuxPolicy;
+  readMacOS?: typeof readMacOSPolicy;
+  readWindows?: typeof readWindowsPolicy;
+}): Promise<LoadedPolicy> {
+  switch (options?.platform ?? process.platform) {
+    case "linux":
+      return (options?.readLinux ?? readLinuxPolicy)();
+    case "darwin":
+      return (options?.readMacOS ?? readMacOSPolicy)();
+    case "win32":
+      return (options?.readWindows ?? readWindowsPolicy)();
+    default:
+      return { settings: {}, sources: {} };
+  }
+}
 
 function invalidSetting(path: string, key: string): CliError {
   return new CliError(`Managed policy "${path}" has an invalid "${key}" setting.`);
