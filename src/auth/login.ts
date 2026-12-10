@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { hostname } from "node:os";
 import { printRebakeNotes, rebakeForBinding } from "../agents/rebake.js";
 import { getUser, listOrgs, validateKey } from "../api/account.js";
@@ -98,7 +99,10 @@ function storeSignIn(
     } catch {
       overwritten = undefined;
     }
-    const storage = await saveCredential(profileName, credential);
+    const storage = await saveCredential(profileName, {
+      ...credential,
+      sign_in_id: randomBytes(16).toString("hex"),
+    });
     await onReplace?.(overwritten);
     return storage;
   });

@@ -18,6 +18,7 @@ import {
   untrustedCertificateHint,
 } from "../cli/system-ca.js";
 import {
+  assertSafeProfileName,
   bindCredential,
   bindingFor,
   type CredentialBinding,
@@ -260,6 +261,8 @@ function refreshLockName(profileName: string): string {
 }
 
 export function withRefreshLock<T>(profileName: string, fn: () => Promise<T>): Promise<T> {
+  // The name becomes a file name under locks/.
+  assertSafeProfileName(profileName);
   const lock = join(configDir(), "locks", refreshLockName(profileName));
   return withFileLock(lock, fn);
 }
