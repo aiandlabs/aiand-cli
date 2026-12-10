@@ -85,6 +85,24 @@ describe("aiand <agent> opens the agent", () => {
     assert.equal(readFileSync(opencodeJson(state), "utf8"), before);
   });
 
+  test("an agent already on gets the current model map and its notes when opened", async () => {
+    const state = freshState();
+    assert.equal((await cli(["opencode"], state)).code, 42);
+    // The gateway has since retired glm-5.3 and added other/model.
+    seedCatalogCache(state.cfg, {
+      opencodeModels: { "other/model": { id: "other/model", name: "Other" } },
+    });
+    const { code, stderr } = await cli(["opencode"], state);
+    assert.equal(code, 42);
+    const config = JSON.parse(readFileSync(opencodeJson(state), "utf8"));
+    assert.deepEqual(Object.keys(config.provider.aiand.models), ["other/model"]);
+    assert.equal(config.model, "aiand/zai-org/glm-5.3");
+    assert.match(
+      stderr,
+      /model aiand\/zai-org\/glm-5\.3 is no longer served by ai&\. Switch with aiand opencode on --model/,
+    );
+  });
+
   test("aiand code is OpenCode", async () => {
     const state = freshState();
     const { code } = await cli(["code", "--continue"], state);
@@ -563,7 +581,10 @@ cp "$CLAUDE_CONFIG_DIR/settings.json" "$AIAND_CAPTURE.during"`,
     assert.equal((await cli(["copilot", "on", "--model", "zai-org/glm-5.3"], state)).code, 0);
     const { code } = await cli(["copilot", "--model=zai-org/glm-5.3"], state);
     assert.equal(code, 42);
-    assert.deepEqual(capturedArgs(state), ["--model=zai-org/glm-5.3"]);
+    assert.deepEqual(capturedArgs(state), [
+      "--deny-tool=shell(aiand key export)",
+      "--model=zai-org/glm-5.3",
+    ]);
   });
 
   test("copilot-app open wires and never spawns", async () => {

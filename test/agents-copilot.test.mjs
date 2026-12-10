@@ -709,13 +709,32 @@ describe("copilot adapter", () => {
     baseUrl: "https://api.aiand.com",
   });
 
+  test("openExtras denies direct aiand key export shell commands", async () => {
+    assert.deepEqual(await copilotAdapter.openExtras({ args: [] }), {
+      args: ["--deny-tool=shell(aiand key export)"],
+    });
+  });
+
+  test("sessionLaunch denies direct aiand key export shell commands without exposing the key in argv", async () => {
+    const launch = await copilotAdapter.sessionLaunch(sessionInput());
+    try {
+      assert.deepEqual(launch.args, ["--no-auto-update", "--deny-tool=shell(aiand key export)"]);
+      assert.equal(
+        launch.args.some((arg) => arg.includes("sk-session-1")),
+        false,
+      );
+    } finally {
+      await launch.cleanup();
+    }
+  });
+
   test("sessionLaunch: overlay dirs + qualified model env, key only in the overlay file", async () => {
     const launch = await copilotAdapter.sessionLaunch(sessionInput());
     try {
       assert.match(launch.env.COPILOT_HOME, /aiand-copilot-/);
       assert.equal(launch.env.COPILOT_MODEL, "aiand/zai-org/glm-5.3");
       assert.equal(launch.env.COPILOT_OFFLINE, "true");
-      assert.deepEqual(launch.args, ["--no-auto-update"]);
+      assert.deepEqual(launch.args, ["--no-auto-update", "--deny-tool=shell(aiand key export)"]);
       assert.equal(
         launch.env.COPILOT_PROVIDERS_CONFIG,
         join(launch.env.COPILOT_HOME, "providers.json"),

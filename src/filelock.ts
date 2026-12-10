@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { mkdir, open, readFile, stat, unlink, utimes } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, stat, unlink, utimes } from "node:fs/promises";
 import { hostname } from "node:os";
 import { dirname, win32 } from "node:path";
 import { systemToolEnv } from "./cli/spawn-env.js";
@@ -23,9 +23,9 @@ const LOCK_HEARTBEAT_MS = 5_000;
  * makes a recycled PID wedge everyone for longer. Too short a limit lets two
  * processes rotate one refresh token, which the server reads as theft.
  */
-const LOCK_HUNG_MS = 60_000;
+export const LOCK_HUNG_MS = 60_000;
 /** A lock with no readable holder is probably mid-creation (open, then write). */
-const LOCK_UNREADABLE_GRACE_MS = 5_000;
+export const LOCK_UNREADABLE_GRACE_MS = 5_000;
 /**
  * A waiter polls every 50 ms. A longer gap between two polls means this
  * process was suspended (sleep, a stopped terminal) and the holder may have
@@ -37,7 +37,11 @@ export type FileLockOptions = {
   heartbeatMs?: number;
   hungMs?: number;
   unreadableGraceMs?: number;
+  acquireTimeoutMs?: number;
 };
+
+/** Error code used when a lock is not acquired before the caller's deadline. */
+export const FILE_LOCK_TIMEOUT = "ERR_FILE_LOCK_TIMEOUT";
 
 /** Whether a process with this pid is running (EPERM: it is, as another user). */
 export function holderAlive(pid: number): boolean {
@@ -170,7 +174,7 @@ const missingAsNull = (error: unknown): null => {
 };
 
 /** A steal takes milliseconds: a guard older than this belongs to a hung stealer. */
-const STEAL_GUARD_MS = 10_000;
+export const STEAL_GUARD_MS = 10_000;
 
 /**
  * Remove the stale lock holding `text`. Stealers take turns through a guard
@@ -283,7 +287,9 @@ export async function withFileLock<T>(
   // from the holder.
   const ours = `${process.pid} ${randomBytes(8).toString("hex")} ${lockHost()}`;
   await mkdir(dirname(lockPath), { recursive: true, mode: PRIVATE_DIR_MODE });
-  let lastPoll = performance.now();
+  const acquireStarted = performance.now();
+  let lastPoll = acquireStarted;
+  let vanished = 0;
   for (;;) {
     try {
       const handle = await open(lockPath, "wx", PRIVATE_FILE_MODE);
@@ -300,12 +306,41 @@ export async function withFileLock<T>(
         readFile(lockPath, "utf8").catch(missingAsNull),
         stat(lockPath).catch(missingAsNull),
       ]);
-      if (text === null || info === null) continue;
+      if (text === null || info === null) {
+        // aiand never makes a link here. One whose target is gone would read as
+        // missing forever and never become free, so remove the link (not what
+        // it names) and try again.
+        if ((await lstat(lockPath).catch(() => null))?.isSymbolicLink()) {
+          await unlink(lockPath).catch(() => {});
+        }
+        if (
+          vanished > 0 &&
+          options.acquireTimeoutMs !== undefined &&
+          performance.now() - acquireStarted >= options.acquireTimeoutMs
+        ) {
+          throw Object.assign(new Error(`Timed out acquiring file lock: ${lockPath}`), {
+            code: FILE_LOCK_TIMEOUT,
+          });
+        }
+        vanished += 1;
+        continue;
+      }
+      vanished = 0;
       if (performance.now() - polling > LOCK_WATCH_GAP_MS) watch.restart();
       const stole = isStale(text, info.mtimeMs) && (await stealLock(lockPath, text, isStale));
       // Stamped before the pause, so a stop during it shows as a gap.
       lastPoll = performance.now();
-      if (!stole) await new Promise((resolve) => setTimeout(resolve, 50));
+      if (stole) continue;
+      // Judged after trying a stale steal, so a free or dead lock is always taken, whatever the wait.
+      if (
+        options.acquireTimeoutMs !== undefined &&
+        performance.now() - acquireStarted >= options.acquireTimeoutMs
+      ) {
+        throw Object.assign(new Error(`Timed out acquiring file lock: ${lockPath}`), {
+          code: FILE_LOCK_TIMEOUT,
+        });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
     }
   }
   const heartbeat = setInterval(() => {
