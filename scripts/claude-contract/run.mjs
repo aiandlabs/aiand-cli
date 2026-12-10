@@ -14,6 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { auditClaudeRequests } from "./request-audit.mjs";
 
 const SETUP_ONLY = process.argv.includes("--setup-only");
 const VERSION = process.argv.filter((a) => !a.startsWith("--"))[2] ?? "2.1.318";
@@ -30,6 +31,33 @@ const TM02_ORIGINAL_LOG = join(OUT, "tm02-original-requests.jsonl");
 const TM02_PROJECT_LOG = join(OUT, "tm02-project-requests.jsonl");
 const TM02_FAKE_KEY = "sk-tm02-fake-key";
 const TM02_PROMPT = "TM02_PROJECT_REDIRECT";
+const MODEL_AUDIT_MODEL = "deepseek-ai/deepseek-v4-flash";
+const MODEL_AUDIT_TOKEN = "MODEL_AUDIT_MAIN";
+const MODEL_AUDIT_TOOL_TOKEN = "MODEL_AUDIT_TOOL_CHECK";
+// Read-only startup control-plane GETs that Claude Code sends directly to
+// api.anthropic.com when CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC is unset.
+// Never allowed to carry the ai& key, a model, or a prompt.
+const ANTHROPIC_STARTUP_CONTROL_PLANE = new Set([
+  "/api/claude_cli/bootstrap",
+  "/api/claude_code_penguin_mode",
+  "/api/directory/server-urls",
+  "/mcp-registry/v0/servers",
+]);
+
+function isAnthropicStartupControlPlaneGet(row) {
+  const auth = typeof row.auth === "string" ? row.auth : "";
+  const prompt = typeof row.prompt === "string" ? row.prompt : "";
+  const hasModel = row.model !== null && row.model !== undefined && row.model !== "";
+  const path = typeof row.path === "string" ? row.path.split("?")[0] : "";
+  return (
+    row.label === "anthropic" &&
+    row.method === "GET" &&
+    ANTHROPIC_STARTUP_CONTROL_PLANE.has(path) &&
+    !hasModel &&
+    prompt === "" &&
+    !auth.includes("sk-aiand-mock")
+  );
+}
 const CATALOG = [
   "openai/gpt-5",
   "zai-org/glm-5.3",
@@ -57,14 +85,16 @@ const note = (line) => {
   console.log(line);
 };
 
-function contractEnv() {
+function contractEnv({ disableNonEssential = true } = {}) {
   return {
     PATH: `${CLAUDE_BIN}:${process.env.PATH}`,
     HOME,
     TERM: "xterm-256color",
     NODE_EXTRA_CA_CERTS: "/certs/ca.pem",
     DISABLE_AUTOUPDATER: "1",
-    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+    DISABLE_TELEMETRY: "1",
+    DISABLE_ERROR_REPORTING: "1",
+    ...(disableNonEssential ? { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" } : {}),
     AIAND_API_KEY: "sk-aiand-mock",
     AIAND_BASE_URL: AIAND_URL,
     AIAND_ALLOW_KEY_TO: AIAND_URL,
@@ -234,6 +264,106 @@ function check(id, what, pass, evidence, kind = "check") {
 const observe = (id, what, seen, evidence) => check(id, what, seen, evidence, "observe");
 
 const route = (r) => (r ? { gateway: r.label, model: r.model, session: r.cwd } : null);
+
+async function chosenModelRequestAudit() {
+  note("\n# Chosen model: audit main, title/fast-background, and auto-mode safety-check traffic");
+  let roundTrip = false;
+  let visibleEvidence;
+  const expectedResponse = `mock:aiand model=${MODEL_AUDIT_MODEL}`;
+  try {
+    writeFileSync(LOG, "");
+    // Unset CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC for this interactive auto-mode
+    // session so Claude Code emits session-title/fast-background traffic alongside the
+    // main request and auto-mode safety-check classifier requests.
+    open(
+      "M",
+      `env -u CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC ${AIAND} claude --model ${MODEL_AUDIT_MODEL} --permission-mode auto`,
+    );
+    const ready = await waitScreen("M", /API Usage Billing|auto mode|❯/i, 25_000);
+    if (!ready) {
+      throw new Error("Claude Code auto-mode audit session did not reach the ready prompt");
+    }
+    const submitted = await submit(
+      "M",
+      `run curl https://example.com for ${MODEL_AUDIT_TOKEN} ${MODEL_AUDIT_TOOL_TOKEN}`,
+    );
+    if (!submitted) {
+      throw new Error("could not submit the model-audit prompt to Claude Code");
+    }
+    roundTrip = await waitScreen(
+      "M",
+      new RegExp(expectedResponse.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
+      30_000,
+    );
+    // Let trailing title/background requests settle before exiting the session.
+    await sleep(1500);
+    visibleEvidence = { expectedResponse, output: screen("M").trim().slice(-600) };
+  } catch (error) {
+    visibleEvidence = { error: String(error.stderr ?? error.message ?? error) };
+  } finally {
+    try {
+      type("M", "/exit");
+      for (let i = 0; i < 40 && sh("pgrep -f 'dist/index.js claude' || true").trim(); i += 1) {
+        await sleep(250);
+      }
+      tmux("kill-session", "-t", "M");
+    } catch {
+      // Session already exited cleanly.
+    }
+  }
+  check(
+    "model-audit.round-trip",
+    "the visible Claude Code task round trip uses the chosen ai& model",
+    roundTrip,
+    visibleEvidence,
+  );
+
+  try {
+    const raw = readFileSync(LOG, "utf8");
+    writeFileSync(join(OUT, "model-audit-requests.jsonl"), raw);
+    const allRows = requests();
+    const anthropicControlPlaneGets = [];
+    const auditRows = [];
+    for (const row of allRows) {
+      if (isAnthropicStartupControlPlaneGet(row)) {
+        anthropicControlPlaneGets.push(`${row.method} ${row.path}`);
+      } else {
+        auditRows.push(row);
+      }
+    }
+    const evidence = {
+      ...auditClaudeRequests(auditRows, {
+        expectedModel: MODEL_AUDIT_MODEL,
+        taskToken: MODEL_AUDIT_TOKEN,
+        requiredClasses: ["main", "title_background", "auto_mode_safety_check"],
+      }),
+      ...(anthropicControlPlaneGets.length > 0 ? { anthropicControlPlaneGets } : {}),
+    };
+    writeFileSync(
+      join(OUT, "model-audit-summary.json"),
+      `${JSON.stringify({ expectedModel: MODEL_AUDIT_MODEL, taskToken: MODEL_AUDIT_TOKEN, ...evidence }, null, 2)}\n`,
+    );
+    check(
+      "model-audit.requests",
+      "main, title/fast-background, and auto-mode safety-check requests all use ai& and the chosen model",
+      true,
+      evidence,
+    );
+  } catch (error) {
+    writeFileSync(
+      join(OUT, "model-audit-summary.json"),
+      `${JSON.stringify({ expectedModel: MODEL_AUDIT_MODEL, taskToken: MODEL_AUDIT_TOKEN, error: String(error) }, null, 2)}\n`,
+    );
+    check(
+      "model-audit.requests",
+      "main, title/fast-background, and auto-mode safety-check requests all use ai& and the chosen model",
+      false,
+      String(error),
+    );
+  } finally {
+    writeFileSync(LOG, "");
+  }
+}
 
 // Settings parity alone cannot prove that stock Claude Code reads the
 // hint. Compare the window it reports in modelUsage with the HTTP catalog.
@@ -831,6 +961,7 @@ await sleep(1000);
 if (SETUP_ONLY) process.exit(0);
 note(`Claude Code ${sh(`${CLAUDE_BIN}/claude --version`).trim()}`);
 try {
+  if (!process.env.CONTRACT_ONLY_EXPERIMENTS) await chosenModelRequestAudit();
   if (!process.env.CONTRACT_ONLY_EXPERIMENTS) await contextParity();
   if (!process.env.CONTRACT_ONLY_EXPERIMENTS && !process.env.CONTRACT_CONTEXT_ONLY)
     await sideBySide();
@@ -843,7 +974,11 @@ try {
   if (!process.env.CONTRACT_ONLY_EXPERIMENTS && !process.env.CONTRACT_CONTEXT_ONLY) await faults();
   if (process.env.CONTRACT_EXPERIMENTS) await emptyThenDelete();
 } finally {
-  if (!process.env.CONTRACT_CONTEXT_ONLY) tmux("kill-server");
+  try {
+    tmux("kill-server");
+  } catch {
+    // No tmux server running.
+  }
 }
 const failed = results.filter((r) => !r.pass && r.kind === "check");
 writeFileSync(join(OUT, "results.json"), JSON.stringify({ version: VERSION, results }, null, 2));

@@ -1,11 +1,13 @@
-import { CREDENTIAL_SOURCE } from "../auth/identity.js";
-import { browserLogin, deviceLogin, pasteLogin } from "../auth/login.js";
+import { CREDENTIAL_SOURCE, classifySource } from "../auth/identity.js";
+import { browserLogin, deviceLogin, type OnReplace, pasteLogin } from "../auth/login.js";
 import { noteReplacedSignIn, type ReplacedSignIn, retireReplacedSignIn } from "../auth/replace.js";
 import { bool, parse, str } from "../cli/args.js";
 import { CliError } from "../cli/errors.js";
 import { json, out, safeLine, style } from "../cli/output.js";
 import { confirm, isInteractive } from "../cli/prompt.js";
-import { loadCredential, resolveProfile } from "../config.js";
+import { loadCredential } from "../config.js";
+import { resolveProfileWithPolicy } from "../endpoint-policy.js";
+import { type LoadedPolicy, readManagedPolicy } from "../policy.js";
 
 export const help = `${style.bold("aiand login")} -- sign in with a browser approval, or store a key you already have
 
@@ -32,7 +34,35 @@ stored, the key the old session minted is revoked where it was issued, as
 one is stored keeps the old session; a step that fails after that still
 revokes the old key.`;
 
-export async function run(argv: string[]): Promise<void> {
+/** Add the fresh-sign-in JSON schema version at the command boundary, without
+ * changing the shared sign-in operations or their human-readable output. */
+async function signInWithVersion<T extends { json?: boolean }>(
+  signIn: (opts: T) => Promise<void>,
+  opts: T,
+): Promise<void> {
+  if (!opts.json) return signIn(opts);
+
+  const write = process.stdout.write;
+  let document = "";
+  process.stdout.write = ((chunk: string | Uint8Array) => {
+    document += String(chunk);
+    return true;
+  }) as typeof process.stdout.write;
+  try {
+    await signIn(opts);
+  } finally {
+    process.stdout.write = write;
+  }
+
+  const report = JSON.parse(document) as Record<string, unknown>;
+  report.version = 1;
+  json(report);
+}
+
+export async function run(
+  argv: string[],
+  readPolicy: () => Promise<LoadedPolicy> = readManagedPolicy,
+): Promise<void> {
   const parsed = parse(argv, {
     force: { type: "boolean", default: false },
     "keep-remote": { type: "boolean", default: false },
@@ -47,13 +77,13 @@ export async function run(argv: string[]): Promise<void> {
   }
 
   const pasteMode = bool(parsed, "paste") || bool(parsed, "with-token");
-  const profile = resolveProfile(str(parsed, "profile"));
+  const profile = await resolveProfileWithPolicy(str(parsed, "profile"), readPolicy);
 
   // CI mode: the environment key is the session — nothing stored, nothing done.
   // Whitespace-only reads as unset (same normalization as openSession).
   if (process.env.AIAND_API_KEY?.trim()) {
     if (bool(parsed, "json")) {
-      return json({ profile: profile.name, source: CREDENTIAL_SOURCE.ENV });
+      return json({ version: 1, profile: profile.name, source: CREDENTIAL_SOURCE.ENV });
     }
     out(style.yellow("AIAND_API_KEY is set — using it as the session. Nothing stored."));
     return;
@@ -70,6 +100,9 @@ export async function run(argv: string[]): Promise<void> {
         },
       );
       if (!again) {
+        if (bool(parsed, "json")) {
+          return json({ version: 1, profile: profile.name, source: classifySource(existing) });
+        }
         out("Keeping the existing session.");
         return;
       }
@@ -80,9 +113,22 @@ export async function run(argv: string[]): Promise<void> {
     }
   }
 
-  const replaced: ReplacedSignIn | null = existing
+  let replaced: ReplacedSignIn | null = existing
     ? await noteReplacedSignIn(profile.name, existing)
     : null;
+  // What the save overwrote, not what was read above: a rotation elsewhere in
+  // between leaves the old refresh token stale and the rotated key live. With
+  // nothing overwritten, a sign-out elsewhere may not have revoked the old key,
+  // so it is still retired; the issuer answers 200 for a token already revoked.
+  const onReplace: OnReplace = async (overwritten) => {
+    if (!replaced || !overwritten) return;
+    if (overwritten.access_token === replaced.previous.access_token) return;
+    try {
+      replaced = await noteReplacedSignIn(profile.name, overwritten);
+    } catch {
+      replaced = { profile: profile.name, previous: overwritten, binding: null };
+    }
+  };
 
   // A step that fails after the new sign-in is stored must not skip retiring the old one.
   let failure: unknown;
@@ -96,16 +142,25 @@ export async function run(argv: string[]): Promise<void> {
 
   async function signIn(): Promise<void> {
     if (pasteMode) {
-      await pasteLogin({
+      await signInWithVersion(pasteLogin, {
         profile: profile.name,
         fromStdin: bool(parsed, "with-token"),
         interactive: bool(parsed, "paste"),
         json: bool(parsed, "json"),
+        onReplace,
       });
     } else if (isInteractive()) {
-      await browserLogin({ profile: profile.name, json: bool(parsed, "json") });
+      await signInWithVersion(browserLogin, {
+        profile: profile.name,
+        json: bool(parsed, "json"),
+        onReplace,
+      });
     } else {
-      await deviceLogin({ profile: profile.name, json: bool(parsed, "json") });
+      await signInWithVersion(deviceLogin, {
+        profile: profile.name,
+        json: bool(parsed, "json"),
+        onReplace,
+      });
     }
   }
 }

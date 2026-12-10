@@ -55,6 +55,9 @@ export type CredentialBinding = { auth_url: string; api_url: string };
 
 export type Credential = {
   origin?: CredentialOrigin;
+  /** Opaque id stamped on each new sign-in and preserved across token rotations,
+   * so logout can tell a rotation apart from a new sign-in elsewhere. */
+  sign_in_id?: string;
   /** Absent only on credentials saved before 0.8; see legacyBinding. */
   bound_to?: CredentialBinding;
   expires_at?: number;
@@ -611,9 +614,13 @@ export async function loadCredential(profile: string): Promise<LoadedCredential 
   };
 }
 
+/** Remove the secret from every tier, then the metadata; a secret left anywhere keeps both. */
 export async function clearCredential(profile: string): Promise<void> {
-  readCredentialsFile();
-  await secrets.deleteSecret(profile);
+  const stored = readCredentialsFile();
+  await secrets.deleteSecret(
+    profile,
+    Object.hasOwn(stored, profile) ? stored[profile]?.storage : undefined,
+  );
   await updateCredentials((all) => {
     delete all[profile];
   });

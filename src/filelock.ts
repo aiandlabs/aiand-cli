@@ -1,6 +1,11 @@
-import { randomBytes } from "node:crypto";
-import { mkdir, open, readFile, stat, unlink, utimes } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { lstat, mkdir, open, readFile, stat, unlink, utimes } from "node:fs/promises";
+import { hostname } from "node:os";
 import { dirname } from "node:path";
+import { systemToolEnv } from "./cli/spawn-env.js";
+import { windowsSystemTool } from "./cli/win-spawn.js";
 import { PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from "./fsutil.js";
 
 /**
@@ -19,9 +24,9 @@ const LOCK_HEARTBEAT_MS = 5_000;
  * makes a recycled PID wedge everyone for longer. Too short a limit lets two
  * processes rotate one refresh token, which the server reads as theft.
  */
-const LOCK_HUNG_MS = 60_000;
+export const LOCK_HUNG_MS = 60_000;
 /** A lock with no readable holder is probably mid-creation (open, then write). */
-const LOCK_UNREADABLE_GRACE_MS = 5_000;
+export const LOCK_UNREADABLE_GRACE_MS = 5_000;
 /**
  * A waiter polls every 50 ms. A longer gap between two polls means this
  * process was suspended (sleep, a stopped terminal) and the holder may have
@@ -33,7 +38,11 @@ export type FileLockOptions = {
   heartbeatMs?: number;
   hungMs?: number;
   unreadableGraceMs?: number;
+  acquireTimeoutMs?: number;
 };
+
+/** Error code used when a lock is not acquired before the caller's deadline. */
+export const FILE_LOCK_TIMEOUT = "ERR_FILE_LOCK_TIMEOUT";
 
 /** Whether a process with this pid is running (EPERM: it is, as another user). */
 export function holderAlive(pid: number): boolean {
@@ -45,13 +54,120 @@ export function holderAlive(pid: number): boolean {
   }
 }
 
+type MachineIdDeps = {
+  platform?: NodeJS.Platform;
+  run?: (file: string, args: string[]) => string;
+  read?: (path: string) => string;
+  host?: () => string;
+};
+
+const runQuietly = (file: string, args: string[]): string =>
+  execFileSync(file, args, {
+    encoding: "utf8",
+    env: systemToolEnv(),
+    stdio: ["ignore", "pipe", "ignore"],
+    timeout: 5_000,
+    windowsHide: true,
+  });
+
+/**
+ * The operating system's id for this machine, or null when none is readable.
+ * Windows: MachineGuid under HKLM\SOFTWARE\Microsoft\Cryptography, which any
+ * user may read, through reg.exe from System32. macOS: IOPlatformUUID. Linux:
+ * /etc/machine-id (or D-Bus's copy). Each survives a reboot and differs
+ * between PCs that share a host name, as PCs from one disk image often do.
+ */
+function osMachineId(deps: MachineIdDeps = {}): string | null {
+  const platform = deps.platform ?? process.platform;
+  const run = deps.run ?? runQuietly;
+  const read = deps.read ?? ((path: string) => readFileSync(path, "utf8"));
+  const valid = (id: string | undefined): string | null => {
+    const trimmed = id?.trim().toLowerCase() ?? "";
+    return /^[0-9a-f-]{16,64}$/.test(trimmed) ? trimmed : null;
+  };
+  try {
+    if (platform === "win32") {
+      const out = run(windowsSystemTool("reg.exe", process.env), [
+        "query",
+        "HKLM\\SOFTWARE\\Microsoft\\Cryptography",
+        "/v",
+        "MachineGuid",
+      ]);
+      return valid(out.match(/MachineGuid\s+REG_SZ\s+(\S+)/)?.[1]);
+    }
+    if (platform === "darwin") {
+      const out = run("/usr/sbin/ioreg", ["-rd1", "-c", "IOPlatformExpertDevice"]);
+      return valid(out.match(/"IOPlatformUUID"\s*=\s*"([^"]+)"/)?.[1]);
+    }
+    for (const path of ["/etc/machine-id", "/var/lib/dbus/machine-id"]) {
+      try {
+        const id = valid(read(path));
+        if (id) return id;
+      } catch {
+        // try the next one
+      }
+    }
+  } catch {
+    // unreadable: the caller falls back to the host name
+  }
+  return null;
+}
+
+/**
+ * This machine, as a lock names it. A config folder on a network share (a
+ * redirected or roaming profile, a home folder on a file server) can be used
+ * from two PCs at once, and a pid means nothing on the other one: there it
+ * would read as dead and the lock would be stolen from a live holder. The
+ * operating system's machine id tells apart PCs that share a host name; the
+ * host name, encoded so that two names never fold into one, stands in where
+ * no id is readable. The prefixes keep the two kinds from ever matching. The
+ * id goes into the lock hashed with a name of aiand's own, as systemd asks of
+ * anything that records /etc/machine-id: a lock on a share is readable by
+ * whoever can read the share, and whatever the id file held stays off it.
+ * The host name goes into the hash too: PCs cloned from an image whose
+ * machine id was never reset then collide only if they also share a name.
+ */
+export function machineIdentity(deps: MachineIdDeps = {}): string {
+  const id = osMachineId(deps);
+  const name = (deps.host ?? hostname)();
+  if (id) {
+    const hash = createHash("sha256").update(`aiand-lock:${id}:${name}`).digest("hex");
+    return `m:${hash.slice(0, 32)}`;
+  }
+  return name === "" ? "h:?" : `h:${encodeURIComponent(name)}`;
+}
+
+let ownIdentity: string | undefined;
+
+/** This process's machine identity, read once. */
+export function lockHost(): string {
+  ownIdentity ??= machineIdentity();
+  return ownIdentity;
+}
+
+/**
+ * Whether the pid in a lock or guard can be checked here. Only this PC's own
+ * machine id proves that: two PCs or containers that fall back to the same
+ * host name (`h:<host>`) would each read the other's pid as dead, and a lock
+ * with no host at all (written by an aiand from before the host was recorded)
+ * may come from any PC sharing the folder. Every other lock is judged by its
+ * heartbeat alone: a stale lock from an older aiand costs one wait of the hung
+ * limit after upgrading, and on a machine with no readable machine id (such as
+ * a container without `/etc/machine-id`, or Windows when `reg.exe` fails) every
+ * crashed holder costs that wait.
+ */
+export function pidIsLocal(text: string, own: string = lockHost()): boolean {
+  const host = text.split(" ")[2];
+  return host?.startsWith("m:") === true && host === own;
+}
+
 const missingAsNull = (error: unknown): null => {
   if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
   throw error;
 };
 
 /** A steal takes milliseconds: a guard older than this belongs to a hung stealer. */
-const STEAL_GUARD_MS = 10_000;
+export const STEAL_GUARD_MS = 10_000;
 
 /**
  * Remove the stale lock holding `text`. Stealers take turns through a guard
@@ -77,7 +193,7 @@ export async function stealLock(
     return false;
   }
   try {
-    await handle.writeFile(String(process.pid));
+    await handle.writeFile(`${process.pid} - ${lockHost()}`);
     await handle.close();
     const [current, info] = await Promise.all([
       readFile(lockPath, "utf8").catch(missingAsNull),
@@ -99,8 +215,8 @@ async function clearDeadGuard(guard: string): Promise<void> {
     stat(guard).catch(() => null),
   ]);
   if (info === null) return;
-  const pid = Number(text);
-  const dead = pid > 0 ? !holderAlive(pid) : false;
+  const pid = text === null ? 0 : lockPid(text);
+  const dead = pid > 0 && text !== null && pidIsLocal(text) ? !holderAlive(pid) : false;
   if (dead || Date.now() - info.mtimeMs > STEAL_GUARD_MS) await unlink(guard).catch(() => {});
 }
 
@@ -155,14 +271,18 @@ export async function withFileLock<T>(
   const watch = new LockWatch();
   const isStale: StaleCheck = (text, mtimeMs) => {
     const pid = lockPid(text);
-    if (pid > 0 && !holderAlive(pid)) return true;
+    // Another machine's holder is judged by its heartbeat alone.
+    if (pid > 0 && pidIsLocal(text) && !holderAlive(pid)) return true;
     return watch.silentFor(`${text}@${mtimeMs}`) > (pid > 0 ? hungMs : unreadableGraceMs);
   };
-  // Who holds it: the pid says where to look, the nonce says which run. Two
-  // holders never share both, so a recycled pid is told apart from the holder.
-  const ours = `${process.pid} ${randomBytes(8).toString("hex")}`;
+  // Who holds it: the pid and host say where to look, the nonce says which
+  // run. Two holders never share all three, so a recycled pid is told apart
+  // from the holder.
+  const ours = `${process.pid} ${randomBytes(8).toString("hex")} ${lockHost()}`;
   await mkdir(dirname(lockPath), { recursive: true, mode: PRIVATE_DIR_MODE });
-  let lastPoll = performance.now();
+  const acquireStarted = performance.now();
+  let lastPoll = acquireStarted;
+  let vanished = 0;
   for (;;) {
     try {
       const handle = await open(lockPath, "wx", PRIVATE_FILE_MODE);
@@ -179,12 +299,41 @@ export async function withFileLock<T>(
         readFile(lockPath, "utf8").catch(missingAsNull),
         stat(lockPath).catch(missingAsNull),
       ]);
-      if (text === null || info === null) continue;
+      if (text === null || info === null) {
+        // aiand never makes a link here. One whose target is gone would read as
+        // missing forever and never become free, so remove the link (not what
+        // it names) and try again.
+        if ((await lstat(lockPath).catch(() => null))?.isSymbolicLink()) {
+          await unlink(lockPath).catch(() => {});
+        }
+        if (
+          vanished > 0 &&
+          options.acquireTimeoutMs !== undefined &&
+          performance.now() - acquireStarted >= options.acquireTimeoutMs
+        ) {
+          throw Object.assign(new Error(`Timed out acquiring file lock: ${lockPath}`), {
+            code: FILE_LOCK_TIMEOUT,
+          });
+        }
+        vanished += 1;
+        continue;
+      }
+      vanished = 0;
       if (performance.now() - polling > LOCK_WATCH_GAP_MS) watch.restart();
       const stole = isStale(text, info.mtimeMs) && (await stealLock(lockPath, text, isStale));
       // Stamped before the pause, so a stop during it shows as a gap.
       lastPoll = performance.now();
-      if (!stole) await new Promise((resolve) => setTimeout(resolve, 50));
+      if (stole) continue;
+      // Judged after trying a stale steal, so a free or dead lock is always taken, whatever the wait.
+      if (
+        options.acquireTimeoutMs !== undefined &&
+        performance.now() - acquireStarted >= options.acquireTimeoutMs
+      ) {
+        throw Object.assign(new Error(`Timed out acquiring file lock: ${lockPath}`), {
+          code: FILE_LOCK_TIMEOUT,
+        });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
     }
   }
   const heartbeat = setInterval(() => {

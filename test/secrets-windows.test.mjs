@@ -8,15 +8,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } fro
 import { join } from "node:path";
 import test, { describe } from "node:test";
 import { pathToFileURL } from "node:url";
-import {
-  asWin32,
-  cliEnv,
-  plantWindowsTools,
-  runCli,
-  systemRootEnv,
-  withEnv,
-  withTestEnv,
-} from "./helpers.mjs";
+import { asWin32, plantWindowsTools, systemRootEnv, withEnv, withTestEnv } from "./helpers.mjs";
 
 const env = withTestEnv("aiand-secrets-win-test-", () => {});
 const secrets = await import("../dist/secrets.js");
@@ -287,6 +279,24 @@ describe("DPAPI round trip", () => {
     const read = runWin(box, `return await secrets.loadSecret("p", "dpapi");`);
     assert.equal(read.value, null);
     assert.match(read.stderr, /could not decrypt the stored key/);
+    assert.match(read.stderr, /network share that is out of reach/);
+  });
+
+  test("a key in DPAPI that Constrained Language Mode now blocks names the policy", () => {
+    const box = sandbox();
+    runWin(box, `await secrets.storeSecret("p", ${JSON.stringify(SECRET)});`);
+    const read = runWin(box, `return await secrets.loadSecret("p", "dpapi");`, {
+      AIAND_TEST_PS_MODE: "clm",
+    });
+    assert.equal(read.value, null);
+    assert.match(
+      read.stderr,
+      /Constrained Language Mode here \(an AppLocker or App Control for Business policy\)/,
+    );
+    assert.match(
+      read.stderr,
+      /Run `aiand login` again: the key then goes into the owner-only file/,
+    );
   });
 });
 
@@ -476,21 +486,30 @@ describe("Constrained Language Mode and other PowerShell failures", () => {
     runWin(box, `await config.saveCredential("default", ${JSON.stringify(credential)});`, {
       AIAND_TEST_PS_MODE: "clm",
     });
-    const preload = join(box.root, "win32.mjs");
-    writeFileSync(preload, 'Object.defineProperty(process, "platform", { value: "win32" });\n');
-    const result = await runCli(["status", "--local"], {
-      env: cliEnv({
-        NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import=${pathToFileURL(preload).href}`,
-        ...systemRootEnv(box.root),
-        AIAND_CONFIG_DIR: box.cfg,
+    const result = runWin(
+      box,
+      `const statusCommand = await import(${JSON.stringify(dist("commands/status.js"))});
+       let stdout = "";
+       let stderr = "";
+       const stdoutWrite = process.stdout.write;
+       const stderrWrite = process.stderr.write;
+       process.stdout.write = (chunk) => { stdout += chunk; return true; };
+       process.stderr.write = (chunk) => { stderr += chunk; return true; };
+       try {
+         await statusCommand.run(["--local"], async () => ({ settings: {}, sources: {} }));
+       } finally {
+         process.stdout.write = stdoutWrite;
+         process.stderr.write = stderrWrite;
+       }
+       return { code: process.exitCode ?? 0, stdout, stderr };`,
+      {
         AIAND_HOME: join(box.root, "home"),
-        AIAND_TEST_TOOL_LOG: box.log,
         AIAND_TEST_PS_MODE: "clm",
         AIAND_KEY_STORAGE: undefined,
         AIAND_API_KEY: undefined,
         NO_COLOR: "1",
-      }),
-    });
+      },
+    ).value;
     assert.equal(result.code, 0, result.stderr);
     assert.match(result.stdout, /storage\s+file \(owner-only, not encrypted at rest\)/);
     assert.match(

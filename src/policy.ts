@@ -25,8 +25,9 @@ export type ManagedPolicy = {
    */
   allowedModels?: string[];
   /**
-   * Allowlist of registered agent ids that may be set up. Later enforcement
-   * must still check membership against the agent registry.
+   * Canonical registered agent ids that permanent setup may wire, including
+   * through `init` and opening an agent. Aliases are invalid; an empty list
+   * denies all permanent setup. `off` and status remain available.
    */
   allowedAgents?: string[];
   /** Explicitly false disables telemetry. */
@@ -39,6 +40,11 @@ export type ManagedPolicy = {
    * installers read it from these same admin-owned locations themselves.
    */
   downloadMirror?: string;
+  /**
+   * The PAC file URL every request is routed by, or `auto` for WPAD. Ignored
+   * while HTTPS_PROXY or HTTP_PROXY is set.
+   */
+  proxyPac?: string;
 };
 
 /** @public setting names that can be locked by managed policy */
@@ -55,6 +61,25 @@ export type PolicyFileSystem = {
   readFile(path: string): string;
 };
 
+/** Read administrator-managed policy from the current platform's fixed location. */
+export async function readManagedPolicy(options?: {
+  platform?: NodeJS.Platform;
+  readLinux?: typeof readLinuxPolicy;
+  readMacOS?: typeof readMacOSPolicy;
+  readWindows?: typeof readWindowsPolicy;
+}): Promise<LoadedPolicy> {
+  switch (options?.platform ?? process.platform) {
+    case "linux":
+      return (options?.readLinux ?? readLinuxPolicy)();
+    case "darwin":
+      return (options?.readMacOS ?? readMacOSPolicy)();
+    case "win32":
+      return (options?.readWindows ?? readWindowsPolicy)();
+    default:
+      return { settings: {}, sources: {} };
+  }
+}
+
 function invalidSetting(path: string, key: string): CliError {
   return new CliError(`Managed policy "${path}" has an invalid "${key}" setting.`);
 }
@@ -65,6 +90,20 @@ function isPolicyText(value: unknown): value is string {
 
 function isAllowlist(value: unknown): value is string[] {
   return Array.isArray(value) && value.every(isPolicyText);
+}
+
+// Keep in sync with install.sh (allowedDownloadBase, allowed_download_base)
+// and install.ps1 (allowedDownloadBase, Test-DownloadBase).
+const DOWNLOAD_MIRROR_PATTERN =
+  /^https:\/\/(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\.?|\[[0-9A-Fa-f:]+\])(?::([1-9][0-9]{0,4}))?(?:\/.*)?$/;
+
+function isAllowedDownloadMirror(value: unknown): value is string {
+  if (!isPolicyText(value)) return false;
+  if (!/^[\x21-\x7e]+$/.test(value) || /[?#\\]/.test(value)) return false;
+  const match = DOWNLOAD_MIRROR_PATTERN.exec(value);
+  if (match === null) return false;
+  const port = match[1];
+  return port === undefined || Number(port) <= 65535;
 }
 
 function validatePolicySettings(source: string, entries: [string, unknown][]): LoadedPolicy {
@@ -93,10 +132,14 @@ function validatePolicySettings(source: string, entries: [string, unknown][]): L
         settings.selfUpdate = value;
         break;
       case "downloadMirror":
-        if (!isPolicyText(value) || !/^https:\/\/[^\s/?#@]+(\/[^\s?#]*)?$/.test(value)) {
+        if (!isAllowedDownloadMirror(value)) {
           throw invalidSetting(source, key);
         }
         settings.downloadMirror = value;
+        break;
+      case "proxyPac":
+        if (!isPolicyText(value)) throw invalidSetting(source, key);
+        settings.proxyPac = value;
         break;
       default:
         throw new CliError(`Managed policy "${source}" has an unknown "${key}" setting.`);
@@ -229,6 +272,7 @@ function registrySetting(key: string, name: string, type: string, data: string):
   switch (name) {
     case "baseUrl":
     case "downloadMirror":
+    case "proxyPac":
       if (type !== "REG_SZ") throw invalidSetting(key, name);
       return data;
     case "allowedModels":

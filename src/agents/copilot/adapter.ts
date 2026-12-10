@@ -50,6 +50,7 @@ import {
 
 const COPILOT_ID = "copilot";
 const COPILOT_BIN = "copilot";
+const KEY_EXPORT_DENY_ARG = "--deny-tool=shell(aiand key export)";
 
 /** Recovery hint for a Copilot config file that cannot be parsed or edited. */
 const INVALID_CONFIG_HINT = "Fix it by hand, or delete it and run aiand copilot on again.";
@@ -511,6 +512,9 @@ export const copilotAdapter: AgentAdapter = {
   enableGuard,
   enable,
   disable,
+  async openExtras(): Promise<{ args: string[] }> {
+    return { args: [KEY_EXPORT_DENY_ARG] };
+  },
   // Inherited env names that would repoint a launcher session off
   // ai&: the 1.0.89 payload's single-provider BYOK
   // surface `COPILOT_PROVIDER_*` — grepped from
@@ -612,10 +616,11 @@ export const copilotAdapter: AgentAdapter = {
         COPILOT_OFFLINE: "true",
       },
       // --no-auto-update: a mid-session upgrade must not churn the pinned
-      // release. --model is stripped because a CLI flag outranks the
-      // env pin (see the precedence above), so the injected routing would
-      // otherwise be overridable (run-agent's owned-flag filter).
-      args: ["--no-auto-update"],
+      // release. The deny rule blocks direct key-export shell commands.
+      // --model is stripped because a CLI flag outranks the env pin (see the
+      // precedence above), so the injected routing would otherwise be
+      // overridable (run-agent's owned-flag filter).
+      args: ["--no-auto-update", KEY_EXPORT_DENY_ARG],
       stripPassthroughFlags: ["--model"],
       cleanup: overlay.cleanup,
     };

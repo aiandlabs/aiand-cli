@@ -1,12 +1,35 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { describe } from "node:test";
+import { fileURLToPath } from "node:url";
 
-const { nextVersion, cutRelease, readChangeNotes, releaseNotes } = await import(
-  "../scripts/release.mjs"
-);
+const {
+  nextVersion,
+  cutRelease,
+  prebuiltReleaseManifest,
+  readChangeNotes,
+  releaseNotes,
+  nextChannelVersion,
+  compareVersions,
+  stableDistTag,
+  releaseBranchAllows,
+} = await import("../scripts/release.mjs");
 
 const CHANGELOG = `# Changelog
 
@@ -21,11 +44,200 @@ const CHANGELOG = `# Changelog
 - Older.
 `;
 
+const ROOT = join(import.meta.dirname, "..");
+
 function temporaryDirectory(t) {
-  const directory = mkdtempSync(join(tmpdir(), "aiand-release-notes-"));
+  const directory = mkdtempSync(join(realpathSync(tmpdir()), "aiand-release-notes-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   return directory;
 }
+
+function stagePrebuiltInputs(directory, version) {
+  const inputs = [
+    `aiand-cli-${version}.tgz`,
+    "install.sh",
+    "install.ps1",
+    "aiand-darwin-arm64",
+    "aiand-darwin-x64",
+    "aiand-linux-x64",
+    "aiand-linux-arm64",
+    "aiand-win32-x64.exe",
+  ];
+  for (const [index, name] of inputs.entries()) {
+    writeFileSync(join(directory, name), `prebuilt asset ${index}: ${name}\n`);
+  }
+  return inputs;
+}
+
+describe("prebuiltReleaseManifest", () => {
+  test("returns the complete asset list and deterministic lowercase SHA256SUMS", (t) => {
+    const directory = temporaryDirectory(t);
+    const inputs = stagePrebuiltInputs(directory, "1.2.3");
+
+    const { assets, sha256sums } = prebuiltReleaseManifest(directory, "1.2.3");
+
+    assert.deepEqual(assets, [...inputs, "SHA256SUMS"]);
+    const expectedLines = inputs.map((name) => {
+      const digest = createHash("sha256")
+        .update(readFileSync(join(directory, name)))
+        .digest("hex");
+      return `${digest}  ${name}`;
+    });
+    assert.deepEqual(sha256sums.split("\n"), [...expectedLines, ""]);
+    assert.equal(sha256sums, `${expectedLines.join("\n")}\n`);
+  });
+
+  test("rejects missing, unexpected, and wrong-version release inputs", (t) => {
+    const invalidVersion = temporaryDirectory(t);
+    stagePrebuiltInputs(invalidVersion, "1.2.3");
+    assert.throws(() => prebuiltReleaseManifest(invalidVersion, "1.2.3-rc.1"), /x\.y\.z/);
+    assert.throws(() => prebuiltReleaseManifest(invalidVersion, "1.2.3\n"), /x\.y\.z/);
+
+    const missing = temporaryDirectory(t);
+    stagePrebuiltInputs(missing, "1.2.3");
+    rmSync(join(missing, "install.sh"));
+    assert.throws(() => prebuiltReleaseManifest(missing, "1.2.3"), /install\.sh/);
+
+    const unexpected = temporaryDirectory(t);
+    stagePrebuiltInputs(unexpected, "1.2.3");
+    writeFileSync(join(unexpected, "unexpected.txt"), "not a release asset\n");
+    assert.throws(
+      () => prebuiltReleaseManifest(unexpected, "1.2.3"),
+      /unexpected release asset: unexpected\.txt/,
+    );
+
+    const wrongVersion = temporaryDirectory(t);
+    stagePrebuiltInputs(wrongVersion, "1.2.3");
+    writeFileSync(join(wrongVersion, "aiand-cli-9.9.9.tgz"), "ambiguous tarball\n");
+    assert.throws(
+      () => prebuiltReleaseManifest(wrongVersion, "1.2.3"),
+      /unexpected release asset: aiand-cli-9\.9\.9\.tgz/,
+    );
+  });
+
+  test("rejects a non-file asset and ignores only SHA256SUMS on retry", (t) => {
+    const directoryInput = temporaryDirectory(t);
+    stagePrebuiltInputs(directoryInput, "1.2.3");
+    rmSync(join(directoryInput, "aiand-linux-x64"));
+    mkdirSync(join(directoryInput, "aiand-linux-x64"));
+    assert.throws(
+      () => prebuiltReleaseManifest(directoryInput, "1.2.3"),
+      /aiand-linux-x64.*not a regular file/,
+    );
+
+    const symlinkInput = temporaryDirectory(t);
+    stagePrebuiltInputs(symlinkInput, "1.2.3");
+    rmSync(join(symlinkInput, "install.ps1"));
+    symlinkSync("install.sh", join(symlinkInput, "install.ps1"));
+    assert.throws(
+      () => prebuiltReleaseManifest(symlinkInput, "1.2.3"),
+      /install\.ps1.*not a regular file/,
+    );
+
+    const linked = temporaryDirectory(t);
+    const parent = join(linked, "parent");
+    mkdirSync(parent);
+    const nested = join(parent, "assets");
+    mkdirSync(nested);
+    stagePrebuiltInputs(nested, "1.2.3");
+    symlinkSync(parent, join(linked, "alias"));
+    assert.throws(
+      () => prebuiltReleaseManifest(join(linked, "alias", "assets"), "1.2.3"),
+      /symbolic links/,
+    );
+
+    const retry = temporaryDirectory(t);
+    stagePrebuiltInputs(retry, "1.2.3");
+    const expected = prebuiltReleaseManifest(retry, "1.2.3");
+    writeFileSync(join(retry, "SHA256SUMS"), "stale contents are ignored\n");
+    assert.deepEqual(prebuiltReleaseManifest(retry, "1.2.3"), expected);
+    assert.equal(readFileSync(join(retry, "SHA256SUMS"), "utf8"), "stale contents are ignored\n");
+  });
+
+  test("rejects an input with a second hard link", (t) => {
+    const directory = temporaryDirectory(t);
+    stagePrebuiltInputs(directory, "1.2.3");
+    const outside = temporaryDirectory(t);
+    linkSync(join(directory, "aiand-linux-arm64"), join(outside, "other-name"));
+    assert.throws(
+      () => prebuiltReleaseManifest(directory, "1.2.3"),
+      /aiand-linux-arm64 has 2 hard links; stage a copy with exactly one/,
+    );
+  });
+
+  test("requirePrebuilts: false validates core assets and whichever prebuilts exist", (t) => {
+    const directory = temporaryDirectory(t);
+    for (const name of ["aiand-cli-1.2.3.tgz", "install.sh", "install.ps1", "aiand-linux-x64"]) {
+      writeFileSync(join(directory, name), `asset ${name}\n`);
+    }
+    const { assets, sha256sums } = prebuiltReleaseManifest(directory, "1.2.3", {
+      requirePrebuilts: false,
+    });
+    assert.deepEqual(assets, [
+      "aiand-cli-1.2.3.tgz",
+      "install.sh",
+      "install.ps1",
+      "aiand-linux-x64",
+      "SHA256SUMS",
+    ]);
+    assert.match(sha256sums, /aiand-linux-x64\n$/);
+    assert.throws(
+      () => prebuiltReleaseManifest(directory, "1.2.3-rc.1", { requirePrebuilts: false }),
+      /x\.y\.z/,
+    );
+    writeFileSync(join(directory, "unexpected.txt"), "extra\n");
+    assert.throws(
+      () => prebuiltReleaseManifest(directory, "1.2.3", { requirePrebuilts: false }),
+      /unexpected release asset: unexpected\.txt/,
+    );
+  });
+
+  test("accepts inputs that were chmodded or moved after their last write", (t) => {
+    const directory = temporaryDirectory(t);
+    const staging = temporaryDirectory(t);
+    stagePrebuiltInputs(directory, "1.2.3");
+    const expected = prebuiltReleaseManifest(directory, "1.2.3");
+    chmodSync(join(directory, "aiand-darwin-arm64"), 0o755);
+    chmodSync(join(directory, "install.sh"), 0o755);
+    renameSync(join(directory, "aiand-linux-x64"), join(staging, "aiand-linux-x64"));
+    renameSync(join(staging, "aiand-linux-x64"), join(directory, "aiand-linux-x64"));
+    assert.deepEqual(prebuiltReleaseManifest(directory, "1.2.3"), expected);
+  });
+
+  test("the prebuilt-sums command prints the manifest and reports invalid staging", (t) => {
+    const directory = temporaryDirectory(t);
+    const script = fileURLToPath(new URL("../scripts/release.mjs", import.meta.url));
+    const { version } = JSON.parse(
+      readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+    );
+    stagePrebuiltInputs(directory, version);
+    const { sha256sums } = prebuiltReleaseManifest(directory, version);
+    const run = () =>
+      spawnSync(process.execPath, [script, "prebuilt-sums", directory], { encoding: "utf8" });
+
+    const success = run();
+    assert.equal(success.status, 0, success.stderr);
+    assert.equal(success.stdout, sha256sums);
+    assert.equal(success.stderr, "");
+    assert.equal(existsSync(join(directory, "SHA256SUMS")), false);
+
+    writeFileSync(join(directory, "unexpected.txt"), "invalid staging\n");
+    const invalid = run();
+    assert.notEqual(invalid.status, 0);
+    assert.equal(invalid.stdout, "");
+    assert.match(invalid.stderr, /^release: unexpected release asset: unexpected\.txt/);
+    assert.equal(existsSync(join(directory, "SHA256SUMS")), false);
+
+    rmSync(join(directory, "unexpected.txt"));
+    writeFileSync(join(directory, "##[error]masked"), "invalid staging\n");
+    const escaped = run();
+    assert.notEqual(escaped.status, 0);
+    assert.equal(escaped.stdout, "");
+    assert.equal(escaped.stderr.includes("##["), false);
+    assert.match(escaped.stderr, /\\u0023\\u0023\\u005berror\]masked/);
+    assert.equal(existsSync(join(directory, "SHA256SUMS")), false);
+  });
+});
 
 describe("nextVersion", () => {
   test("bumps each part and resets the lower ones", () => {
@@ -39,6 +251,128 @@ describe("nextVersion", () => {
   test("rejects anything else", () => {
     assert.throws(() => nextVersion("1.2.3", "next"), /expected major\|minor\|patch or x\.y\.z/);
     assert.throws(() => nextVersion("1.2.3-rc.1", "patch"), /is not x\.y\.z/);
+  });
+});
+
+describe("nextChannelVersion", () => {
+  // 2026-11-28T09:05:03Z
+  const AT = Date.UTC(2026, 10, 28, 9, 5, 3) / 1000;
+  const SHA = "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b";
+
+  test("is the next patch, the commit's UTC time, and the short sha", () => {
+    assert.equal(nextChannelVersion("0.8.0", AT, SHA), "0.8.1-next.20261128090503.g1a2b3c4");
+  });
+  test("sorts above the current release and below every next one", () => {
+    const next = nextChannelVersion("0.8.0", AT, SHA);
+    assert.ok(compareVersions(next, "0.8.0") > 0);
+    assert.ok(compareVersions(next, "0.8.1") < 0);
+    assert.ok(compareVersions(next, "0.9.0") < 0);
+  });
+  test("a later commit sorts above an earlier one", () => {
+    const earlier = nextChannelVersion("0.8.0", AT, SHA);
+    const later = nextChannelVersion("0.8.0", AT + 1, "f".repeat(40));
+    assert.ok(compareVersions(later, earlier) > 0);
+  });
+  test("is the same for the same commit, so a re-run asks for the same version", () => {
+    assert.equal(nextChannelVersion("0.8.0", AT, SHA), nextChannelVersion("0.8.0", AT, SHA));
+  });
+  test("is valid semver when the short sha is all digits with a leading zero", () => {
+    const version = nextChannelVersion("0.8.0", AT, "0123456789".repeat(4));
+    assert.equal(version, "0.8.1-next.20261128090503.g0123456");
+    // No numeric prerelease identifier may start with 0.
+    for (const id of version.split("-")[1].split(".")) assert.doesNotMatch(id, /^0\d+$/);
+  });
+  test("rejects a bad commit time or sha, and a version that is not x.y.z", () => {
+    assert.throws(() => nextChannelVersion("0.8.0", 0, SHA), /commit time/);
+    assert.throws(() => nextChannelVersion("0.8.0", AT, "not-a-sha"), /git sha/);
+    assert.throws(() => nextChannelVersion("0.8.1-next.1.gabc1234", AT, SHA), /is not x\.y\.z/);
+  });
+  test("refuses a commit dated more than an hour ahead of now", () => {
+    const now = AT * 1000;
+    assert.equal(
+      nextChannelVersion("0.8.0", AT + 3600, SHA, now),
+      "0.8.1-next.20261128100503.g1a2b3c4",
+    );
+    assert.throws(() => nextChannelVersion("0.8.0", AT + 3601, SHA, now), /in the future/);
+    const farOff = Date.UTC(9999, 11, 31, 23, 59, 59) / 1000;
+    assert.throws(() => nextChannelVersion("0.8.0", farOff, SHA), /in the future/);
+  });
+  test("the CLI prints a next version for this checkout", () => {
+    const run = spawnSync(process.execPath, ["scripts/release.mjs", "next-version"], {
+      cwd: ROOT,
+      encoding: "utf8",
+    });
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stdout.trim(), /^\d+\.\d+\.\d+-next\.\d{14}\.g[0-9a-f]{7}$/);
+  });
+});
+
+describe("compareVersions", () => {
+  test("follows semver precedence", () => {
+    const ordered = [
+      "0.8.0",
+      "0.8.1-next.20261128090503.g1a2b3c4",
+      "0.8.1-next.20261128090504.g0000000",
+      "0.8.1",
+      "0.10.0",
+      "1.0.0-rc.1",
+      "1.0.0",
+    ];
+    for (let i = 0; i < ordered.length - 1; i++) {
+      assert.ok(
+        compareVersions(ordered[i], ordered[i + 1]) < 0,
+        `${ordered[i]} < ${ordered[i + 1]}`,
+      );
+      assert.ok(
+        compareVersions(ordered[i + 1], ordered[i]) > 0,
+        `${ordered[i + 1]} > ${ordered[i]}`,
+      );
+    }
+    assert.equal(compareVersions("1.2.3", "1.2.3"), 0);
+  });
+  test("the CLI's is-newer exits 0 only when the first sorts above the second", () => {
+    const isNewer = (a, b) =>
+      spawnSync(process.execPath, ["scripts/release.mjs", "is-newer", a, b], { cwd: ROOT }).status;
+    assert.equal(isNewer("0.8.1-next.2.gabcdef0", "0.8.1-next.1.gabcdef0"), 0);
+    assert.equal(isNewer("0.8.1-next.1.gabcdef0", "0.8.1-next.1.gabcdef0"), 1);
+    assert.equal(isNewer("0.8.0", "0.8.1-next.1.gabcdef0"), 1);
+  });
+});
+
+describe("stableDistTag", () => {
+  test("is latest unless npm's latest is a newer major, or when none is published yet", () => {
+    assert.equal(stableDistTag("0.8.1", "0.8.0"), "latest");
+    assert.equal(stableDistTag("0.8.1", "0.8.1"), "latest");
+    assert.equal(stableDistTag("1.2.5", "1.3.0"), "latest");
+    assert.equal(stableDistTag("10.0.0", "2.0.0"), "latest");
+    assert.equal(stableDistTag("0.8.1", ""), "latest");
+    assert.equal(stableDistTag("0.8.1", undefined), "latest");
+  });
+  test("is latest-<major> only when npm's latest is a newer major, so latest never moves back", () => {
+    assert.equal(stableDistTag("1.2.5", "2.0.0"), "latest-1");
+    assert.equal(stableDistTag("1.4.2", "2.0.0"), "latest-1");
+    assert.equal(stableDistTag("2.0.0", "10.0.0"), "latest-2");
+  });
+  test("refuses a non-x.y.z release version or an unparseable npm latest", () => {
+    assert.throws(() => stableDistTag("0.8.1-next.1.gabcdef0", "0.8.0"), /x\.y\.z/);
+    assert.throws(() => stableDistTag("1.2.5", "not-a-version"), /is not a version/);
+  });
+});
+
+describe("releaseBranchAllows", () => {
+  test("main releases any version", () => {
+    assert.ok(releaseBranchAllows("main", "0.8.1"));
+    assert.ok(releaseBranchAllows("main", "2.0.0"));
+  });
+  test("release/<major>.x releases only its own major", () => {
+    assert.ok(releaseBranchAllows("release/1.x", "1.0.0"));
+    assert.ok(releaseBranchAllows("release/1.x", "1.4.2"));
+    assert.ok(!releaseBranchAllows("release/1.x", "2.0.0"));
+    assert.ok(!releaseBranchAllows("release/1.x", "0.8.1"));
+  });
+  test("no other branch releases", () => {
+    assert.ok(!releaseBranchAllows("release/v1.0.1", "1.0.1"));
+    assert.ok(!releaseBranchAllows("feature/x", "1.0.1"));
   });
 });
 

@@ -11,6 +11,16 @@ these words exactly.
 agent's native wire format, so the CLI never runs a local proxy, translator,
 or daemon to serve one. _Avoid:_ relay, proxy.
 
+**Proxy bridge** - a loopback listener an `aiand` command runs, only while it
+runs, when the corporate proxy comes from system settings (PAC, WPAD, a fixed
+proxy) or wants sign-in (NTLM, Negotiate). The command relaunches itself with
+`HTTPS_PROXY` and `HTTP_PROXY` pointing at it, and agents it opens inherit that.
+For https it opens CONNECT tunnels without decrypting TLS; for plain http it
+forwards ordinary absolute-form requests (8 MB body limit, and through a
+corporate proxy only for plain fetches with no body, only basic headers, and no
+credentials or token-like values in headers, path or query), never translating
+any agent wire format. Lives in `src/net/`. _Avoid:_ local proxy, relay.
+
 **Wire format** - the request/response dialect an agent speaks: OpenAI-compatible chat
 (OpenCode, Pi, Jouzu, Oh My Pi, the Copilot CLI, the Copilot app, and Hermes through
 its dedicated `aiand` provider) or Anthropic Messages
@@ -48,7 +58,14 @@ args pick a profile or run a management command that refuses one, and for
 OpenCode an ai& model it was wired with, inline, when a model of the user's
 own still decides, and for Jouzu `--provider aiand --model <id>`
 unless the args already pick a model, a session or a subcommand (Jouzu's
-last-used model outranks its settings). `aiand code` opens the default agent, OpenCode. Claude Code
+last-used model outranks its settings). The one write is OpenCode's model
+map: an already-routed open replaces `provider.aiand.models` with the
+gateway's current map (cached for the catalog TTL, fetched with a 3 s limit)
+while the block is still what `on` recorded, so retired ids leave the picker;
+a retired `model` / `small_model` is named in a note, never changed (the
+served map is public, the org may not allow a guessed default). It never
+fails or stalls the open.
+`aiand code` opens the default agent, OpenCode. Claude Code
 opens through the Launcher instead, never `on`: Claude Code re-applies
 `settings.json` to sessions already running, so wiring it would move every
 open session to ai&. Other agents move over the same way once it has been

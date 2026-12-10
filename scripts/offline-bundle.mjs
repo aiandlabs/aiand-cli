@@ -29,37 +29,40 @@ import {
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { deflateRawSync, gzipSync } from "node:zlib";
-
-/** The platforms scripts/build-prebuilt.mjs builds, with their executable names. */
-const BUNDLE_PLATFORMS = [
-  ["darwin-arm64", "aiand-darwin-arm64"],
-  ["darwin-x64", "aiand-darwin-x64"],
-  ["linux-x64", "aiand-linux-x64"],
-  ["linux-arm64", "aiand-linux-arm64"],
-  ["win32-x64", "aiand-win32-x64.exe"],
-];
+import { PREBUILT_PLATFORMS, prebuiltReleaseManifest } from "./release.mjs";
 
 const BUNDLE_SUMS = "SHA256SUMS.offline";
 
 // Fixed timestamps keep a rebuilt bundle byte-identical: 1980-01-01, the
 // earliest time a zip entry can carry.
 const MTIME = 315532800;
-const EXECUTABLES = new Set(["install.sh", ...BUNDLE_PLATFORMS.map(([, name]) => name)]);
+const EXECUTABLES = new Set(["install.sh", ...PREBUILT_PLATFORMS.map(([, name]) => name)]);
 
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
-/** Parse a release's SHA256SUMS and check every file it lists in `releaseDir`. */
-function readRelease(releaseDir) {
-  const root = resolve(releaseDir);
-  const sums = readRegularFile(root, "SHA256SUMS");
+function parseSums(text) {
   const listed = new Map();
-  for (const line of sums.toString("utf8").split(/\r?\n/)) {
+  for (const line of text.split(/\r?\n/)) {
     if (line.trim() === "") continue;
     const match = /^([0-9a-f]{64}) [ *]([A-Za-z0-9._-]+)$/.exec(line.trim());
     if (!match) throw new Error(`SHA256SUMS has a line that is not "<sha256>  <name>": ${line}`);
     if (listed.has(match[2])) throw new Error(`SHA256SUMS lists ${match[2]} twice`);
     listed.set(match[2], match[1]);
   }
+  return listed;
+}
+
+/**
+ * Validate `releaseDir` through `prebuiltReleaseManifest` and check that its
+ * SHA256SUMS matches every file in the release.
+ */
+function readRelease(releaseDir) {
+  const root = resolve(releaseDir);
+  const sumsStat = lstatSync(join(root, "SHA256SUMS"), { throwIfNoEntry: false });
+  if (!sumsStat) throw new Error("missing release file: SHA256SUMS");
+  if (!sumsStat.isFile()) throw new Error("release file SHA256SUMS is not a regular file");
+  const sums = readFileSync(join(root, "SHA256SUMS"));
+  const listed = parseSums(sums.toString("utf8"));
   const tarballs = [...listed.keys()].filter((name) => /^aiand-cli-.+\.tgz$/.test(name));
   if (tarballs.length !== 1) {
     throw new Error(
@@ -68,29 +71,28 @@ function readRelease(releaseDir) {
   }
   const tarball = tarballs[0];
   const version = tarball.slice("aiand-cli-".length, -".tgz".length);
-  if (!/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(version)) {
-    throw new Error(`SHA256SUMS names an invalid version ${version}`);
-  }
-  for (const name of ["install.sh", "install.ps1"]) {
+  const manifest = prebuiltReleaseManifest(root, version, { requirePrebuilts: false });
+  const actual = parseSums(manifest.sha256sums);
+  for (const [name, digest] of actual) {
     if (!listed.has(name)) throw new Error(`SHA256SUMS does not list ${name}`);
+    if (listed.get(name) !== digest) {
+      throw new Error(`${name} does not match its sha256 in SHA256SUMS`);
+    }
+  }
+  for (const name of listed.keys()) {
+    if (!actual.has(name)) {
+      throw new Error(`SHA256SUMS lists missing release asset: ${name}`);
+    }
   }
   const files = new Map();
-  for (const [name, digest] of listed) {
-    const bytes = readRegularFile(root, name);
+  for (const [name, digest] of actual) {
+    const bytes = readFileSync(join(root, name));
     if (sha256(bytes) !== digest) {
       throw new Error(`${name} does not match its sha256 in SHA256SUMS`);
     }
     files.set(name, bytes);
   }
   return { version, sums, tarball, files };
-}
-
-function readRegularFile(root, name) {
-  const path = join(root, name);
-  const stat = lstatSync(path, { throwIfNoEntry: false });
-  if (!stat) throw new Error(`missing release file: ${name}`);
-  if (!stat.isFile()) throw new Error(`release file ${name} is not a regular file`);
-  return readFileSync(path);
 }
 
 /** The entries of one platform's bundle, in archive order. */
@@ -208,7 +210,7 @@ function zip(top, entries) {
  * bundles, so a file left by an earlier run or another step must not stay.
  * It may not hold the release directory, and may not be a link.
  */
-function emptyOutput(releaseDir, outDir) {
+function assertSeparateOutput(releaseDir, outDir) {
   const release = realpathSync(releaseDir);
   const out = realPathOf(outDir);
   if (sameOrInside(out, release) || sameOrInside(release, out)) {
@@ -216,6 +218,9 @@ function emptyOutput(releaseDir, outDir) {
       "the output directory must not be, or contain, or sit inside the release directory",
     );
   }
+}
+
+function emptyOutput(outDir) {
   const stat = lstatSync(outDir, { throwIfNoEntry: false });
   if (stat && !stat.isDirectory()) throw new Error(`${outDir} is not a directory`);
   mkdirSync(outDir, { recursive: true });
@@ -253,10 +258,11 @@ function realPathOf(path) {
  * Returns the archive names, in SHA256SUMS.offline order.
  */
 export function buildOfflineBundles(releaseDir, outDir) {
+  assertSeparateOutput(releaseDir, outDir);
   const release = readRelease(releaseDir);
-  emptyOutput(releaseDir, outDir);
+  emptyOutput(outDir);
   const written = [];
-  for (const [platform, prebuilt] of BUNDLE_PLATFORMS) {
+  for (const [platform, prebuilt] of PREBUILT_PLATFORMS) {
     const top = `aiand-offline-${release.version}-${platform}`;
     const entries = bundleEntries(release, prebuilt);
     const windows = platform.startsWith("win32");

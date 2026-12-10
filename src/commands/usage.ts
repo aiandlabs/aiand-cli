@@ -41,12 +41,12 @@ export async function run(argv: string[]): Promise<void> {
 
   if (bool(parsed, "metrics")) {
     const metrics = await getMetrics(session, range);
-    if (bool(parsed, "json")) return json(metrics);
+    if (bool(parsed, "json")) return json({ version: 1, metrics });
     return printMetrics(metrics, range);
   }
 
   const summary = await getSummary(session, range);
-  if (bool(parsed, "json")) return json(summary);
+  if (bool(parsed, "json")) return json({ ...summary, version: 1 });
 
   const { current, previous } = summary;
   const totalTokens = current.input_tokens + current.output_tokens;

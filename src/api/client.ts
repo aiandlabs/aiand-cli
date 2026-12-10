@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { getAsset, isSea } from "node:sea";
@@ -11,6 +12,13 @@ import {
 } from "../cli/errors.js";
 import { INVALID_KEY_MESSAGE, isValidKeyShape, redactSecrets } from "../cli/redact.js";
 import {
+  ensureSystemCertificates,
+  isUntrustedCertificate,
+  UNTRUSTED_CERTIFICATE,
+  untrustedCertificateHint,
+} from "../cli/system-ca.js";
+import {
+  assertSafeProfileName,
   bindCredential,
   bindingFor,
   type CredentialBinding,
@@ -243,8 +251,19 @@ function assertTargetBound(session: Session, base: string): void {
 const sameBinding = (a: CredentialBinding, b: CredentialBinding): boolean =>
   a.auth_url === b.auth_url && a.api_url === b.api_url;
 
+const SAFE_LOCK_PROFILE = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/;
+
+function refreshLockName(profileName: string): string {
+  if (SAFE_LOCK_PROFILE.test(profileName)) {
+    return `refresh-${profileName}`;
+  }
+  return `refresh-h-${createHash("sha256").update(profileName).digest("hex").slice(0, 24)}`;
+}
+
 export function withRefreshLock<T>(profileName: string, fn: () => Promise<T>): Promise<T> {
-  const lock = join(configDir(), "locks", `refresh-${profileName}`);
+  // The name becomes a file name under locks/.
+  assertSafeProfileName(profileName);
+  const lock = join(configDir(), "locks", refreshLockName(profileName));
   return withFileLock(lock, fn);
 }
 
@@ -278,9 +297,9 @@ async function refresh(
     }
     const current: LoadedCredential = { ...reloaded, bound_to: binding };
     if (
-      expiring &&
       current.access_token !== stored.access_token &&
-      (current.expires_at ?? 0) - nowSeconds() > ROTATE_BEFORE_SECONDS
+      (!current.refresh_token ||
+        (expiring && (current.expires_at ?? 0) - nowSeconds() > ROTATE_BEFORE_SECONDS))
     ) {
       return { token: current.access_token, credential: current };
     }
@@ -439,6 +458,7 @@ async function fetchOrFail(url: string, init: RequestInit): Promise<Response> {
   assertSendableAuth(init.headers);
   let guarded = false;
   let response: Response;
+  ensureSystemCertificates();
   try {
     // A 307/308 resends the body, and fetch keeps Authorization on a
     // same-origin hop, so a request carrying a key, refresh token, device
@@ -458,6 +478,13 @@ async function fetchOrFail(url: string, init: RequestInit): Promise<Response> {
     // fetch refused to build, which no retry or network fix will change.
     if (cause instanceof TypeError && cause.message !== "fetch failed") {
       throw requestBuildError(url, cause);
+    }
+    if (isUntrustedCertificate(cause)) {
+      throw new ApiError(
+        SYNTHETIC_STATUS.UNREACHABLE,
+        `Could not reach ${new URL(url).origin}: its certificate is not trusted on this computer.`,
+        { type: UNTRUSTED_CERTIFICATE, hint: untrustedCertificateHint() },
+      );
     }
     throw new ApiError(
       SYNTHETIC_STATUS.UNREACHABLE,

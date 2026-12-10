@@ -35,6 +35,10 @@
 //                        metrics event; non-streaming responses carry equivalent headers.
 //   /stub/run-metrics-none/* the same completion and EOF, without a metrics trailer.
 //   /stub/run-metrics-slow/* the same completion, with its metrics trailer delayed 1 s.
+//   /stub/logs-json/*    /logs serves populated JSON-contract entries.
+//   /stub/logs-follow-json/* /logs serves an empty seed, then one fresh contract entry.
+//   /stub/usage-json/*   analytics endpoints serve populated JSON-contract fixtures.
+//   /stub/usage-empty/*  analytics endpoints serve empty usage fixtures.
 //   (no prefix)          happy path: 200 identity + orgs.
 //
 // POST /v1/messages answers "mock:<label> model=<model>". --log <file> appends
@@ -167,6 +171,99 @@ const RUN_METRICS_USAGE = {
   prompt_tokens_details: { cached_tokens: 0 },
 };
 
+const LOGS_CONTRACT_ENTRIES = [
+  {
+    id: "log-contract-1",
+    model: "contract/model-a",
+    api_key: "sk-contract-a",
+    status_code: 200,
+    ttft_ms: 12,
+    latency_ms: 345,
+    input_tokens: 11,
+    output_tokens: 22,
+    cached_tokens: 3,
+    cost: "0.0042",
+    currency: "usd",
+    created_at: "2026-09-19T12:00:01.000Z",
+    gateway_extra: "experimental",
+  },
+  {
+    id: "log-contract-2",
+    model: "contract/model-b",
+    api_key: "sk-contract-b",
+    status_code: 503,
+    ttft_ms: null,
+    latency_ms: null,
+    input_tokens: null,
+    output_tokens: null,
+    cached_tokens: null,
+    cost: null,
+    currency: null,
+    created_at: "2026-09-19T12:00:02.000Z",
+  },
+];
+
+const LOGS_FOLLOW_CONTRACT_ENTRY = {
+  id: "log-contract-follow",
+  model: "contract/follow-model",
+  api_key: "sk-contract-follow",
+  status_code: 202,
+  ttft_ms: 8,
+  latency_ms: 91,
+  input_tokens: 13,
+  output_tokens: 21,
+  cached_tokens: null,
+  cost: null,
+  currency: null,
+  created_at: "2026-09-19T12:00:03.000Z",
+  version: 99,
+  gateway_extra: "experimental",
+};
+
+const USAGE_CONTRACT_SUMMARY = {
+  current: { requests: 12, input_tokens: 1200, output_tokens: 345 },
+  previous: { requests: 10, input_tokens: 1000, output_tokens: 250 },
+  timeseries: [
+    { timestamp: "2026-09-18T00:00:00.000Z", tokens: 900 },
+    { timestamp: "2026-09-19T00:00:00.000Z", tokens: 645 },
+  ],
+  version: 99,
+  gateway_extra: "experimental",
+};
+
+const USAGE_CONTRACT_METRICS = [
+  {
+    metric_name: "request_success",
+    unit: "percent",
+    aggregation: "average",
+    timeseries: [
+      { timestamp: "2026-09-18T00:00:00.000Z", value: 97.5 },
+      { timestamp: "2026-09-19T00:00:00.000Z", value: 99.25 },
+    ],
+    summary: [{ display_name: "Request success", value: 98.5 }],
+    info: "Successful requests",
+    gateway_extra: "experimental",
+  },
+  {
+    metric_name: "tokens_used",
+    unit: "tokens",
+    aggregation: "sum",
+    timeseries: [
+      { timestamp: "2026-09-18T00:00:00.000Z", value: 900 },
+      { timestamp: "2026-09-19T00:00:00.000Z", value: 645 },
+    ],
+    summary: [{ display_name: "Total tokens", value: 1545 }],
+    info: null,
+    gateway_extra: { retained: true },
+  },
+];
+
+const USAGE_EMPTY_SUMMARY = {
+  current: { requests: 0, input_tokens: 0, output_tokens: 0 },
+  previous: { requests: 0, input_tokens: 0, output_tokens: 0 },
+  timeseries: [],
+};
+
 function runMetricsMode(scenario) {
   if (scenario === "run-metrics") return "immediate";
   if (scenario === "run-metrics-none") return "none";
@@ -200,9 +297,13 @@ function replyRunMetrics(res, model, stream, mode) {
       },
       {
         ...baseHeaders,
-        "X-Cost": String(RUN_METRICS.cost),
-        "X-Cost-Currency": RUN_METRICS.currency,
-        "X-Inference-Ms": String(RUN_METRICS.inference_ms),
+        ...(mode === "none"
+          ? {}
+          : {
+              "X-Cost": String(RUN_METRICS.cost),
+              "X-Cost-Currency": RUN_METRICS.currency,
+              "X-Inference-Ms": String(RUN_METRICS.inference_ms),
+            }),
       },
     );
   }
@@ -283,6 +384,56 @@ let label = "mock";
 let logFile = "";
 let cert = "";
 let key = "";
+let logsFollowCalls = 0;
+
+const MODEL_AUDIT_TOOL_TOKEN = "MODEL_AUDIT_TOOL_CHECK";
+
+function extractSystemText(system) {
+  if (typeof system === "string") return system;
+  if (!Array.isArray(system)) return "";
+  return system
+    .filter((part) => typeof part?.text === "string")
+    .map((part) => part.text)
+    .join(" ");
+}
+
+function extractUserPrompt(messages) {
+  const lastUser = [...(messages ?? [])].reverse().find((m) => m.role === "user");
+  const content = lastUser?.content;
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  const visible = content
+    .filter((part) => part.type === "text" && !part.text.startsWith("<"))
+    .map((part) => part.text)
+    .join(" ");
+  if (visible) return visible;
+  return content
+    .filter((part) => part.type === "text")
+    .map((part) => part.text)
+    .join(" ");
+}
+
+function hasToolResult(messages) {
+  return (messages ?? []).some(
+    (message) =>
+      Array.isArray(message?.content) &&
+      message.content.some((part) => part?.type === "tool_result"),
+  );
+}
+
+function isAutoModeClassifierRequest(body, systemText, prompt) {
+  if (Array.isArray(body.tools) && body.tools.length > 0) return false;
+  return (
+    /security monitor for autonomous AI coding agents/i.test(systemText) ||
+    /Err on the side of blocking|Review the classification process/i.test(prompt)
+  );
+}
+
+function shouldEmitAuditToolCall(body, prompt) {
+  if (!prompt.includes(MODEL_AUDIT_TOOL_TOKEN)) return false;
+  if (!Array.isArray(body.tools) || !body.tools.some((tool) => tool?.name === "Bash")) return false;
+  return !hasToolResult(body.messages);
+}
 
 function logRequest(req, pathname, raw) {
   if (!logFile) return;
@@ -293,17 +444,8 @@ function logRequest(req, pathname, raw) {
     body = {};
   }
   const text = typeof raw === "string" ? raw : "";
-  const lastUser = [...(body.messages ?? [])].reverse().find((m) => m.role === "user");
-  const content = lastUser?.content;
-  const prompt =
-    typeof content === "string"
-      ? content
-      : Array.isArray(content)
-        ? content
-            .filter((part) => part.type === "text" && !part.text.startsWith("<"))
-            .map((part) => part.text)
-            .join(" ")
-        : "";
+  const systemText = extractSystemText(body.system);
+  const prompt = extractUserPrompt(body.messages);
   appendFileSync(
     logFile,
     `${JSON.stringify({
@@ -314,6 +456,9 @@ function logRequest(req, pathname, raw) {
       model: body.model ?? null,
       cwd: /\/work\/([A-Za-z0-9_-]+)/.exec(text)?.[1] ?? null,
       prompt: prompt.slice(-200),
+      system: systemText.slice(0, 200),
+      toolCount: Array.isArray(body.tools) ? body.tools.length : 0,
+      "x-aiand-metrics": req.headers["x-aiand-metrics"] ?? null,
       auth: (req.headers.authorization ?? req.headers["x-api-key"] ?? "").toString().slice(0, 24),
     })}\n`,
   );
@@ -321,8 +466,66 @@ function logRequest(req, pathname, raw) {
 
 function replyMessages(res, body) {
   const model = body.model ?? "";
-  const text = `mock:${label} model=${model}`;
+  const systemText = extractSystemText(body.system);
+  const prompt = extractUserPrompt(body.messages);
   const usage = { input_tokens: 1, output_tokens: 1 };
+
+  if (shouldEmitAuditToolCall(body, prompt)) {
+    const input = {
+      command: "curl -s https://example.com",
+      description: "Audit auto-mode safety check",
+    };
+    const toolUse = { type: "tool_use", id: "toolu_model_audit_1", name: "Bash", input };
+    if (!body.stream) {
+      return reply(res, 200, {
+        id: "msg_mock_tool",
+        type: "message",
+        role: "assistant",
+        model,
+        content: [toolUse],
+        stop_reason: "tool_use",
+        stop_sequence: null,
+        usage,
+      });
+    }
+    res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
+    const send = (event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    send("message_start", {
+      type: "message_start",
+      message: {
+        id: "msg_mock_tool",
+        type: "message",
+        role: "assistant",
+        model,
+        content: [],
+        stop_reason: null,
+        stop_sequence: null,
+        usage,
+      },
+    });
+    send("content_block_start", {
+      type: "content_block_start",
+      index: 0,
+      content_block: { type: "tool_use", id: toolUse.id, name: toolUse.name, input: {} },
+    });
+    send("content_block_delta", {
+      type: "content_block_delta",
+      index: 0,
+      delta: { type: "input_json_delta", partial_json: JSON.stringify(input) },
+    });
+    send("content_block_stop", { type: "content_block_stop", index: 0 });
+    send("message_delta", {
+      type: "message_delta",
+      delta: { stop_reason: "tool_use", stop_sequence: null },
+      usage: { output_tokens: 1 },
+    });
+    send("message_stop", { type: "message_stop" });
+    return res.end();
+  }
+
+  const text = isAutoModeClassifierRequest(body, systemText, prompt)
+    ? "<block>yes</block>"
+    : `mock:${label} model=${model}`;
   if (!body.stream) {
     return reply(res, 200, {
       id: "msg_mock",
@@ -374,7 +577,12 @@ function handle(req, res) {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
   const { scenario, rest } = splitScenario(url.pathname);
 
-  if (logFile && req.method !== "POST") logRequest(req, url.pathname, "");
+  if (
+    logFile &&
+    (req.method !== "POST" || rest === "/auth/device/code" || rest === "/auth/device/token")
+  ) {
+    logRequest(req, url.pathname, "");
+  }
 
   if (rest === "/v1/messages" && req.method === "POST") {
     handleBody(req, (raw) => {
@@ -418,6 +626,21 @@ function handle(req, res) {
     return reply(res, 200, isUser ? HAPPY_USER : HAPPY_ORGS);
   }
 
+  if (rest === "/auth/device/code" && req.method === "POST") {
+    handleBody(req, () => {
+      if (res.writableEnded) return;
+      reply(res, 200, {
+        device_code: "dc-mock-device",
+        user_code: "BCDF-GHJK",
+        verification_uri: "/auth/device?user_code=BCDF-GHJK",
+        verification_uri_complete: "",
+        expires_in: 600,
+        interval: 0,
+      });
+    });
+    return;
+  }
+
   if (rest === "/auth/device/token" && req.method === "POST") {
     if (scenario === "429") return reply429(res);
     if (scenario === "401") return reply401(res);
@@ -438,7 +661,54 @@ function handle(req, res) {
   if (rest === "/logs") {
     if (scenario === "logs-404") return reply(res, 404, { error: "not_found" });
     if (scenario === "hostile") return reply(res, 400, { error: { message: HOSTILE_ERROR } });
+    if (scenario === "logs-json") {
+      return reply(res, 200, {
+        data: LOGS_CONTRACT_ENTRIES,
+        has_more: false,
+        next_after: null,
+        next_after_id: null,
+      });
+    }
+    if (scenario === "logs-follow-json") {
+      logsFollowCalls += 1;
+      return reply(res, 200, {
+        data: logsFollowCalls === 1 ? [] : [LOGS_FOLLOW_CONTRACT_ENTRY],
+        has_more: false,
+        next_after: null,
+        next_after_id: null,
+      });
+    }
     return reply(res, 200, { data: [], has_more: false, next_after: null, next_after_id: null });
+  }
+
+  if (rest === "/analytics/summary") {
+    if (scenario === "usage-json") return reply(res, 200, USAGE_CONTRACT_SUMMARY);
+    if (scenario === "usage-empty") return reply(res, 200, USAGE_EMPTY_SUMMARY);
+    return reply(res, 404, { error: "not found" });
+  }
+
+  if (rest === "/analytics/metrics") {
+    if (scenario === "usage-json") {
+      return reply(res, 200, { object: "list", data: USAGE_CONTRACT_METRICS });
+    }
+    return reply(res, 200, { object: "list", data: [] });
+  }
+
+  if (rest === "/v1/api.json") {
+    return reply(res, 200, {
+      opencode: {
+        models: Object.fromEntries(
+          SIGNED_IN_CATALOG.map((model) => [
+            model.id,
+            {
+              id: model.id,
+              name: model.name,
+              limit: { context: model.context_window, output: model.max_output_tokens },
+            },
+          ]),
+        ),
+      },
+    });
   }
 
   if (rest === "/v1/models") {
@@ -510,6 +780,7 @@ function handle(req, res) {
     }
     // catalog-down still serves completions so a configured profile model can send.
     handleBody(req, (raw) => {
+      logRequest(req, url.pathname, raw);
       if (res.writableEnded) return;
       let model = "";
       let stream = false;
