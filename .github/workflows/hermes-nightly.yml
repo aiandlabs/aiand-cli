@@ -1,0 +1,72 @@
+name: Hermes nightly model audit
+
+# Run the offline Hermes Launcher smoke and request-model audit nightly on stable and main.
+on:
+  schedule:
+    - cron: "13 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: [stable, latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.23.4
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - name: Resolve Hermes release commit
+        id: release
+        env:
+          CHANNEL: ${{ matrix.channel }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/hermes"
+          node scripts/hermes-release-channels.mjs "$CHANNEL" > "$RUNNER_TEMP/hermes/release.json"
+          node -e '
+            const fs = require("node:fs");
+            const desc = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/hermes/release.json`, "utf8"));
+            console.log(`Hermes release: channel=${desc.channel} commit=${desc.commit}`);
+            if (process.env.GITHUB_STEP_SUMMARY) {
+              fs.appendFileSync(
+                process.env.GITHUB_STEP_SUMMARY,
+                `### Hermes ${desc.channel}\n- Commit: \`${desc.commit}\`\n`,
+              );
+            }
+            const out = process.env.GITHUB_OUTPUT;
+            fs.appendFileSync(
+              out,
+              `channel=${desc.channel}\ncommit=${desc.commit}\ninstaller_url=${desc.installerUrl}\ninstaller_sha256=${desc.installerSha256 ?? ""}\n`,
+            );
+          '
+      - name: Install selected Hermes commit
+        env:
+          CHANNEL: ${{ steps.release.outputs.channel }}
+          COMMIT: ${{ steps.release.outputs.commit }}
+          INSTALLER_URL: ${{ steps.release.outputs.installer_url }}
+          INSTALLER_SHA256: ${{ steps.release.outputs.installer_sha256 }}
+        run: |
+          set -euo pipefail
+          curl -fsSLo "$RUNNER_TEMP/hermes/install.sh" "$INSTALLER_URL"
+          if [ "$CHANNEL" = "stable" ]; then
+            test -n "$INSTALLER_SHA256"
+            printf '%s  %s\n' "$INSTALLER_SHA256" "$RUNNER_TEMP/hermes/install.sh" | sha256sum -c -
+          fi
+          chmod +x "$RUNNER_TEMP/hermes/install.sh"
+          bash "$RUNNER_TEMP/hermes/install.sh" --commit "$COMMIT" --non-interactive --skip-browser --skip-computer-use
+      - name: Run offline Hermes smoke and request-model audit
+        run: |
+          set -euo pipefail
+          PATH="$PATH:$HOME/.local/bin" node scripts/hermes-smoke.mjs

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { getAsset, isSea } from "node:sea";
@@ -243,8 +244,17 @@ function assertTargetBound(session: Session, base: string): void {
 const sameBinding = (a: CredentialBinding, b: CredentialBinding): boolean =>
   a.auth_url === b.auth_url && a.api_url === b.api_url;
 
+const SAFE_LOCK_PROFILE = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/;
+
+function refreshLockName(profileName: string): string {
+  if (SAFE_LOCK_PROFILE.test(profileName)) {
+    return `refresh-${profileName}`;
+  }
+  return `refresh-h-${createHash("sha256").update(profileName).digest("hex").slice(0, 24)}`;
+}
+
 export function withRefreshLock<T>(profileName: string, fn: () => Promise<T>): Promise<T> {
-  const lock = join(configDir(), "locks", `refresh-${profileName}`);
+  const lock = join(configDir(), "locks", refreshLockName(profileName));
   return withFileLock(lock, fn);
 }
 
