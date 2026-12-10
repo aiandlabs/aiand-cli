@@ -60,22 +60,32 @@ test("the package marker is the one the CLI looks for, and the CLI reads it back
   assert.equal(PACKAGE_MARKER, CLI_MARKER);
   assert.equal(MACOS_PACKAGE_BIN_DIR, `${MACOS_INSTALL_DIR}/bin`);
   const regularRoot = () => ({ isFile: () => true, uid: 0 });
-  for (const [kind, platform, execPath] of [
-    ["msi", "win32", "/opt/aiand/aiand.exe"],
-    ["msix", "win32", "/opt/aiand/aiand.exe"],
-    ["pkg", "darwin", `${MACOS_PACKAGE_BIN_DIR}/aiand`],
+  for (const [kind, platform, execPath, expectedMarker] of [
+    [
+      "msi",
+      "win32",
+      "C:\\Program Files\\aiand\\aiand.exe",
+      `C:\\Program Files\\aiand\\${CLI_MARKER}`,
+    ],
+    [
+      "msix",
+      "win32",
+      "C:\\Program Files\\WindowsApps\\aiand.cli_1.0.0_x64\\aiand.exe",
+      `C:\\Program Files\\WindowsApps\\aiand.cli_1.0.0_x64\\${CLI_MARKER}`,
+    ],
+    ["pkg", "darwin", `${MACOS_PACKAGE_BIN_DIR}/aiand`, join(MACOS_PACKAGE_BIN_DIR, CLI_MARKER)],
   ]) {
     const marker = packageMarker(kind, "1.2.3");
-    const expectedDir = platform === "darwin" ? MACOS_PACKAGE_BIN_DIR : "/opt/aiand";
     assert.equal(
       installPackage({
         sea: true,
         platform,
         execPath,
+        env: {},
         realpath: (path) => path,
         lstat: regularRoot,
         readFile: (path) => {
-          assert.equal(path, join(expectedDir, CLI_MARKER));
+          assert.equal(path, expectedMarker);
           return marker;
         },
       }),

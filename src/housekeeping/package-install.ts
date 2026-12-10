@@ -1,5 +1,5 @@
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, win32 } from "node:path";
 import { isSea } from "node:sea";
 
 /** The file the MSI, MSIX and macOS packages put beside the executable. */
@@ -14,10 +14,28 @@ export type PackageInstallOptions = {
   execPath?: string;
   platform?: NodeJS.Platform;
   sea?: boolean;
+  env?: NodeJS.ProcessEnv;
   realpath?: (path: string) => string;
   lstat?: (path: string) => { isFile(): boolean; uid: number };
   readFile?: (path: string) => string;
 };
+
+function normalizeWindowsDir(path: string): string {
+  return path.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+}
+
+function isTrustedWindowsPackageDir(execDir: string, env: NodeJS.ProcessEnv): boolean {
+  const normalized = normalizeWindowsDir(execDir);
+  const configured = [env.ProgramFiles, env["ProgramFiles(x86)"], env.ProgramW6432].filter(
+    (value): value is string => typeof value === "string" && value.trim().length > 0,
+  );
+  const roots =
+    configured.length > 0 ? configured : ["C:\\Program Files", "C:\\Program Files (x86)"];
+  return roots.some((root) => {
+    const base = normalizeWindowsDir(root);
+    return normalized === base || normalized.startsWith(`${base}/`);
+  });
+}
 
 /**
  * The operating-system package that installed the running executable, or
@@ -27,8 +45,8 @@ export type PackageInstallOptions = {
  *
  * Only a prebuilt SEA executable with a regular-file marker beside its own
  * binary counts (never cwd, config dir, a symlink, or a non-SEA `node`
- * process). On macOS, the marker must also live in the pkg's fixed root-owned
- * bin directory.
+ * process). On macOS, the marker must live in the pkg's fixed root-owned bin
+ * directory; on Windows, under a Program Files installation root.
  */
 export function installPackage(options: PackageInstallOptions = {}): InstallPackage | undefined {
   if (!(options.sea ?? isSea())) return undefined;
@@ -37,15 +55,19 @@ export function installPackage(options: PackageInstallOptions = {}): InstallPack
 
   const execPath = options.execPath ?? process.execPath;
   const realpath = options.realpath ?? realpathSync;
+  const pathOps = platform === "win32" && !execPath.startsWith("/") ? win32 : { dirname, join };
   let execDir: string;
   try {
-    execDir = dirname(realpath(execPath));
+    execDir = pathOps.dirname(realpath(execPath));
   } catch {
     return undefined;
   }
   if (platform === "darwin" && execDir !== MACOS_PACKAGE_BIN_DIR) return undefined;
+  if (platform === "win32" && !isTrustedWindowsPackageDir(execDir, options.env ?? process.env)) {
+    return undefined;
+  }
 
-  const markerPath = join(execDir, PACKAGE_MARKER);
+  const markerPath = pathOps.join(execDir, PACKAGE_MARKER);
   const lstat = options.lstat ?? lstatSync;
   let stats: { isFile(): boolean; uid: number };
   try {

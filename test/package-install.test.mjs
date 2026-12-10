@@ -114,13 +114,17 @@ describe("installPackage", () => {
     );
   });
 
-  test("recognizes msi and msix only for a Windows SEA binary with a regular-file marker", () => {
-    for (const kind of ["msi", "msix"]) {
+  test("recognizes msi and msix only for a Windows SEA binary in a Program Files dir with a regular-file marker", () => {
+    for (const [kind, execPath] of [
+      ["msi", "C:\\Program Files\\aiand\\aiand.exe"],
+      ["msix", "C:\\Program Files\\WindowsApps\\aiand.cli_1.0.0_x64\\aiand.exe"],
+    ]) {
       assert.equal(
         installPackage({
           sea: true,
           platform: "win32",
-          execPath: "/opt/aiand/aiand.exe",
+          execPath,
+          env: {},
           realpath: (p) => p,
           lstat: regularRoot,
           readFile: () => JSON.stringify({ package: kind, version: "1.2.3" }),
@@ -131,9 +135,22 @@ describe("installPackage", () => {
 
     assert.equal(
       installPackage({
+        sea: true,
+        platform: "win32",
+        execPath: "/tmp/evil/aiand.exe",
+        env: {},
+        realpath: (p) => p,
+        lstat: regularRoot,
+        readFile: () => JSON.stringify({ package: "msi", version: "1.2.3" }),
+      }),
+      undefined,
+    );
+    assert.equal(
+      installPackage({
         sea: false,
         platform: "win32",
-        execPath: "/opt/aiand/aiand.exe",
+        execPath: "C:\\Program Files\\aiand\\aiand.exe",
+        env: {},
         realpath: (p) => p,
         lstat: regularRoot,
         readFile: () => JSON.stringify({ package: "msi", version: "1.2.3" }),
@@ -144,7 +161,8 @@ describe("installPackage", () => {
       installPackage({
         sea: true,
         platform: "win32",
-        execPath: "/opt/aiand/aiand.exe",
+        execPath: "C:\\Program Files\\aiand\\aiand.exe",
+        env: {},
         realpath: (p) => p,
         lstat: symlinkRoot,
         readFile: () => JSON.stringify({ package: "msi", version: "1.2.3" }),
@@ -155,7 +173,8 @@ describe("installPackage", () => {
       installPackage({
         sea: true,
         platform: "win32",
-        execPath: "/opt/aiand/aiand.exe",
+        execPath: "C:\\Program Files\\aiand\\aiand.exe",
+        env: {},
         realpath: (p) => p,
         lstat: regularRoot,
         readFile: () => JSON.stringify({ package: "pkg", version: "1.2.3" }),
@@ -192,7 +211,8 @@ describe("installPackage", () => {
       installPackage({
         sea: true,
         platform: "win32",
-        execPath: "/opt/aiand/aiand.exe",
+        execPath: "C:\\Program Files\\aiand\\aiand.exe",
+        env: {},
         realpath: (p) => p,
         lstat: () => {
           throw Object.assign(new Error("absent"), { code: "ENOENT" });
@@ -205,7 +225,8 @@ describe("installPackage", () => {
         installPackage({
           sea: true,
           platform: "win32",
-          execPath: "/opt/aiand/aiand.exe",
+          execPath: "C:\\Program Files\\aiand\\aiand.exe",
+          env: {},
           realpath: (p) => p,
           lstat: regularRoot,
           readFile: () => raw,
@@ -310,6 +331,7 @@ process.exit(2);
         .filter(Boolean)
         .join(" "),
       PATH: hermeticPath(dirname(process.execPath)),
+      ProgramFiles: join(root, "Program Files"),
       USERPROFILE: home,
       ...systemRootEnv(sysroot),
     }),
