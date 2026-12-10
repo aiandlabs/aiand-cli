@@ -247,7 +247,7 @@ const sameBinding = (a: CredentialBinding, b: CredentialBinding): boolean =>
 const SAFE_LOCK_PROFILE = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/;
 
 function refreshLockName(profileName: string): string {
-  if (SAFE_LOCK_PROFILE.test(profileName) && !/^h-[0-9a-f]{24}$/.test(profileName)) {
+  if (SAFE_LOCK_PROFILE.test(profileName)) {
     return `refresh-${profileName}`;
   }
   return `refresh-h-${createHash("sha256").update(profileName).digest("hex").slice(0, 24)}`;
