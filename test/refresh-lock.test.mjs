@@ -117,6 +117,7 @@ test("sign-out waits for an in-flight refresh and cannot be signed back in by it
           access_token: oldAccess,
           refresh_token: oldRefresh,
           origin: "device",
+          sign_in_id: "signin-1",
           expires_at: Math.floor(Date.now() / 1000) + 30 * 24 * 3600,
           bound_to: { auth_url: origin, api_url: origin },
         });
@@ -327,6 +328,7 @@ test("device login waits for an in-flight rotation and preserves the fresh sign-
             const stored = await config.loadCredential("default");
             assert.equal(stored.access_token, freshAccess);
             assert.equal(stored.refresh_token, freshRefresh);
+            assert.match(stored.sign_in_id ?? "", /^[0-9a-f]{32}$/);
             assert.deepEqual(rotationRequests, [oldRefresh]);
           },
         );

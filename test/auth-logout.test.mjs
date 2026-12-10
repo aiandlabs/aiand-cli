@@ -410,6 +410,137 @@ describe("auth logout integration (serial)", { concurrency: 1 }, () => {
       }
     });
 
+    test("a fresh device login while logout waits on the lock is neither revoked nor cleared", async () => {
+      const { withRefreshLock } = await import("../dist/api/client.js");
+      const shared = {
+        origin: "device",
+        bound_to: stubBinding(),
+        user: { id: "u1", email: "dev@example.com" },
+        org: { id: "o1", name: "Acme" },
+        storage: "plaintext",
+      };
+      await config.saveCredential("default", {
+        ...shared,
+        sign_in_id: "signin-1",
+        access_token: "sk-device-1",
+        refresh_token: "rt-device-1",
+      });
+      const captured = captureOutput();
+      let outcome;
+      try {
+        const held = Promise.withResolvers();
+        const lockTaken = Promise.withResolvers();
+        const holder = withRefreshLock("default", async () => {
+          lockTaken.resolve();
+          await held.promise;
+        });
+        await lockTaken.promise;
+        const pending = authLogout.logout({ profile: "default" }).then(
+          () => "resolved",
+          (error) => error,
+        );
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        await config.saveCredential("default", {
+          ...shared,
+          sign_in_id: "signin-2",
+          access_token: "sk-device-2",
+          refresh_token: "rt-device-2",
+        });
+        held.resolve();
+        await holder;
+        outcome = await pending;
+      } finally {
+        captured.restore();
+      }
+      assert.ok(outcome instanceof Error, "logout must not report success");
+      assert.match(outcome.message, /changed while signing out/);
+      assert.deepEqual(state.revocations, [], "must not revoke the new sign-in");
+      assert.equal((await config.loadCredential("default"))?.refresh_token, "rt-device-2");
+    });
+
+    test("a device login for another org while logout waits is neither revoked nor cleared", async () => {
+      const { withRefreshLock } = await import("../dist/api/client.js");
+      await config.saveCredential("default", {
+        access_token: "sk-org-a",
+        refresh_token: "rt-org-a",
+        origin: "device",
+        bound_to: stubBinding(),
+        org: { id: "o1", name: "Acme" },
+        storage: "plaintext",
+      });
+      const captured = captureOutput();
+      let outcome;
+      try {
+        const held = Promise.withResolvers();
+        const lockTaken = Promise.withResolvers();
+        const holder = withRefreshLock("default", async () => {
+          lockTaken.resolve();
+          await held.promise;
+        });
+        await lockTaken.promise;
+        const pending = authLogout.logout({ profile: "default" }).then(
+          () => "resolved",
+          (error) => error,
+        );
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        await config.saveCredential("default", {
+          access_token: "sk-org-b",
+          refresh_token: "rt-org-b",
+          origin: "device",
+          bound_to: stubBinding(),
+          org: { id: "o2", name: "Beta" },
+          storage: "plaintext",
+        });
+        held.resolve();
+        await holder;
+        outcome = await pending;
+      } finally {
+        captured.restore();
+      }
+      assert.ok(outcome instanceof Error);
+      assert.match(outcome.message, /changed while signing out/);
+      assert.deepEqual(state.revocations, []);
+      assert.equal((await config.loadCredential("default"))?.refresh_token, "rt-org-b");
+    });
+
+    test("a different pasted key stored while logout waits is not cleared", async () => {
+      const { withRefreshLock } = await import("../dist/api/client.js");
+      await config.saveCredential("default", {
+        access_token: "sk-paste-old",
+        origin: "paste",
+        storage: "plaintext",
+      });
+      const captured = captureOutput();
+      let outcome;
+      try {
+        const held = Promise.withResolvers();
+        const lockTaken = Promise.withResolvers();
+        const holder = withRefreshLock("default", async () => {
+          lockTaken.resolve();
+          await held.promise;
+        });
+        await lockTaken.promise;
+        const pending = authLogout.logout({ profile: "default" }).then(
+          () => "resolved",
+          (error) => error,
+        );
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        await config.saveCredential("default", {
+          access_token: "sk-paste-new",
+          origin: "paste",
+          storage: "plaintext",
+        });
+        held.resolve();
+        await holder;
+        outcome = await pending;
+      } finally {
+        captured.restore();
+      }
+      assert.ok(outcome instanceof Error);
+      assert.match(outcome.message, /changed while signing out/);
+      assert.equal((await config.loadCredential("default"))?.access_token, "sk-paste-new");
+    });
+
     test("a sign-in recorded in a keychain this machine cannot reach still signs out", async () => {
       await withEnv({ AIAND_KEY_STORAGE: "file" }, async () => {
         await config.saveCredential("default", {
@@ -434,8 +565,10 @@ describe("auth logout integration (serial)", { concurrency: 1 }, () => {
       assert.equal((await config.loadAllCredentials()).default, undefined);
     });
 
-    /** A pasted key in the stub keychain, baked into OpenCode for the active profile. */
-    const seedKeychainSignIn = async () => {
+    /** A key in the stub keychain, baked into OpenCode for the active profile. */
+    const seedKeychainSignIn = async (
+      credential = { access_token: "sk-kc-paste", origin: "paste" },
+    ) => {
       const bin = join(process.env.AIAND_CONFIG_DIR, "keychain-bin");
       plantKeychainStub(bin);
       const keychainEnv = {
@@ -443,10 +576,7 @@ describe("auth logout integration (serial)", { concurrency: 1 }, () => {
         AIAND_TEST_KEYCHAIN_DIR: join(process.env.AIAND_CONFIG_DIR, "keychain"),
       };
       await withEnv({ ...keychainEnv, AIAND_KEY_STORAGE: "keychain" }, async () => {
-        await config.saveCredential("default", {
-          access_token: "sk-kc-paste",
-          origin: "paste",
-        });
+        await config.saveCredential("default", credential);
       });
       assert.equal((await config.loadAllCredentials()).default.storage, "keychain");
       await config.saveConfig({ profile: "default", profiles: { default: {} } });
@@ -459,7 +589,7 @@ describe("auth logout integration (serial)", { concurrency: 1 }, () => {
             aiand: {
               options: {
                 baseURL: "https://api.aiand.com/v1",
-                apiKey: "sk-kc-paste",
+                apiKey: credential.access_token,
                 "x-aiand": true,
               },
             },
@@ -508,6 +638,32 @@ describe("auth logout integration (serial)", { concurrency: 1 }, () => {
       await withEnv(keychainEnv, () => logoutSucceeds({ keepRemote: true }));
     });
 
+    test("a device key revoked on the server whose local delete fails says the revoked key is still stored", {
+      skip: process.platform === "win32",
+    }, async () => {
+      const { keychainEnv, configPath } = await seedKeychainSignIn({
+        access_token: "sk-kc-device",
+        refresh_token: "rt-kc-device",
+        origin: "device",
+        bound_to: stubBinding(),
+      });
+      await withEnv({ ...keychainEnv, AIAND_TEST_KEYCHAIN_FAIL: "delete" }, () =>
+        logoutRejects({}, (error) => {
+          assert.match(
+            error.message,
+            /revoked on the server.*revoked key is still stored in the OS keychain/,
+          );
+          assert.doesNotMatch(error.message, /still signed in here/);
+          assert.match(error.hint ?? "", /Unlock the keychain/);
+          assert.match(error.hint ?? "", /--keep-remote/);
+        }),
+      );
+      assert.deepEqual(state.revocations, ["rt-kc-device"]);
+      assert.ok((await config.loadAllCredentials()).default, "the sign-in is kept for a retry");
+      assert.doesNotMatch(readFileSync(configPath, "utf8"), /sk-kc-device/);
+      await withEnv(keychainEnv, () => logoutSucceeds({ keepRemote: true }));
+    });
+
     test("a locked keychain is reported, never called signed out", {
       skip: process.platform === "win32",
     }, async () => {
@@ -517,6 +673,11 @@ describe("auth logout integration (serial)", { concurrency: 1 }, () => {
         logoutRejects({}, (error) => {
           assert.match(error.message, /Could not read the stored sign-in/);
           assert.match(error.hint ?? "", /Unlock the keychain/);
+          assert.doesNotMatch(
+            error.hint ?? "",
+            /--keep-remote/,
+            "--keep-remote fails while the recorded keychain is locked",
+          );
         }),
       );
       await withEnv(locked, () =>
@@ -526,6 +687,23 @@ describe("auth logout integration (serial)", { concurrency: 1 }, () => {
       );
       assert.ok((await config.loadAllCredentials()).default, "the sign-in is kept for a retry");
       await withEnv(keychainEnv, () => logoutSucceeds({}));
+    });
+
+    test("an unreadable non-keychain sign-in offers --keep-remote and forgets it on retry", async () => {
+      const credentialsFile = join(process.env.AIAND_CONFIG_DIR, "credentials.json");
+      writeFileSync(
+        credentialsFile,
+        `${JSON.stringify({
+          default: { origin: "device", bound_to: stubBinding(), storage: "plaintext" },
+        })}\n`,
+      );
+      await logoutRejects({}, (error) => {
+        assert.match(error.message, /Could not read the stored sign-in/);
+        assert.doesNotMatch(error.message, /keychain locked/);
+        assert.match(error.hint ?? "", /--keep-remote/);
+      });
+      assert.ok((await config.loadAllCredentials()).default, "kept until --keep-remote");
+      await logoutSucceeds({ keepRemote: true });
     });
   });
 });

@@ -336,6 +336,35 @@ describe("removing a key from the keychain", { skip: process.platform === "win32
       { AIAND_TEST_KEYCHAIN_FAIL: "locked" },
     );
   });
+
+  test("storing a key in the keychain fails if removing the stale fallback file copy fails", async () => {
+    await withKeychain(
+      async () => {
+        assert.equal(await secrets.storeSecret("kc", "old-blob"), "file");
+      },
+      { AIAND_TEST_KEYCHAIN_FAIL: "locked" },
+    );
+    const fsp = (await import("node:fs/promises")).default;
+    const realRename = fsp.rename;
+    fsp.rename = async (from, to) => {
+      if (String(to).endsWith("secret-store.json")) {
+        throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+      }
+      return realRename(from, to);
+    };
+    (await import("node:module")).syncBuiltinESMExports();
+    try {
+      await withKeychain(async () => {
+        await assert.rejects(secrets.storeSecret("kc", "new-blob"), /permission denied/);
+      });
+    } finally {
+      fsp.rename = realRename;
+      (await import("node:module")).syncBuiltinESMExports();
+    }
+    await withEnv({ AIAND_SECRET_STORE_MASTER_KEY: KEY_A }, async () => {
+      assert.deepEqual(await readStore(), { kc: "old-blob" });
+    });
+  });
 });
 
 describe("Windows has no keychain tier", () => {

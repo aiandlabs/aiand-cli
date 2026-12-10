@@ -704,6 +704,43 @@ describe("logout --all deletes only the directory it checked (serial)", { concur
     assert.match(report.problems.join("\n"), /no longer the config directory/);
   });
 
+  test("a config dir swapped while taking a profile's refresh lock is left alone", async () => {
+    // The pre-lock target check passes, then the directory is swapped right
+    // as the lock is acquired so only the inside-lock check can stop the read.
+    await seedMachine();
+    const documents = plantDocuments();
+    const fsp = (await import("node:fs/promises")).default;
+    const realOpen = fsp.open;
+    let swapped = false;
+    fsp.open = async (path, ...rest) => {
+      const handle = await realOpen(path, ...rest);
+      if (!swapped && String(path).endsWith(join("locks", "refresh-default"))) {
+        swapped = true;
+        swapForLink(documents);
+      }
+      return handle;
+    };
+    (await import("node:module")).syncBuiltinESMExports();
+    let report;
+    try {
+      report = JSON.parse(cliStdout(await runAll({ json: true })));
+    } finally {
+      fsp.open = realOpen;
+      (await import("node:module")).syncBuiltinESMExports();
+    }
+    assert.equal(swapped, true);
+    assert.deepEqual(report.profiles, [], "nothing read or revoked from the swapped dir");
+    assert.deepEqual(state.revocations, []);
+    untouched(documents);
+    assert.deepEqual(readdirSync(documents).sort(), [
+      "config.json",
+      "credentials.json",
+      "notes.txt",
+    ]);
+    assert.equal(report.complete, false);
+    assert.match(report.problems.join("\n"), /no longer the config directory/);
+  });
+
   test("a sign-in recorded in a keychain this machine cannot reach is still cleared", async () => {
     await seedMachine();
     await withEnv({ AIAND_KEY_STORAGE: "file" }, async () => {

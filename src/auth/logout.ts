@@ -13,6 +13,7 @@ import {
   CREDENTIAL_ORIGIN,
   clearCredential,
   issuerBinding,
+  type LoadedCredential,
   loadAllCredentials,
   loadConfig,
   loadCredential,
@@ -29,6 +30,30 @@ export type LogoutOptions = {
   keepRemote?: boolean;
   json?: boolean;
 };
+
+/** Whether `current` is the same sign-in as `initial` (possibly after a token rotation). */
+function sameSignIn(initial: LoadedCredential, current: LoadedCredential): boolean {
+  if (current.origin !== initial.origin) return false;
+  if (Boolean(current.refresh_token) !== Boolean(initial.refresh_token)) return false;
+  // Only a sign-in with a refresh token can rotate; any other token change is a new sign-in.
+  if (!initial.refresh_token && current.access_token !== initial.access_token) return false;
+  if (initial.sign_in_id !== current.sign_in_id) return false;
+  if (
+    initial.bound_to &&
+    (!current.bound_to ||
+      current.bound_to.auth_url !== initial.bound_to.auth_url ||
+      current.bound_to.api_url !== initial.bound_to.api_url)
+  ) {
+    return false;
+  }
+  if (initial.user?.id !== current.user?.id || initial.user?.email !== current.user?.email) {
+    return false;
+  }
+  if (initial.org?.id !== current.org?.id || initial.org?.name !== current.org?.name) {
+    return false;
+  }
+  return true;
+}
 
 /** End this machine's session: clear the local credential and, for a
  * device-minted key, revoke it server-side (unless --keep-remote keeps it). */
@@ -68,12 +93,16 @@ export async function logout(opts: LogoutOptions = {}): Promise<void> {
    * --keep-remote, and is otherwise reported rather than called signed out.
    */
   const noCredential = async (): Promise<void> => {
-    if (!Object.hasOwn(await loadAllCredentials(), profile.name)) return reportNotSignedIn();
+    const all = await loadAllCredentials();
+    if (!Object.hasOwn(all, profile.name)) return reportNotSignedIn();
+    const inKeychain = all[profile.name]?.storage === "keychain";
     if (!opts.keepRemote) {
       throw new CliError(
-        `Could not read the stored sign-in for "${profile.name}" (is the keychain locked?); nothing was removed.`,
+        `Could not read the stored sign-in for "${profile.name}"${inKeychain ? " (is the keychain locked?)" : ""}; nothing was removed.`,
         {
-          hint: `Unlock the keychain, then run \`aiand logout${profileFlag}\` again. To forget it here without revoking its key, run \`aiand logout${profileFlag} --keep-remote\`.`,
+          hint: inKeychain
+            ? `Unlock the keychain${process.platform === "darwin" ? " (security unlock-keychain)" : ""}, then run \`aiand logout${profileFlag}\` again.`
+            : `Fix the credential store, then run \`aiand logout${profileFlag}\` again. To forget it here without revoking its key, run \`aiand logout${profileFlag} --keep-remote\`.`,
         },
       );
     }
@@ -119,29 +148,20 @@ export async function logout(opts: LogoutOptions = {}): Promise<void> {
     // Only this credential is authoritative for the revoke and clear.
     const credential = await loadCredential(profile.name);
     if (!credential) return null;
-    // Whether to revoke was decided for the sign-in read before the lock. A
-    // different one stored meanwhile (a login elsewhere) may hold the only
-    // refresh token that can revoke its key: never clear it on that decision.
-    if (
-      !opts.keepRemote &&
-      (credential.origin !== initial.origin ||
-        Boolean(credential.refresh_token) !== Boolean(initial.refresh_token))
-    ) {
+    // Only revoke or clear the sign-in read before confirmation / the lock
+    // (or a token rotation of that same sign-in). A different sign-in stored
+    // meanwhile (a login in another terminal) is never revoked or cleared.
+    if (!sameSignIn(initial, credential)) {
       throw new CliError(
         `The sign-in for "${profile.name}" changed while signing out; nothing was removed.`,
-        { hint: `Run \`aiand logout${profileFlag}\` again.` },
+        {
+          hint: `Run \`aiand logout${profileFlag}${opts.keepRemote ? " --keep-remote" : ""}\` again.`,
+        },
       );
     }
-    const pasted = credential.origin === CREDENTIAL_ORIGIN.PASTE;
-    if (pasted && opts.revoke) {
-      throw new CliError("This key was pasted, not minted by this CLI; refusing to revoke it.", {
-        hint: "Revoke it in the console if you no longer need it.",
-      });
-    }
-
+    const pasted = initiallyPasted;
+    const keepRemote = keepRemoteChoice;
     let revoked = false;
-    let keepRemote = keepRemoteChoice;
-    if (pasted) keepRemote = true;
     const revokeToken = credential.refresh_token;
     if (attempt && !keepRemote && revokeToken) {
       const binding = await issuerBinding(profile.name, credential);
@@ -240,7 +260,9 @@ export async function logout(opts: LogoutOptions = {}): Promise<void> {
 
   if (secretLeft) {
     throw new CliError(
-      `${secretLeft.message}${revoked ? " The key was revoked on the server." : ""} You are still signed in here.`,
+      revoked
+        ? `The key for "${profile.name}" was revoked on the server, but the revoked key is still stored in ${secretLeft.locations.join(", ")}.`
+        : `${secretLeft.message} You are still signed in here.`,
       {
         hint: `${secretLeft.hint ?? "Fix that"}, then run \`aiand logout${profileFlag} --keep-remote\` to finish.`,
       },

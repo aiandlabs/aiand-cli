@@ -278,7 +278,7 @@ export async function storeSecret(profile: string, blob: string): Promise<Tier> 
   }
   // An earlier fallback write may have left a copy in the encrypted file,
   // which loadSecret reads whenever the keychain does not answer.
-  await dropFileEntry(profile).catch(() => {});
+  await dropFileEntry(profile);
   return "keychain";
 }
 
@@ -323,7 +323,14 @@ export async function loadSecret(profile: string, recordedTier?: Tier): Promise<
 }
 
 /** deleteSecret's error: the secret is still in a tier, named in the message. */
-export class SecretLeftError extends CliError {}
+export class SecretLeftError extends CliError {
+  readonly locations: readonly string[];
+
+  constructor(profile: string, locations: readonly string[], options?: { hint?: string }) {
+    super(`The stored key for "${profile}" is still in ${locations.join(", ")}.`, options);
+    this.locations = locations;
+  }
+}
 
 /**
  * Remove `profile`'s secret from every tier. A Storage tier change strands
@@ -378,7 +385,7 @@ export async function deleteSecret(profile: string, recordedTier?: Tier): Promis
   );
   if (left.length === 0) return;
   const inKeychain = left.includes("the OS keychain");
-  throw new SecretLeftError(`The stored key for "${profile}" is still in ${left.join(", ")}.`, {
+  throw new SecretLeftError(profile, left, {
     hint: inKeychain
       ? `Unlock the keychain${process.platform === "darwin" ? " (security unlock-keychain)" : ""}`
       : "Check that those files can be written",
