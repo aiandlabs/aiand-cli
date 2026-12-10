@@ -318,12 +318,26 @@ function Add-ToUserPath {
         Add-InstallNote "Could not update the user PATH automatically; add $binDir to PATH manually."
     }
 }
+# A tool that ships in System32, by absolute path (matching windowsSystemTool
+# in src/cli/win-spawn.ts): a bare name searches PATH and the current
+# directory. SystemRoot must be drive-rooted with no '..' traversal; anything
+# else, a relative or UNC path included, falls back to C:\Windows.
+function Get-WindowsSystemTool {
+    param([Parameter(Mandatory = $true)][string]$Name)
+    $root = $env:SystemRoot
+    if (-not $root -or $root -notmatch '^[A-Za-z]:[\\/]' -or $root -match '(^|[\\/])\.\.([\\/]|$)') {
+        $root = 'C:\Windows'
+    }
+    $root = $root.Replace('/', '\').TrimEnd('\')
+    $rel = $Name.Replace('/', '\').TrimStart('\')
+    return "$root\System32\$rel"
+}
 # Add-ToUserPath without [Environment] (not a core type). The registry provider
 # reads a REG_EXPAND_SZ value expanded, and writing that back would freeze every
 # %VARIABLE% in the user's PATH, so the raw value and its type come from
-# reg.exe (System32, which application control allows) and go back through the
-# provider with the same type. Anything unexpected leaves PATH alone and says
-# how to add the folder by hand.
+# System32's reg.exe (pinned by absolute path, which application control allows)
+# and go back through the provider with the same type. Anything unexpected
+# leaves PATH alone and says how to add the folder by hand.
 function Add-ToUserPathConstrained {
     param([Parameter(Mandatory = $true)][string]$BinDir)
     $manual = "Could not update the user PATH automatically; add $BinDir to PATH manually (Settings > System > About > Advanced system settings > Environment Variables, or ask IT)."
@@ -335,8 +349,9 @@ function Add-ToUserPathConstrained {
         } else {
             $raw = $null
             $kind = $null
+            $regExe = Get-WindowsSystemTool -Name 'reg.exe'
             $ErrorActionPreference = 'Continue'
-            $lines = @(& reg.exe query 'HKCU\Environment' /v Path 2>$null)
+            $lines = @(& $regExe query 'HKCU\Environment' /v Path 2>$null)
             $code = $LASTEXITCODE
             $ErrorActionPreference = 'Stop'
             if ($code -ne 0) { Add-InstallNote $manual; return }
@@ -900,68 +915,68 @@ function Format-PrebuiltText {
     return [regex]::Replace($Text, $control, ' ')
 }
 
-# Receive-PrebuiltFile for Constrained Language Mode, where HttpWebRequest is
-# out of reach. Invoke-WebRequest cannot stop mid-body, so an oversized file is
-# refused once it has landed in the temp folder, and is deleted there.
-function Receive-PrebuiltFileConstrained {
-    param([Parameter(Mandatory = $true)][string]$Url, [Parameter(Mandatory = $true)][string]$Destination, [Parameter(Mandatory = $true)][long]$MaxBytes)
-    $tooLarge = Format-PrebuiltText "error: $Url is larger than $($MaxBytes / 1MB) MiB, which no @aiand/cli release asset is; installed nothing"
-    $ProgressPreference = 'SilentlyContinue'
-    $status = 0
-    try {
-        $response = Invoke-WebRequest -Uri $Url -OutFile $Destination -PassThru -UseBasicParsing -UserAgent 'aiand-installer' -MaximumRedirection 10 -TimeoutSec 120
-        $status = [int]$response.StatusCode
-    } catch {
-        $failed = $null
-        try { $failed = $_.Exception.Response } catch { $failed = $null }
-        if ($null -eq $failed) { throw (Format-PrebuiltText "error: could not reach $Url; the existing installation was left unchanged.") }
-        $status = [int]$failed.StatusCode
-    }
-    if ($status -eq 403 -or $status -eq 429) { throw (Format-PrebuiltText "error: GitHub refused $Url (HTTP $status, likely a rate limit). Wait a few minutes and run the installer again.") }
-    if ($status -eq 200 -and (Test-Path -LiteralPath $Destination) -and (Get-Item -LiteralPath $Destination).Length -gt $MaxBytes) {
-        Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
-        throw $tooLarge
-    }
-    if ($status -ne 200) { Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue }
-    return [string]$status
-}
 function Receive-PrebuiltFile {
     param([Parameter(Mandatory = $true)][string]$Url, [Parameter(Mandatory = $true)][string]$Destination, [Parameter(Mandatory = $true)][long]$MaxBytes)
-    if (-not $script:FullLanguage) { return (Receive-PrebuiltFileConstrained -Url $Url -Destination $Destination -MaxBytes $MaxBytes) }
-    $response = $null
-    $inputStream = $null
-    $outputStream = $null
-    try {
-        $request = [System.Net.HttpWebRequest]::Create($Url)
-        $request.UserAgent = 'aiand-installer'
-        $request.AllowAutoRedirect = $true
-        $request.Timeout = 120000
-        $request.ReadWriteTimeout = 120000
-        try { $response = $request.GetResponse() } catch [System.Net.WebException] {
-            if ($_.Exception.Response) { $response = $_.Exception.Response } else { throw (Format-PrebuiltText "error: could not reach $Url; the existing installation was left unchanged.") }
+    $unreachable = Format-PrebuiltText "error: could not reach $Url; the existing installation was left unchanged."
+    $tooLarge = Format-PrebuiltText "error: $Url is larger than $($MaxBytes / 1MB) MiB, which no @aiand/cli release asset is; stopped downloading it and installed nothing"
+    $status = 0
+    if (-not $script:FullLanguage) {
+        # Constrained Language Mode cannot reach HttpWebRequest. Invoke-WebRequest
+        # cannot stop mid-body, so an oversized file is refused once it has landed
+        # in the temp folder, and is deleted there.
+        $ProgressPreference = 'SilentlyContinue'
+        try {
+            $response = Invoke-WebRequest -Uri $Url -OutFile $Destination -PassThru -UseBasicParsing -UserAgent 'aiand-installer' -MaximumRedirection 10 -TimeoutSec 120
+            $status = [int]$response.StatusCode
+        } catch {
+            $failed = $null
+            try { $failed = $_.Exception.Response } catch { $failed = $null }
+            if ($null -eq $failed) { throw $unreachable }
+            $status = [int]$failed.StatusCode
         }
-        $status = [int]$response.StatusCode
-        if ($status -eq 403 -or $status -eq 429) { throw (Format-PrebuiltText "error: GitHub refused $Url (HTTP $status, likely a rate limit). Wait a few minutes and run the installer again.") }
-        if ($status -eq 200) {
-            if ($response.ContentLength -gt $MaxBytes) { throw (Format-PrebuiltText "error: $Url is larger than $($MaxBytes / 1MB) MiB, which no @aiand/cli release asset is; stopped downloading it and installed nothing") }
-            $inputStream = $response.GetResponseStream()
-            $outputStream = [System.IO.File]::Create($Destination)
-            $buffer = New-Object byte[] 65536
-            [long]$received = 0
-            while ($true) {
-                $read = $inputStream.Read($buffer, 0, $buffer.Length)
-                if ($read -le 0) { break }
-                $received += $read
-                if ($received -gt $MaxBytes) { throw (Format-PrebuiltText "error: $Url is larger than $($MaxBytes / 1MB) MiB, which no @aiand/cli release asset is; stopped downloading it and installed nothing") }
-                $outputStream.Write($buffer, 0, $read)
+        if ($status -ne 200) { Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue }
+        if ($status -eq 200 -and (Test-Path -LiteralPath $Destination) -and (Get-Item -LiteralPath $Destination).Length -gt $MaxBytes) {
+            Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
+            throw $tooLarge
+        }
+    } else {
+        $response = $null
+        $inputStream = $null
+        $outputStream = $null
+        try {
+            $request = [System.Net.HttpWebRequest]::Create($Url)
+            $request.UserAgent = 'aiand-installer'
+            $request.AllowAutoRedirect = $true
+            $request.Timeout = 120000
+            $request.ReadWriteTimeout = 120000
+            try { $response = $request.GetResponse() } catch [System.Net.WebException] {
+                if ($_.Exception.Response) { $response = $_.Exception.Response } else { throw $unreachable }
             }
+            $status = [int]$response.StatusCode
+            if ($status -eq 200) {
+                if ($response.ContentLength -gt $MaxBytes) { throw $tooLarge }
+                $inputStream = $response.GetResponseStream()
+                $outputStream = [System.IO.File]::Create($Destination)
+                $buffer = New-Object byte[] 65536
+                [long]$received = 0
+                while ($true) {
+                    $read = $inputStream.Read($buffer, 0, $buffer.Length)
+                    if ($read -le 0) { break }
+                    $received += $read
+                    if ($received -gt $MaxBytes) { throw $tooLarge }
+                    $outputStream.Write($buffer, 0, $read)
+                }
+            }
+        } finally {
+            if ($outputStream) { $outputStream.Dispose() }
+            if ($inputStream) { $inputStream.Dispose() }
+            if ($response) { $response.Dispose() }
         }
-        return [string]$status
-    } finally {
-        if ($outputStream) { $outputStream.Dispose() }
-        if ($inputStream) { $inputStream.Dispose() }
-        if ($response) { $response.Dispose() }
     }
+    if ($status -eq 403 -or $status -eq 429) {
+        throw (Format-PrebuiltText "error: GitHub refused $Url (HTTP $status, likely a rate limit). Wait a few minutes and run the installer again.")
+    }
+    return [string]$status
 }
 
 function Compare-PrebuiltNumeric {

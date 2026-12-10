@@ -3,8 +3,9 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { lstat, mkdir, open, readFile, stat, unlink, utimes } from "node:fs/promises";
 import { hostname } from "node:os";
-import { dirname, win32 } from "node:path";
+import { dirname } from "node:path";
 import { systemToolEnv } from "./cli/spawn-env.js";
+import { windowsSystemTool } from "./cli/win-spawn.js";
 import { PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from "./fsutil.js";
 
 /**
@@ -60,17 +61,6 @@ type MachineIdDeps = {
   host?: () => string;
 };
 
-/**
- * reg.exe in the Windows folder, never in one the environment names: a lock
- * must not run a program from wherever SystemRoot was pointed. SystemRoot is
- * trusted only when it is a drive's Windows folder, as on any installed PC.
- */
-export function trustedRegExe(env: NodeJS.ProcessEnv = process.env): string {
-  const root = env.SystemRoot ?? env.SYSTEMROOT ?? "";
-  const windows = /^[A-Za-z]:\\Windows\\?$/i.test(root) ? root.replace(/\\$/, "") : "C:\\Windows";
-  return win32.join(windows, "System32", "reg.exe");
-}
-
 const runQuietly = (file: string, args: string[]): string =>
   execFileSync(file, args, {
     encoding: "utf8",
@@ -97,7 +87,7 @@ function osMachineId(deps: MachineIdDeps = {}): string | null {
   };
   try {
     if (platform === "win32") {
-      const out = run(trustedRegExe(), [
+      const out = run(windowsSystemTool("reg.exe", process.env), [
         "query",
         "HKLM\\SOFTWARE\\Microsoft\\Cryptography",
         "/v",
@@ -157,15 +147,18 @@ export function lockHost(): string {
 
 /**
  * Whether the pid in a lock or guard can be checked here. Only this PC's own
- * machine id proves that: two PCs that fall back to the same host name would
- * each read the other's pid as dead, and a lock with no host at all (written
- * by an aiand from before the host was recorded) may come from any PC sharing
- * the folder. Every other lock is judged by its heartbeat alone, so a stale
- * one costs a single wait of the hung limit, once, after upgrading.
+ * machine id proves that: two PCs or containers that fall back to the same
+ * host name (`h:<host>`) would each read the other's pid as dead, and a lock
+ * with no host at all (written by an aiand from before the host was recorded)
+ * may come from any PC sharing the folder. Every other lock is judged by its
+ * heartbeat alone: a stale lock from an older aiand costs one wait of the hung
+ * limit after upgrading, and on a machine with no readable machine id (such as
+ * a container without `/etc/machine-id`, or Windows when `reg.exe` fails) every
+ * crashed holder costs that wait.
  */
 export function pidIsLocal(text: string, own: string = lockHost()): boolean {
   const host = text.split(" ")[2];
-  return host !== undefined && host.startsWith("m:") && host === own;
+  return host?.startsWith("m:") === true && host === own;
 }
 
 const missingAsNull = (error: unknown): null => {

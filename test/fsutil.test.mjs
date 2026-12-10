@@ -27,7 +27,6 @@ import {
   machineIdentity,
   pidIsLocal,
   stealLock,
-  trustedRegExe,
   withFileLock,
 } from "../dist/filelock.js";
 import {
@@ -500,38 +499,33 @@ describe("withFileLock", () => {
       assert.match(as("build-01"), /^m:[0-9a-f]{32}$/);
     });
 
-    test("reg.exe is run from the Windows folder, never one SystemRoot points elsewhere", () => {
-      assert.equal(trustedRegExe({ SystemRoot: "C:\\Windows" }), "C:\\Windows\\System32\\reg.exe");
-      assert.equal(
-        trustedRegExe({ SystemRoot: "D:\\WINDOWS\\" }),
-        "D:\\WINDOWS\\System32\\reg.exe",
-      );
+    test("reg.exe comes from System32 under SystemRoot via windowsSystemTool", async () => {
+      const seen = async (root) => {
+        let ran = "";
+        await withEnv({ SystemRoot: root, SYSTEMROOT: undefined }, () => {
+          machineIdentity({
+            platform: "win32",
+            run: (file) => {
+              ran = file;
+              return "";
+            },
+            host: () => "PC01",
+          });
+        });
+        return ran;
+      };
+      assert.equal(await seen("C:\\Windows"), "C:\\Windows\\System32\\reg.exe");
+      assert.equal(await seen("D:\\Win\\"), "D:\\Win\\System32\\reg.exe");
       for (const root of [
-        "C:\\Users\\x\\evil",
-        "/tmp/evil",
+        "",
+        ".",
+        "Windows",
+        "C:Windows",
         "\\\\srv\\share\\Windows",
         "C:\\Windows\\..\\Users",
-        "",
       ]) {
-        assert.equal(trustedRegExe({ SystemRoot: root }), "C:\\Windows\\System32\\reg.exe", root);
+        assert.equal(await seen(root), "C:\\Windows\\System32\\reg.exe", root);
       }
-      let ran = "";
-      const saved = process.env.SystemRoot;
-      process.env.SystemRoot = "C:\\Users\\attacker\\evil";
-      try {
-        machineIdentity({
-          platform: "win32",
-          run: (file) => {
-            ran = file;
-            return "";
-          },
-          host: () => "PC01",
-        });
-      } finally {
-        if (saved === undefined) delete process.env.SystemRoot;
-        else process.env.SystemRoot = saved;
-      }
-      assert.equal(ran, "C:\\Windows\\System32\\reg.exe");
     });
 
     test("this process names itself by the same identity every time", () => {
@@ -679,6 +673,19 @@ describe("withFileLock", () => {
       writeFileSync(lock, staleText);
       assert.equal(await stealLock(lock, staleText, () => true), true);
       assert.equal(existsSync(lock), false);
+      assert.equal(existsSync(`${lock}.steal`), false);
+    });
+
+    test("writes this process's pid and machine identity into the steal guard", async () => {
+      const lock = join(dir, "locks", "recheck-guard-content");
+      writeFileSync(lock, staleText);
+      let guardText = "";
+      const stole = await stealLock(lock, staleText, () => {
+        guardText = readFileSync(`${lock}.steal`, "utf8");
+        return true;
+      });
+      assert.equal(stole, true);
+      assert.equal(guardText, `${process.pid} - ${lockHost()}`);
       assert.equal(existsSync(`${lock}.steal`), false);
     });
 

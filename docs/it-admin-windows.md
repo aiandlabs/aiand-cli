@@ -26,7 +26,7 @@ writes only under the user profile and to the user's `Path` in
 | Prebuilt aiand, only when the PC has no Node.js 22+ | `%USERPROFILE%\.aiand\cli\aiand.exe`; checked first as `%USERPROFILE%\.aiand\.cli-staging-*\aiand.exe` | Executable | Blocked |
 | Windows key store (DPAPI) | `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -Command …` | Windows | Allowed |
 | Owner-only file permissions, sign-in browser | `icacls.exe`, `whoami.exe`, `rundll32.exe url.dll,FileProtocolHandler`, `cmd.exe` in `System32` | Windows | Allowed |
-| Installer, PATH update in Constrained Language Mode | `reg.exe query HKCU\Environment /v Path` | Windows | Allowed |
+| Installer, PATH update in Constrained Language Mode | `%SystemRoot%\System32\reg.exe query HKCU\Environment /v Path` | Windows | Allowed |
 | Installer | `irm … \| iex` (no file), or `%USERPROFILE%\.aiand\cli\install.ps1` for `update` and `uninstall` | PowerShell script | Runs in Constrained Language Mode |
 
 aiand never runs anything from `%TEMP%`. The installer downloads to `%TEMP%`
@@ -158,7 +158,11 @@ saved from a browser does, and is refused: use the one-liner, or
   id. **Upgrade every PC that shares the folder together.** An older aiand
   records no PC and still judges every lock by its process id, so it can take
   a newer one's live lock. The first run after upgrading can wait up to 60
-  seconds once, for a lock an older aiand left behind.
+  seconds once, for a lock an older aiand left behind. On a machine with no
+  readable machine id (such as a container without `/etc/machine-id`, or
+  Windows when `reg.exe` cannot run), every lock falls back to the host name
+  and is judged by its heartbeat alone, so any crashed holder costs that
+  60-second wait every time.
 - **PCs built from one disk image** must each have their own machine id. On
   Linux, an image must ship `/etc/machine-id` empty or absent, so each machine
   generates its own at first boot, as

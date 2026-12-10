@@ -18,7 +18,7 @@
 | ビルド済みの aiand(PC に Node.js 22 以降がない場合のみ) | `%USERPROFILE%\.aiand\cli\aiand.exe`。事前に `%USERPROFILE%\.aiand\.cli-staging-*\aiand.exe` として確認 | 実行ファイル | ブロック |
 | Windows のキー保存 (DPAPI) | `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -Command …` | Windows | 許可 |
 | 所有者のみのアクセス権、サインイン用ブラウザー | `System32` の `icacls.exe`、`whoami.exe`、`rundll32.exe url.dll,FileProtocolHandler`、`cmd.exe` | Windows | 許可 |
-| インストーラー(制約付き言語モードでの PATH 更新) | `reg.exe query HKCU\Environment /v Path` | Windows | 許可 |
+| インストーラー(制約付き言語モードでの PATH 更新) | `%SystemRoot%\System32\reg.exe query HKCU\Environment /v Path` | Windows | 許可 |
 | インストーラー | `irm … \| iex`(ファイルなし)、または `update` と `uninstall` 用の `%USERPROFILE%\.aiand\cli\install.ps1` | PowerShell スクリプト | 制約付き言語モードで実行 |
 
 aiand が `%TEMP%` から何かを実行することはありません。インストーラーは `%TEMP%` にダウンロードし、検証したファイルをプロファイルへ移してから実行します。
@@ -75,7 +75,7 @@ iex "& { $(irm https://github.com/aiandlabs/aiand-cli/releases/latest/download/i
 - aiand は `%APPDATA%` の下に何も置きません。設定とキーは `%USERPROFILE%\.config\aiand`(または `AIAND_CONFIG_DIR`)、インストーラーのコピーは `%USERPROFILE%\.aiand\cli` にあります。AppData をリダイレクトしてもこれらは移動しません。移動プロファイルでは、サインインとサインアウトのときにコピーされます。
 - npm でのインストールは `%APPDATA%\npm` に置かれ、フォルダーのリダイレクトによってファイルサーバー(`\\server\share\…`)上に置かれます。Node.js はそこから実行できます。その場合、AppLocker のパスの規則には UNC パスを指定してください。
 - **Windows のキー保存。** そのキーは `%APPDATA%\Microsoft\Protect` にあるため、リダイレクトされたプロファイルや移動プロファイルに追従し、ドメインアカウントならドメイン内のどの PC でもキーを読み取れます。ファイルサーバーに接続できず、オフライン ファイルにもそのキーがない場合はキーを読み取れません。aiand は警告を表示しますが何も削除しないため、サーバーに接続できるようになれば次の実行で読み取れます。管理者がパスワードをリセットしたローカルアカウントはこのキーを失うため、もう一度サインインしてください。
-- **1 つの設定フォルダーを 2 台の PC から同時に使う場合**(共有上の `AIAND_CONFIG_DIR`、またはファイルサーバー上のホームフォルダー): aiand のロックには保持している PC がオペレーティングシステムのマシン ID(Windows フォルダーの `reg.exe` で読み取る `MachineGuid`、Linux では `/etc/machine-id`)とホスト名のハッシュで記録され、別の PC が保持しているロックは、更新され続けているかどうかだけで判断され、プロセス ID では判断されません。**フォルダーを共有するすべての PC を同時に更新してください。** 古い aiand は PC を記録せず、すべてのロックをプロセス ID で判断するため、新しい aiand が保持しているロックを奪うことがあります。更新後の最初の実行では、古い aiand が残したロックのために一度だけ最大 60 秒待つことがあります。
+- **1 つの設定フォルダーを 2 台の PC から同時に使う場合**(共有上の `AIAND_CONFIG_DIR`、またはファイルサーバー上のホームフォルダー): aiand のロックには保持している PC がオペレーティングシステムのマシン ID(Windows フォルダーの `reg.exe` で読み取る `MachineGuid`、Linux では `/etc/machine-id`)とホスト名のハッシュで記録され、別の PC が保持しているロックは、更新され続けているかどうかだけで判断され、プロセス ID では判断されません。**フォルダーを共有するすべての PC を同時に更新してください。** 古い aiand は PC を記録せず、すべてのロックをプロセス ID で判断するため、新しい aiand が保持しているロックを奪うことがあります。更新後の最初の実行では、古い aiand が残したロックのために一度だけ最大 60 秒待つことがあります。マシン ID を読み取れない環境(`/etc/machine-id` のないコンテナーや、`reg.exe` を実行できない Windows など)では、すべてのロックがホスト名にフォールバックしてハートビートのみで判断されるため、異常終了した保持者のロックは毎回この 60 秒待ちになります。
 - **1 つのディスクイメージから作成した PC** には、それぞれ固有のマシン ID が必要です。Linux では、[systemd が求めるとおり](https://www.freedesktop.org/software/systemd/man/latest/machine-id.html)、イメージの `/etc/machine-id` を空にするか削除しておき、各マシンが初回起動時に自分の ID を生成するようにしてください。同じ ID と同じホスト名を持ったままの複製は aiand から 1 台の PC に見え、共有フォルダー上で一方がもう一方の使用中のロックを奪うことがあります。
 - **所有者のみのアクセス権** は `icacls` で設定するため、フォルダーのアクセス許可を変更する権利が必要です。フォルダーのリダイレクトでは既定でこの権利が与えられます。ない場合は、キーのファイルが所有者のみになっていないことを `aiand status` が表示します。
 - **長いパス。** aiand 自身のパスは短く、260 文字を超えるパスは Node.js が自分で扱います。長い UNC パス上のリダイレクトされた `%APPDATA%\npm` に npm でインストールしたコーディングエージェントは制限を超えることがあります。*コンピューターの構成 > 管理用テンプレート > システム > ファイルシステム > Win32 の長いパスを有効にする* を有効にするか、`npm config set prefix` でより短いパスを設定してください。
