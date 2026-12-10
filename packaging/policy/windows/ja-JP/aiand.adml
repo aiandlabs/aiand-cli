@@ -52,11 +52,20 @@
 未構成: ユーザーが決めます。
 
 レジストリ値: Software\Policies\aiand\cli の selfUpdate（REG_DWORD、0 または 1）。</string>
+      <string id="proxyPac">プロキシ自動構成 (PAC) URL</string>
+      <string id="proxyPac_Explain">すべてのリクエストの経路を決める PAC ファイルの URL（例: https://proxy.example.com/proxy.pac）、または WPAD を使う 「auto」 です。HTTPS_PROXY または HTTP_PROXY が設定されている間は無視されます。
+
+有効: CLI は AIAND_PROXY_PAC やオペレーティングシステムのプロキシ設定より優先して、この PAC 設定を使います。
+
+無効または未構成: CLI は AIAND_PROXY_PAC、次にオペレーティングシステムのプロキシ設定を読み取ります。
+
+レジストリ値: Software\Policies\aiand\cli の proxyPac（REG_SZ）。</string>
     </stringTable>
     <presentationTable>
       <presentation id="baseUrl"><textBox refId="baseUrl"><label>エンドポイント URL</label></textBox></presentation>
       <presentation id="allowedModels"><multiTextBox refId="allowedModels">モデル ID（1 行に 1 つ）</multiTextBox></presentation>
       <presentation id="allowedAgents"><multiTextBox refId="allowedAgents">エージェント ID（1 行に 1 つ）</multiTextBox></presentation>
+      <presentation id="proxyPac"><textBox refId="proxyPac"><label>PAC の URL または auto</label></textBox></presentation>
     </presentationTable>
   </resources>
 </policyDefinitionResources>

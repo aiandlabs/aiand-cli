@@ -169,6 +169,31 @@ export const POLICY_SETTINGS = [
       ],
     },
   },
+  {
+    name: "proxyPac",
+    kind: "text",
+    example: "https://proxy.example.com/proxy.pac",
+    en: {
+      title: "Proxy auto-configuration (PAC) URL",
+      label: "PAC URL or auto",
+      explain: [
+        "The PAC file URL every request is routed by (for example https://proxy.example.com/proxy.pac), or `auto` for WPAD. Ignored while HTTPS_PROXY or HTTP_PROXY is set.",
+        "Enabled: the CLI routes requests through this PAC configuration, overriding AIAND_PROXY_PAC and the operating system's proxy settings.",
+        "Disabled or Not configured: the CLI reads AIAND_PROXY_PAC, then the operating system's proxy settings.",
+        `Registry value: proxyPac (REG_SZ) under ${REGISTRY_KEY}.`,
+      ],
+    },
+    ja: {
+      title: "プロキシ自動構成 (PAC) URL",
+      label: "PAC の URL または auto",
+      explain: [
+        "すべてのリクエストの経路を決める PAC ファイルの URL（例: https://proxy.example.com/proxy.pac）、または WPAD を使う `auto` です。HTTPS_PROXY または HTTP_PROXY が設定されている間は無視されます。",
+        "有効: CLI は AIAND_PROXY_PAC やオペレーティングシステムのプロキシ設定より優先して、この PAC 設定を使います。",
+        "無効または未構成: CLI は AIAND_PROXY_PAC、次にオペレーティングシステムのプロキシ設定を読み取ります。",
+        `レジストリ値: ${REGISTRY_KEY} の proxyPac（REG_SZ）。`,
+      ],
+    },
+  },
 ];
 
 const STRINGS = {

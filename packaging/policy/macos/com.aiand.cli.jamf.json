@@ -49,6 +49,14 @@
       "description": "Whether the CLI may update itself and offer updates. Disabled: the CLI neither updates itself nor offers updates; IT deploys new versions. Enabled: self-update is allowed. Not configured: users decide.",
       "property_order": 25,
       "type": "boolean"
+    },
+    "proxyPac": {
+      "title": "Proxy auto-configuration (PAC) URL",
+      "description": "The PAC file URL every request is routed by (for example https://proxy.example.com/proxy.pac), or \"auto\" for WPAD. Ignored while HTTPS_PROXY or HTTP_PROXY is set. Enabled: the CLI routes requests through this PAC configuration, overriding AIAND_PROXY_PAC and the operating system's proxy settings. Disabled or Not configured: the CLI reads AIAND_PROXY_PAC, then the operating system's proxy settings.",
+      "property_order": 30,
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^\\S(.*\\S)?$"
     }
   }
 }

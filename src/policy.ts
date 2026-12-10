@@ -57,6 +57,7 @@ export const MANAGED_POLICY_SETTINGS = {
   allowedAgents: "list",
   telemetry: "boolean",
   selfUpdate: "boolean",
+  proxyPac: "text",
 } as const satisfies Record<PolicySetting, "text" | "list" | "boolean">;
 
 export type LoadedPolicy = {

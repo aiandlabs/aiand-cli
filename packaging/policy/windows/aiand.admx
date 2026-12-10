@@ -44,5 +44,10 @@
       <enabledValue><decimal value="1" /></enabledValue>
       <disabledValue><decimal value="0" /></disabledValue>
     </policy>
+    <policy name="proxyPac" class="Both" displayName="$(string.proxyPac)" explainText="$(string.proxyPac_Explain)" presentation="$(presentation.proxyPac)" key="Software\Policies\aiand\cli">
+      <parentCategory ref="aiandCli" />
+      <supportedOn ref="SUPPORTED_aiandCli" />
+      <elements><text id="proxyPac" valueName="proxyPac" required="true" maxLength="2048" /></elements>
+    </policy>
   </policies>
 </policyDefinitions>

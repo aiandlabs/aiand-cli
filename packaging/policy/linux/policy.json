@@ -15,5 +15,6 @@
     "jouzu"
   ],
   "telemetry": false,
-  "selfUpdate": false
+  "selfUpdate": false,
+  "proxyPac": "https://proxy.example.com/proxy.pac"
 }

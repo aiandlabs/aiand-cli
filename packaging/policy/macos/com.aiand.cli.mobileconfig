@@ -37,6 +37,8 @@
 			<false/>
 			<key>selfUpdate</key>
 			<false/>
+			<key>proxyPac</key>
+			<string>https://proxy.example.com/proxy.pac</string>
 		</dict>
 	</array>
 	<key>PayloadDescription</key>

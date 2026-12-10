@@ -223,10 +223,11 @@ allowedAgents  HKLM\Software\Policies\aiand\cli
 | `allowedAgents` | `REG_MULTI_SZ` | 文字列の配列 | 設定できるコーディングエージェント（`aiand <agent> on`、`aiand init`、エージェントを開く操作）: `opencode`、`claude`、`codex`、`pi`、`omp`、`copilot`、`copilot-app`、`hermes`、`jouzu`。空のリストではどのエージェントも設定できません。エージェントをオフにする操作と `aiand status` は引き続き使えます。 |
 | `telemetry` | `REG_DWORD` の `0` または `1` | 真偽値 | `0`／`false` で、`aiand run` と `aiand chat` からオプションの `X-Aiand-Metrics` 推論リクエストメタデータを省略します（CLI には独立したテレメトリ送信機能はありません）。 |
 | `selfUpdate` | `REG_DWORD` の `0` または `1` | 真偽値 | `0`／`false` で更新の通知をオフにします。新しいバージョンは IT が配布します。 |
+| `proxyPac` | `REG_SZ` | 文字列 | すべてのリクエストの経路を決める PAC ファイルの URL（例: `https://proxy.example.com/proxy.pac`）、または WPAD を使う `auto`。`HTTPS_PROXY` または `HTTP_PROXY` が設定されている間は無視されます。 |
 
 値がない設定は管理されません。文字列は空にできず、前後に空白を入れることもできません。
 
-`aiand status` は、上の設定を指定した時点で固定済みとして表示し、CLI は 5 つすべての
+`aiand status` は、上の設定を指定した時点で固定済みとして表示し、CLI は 6 つすべての
 設定を適用します。
 
 ### 誤ったポリシーでは CLI は動作しません

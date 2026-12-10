@@ -52,11 +52,20 @@ Enabled: self-update is allowed.
 Not configured: users decide.
 
 Registry value: selfUpdate (REG_DWORD, 0 or 1) under Software\Policies\aiand\cli.</string>
+      <string id="proxyPac">Proxy auto-configuration (PAC) URL</string>
+      <string id="proxyPac_Explain">The PAC file URL every request is routed by (for example https://proxy.example.com/proxy.pac), or &quot;auto&quot; for WPAD. Ignored while HTTPS_PROXY or HTTP_PROXY is set.
+
+Enabled: the CLI routes requests through this PAC configuration, overriding AIAND_PROXY_PAC and the operating system's proxy settings.
+
+Disabled or Not configured: the CLI reads AIAND_PROXY_PAC, then the operating system's proxy settings.
+
+Registry value: proxyPac (REG_SZ) under Software\Policies\aiand\cli.</string>
     </stringTable>
     <presentationTable>
       <presentation id="baseUrl"><textBox refId="baseUrl"><label>Endpoint URL</label></textBox></presentation>
       <presentation id="allowedModels"><multiTextBox refId="allowedModels">Model ids, one per line</multiTextBox></presentation>
       <presentation id="allowedAgents"><multiTextBox refId="allowedAgents">Agent ids, one per line</multiTextBox></presentation>
+      <presentation id="proxyPac"><textBox refId="proxyPac"><label>PAC URL or auto</label></textBox></presentation>
     </presentationTable>
   </resources>
 </policyDefinitionResources>
