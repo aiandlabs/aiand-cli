@@ -5,6 +5,7 @@ import { safeLine } from "../cli/output.js";
 import { confirm, isInteractive } from "../cli/prompt.js";
 import { agentPathEnv, childEnv, MASTER_KEY_VAR, scrubAgentEnv } from "../cli/spawn-env.js";
 import { resolveWindowsCommand } from "../cli/win-spawn.js";
+import { withStoreTrust } from "./ca-trust.js";
 import { findOnPath } from "./detect.js";
 import type { AgentAdapter } from "./types.js";
 
@@ -97,7 +98,7 @@ export async function installIfMissing(adapter: AgentAdapter): Promise<void> {
       hint: `Install it yourself with: ${command}\nSee: ${url}`,
     });
   // Install scripts run third-party code: never hand them the session key.
-  const env = scrubAgentEnv(process.env);
+  const env = await withStoreTrust(scrubAgentEnv(process.env));
   const npm = await spawnChild(bin, args, { stdio: "inherit", env }).catch((error: Error) => ({
     error,
   }));
@@ -131,6 +132,9 @@ export async function runAgentBinary(
   env: NodeJS.ProcessEnv,
   cleanup?: () => Promise<void>,
 ): Promise<void> {
+  // Ready before the signal handlers go in, so a termination during the
+  // bundle write cannot be recorded as late and then start the agent anyway.
+  const childEnv = await withStoreTrust(env, { agent: adapter.id });
   // Ctrl+C also reaches the agent through the terminal, and agents use it in-session.
   let child: ChildProcess | undefined;
   let lateSignal: NodeJS.Signals | undefined;
@@ -148,7 +152,7 @@ export async function runAgentBinary(
     const { status, signal } = await spawnChild(
       adapter.bin,
       args,
-      { env, stdio: "inherit" },
+      { env: childEnv, stdio: "inherit" },
       (c) => {
         child = c;
       },

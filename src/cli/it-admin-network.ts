@@ -59,7 +59,7 @@ const copy: Record<ItAdminNetworkLocale, GuideCopy> = {
       "The direct CLI has no separate automatic telemetry reporter or telemetry destination. When managed telemetry is absent or `true`, `aiand run` and `aiand chat` send optional `X-Aiand-Metrics: true` inference request metadata. A managed `telemetry: false` omits only that header, without blocking inference or explicit `aiand usage` reads. It does not govern coding agents' independent traffic.",
     proxyHeading: "Corporate proxy and CA certificates",
     proxyBehavior:
-      "`aiand` reads `HTTPS_PROXY`/`HTTP_PROXY` (and the lowercase forms in the table) through the relaunch in `relaunchPlan`. The relaunch sets `NODE_USE_ENV_PROXY=1` and adds Node's `--use-system-ca` flag. Node handles the proxy environment configuration, including `NO_PROXY`: `NO_PROXY` is delegated to Node rather than parsed locally. Use it for origins that must bypass the corporate proxy.",
+      "`aiand` reads `HTTPS_PROXY`/`HTTP_PROXY` (and the lowercase forms in the table) through the relaunch in `relaunchPlan`. The relaunch sets `NODE_USE_ENV_PROXY=1` and, on Windows and macOS, adds Node's `--use-system-ca` flag. Node handles the proxy environment configuration, including `NO_PROXY`: `NO_PROXY` is delegated to Node rather than parsed locally. Use it for origins that must bypass the corporate proxy.",
     configurationHeading: "Configuration or Node.js version",
     supportHeading: "Environment-proxy support",
     proxyVariables: "Proxy variables read by the CLI",
@@ -67,9 +67,9 @@ const copy: Record<ItAdminNetworkLocale, GuideCopy> = {
     yes: "Yes",
     no: "No",
     certificates:
-      "Because this relaunch adds `--use-system-ca`, a company CA installed in the operating system's system certificate store works through this path. If the company CA is not in that store, set `NODE_EXTRA_CA_CERTS` to the path of a PEM file containing that CA before starting `aiand`. Do not work around certificate errors by disabling TLS verification.",
+      "`aiand` trusts the operating system's system certificate store on every launch, with or without a proxy, so a company CA installed there works with no variable set; this relaunch also adds `--use-system-ca` on Windows and macOS (on Linux the CLI loads the distribution's CA bundle itself so `SSL_CERT_FILE` and `SSL_CERT_DIR` are never read). If the company CA is not in that store, set `NODE_EXTRA_CA_CERTS` to the path of a PEM file containing that CA before starting `aiand`. Do not work around certificate errors by disabling TLS verification. The installers and coding agents are covered in the [company root certificate guide](it-admin-certificates.md).",
     explicitFlags:
-      "Pre-setting `NODE_USE_ENV_PROXY=1` bypasses `relaunchPlan`, so that path does not automatically add `--use-system-ca`. The CLI sets `NODE_USE_ENV_PROXY` itself when `HTTPS_PROXY` or `HTTP_PROXY` is set, so administrators need not. If administrators set `NODE_USE_ENV_PROXY=1` themselves on Node 22, Node prints an `EnvHttpProxyAgent is experimental` warning. Adding `--disable-warning=UNDICI-EHPA` to `NODE_OPTIONS` silences only that warning. Do not use `NODE_NO_WARNINGS`, which hides every warning. Administrators using explicit Node flags must configure the required CA behavior themselves instead of relying on the relaunch.",
+      "Pre-setting `NODE_USE_ENV_PROXY=1` bypasses `relaunchPlan`, so that path does not automatically add `--use-system-ca`. The CLI sets `NODE_USE_ENV_PROXY` itself when `HTTPS_PROXY` or `HTTP_PROXY` is set, so administrators need not. If administrators set `NODE_USE_ENV_PROXY=1` themselves on Node 22, Node prints an `EnvHttpProxyAgent is experimental` warning. Adding `--disable-warning=UNDICI-EHPA` to `NODE_OPTIONS` silences only that warning. Do not use `NODE_NO_WARNINGS`, which hides every warning. On that path the CLI still adds the operating system's certificate store itself, so no CA flag is needed for a root installed there.",
     agentsHeading: "Coding agents have independent traffic",
     agents:
       "Coding agents have their own HTTP clients. Variables inherited by an opened agent do not make aiand's proxy relaunch a guarantee about that agent's independent traffic. Review and configure each agent's proxy, CA, and destination requirements separately according to that agent's implementation and documentation. The unconditional Codex Statsig/OTEL shutdown (`statsig_gates = false` and `metrics_exporter = \"none\"`) and the Copilot launcher's `COPILOT_OFFLINE=true` safeguard remain in force independently of managed `telemetry`.",
@@ -96,7 +96,7 @@ const copy: Record<ItAdminNetworkLocale, GuideCopy> = {
       "直接実行する CLI には、独立した自動テレメトリレポーターやテレメトリ送信先はありません。managed telemetry が未設定または `true` の場合、`aiand run` と `aiand chat` はオプションの `X-Aiand-Metrics: true` 推論リクエストメタデータを送信します。管理ポリシーの `telemetry: false` はこのヘッダーだけを省略し、推論や明示的な `aiand usage` の読み取りをブロックしません。この設定で、コーディングエージェントの独立した通信は制御しません。",
     proxyHeading: "企業プロキシと CA 証明書",
     proxyBehavior:
-      "`aiand` は、`relaunchPlan` による再起動を通じて `HTTPS_PROXY`/`HTTP_PROXY`(および表にある小文字形式)を読み取ります。この再起動では `NODE_USE_ENV_PROXY=1` を設定し、Node の `--use-system-ca` フラグを追加します。`NO_PROXY` を含むプロキシ環境設定は Node が処理します。`NO_PROXY` は Node に委譲され、aiand がローカルで解析するものではありません。企業プロキシを経由させないオリジンに使用してください。",
+      "`aiand` は、`relaunchPlan` による再起動を通じて `HTTPS_PROXY`/`HTTP_PROXY`(および表にある小文字形式)を読み取ります。この再起動では `NODE_USE_ENV_PROXY=1` を設定し、Windows と macOS では Node の `--use-system-ca` フラグを追加します。`NO_PROXY` を含むプロキシ環境設定は Node が処理します。`NO_PROXY` は Node に委譲され、aiand がローカルで解析するものではありません。企業プロキシを経由させないオリジンに使用してください。",
     configurationHeading: "設定または Node.js バージョン",
     supportHeading: "環境変数プロキシのサポート",
     proxyVariables: "CLI が読み取るプロキシ変数",
@@ -104,9 +104,9 @@ const copy: Record<ItAdminNetworkLocale, GuideCopy> = {
     yes: "はい",
     no: "いいえ",
     certificates:
-      "この再起動では `--use-system-ca` が追加されるため、企業の CA がオペレーティングシステムの証明書ストアにインストールされていれば、この経路で利用できます。企業の CA がそのストアにない場合は、`aiand` を起動する前に、その CA を含む PEM ファイルのパスを `NODE_EXTRA_CA_CERTS` に設定してください。TLS 検証を無効にして証明書エラーを回避しないでください。",
+      "`aiand` はプロキシの有無にかかわらず、起動のたびにオペレーティングシステムの証明書ストアを信頼します。そのため、企業の CA がこのストアにインストールされていれば、変数を設定しなくても利用できます。この再起動では、Windows と macOS で `--use-system-ca` も追加されます(Linux では `SSL_CERT_FILE` と `SSL_CERT_DIR` を読まないよう、CLI 自身がディストリビューションの CA バンドルを読み込みます)。企業の CA がそのストアにない場合は、`aiand` を起動する前に、その CA を含む PEM ファイルのパスを `NODE_EXTRA_CA_CERTS` に設定してください。TLS 検証を無効にして証明書エラーを回避しないでください。インストーラーとコーディングエージェントについては、[企業のルート証明書ガイド](it-admin-certificates.ja.md)を参照してください。",
     explicitFlags:
-      "あらかじめ `NODE_USE_ENV_PROXY=1` を設定すると `relaunchPlan` がバイパスされるため、この経路では `--use-system-ca` が自動的に追加されません。CLI は `HTTPS_PROXY` または `HTTP_PROXY` が設定されている場合に `NODE_USE_ENV_PROXY` を自身で設定するため、管理者が設定する必要はありません。管理者が Node 22 で `NODE_USE_ENV_PROXY=1` を自分で設定すると、Node は `EnvHttpProxyAgent is experimental` という警告を出力します。`NODE_OPTIONS` に `--disable-warning=UNDICI-EHPA` を追加すると、その警告だけを抑制できます。すべての警告を隠す `NODE_NO_WARNINGS` は使用しないでください。明示的な Node フラグを使用する管理者は、再起動に頼らず、必要な CA の動作を自分で設定する必要があります。",
+      "あらかじめ `NODE_USE_ENV_PROXY=1` を設定すると `relaunchPlan` がバイパスされるため、この経路では `--use-system-ca` が自動的に追加されません。CLI は `HTTPS_PROXY` または `HTTP_PROXY` が設定されている場合に `NODE_USE_ENV_PROXY` を自身で設定するため、管理者が設定する必要はありません。管理者が Node 22 で `NODE_USE_ENV_PROXY=1` を自分で設定すると、Node は `EnvHttpProxyAgent is experimental` という警告を出力します。`NODE_OPTIONS` に `--disable-warning=UNDICI-EHPA` を追加すると、その警告だけを抑制できます。すべての警告を隠す `NODE_NO_WARNINGS` は使用しないでください。この経路でも CLI はオペレーティングシステムの証明書ストアを自身で追加するため、そこにインストールされたルート証明書のために CA のフラグを指定する必要はありません。",
     agentsHeading: "コーディングエージェントの独立した通信",
     agents:
       'コーディングエージェントには、それぞれ独自の HTTP クライアントがあります。開いたエージェントが環境変数を継承しても、aiand のプロキシ再起動が、そのエージェント自身の独立した通信まで保証するわけではありません。各エージェントのプロキシ、CA、通信先の要件は、そのエージェントの実装とドキュメントに従って個別に確認・設定してください。Codex アダプターによる無条件の Statsig/OTEL シャットダウン(`statsig_gates = false` と `metrics_exporter = "none"`)と、Copilot ランチャーの `COPILOT_OFFLINE=true` による保護は、この設定とは独立して引き続き有効です。',
