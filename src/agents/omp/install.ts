@@ -25,7 +25,10 @@ const ASSET_SHA256: Record<string, string> = {
  * The release asset for a platform, in the naming the release publishes
  * (omp-darwin-arm64, omp-linux-x64, omp-windows-x64.exe, ...).
  */
-export function ompReleaseAsset(platform: NodeJS.Platform, arch: string): string {
+export function ompReleaseAsset(
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+): string {
   const cpu = arch === "arm64" ? "arm64" : "x64";
   if (platform === "darwin") return `omp-darwin-${cpu}`;
   if (platform === "win32") return `omp-windows-${cpu}.exe`;
