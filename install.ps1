@@ -773,7 +773,12 @@ function Get-PrebuiltAssetName {
 
 function Format-PrebuiltText {
     param([string]$Text)
-    $control = '\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b\[[0-?]*[ -\/]*[@-~]?|\x1b[PX^_][^\x1b]*(?:\x1b\\)?|\x1b.?|[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]'
+    # Match $ReleaseHelper's CONTROL and install.sh's prebuilt_printable_utf8
+    # (test/prebuilt-install.test.mjs asserts all four stay in sync). .NET regex
+    # matches UTF-16 code units, so supplementary ranges use surrogate pairs:
+    # U+1D173-U+1D17A (\ud834[\udd73-\udd7a]) and U+E0000-U+E0FFF
+    # ([\udb40-\udb43][\udc00-\udfff]).
+    $control = '\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b\[[0-?]*[ -\/]*[@-~]?|\x1b[PX^_][^\x1b]*(?:\x1b\\)?|\x1b.?|[\x00-\x1f\x7f-\x9f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb]|\ud834[\udd73-\udd7a]|[\udb40-\udb43][\udc00-\udfff]'
     return [regex]::Replace($Text, $control, ' ')
 }
 

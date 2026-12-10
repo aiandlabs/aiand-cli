@@ -247,6 +247,15 @@ jobs:
           expected="$(node -p "require('./package.json').version")"
           actual="$(HOME="$ISOLATED_HOME" "$ISOLATED_HOME/.local/bin/aiand" --version)"
           test "$actual" = "$expected" || { echo "aiand --version '$actual' != package.json '$expected'"; exit 1; }
+          for rc in "$ISOLATED_HOME/.bashrc" "$ISOLATED_HOME/.bash_profile" "$ISOLATED_HOME/.zshrc"; do
+            # install.sh writes the expanded path, so match on that.
+            if [ -f "$rc" ] && grep -qF "$ISOLATED_HOME/.local/bin" "$rc"; then
+              echo "unexpected PATH export in $rc with AIAND_NO_MODIFY_PATH=1"
+              exit 1
+            fi
+          done
+      # Isolated-HOME installer behavior cases (allowlist, stage-fail, NO_COLOR, pwsh).
+      - run: node scripts/install-behavior.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-dist
