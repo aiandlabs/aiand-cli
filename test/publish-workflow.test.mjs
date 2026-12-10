@@ -1,10 +1,14 @@
-// publish.yml's pack step: a resumed run must publish the bytes the first run
-// packed, not whatever `npm pack` produces today. The step's own shell runs
-// here against a stub `gh` (a directory standing in for the draft release) and
-// a stub `npm`, so nothing reaches a network. The release step gets the same
-// treatment: it must not publish a draft that holds anything it did not attach.
+// publish.yml's stage step: a first run publishes the build job's tarball, and
+// a resumed run the bytes the first run uploaded, not whatever a fresh build
+// produces today. The step's own shell runs here against a stub `gh` (a
+// directory standing in for the draft release) and a stand-in build artifact,
+// so nothing reaches a network. The release step gets the same treatment: it
+// must not publish a draft that holds anything it did not attach. The artifact
+// check and the job layout (build apart from publish, `next` apart from
+// `latest`) are tested at the end.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -17,21 +21,25 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { describe } from "node:test";
 
 const root = join(import.meta.dirname, "..");
 const workflow = readFileSync(join(root, ".github", "workflows", "publish.yml"), "utf8");
 
-const STEP = /- name: Pack the release tarball and SHA256SUMS\n {8}run: \|\n([\s\S]*?)\n {8}env:/
+const STEP = /- name: Stage the release tarball and SHA256SUMS\n {8}run: \|\n([\s\S]*?)\n {8}env:/
   .exec(workflow)?.[1]
   .replace(/^ {10}/gm, "");
 
 const TGZ = "aiand-cli-1.2.3.tgz";
 const SHA = "1111111111111111111111111111111111111111";
+const BUILT = "built-by-the-build-job";
 
-/** Run the pack step. `draft` is the release a previous run left: { asset, packedFrom } or null. */
-function packStep({ draft = null, resume = false } = {}) {
-  assert.ok(STEP, "found the pack step in publish.yml");
+/**
+ * Run the stage step. `draft` is the release a previous run left:
+ * { asset, packedFrom } or null. `built` is false for an artifact without the tarball.
+ */
+function packStep({ draft = null, resume = false, built = true } = {}) {
+  assert.ok(STEP, "found the stage step in publish.yml");
   const dir = mkdtempSync(join(tmpdir(), "aiand-publish-"));
   try {
     const bin = join(dir, "bin");
@@ -40,7 +48,8 @@ function packStep({ draft = null, resume = false } = {}) {
     const log = join(dir, "calls.log");
     mkdirSync(bin);
     mkdirSync(release);
-    mkdirSync(join(dir, "tmp"));
+    mkdirSync(join(dir, "tmp", "build"), { recursive: true });
+    if (built) writeFileSync(join(dir, "tmp", "build", TGZ), BUILT);
     if (draft) {
       writeFileSync(join(release, "exists"), "");
       writeFileSync(
@@ -78,14 +87,7 @@ function packStep({ draft = null, resume = false } = {}) {
         "esac",
       ].join("\n"),
     );
-    script(
-      "npm",
-      [
-        `echo "npm $*" >> "${log}"`,
-        // $4 is the --pack-destination directory
-        `printf 'packed-by-today-npm' > "$4/${TGZ}"`,
-      ].join("\n"),
-    );
+    script("npm", `echo "npm $*" >> "${log}"; exit 1`);
     script("sha256sum", 'shasum -a 256 "$@"');
     const run = spawnSync("bash", ["-c", STEP], {
       cwd: root,
@@ -115,31 +117,26 @@ function packStep({ draft = null, resume = false } = {}) {
   }
 }
 
-test("a first run packs, and uploads the tarball to a draft release before anything publishes", () => {
+test("a first run takes the build job's tarball, and uploads it to a draft release before anything publishes", () => {
   const r = packStep();
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.tarball, "packed-by-today-npm");
-  assert.equal(r.draftAsset, "packed-by-today-npm");
+  assert.equal(r.tarball, BUILT);
+  assert.equal(r.draftAsset, BUILT);
   assert.equal(r.draftBody, `packed-from: ${SHA}`);
   assert.ok(r.calls.some((c) => c.startsWith("gh release create v1.2.3 --verify-tag --draft")));
   assert.match(r.sums ?? "", new RegExp(`${TGZ}\\n`));
 });
 
-test("a resumed run publishes the bytes the first run uploaded, not a fresh pack", () => {
+test("a resumed run publishes the bytes the first run uploaded, not this run's build", () => {
   const r = packStep({ draft: { asset: "packed-by-first-run", packedFrom: SHA }, resume: true });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.tarball, "packed-by-first-run");
-  assert.ok(!r.calls.some((c) => c.startsWith("npm pack")), r.calls.join(" | "));
 });
 
-test("a first run packs from the checkout and accepts a leftover asset only when it is the same bytes", () => {
-  const r = packStep({ draft: { asset: "packed-by-today-npm", packedFrom: SHA } });
+test("a first run takes the build and accepts a leftover asset only when it is the same bytes", () => {
+  const r = packStep({ draft: { asset: BUILT, packedFrom: SHA } });
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.tarball, "packed-by-today-npm");
-  assert.ok(
-    r.calls.some((c) => c.startsWith("npm pack")),
-    r.calls.join(" | "),
-  );
+  assert.equal(r.tarball, BUILT);
   assert.ok(!r.calls.some((c) => c.startsWith("gh release upload")));
   assert.ok(!r.calls.some((c) => c.startsWith("gh release delete-asset")));
 });
@@ -154,9 +151,8 @@ for (const [label, packedFrom] of [
     assert.notEqual(r.status, 0);
     assert.match(
       r.stderr + r.stdout,
-      /already holds aiand-cli-1\.2\.3\.tgz .* differs from what this checkout packs/,
+      /already holds aiand-cli-1\.2\.3\.tgz .* differs from what the build job packed/,
     );
-    assert.ok(r.calls.some((c) => c.startsWith("npm pack")));
     assert.equal(r.draftAsset, "bytes-someone-else-attached", "the asset is left alone");
     assert.ok(
       !r.calls.some((c) => /^gh release (upload|delete-asset|edit)/.test(c)),
@@ -173,13 +169,13 @@ test("a tag moved after the publish stops the run instead of repacking", () => {
   });
   assert.notEqual(r.status, 0);
   assert.match(r.stderr + r.stdout, /tag moved after the publish/);
-  assert.ok(!r.calls.some((c) => c.startsWith("npm pack")));
+  assert.equal(r.tarball, null);
 });
 
-test("a resume with nothing to reuse packs again and uploads nothing", () => {
+test("a resume with nothing to reuse takes this run's build and uploads nothing", () => {
   const r = packStep({ resume: true });
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.tarball, "packed-by-today-npm");
+  assert.equal(r.tarball, BUILT);
   assert.ok(!r.calls.some((c) => /^gh release (create|upload|edit)/.test(c)), r.calls.join(" | "));
 });
 
@@ -388,12 +384,301 @@ test("the publishing job runs in a protected environment", () => {
 test("publish.yml pins an exact Node, and the tarball is uploaded before the publish step", () => {
   assert.match(workflow, /node-version: 22\.\d+\.\d+\n/);
   assert.ok(
-    workflow.indexOf("Pack the release tarball") < workflow.indexOf("- name: Publish to npm"),
+    workflow.indexOf("Stage the release tarball") < workflow.indexOf("- name: Publish to npm\n"),
   );
   const step = workflow.slice(
-    workflow.indexOf("Pack the release tarball"),
-    workflow.indexOf("- name: Publish to npm"),
+    workflow.indexOf("Stage the release tarball"),
+    workflow.indexOf("- name: Publish to npm\n"),
   );
-  assert.ok(step.includes("gh release create"), "uploads inside the pack step");
-  assert.ok(step.indexOf("npm pack") < step.indexOf("gh release create"));
+  assert.ok(step.includes("gh release create"), "uploads inside the stage step");
+  assert.ok(step.indexOf('cp "$BUILT/$TGZ"') < step.indexOf("gh release create"));
+});
+
+test("a stage step with no tarball in the build artifact stops before touching the release", () => {
+  const r = packStep({ built: false });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr + r.stdout, /artifact holds no aiand-cli-1\.2\.3\.tgz/);
+  assert.deepEqual(r.calls, []);
+});
+
+// The jobs under `jobs:`, by name: each is the text up to the next job.
+function jobsOf(text) {
+  const body = text.slice(text.indexOf("\njobs:\n") + "\njobs:\n".length);
+  const parts = body.split(/^ {2}(?=[a-z][a-z0-9-]*:\n)/m).filter((part) => /^[a-z]/.test(part));
+  return Object.fromEntries(parts.map((part) => [part.slice(0, part.indexOf(":")), part]));
+}
+const JOBS = jobsOf(workflow);
+
+describe("job layout", () => {
+  test("a v* tag publishes latest, and a push to main publishes next", () => {
+    assert.match(workflow, /\non:\n {2}push:\n {4}tags: \["v\*"\]\n {4}branches: \[main\]\n/);
+    assert.deepEqual(Object.keys(JOBS).sort(), ["build", "packages", "publish", "publish-next"]);
+    assert.match(JOBS.packages, /\n {4}if: github\.ref_type == 'tag'\n/);
+    assert.match(JOBS.packages, /\n {4}uses: \.\/\.github\/workflows\/packages\.yml\n/);
+    assert.match(JOBS.packages, /\n {4}permissions:\n {6}contents: read\n/);
+    assert.doesNotMatch(JOBS.packages, /id-token|: write|environment:/);
+    assert.match(JOBS.publish, /\n {4}if: github\.ref_type == 'tag'\n/);
+    assert.match(JOBS["publish-next"], /\n {4}if: github\.ref_type == 'branch'\n/);
+    assert.match(JOBS.publish, /npm publish "\$TARBALL" --tag "\$DIST_TAG"/);
+    assert.match(JOBS["publish-next"], /npm publish "\$TARBALL" --tag next --provenance/);
+  });
+
+  test("the build job packs with no publish credential and no write access", () => {
+    assert.match(workflow, /\npermissions: \{\}\n/);
+    const build = JOBS.build;
+    assert.match(
+      build,
+      /\n {4}permissions:\n {6}contents: read\n {6}actions: read[^\n]*\n {4}outputs:/,
+    );
+    assert.doesNotMatch(build, /id-token|: write|environment:/);
+    assert.match(build, /npm pack --ignore-scripts/);
+    assert.match(build, /actions\/upload-artifact@[0-9a-f]{40} /);
+  });
+
+  test("a next build waits for CI on its commit and never commits its version", () => {
+    const build = JOBS.build;
+    const wait = build.indexOf("- name: Wait for CI on this commit");
+    const version = build.indexOf("- name: Set the next version");
+    assert.ok(wait > 0 && version > wait && build.indexOf("npm pack") > version);
+    const waitStep = build.slice(wait, version);
+    const ghRunList = waitStep.match(/gh run list[^\n]*/)?.[0] ?? "";
+    assert.ok(ghRunList, "Wait for CI runs gh run list");
+    assert.match(ghRunList, /--workflow CI\b/);
+    assert.match(ghRunList, /--commit "\$GITHUB_SHA"/);
+    assert.match(ghRunList, /--event push\b/);
+    assert.match(build, /npm version "\$VERSION" --no-git-tag-version/);
+    assert.doesNotMatch(build, /git (commit|push|tag)/);
+  });
+
+  for (const [name, environment, needs] of [
+    ["publish", "release", /needs: \[build, packages\]/],
+    ["publish-next", "next", /needs: build/],
+  ]) {
+    test(`${name} uploads only the build job's checked artifact, from the ${environment} environment`, () => {
+      const job = JOBS[name];
+      assert.match(job, new RegExp(`\\n {4}${needs.source}\\n`));
+      assert.match(job, new RegExp(`\\n {4}environment: ${environment}\\n`));
+      assert.match(job, /\n {6}id-token: write/);
+      assert.doesNotMatch(job, /npm pack|npm ci|npm run build/);
+      const download = job.indexOf("actions/download-artifact@");
+      const check = job.indexOf(".github/scripts/check-artifact.sh");
+      const publish = job.indexOf("npm publish");
+      assert.ok(
+        download > 0 && check > download && publish > check,
+        "download, check, then publish",
+      );
+      assert.match(job.slice(check), /SHA256: \$\{\{ needs\.build\.outputs\.sha256 \}\}/);
+      assert.match(job.slice(check), /SHA512: \$\{\{ needs\.build\.outputs\.sha512 \}\}/);
+      if (name === "publish") {
+        assert.match(job, /pattern: packages-\*/);
+      } else {
+        assert.doesNotMatch(job, /packages-\*/);
+      }
+    });
+  }
+
+  test("every action is pinned by a full commit sha", () => {
+    for (const file of ["publish.yml", "packages.yml", "backport.yml"]) {
+      const text = readFileSync(join(root, ".github", "workflows", file), "utf8");
+      for (const [, ref] of text.matchAll(/uses: [^@\s]+@(\S+)/g)) {
+        assert.match(ref, /^[0-9a-f]{40}$/, `${file}: ${ref}`);
+      }
+    }
+  });
+});
+
+describe("backport.yml", () => {
+  const backport = readFileSync(join(root, ".github", "workflows", "backport.yml"), "utf8");
+  test("runs on merged pull requests into main, with no pull request code", () => {
+    assert.match(
+      backport,
+      /pull_request_target:\n {4}types: \[closed, labeled\]\n {4}branches: \[main\]/,
+    );
+    assert.match(backport, /github\.event\.pull_request\.merged == true/);
+    assert.doesNotMatch(backport, /pull_request\.head|head_ref|head\.sha/);
+    assert.match(backport, /ref: \$\{\{ github\.event\.repository\.default_branch \}\}/);
+    assert.match(backport, /\npermissions: \{\}\n/);
+  });
+  test("passes pull request text through the environment, never into the script", () => {
+    const run = backport.slice(backport.indexOf("run: "));
+    assert.doesNotMatch(run, /\$\{\{/);
+    assert.match(backport, /PR_TITLE: \$\{\{ github\.event\.pull_request\.title \}\}/);
+  });
+});
+
+describe("publish-next step", () => {
+  const PUBLISH_NEXT_STEP =
+    /- name: Publish to npm under next\n {8}id: publish\n {8}run: \|\n([\s\S]*?)\n {8}env:/
+      .exec(workflow)?.[1]
+      .replace(/^ {10}/gm, "");
+
+  /**
+   * Run the `Publish to npm under next` step against a stub `npm`, while using
+   * the real `node scripts/release.mjs is-newer`.
+   */
+  function publishNextStep({
+    version,
+    currentNext = "",
+    currentNextFails = false,
+    alreadyOnNpm = false,
+    repoPrivate = false,
+  }) {
+    assert.ok(PUBLISH_NEXT_STEP, "found the publish-next step in publish.yml");
+    const dir = mkdtempSync(join(tmpdir(), "aiand-publish-next-"));
+    try {
+      const bin = join(dir, "bin");
+      const build = join(dir, "tmp", "build");
+      const log = join(dir, "calls.log");
+      const output = join(dir, "github-output");
+      const tgz = `aiand-cli-${version}.tgz`;
+      mkdirSync(bin);
+      mkdirSync(build, { recursive: true });
+      writeFileSync(join(build, tgz), BUILT);
+      writeFileSync(output, "");
+      const npmStub = [
+        "#!/bin/sh",
+        `echo "npm $*" >> "${log}"`,
+        'if [ "$1" = "view" ] && [ "$2" = "@aiand/cli" ] && [ "$3" = "dist-tags.next" ]; then',
+        currentNextFails ? "  exit 1" : `  printf '%s\\n' "${currentNext}"`,
+        "  exit 0",
+        "fi",
+        `if [ "$1" = "view" ] && [ "$2" = "@aiand/cli@${version}" ] && [ "$3" = "version" ]; then`,
+        alreadyOnNpm ? `  printf '%s\\n' "${version}"` : "  exit 1",
+        "  exit 0",
+        "fi",
+        'if [ "$1" = "publish" ]; then exit 0; fi',
+        "exit 1",
+      ].join("\n");
+      writeFileSync(join(bin, "npm"), `${npmStub}\n`);
+      chmodSync(join(bin, "npm"), 0o755);
+      const run = spawnSync("bash", ["-c", PUBLISH_NEXT_STEP], {
+        cwd: root,
+        encoding: "utf8",
+        env: {
+          PATH: `${bin}:${process.env.PATH}`,
+          HOME: dir,
+          RUNNER_TEMP: join(dir, "tmp"),
+          GITHUB_OUTPUT: output,
+          VERSION: version,
+          TGZ: tgz,
+          REPO_PRIVATE: repoPrivate ? "true" : "false",
+        },
+      });
+      return {
+        status: run.status,
+        output: run.stderr + run.stdout,
+        calls: (existsSync(log) ? readFileSync(log, "utf8") : "")
+          .trim()
+          .split("\n")
+          .filter(Boolean),
+        githubOutput: readFileSync(output, "utf8"),
+      };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  const OLDER = "0.8.1-next.20261128090502.g1a2b3c4";
+  const CURRENT = "0.8.1-next.20261128090503.g0000000";
+  const NEWER = "0.8.1-next.20261128090504.g1a2b3c4";
+
+  test("publishes a build newer than npm's current next", () => {
+    const r = publishNextStep({ version: NEWER, currentNext: CURRENT });
+    assert.equal(r.status, 0, r.output);
+    assert.ok(
+      r.calls.some((c) => c.includes(`npm publish`) && c.includes("--tag next --provenance")),
+      r.calls.join(" | "),
+    );
+    assert.equal(r.githubOutput, "");
+  });
+
+  test("skips a build older than npm's current next without publishing", () => {
+    const r = publishNextStep({ version: OLDER, currentNext: CURRENT });
+    assert.equal(r.status, 0, r.output);
+    assert.ok(!r.calls.some((c) => c.startsWith("npm publish")), r.calls.join(" | "));
+    assert.match(r.githubOutput, /^skip=1$/m);
+    assert.match(r.output, /newer than .* nothing to publish/);
+  });
+
+  test("stops without publishing when looking up npm's current next fails", () => {
+    const r = publishNextStep({ version: OLDER, currentNextFails: true });
+    assert.notEqual(r.status, 0);
+    assert.ok(!r.calls.some((c) => c.startsWith("npm publish")), r.calls.join(" | "));
+    assert.match(r.output, /could not read npm's next version/);
+  });
+
+  test("publishes when the package has no next tag yet", () => {
+    const r = publishNextStep({ version: NEWER, currentNext: "" });
+    assert.equal(r.status, 0, r.output);
+    assert.ok(
+      r.calls.some((c) => c.startsWith("npm publish")),
+      r.calls.join(" | "),
+    );
+    assert.equal(r.githubOutput, "");
+  });
+
+  test("does not re-publish a version already on npm and lets downstream checks run", () => {
+    const r = publishNextStep({ version: CURRENT, currentNext: CURRENT, alreadyOnNpm: true });
+    assert.equal(r.status, 0, r.output);
+    assert.ok(!r.calls.some((c) => c.startsWith("npm publish")), r.calls.join(" | "));
+    assert.equal(r.githubOutput, "");
+  });
+});
+
+describe("check-artifact.sh", () => {
+  const SCRIPT = join(root, ".github", "scripts", "check-artifact.sh");
+  const digests = (bytes) => ({
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+    sha512: createHash("sha512").update(bytes).digest("base64"),
+  });
+  function check(files, { name = TGZ, of = "honest bytes", sha256, sha512 } = {}) {
+    const dir = mkdtempSync(join(tmpdir(), "aiand-artifact-"));
+    try {
+      for (const [file, bytes] of Object.entries(files)) writeFileSync(join(dir, file), bytes);
+      const expected = digests(of);
+      return spawnSync(
+        "bash",
+        [SCRIPT, dir, name, sha256 ?? expected.sha256, sha512 ?? expected.sha512],
+        {
+          encoding: "utf8",
+        },
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  test("passes the build job's own file", () => {
+    const r = check({ [TGZ]: "honest bytes" });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+  });
+  test("stops on other bytes under the same name", () => {
+    const r = check({ [TGZ]: "other bytes" });
+    assert.notEqual(r.status, 0);
+    assert.match(r.stdout, /is not the file the build job packed/);
+  });
+  test("stops when sha256 alone disagrees", () => {
+    const r = check({ [TGZ]: "honest bytes" }, { sha256: digests("other bytes").sha256 });
+    assert.notEqual(r.status, 0);
+    assert.match(r.stdout, /is not the file the build job packed/);
+  });
+  test("stops when sha512 alone disagrees", () => {
+    const r = check({ [TGZ]: "honest bytes" }, { sha512: digests("other bytes").sha512 });
+    assert.notEqual(r.status, 0);
+    assert.match(r.stdout, /is not the file the build job packed/);
+  });
+  test("stops on an extra file beside it", () => {
+    const r = check({ [TGZ]: "honest bytes", "extra.sh": "x" });
+    assert.notEqual(r.status, 0);
+    assert.match(r.stdout, /must hold only aiand-cli-1\.2\.3\.tgz/);
+  });
+  test("stops when the file is missing", () => {
+    const r = check({});
+    assert.notEqual(r.status, 0);
+    assert.match(r.stdout, /must hold only/);
+  });
+  test("stops on a name that is not an aiand-cli tarball", () => {
+    const r = check({ "x.tgz": "honest bytes" }, { name: "x.tgz" });
+    assert.notEqual(r.status, 0);
+    assert.match(r.stdout, /not an aiand-cli-<version>\.tgz/);
+  });
 });

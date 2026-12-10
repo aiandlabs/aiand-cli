@@ -348,6 +348,12 @@ pwsh -ExecutionPolicy Bypass -File "$env:USERPROFILE\.aiand\cli\install.ps1" upd
 `-ExecutionPolicy Bypass` applies to that one PowerShell process only, so it
 works under Windows' default policy without changing it.
 
+**Builds of main.** Every merge to `main` that passes CI is published to npm
+as `@aiand/cli@next`. To install it, add `--channel next` to the installer
+(`-Channel next` in PowerShell), or run `npm install -g @aiand/cli@next`. An install of a next build stays on next when
+it updates; `--channel stable` goes back to releases. See
+[Release channels](docs/release-channels.md).
+
 **Uninstall.** This turns off every agent aiand wired, then removes the CLI. Your
 profiles and keys under `~/.config/aiand` are kept.
 
@@ -392,6 +398,10 @@ have; without it the installer refuses to go backwards. Nothing older than
 0.8.0, the first release published with a `SHA256SUMS`, can be installed. If no
 release can be reached (or GitHub rate-limits the download), it stops and
 changes nothing.
+
+With `--channel next`, the installer installs the build npm calls `next`
+instead. It reads `SHA256SUMS` from the `next` prerelease on GitHub, and the
+tarball has to match both it and npm's sha512, the same as a release.
 
 Those checks cover the tarball, not the script. The one-liner fetches the
 installer script from the latest GitHub release and runs it before anything is
@@ -1285,14 +1295,16 @@ behavior, and coding-agent scope, see the
 The CLI sends its requests through `HTTPS_PROXY` or `HTTP_PROXY` when either is
 set. It honours `NO_PROXY`.
 
-It trusts certificates installed in the operating system's certificate store.
-A proxy that inspects HTTPS with a company certificate works when that
-certificate is installed there.
+It trusts certificates installed in the operating system's certificate store,
+with or without a proxy. A network that inspects HTTPS with a company
+certificate works when that certificate is installed there.
 
 If the company certificate is not in the system store, set
 `NODE_EXTRA_CA_CERTS` to a PEM file that contains it.
 
-Coding agents the CLI opens read the same variables themselves.
+Coding agents the CLI opens are given the store as well. Which agents trust it
+when started directly, and what the installers need, is in the
+[company root certificate guide](docs/it-admin-certificates.md).
 
 Node 22.21 or later is required.
 

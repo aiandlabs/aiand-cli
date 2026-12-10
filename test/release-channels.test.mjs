@@ -5,19 +5,32 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { CLAUDE_CODE_VERSION } from "../dist/agents/claude/adapter.js";
 import { CODEX_VERSION } from "../dist/agents/codex/adapter.js";
 import { OPENCODE_VERSION } from "../dist/agents/opencode/adapter.js";
-import { resolveReleaseChannels, selectReleaseChannels } from "../scripts/release-channels.mjs";
+import {
+  isExactSemver,
+  resolveReleaseChannels,
+  selectReleaseChannels,
+} from "../scripts/release-channels.mjs";
 import { cliEnv, hermeticPath, plantStub } from "./helpers.mjs";
 
 const SCRIPT = fileURLToPath(new URL("../scripts/release-channels.mjs", import.meta.url));
-const ABSENT_NEXT_SKIP = "npm dist-tag next is absent";
 const FIXTURES = [
+  {
+    agent: "claude",
+    packageName: "@anthropic-ai/claude-code",
+    stableVersion: CLAUDE_CODE_VERSION,
+    latest: CLAUDE_CODE_VERSION,
+    nextTag: "next",
+    next: "2.2.0-next.1",
+  },
   {
     agent: "opencode",
     packageName: "opencode-ai",
     stableVersion: OPENCODE_VERSION,
     latest: OPENCODE_VERSION,
+    nextTag: "next",
     next: "1.19.0-next.1",
   },
   {
@@ -25,11 +38,12 @@ const FIXTURES = [
     packageName: "@openai/codex",
     stableVersion: CODEX_VERSION,
     latest: CODEX_VERSION,
-    next: "0.166.0-next.1",
+    nextTag: "alpha",
+    next: "0.177.0-alpha.3",
   },
 ];
 
-function expectedChannels({ agent, packageName, stableVersion, latest, next }) {
+function expectedChannels({ agent, packageName, stableVersion, latest, next, nextTag = "next" }) {
   return [
     { agent, channel: "stable", packageName, version: stableVersion, skip: null },
     { agent, channel: "latest", packageName, version: latest, skip: null },
@@ -38,18 +52,18 @@ function expectedChannels({ agent, packageName, stableVersion, latest, next }) {
       channel: "next",
       packageName,
       version: next,
-      skip: next === null ? ABSENT_NEXT_SKIP : null,
+      skip: next === null ? `npm dist-tag ${nextTag} is absent` : null,
     },
   ];
 }
 
-test("resolveReleaseChannels selects adapter-pinned stable plus npm latest and next for both agents", () => {
+test("resolveReleaseChannels selects adapter-pinned stable plus npm latest and prerelease channel for each agent", () => {
   for (const fixture of FIXTURES) {
     const lookups = [];
     const selected = resolveReleaseChannels(fixture.agent, {
       npmView(packageName) {
         lookups.push(packageName);
-        return { latest: fixture.latest, next: fixture.next };
+        return { latest: fixture.latest, [fixture.nextTag]: fixture.next };
       },
     });
 
@@ -58,6 +72,38 @@ test("resolveReleaseChannels selects adapter-pinned stable plus npm latest and n
     assert.equal(selected[0].version, selected[1].version);
     assert.notEqual(selected[0].channel, selected[1].channel);
   }
+});
+
+test("resolveReleaseChannels maps Codex next to the published alpha dist-tag and skips when absent", () => {
+  const withAlpha = resolveReleaseChannels("codex", {
+    npmView: () => ({ latest: "0.175.0", beta: "0.1.2505172116", alpha: "0.177.0-alpha.3" }),
+  });
+  assert.deepEqual(
+    withAlpha,
+    expectedChannels({
+      agent: "codex",
+      packageName: "@openai/codex",
+      stableVersion: CODEX_VERSION,
+      latest: "0.175.0",
+      nextTag: "alpha",
+      next: "0.177.0-alpha.3",
+    }),
+  );
+
+  const withoutAlpha = resolveReleaseChannels("codex", {
+    npmView: () => ({ latest: "0.175.0", beta: "0.1.2505172116" }),
+  });
+  assert.deepEqual(
+    withoutAlpha,
+    expectedChannels({
+      agent: "codex",
+      packageName: "@openai/codex",
+      stableVersion: CODEX_VERSION,
+      latest: "0.175.0",
+      nextTag: "alpha",
+      next: null,
+    }),
+  );
 });
 
 test("selectReleaseChannels skips next only when its dist-tag is absent", () => {
@@ -82,6 +128,75 @@ test("selectReleaseChannels skips next only when its dist-tag is absent", () => 
   });
   assert.deepEqual(published, expectedChannels({ ...fixture, next: "1.3.0-next.0" }));
   assert.ok(published.every(({ skip }) => skip === null));
+});
+
+test("isExactSemver accepts exact SemVer 2.0.0 values and rejects ranges, whitespace, and shell payloads", () => {
+  for (const valid of ["0.0.1", "1.2.3", "2.1.341", "0.177.0-alpha.3", "1.0.0-rc.1+build.42"]) {
+    assert.equal(isExactSemver(valid), true, valid);
+  }
+  for (const invalid of [
+    "",
+    " ",
+    "v1.2.3",
+    "^1.2.3",
+    "1.2",
+    "1.2.3 ",
+    " 1.2.3",
+    "1.2.3\n",
+    "1.2.3\n2.0.0",
+    "1.2.3; echo pwn",
+    "1.2.3 $(id)",
+    null,
+    42,
+  ]) {
+    assert.equal(isExactSemver(invalid), false, JSON.stringify(invalid));
+  }
+});
+
+test("resolveReleaseChannels rejects non-SemVer dist-tags for latest, next, alpha, and stableVersion", () => {
+  const badVersions = [
+    "v1.2.3",
+    "^1.2.3",
+    "1.2",
+    "1.2.3; echo pwn",
+    "1.2.3 $(id)",
+    "1.2.3\n2.0.0",
+    " 1.2.3",
+  ];
+  for (const bad of badVersions) {
+    assert.throws(
+      () => resolveReleaseChannels("opencode", { npmView: () => ({ latest: bad }) }),
+      /latest.*exact semantic version/,
+      `latest=${JSON.stringify(bad)}`,
+    );
+    assert.throws(
+      () =>
+        resolveReleaseChannels("opencode", {
+          npmView: () => ({ latest: "1.2.4", next: bad }),
+        }),
+      /next.*exact semantic version/,
+      `next=${JSON.stringify(bad)}`,
+    );
+    assert.throws(
+      () =>
+        resolveReleaseChannels("codex", {
+          npmView: () => ({ latest: "0.175.0", alpha: bad }),
+        }),
+      /alpha.*exact semantic version/,
+      `codex alpha=${JSON.stringify(bad)}`,
+    );
+    assert.throws(
+      () =>
+        selectReleaseChannels({
+          agent: "claude",
+          packageName: "@anthropic-ai/claude-code",
+          stableVersion: bad,
+          distTags: { latest: "2.2.0" },
+        }),
+      /stableVersion.*exact semantic version/,
+      `stableVersion=${JSON.stringify(bad)}`,
+    );
+  }
 });
 
 test("resolveReleaseChannels fails lookup and malformed channel metadata instead of skipping", () => {
@@ -187,7 +302,10 @@ test("release-channels CLI emits the selected matrix and fails npm lookups", (t)
 
   for (const fixture of FIXTURES) {
     const result = run(fixture.agent, {
-      NPM_DIST_TAGS: JSON.stringify({ latest: fixture.latest, next: fixture.next }),
+      NPM_DIST_TAGS: JSON.stringify({
+        latest: fixture.latest,
+        [fixture.nextTag]: fixture.next,
+      }),
     });
     assert.equal(result.error, undefined);
     assert.equal(result.status, 0, result.stderr);
