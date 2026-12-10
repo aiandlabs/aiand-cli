@@ -1,21 +1,20 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { describe } from "node:test";
 import { fileURLToPath } from "node:url";
+import { CLAUDE_CODE_VERSION } from "../dist/agents/claude/adapter.js";
 import { resolveClaudeCodeContractMatrix } from "../scripts/claude-contract/channels.mjs";
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const CLI = join(ROOT, "scripts", "claude-contract", "channels.mjs");
-const ADAPTER_SOURCE = readFileSync(join(ROOT, "src", "agents", "claude", "adapter.ts"), "utf8");
-const SAMPLE_ADAPTER = 'export const CLAUDE_CODE_VERSION = "2.1.312";\n';
 
 describe("Claude Code contract channel resolver", () => {
   test("stable resolves CLAUDE_CODE_VERSION and ignores npm's stable tag", () => {
     const matrix = resolveClaudeCodeContractMatrix({
-      adapterSource: SAMPLE_ADAPTER,
+      stableVersion: "2.1.312",
       distTags: { stable: "9.9.9", latest: "2.2.0" },
     });
     assert.deepEqual(matrix[0], { channel: "stable", version: "2.1.312" });
@@ -23,7 +22,7 @@ describe("Claude Code contract channel resolver", () => {
 
   test("latest resolves npm's latest published release", () => {
     const matrix = resolveClaudeCodeContractMatrix({
-      adapterSource: SAMPLE_ADAPTER,
+      stableVersion: "2.1.312",
       distTags: { latest: "2.2.5" },
     });
     assert.deepEqual(matrix[1], { channel: "latest", version: "2.2.5" });
@@ -31,7 +30,7 @@ describe("Claude Code contract channel resolver", () => {
 
   test("next resolves the published prerelease channel", () => {
     const matrix = resolveClaudeCodeContractMatrix({
-      adapterSource: SAMPLE_ADAPTER,
+      stableVersion: "2.1.312",
       distTags: { latest: "2.2.5", next: "2.3.0-rc.1" },
     });
     assert.deepEqual(matrix, [
@@ -43,7 +42,7 @@ describe("Claude Code contract channel resolver", () => {
 
   test("an absent next tag is the only skipped channel", () => {
     const matrix = resolveClaudeCodeContractMatrix({
-      adapterSource: SAMPLE_ADAPTER,
+      stableVersion: "2.1.312",
       distTags: { latest: "2.2.5" },
     });
     assert.deepEqual(matrix, [
@@ -52,19 +51,19 @@ describe("Claude Code contract channel resolver", () => {
     ]);
   });
 
-  test("missing installer pin or latest channel fails closed", () => {
+  test("invalid installer pin or missing latest channel fails closed", () => {
     assert.throws(
       () =>
         resolveClaudeCodeContractMatrix({
-          adapterSource: "export const OTHER = '1.0.0';\n",
+          stableVersion: "not-a-semver",
           distTags: { latest: "2.2.5" },
         }),
-      /CLAUDE_CODE_VERSION/,
+      /stableVersion/,
     );
     assert.throws(
       () =>
         resolveClaudeCodeContractMatrix({
-          adapterSource: SAMPLE_ADAPTER,
+          stableVersion: "2.1.312",
           distTags: {},
         }),
       /latest/,
@@ -72,7 +71,7 @@ describe("Claude Code contract channel resolver", () => {
     assert.throws(
       () =>
         resolveClaudeCodeContractMatrix({
-          adapterSource: SAMPLE_ADAPTER,
+          stableVersion: "2.1.312",
           distTags: { latest: "   " },
         }),
       /latest/,
@@ -83,7 +82,7 @@ describe("Claude Code contract channel resolver", () => {
     assert.throws(
       () =>
         resolveClaudeCodeContractMatrix({
-          adapterSource: SAMPLE_ADAPTER,
+          stableVersion: "2.1.312",
           distTags: { latest: "2.2.5", next: "" },
         }),
       /next/,
@@ -91,18 +90,18 @@ describe("Claude Code contract channel resolver", () => {
     assert.throws(
       () =>
         resolveClaudeCodeContractMatrix({
-          adapterSource: SAMPLE_ADAPTER,
+          stableVersion: "2.1.312",
           distTags: { latest: "2.2.5", next: null },
         }),
       /next/,
     );
   });
 
-  test("rejects non-semver versions and ignores commented CLAUDE_CODE_VERSION lines", () => {
+  test("rejects non-semver versions for latest and next", () => {
     assert.throws(
       () =>
         resolveClaudeCodeContractMatrix({
-          adapterSource: SAMPLE_ADAPTER,
+          stableVersion: "2.1.312",
           distTags: { latest: "1.0.0; echo pwn" },
         }),
       /semantic version/,
@@ -110,24 +109,14 @@ describe("Claude Code contract channel resolver", () => {
     assert.throws(
       () =>
         resolveClaudeCodeContractMatrix({
-          adapterSource: SAMPLE_ADAPTER,
+          stableVersion: "2.1.312",
           distTags: { latest: "2.2.5", next: "2.3.0 $(id)" },
         }),
       /semantic version/,
     );
-    const commented = [
-      '// export const CLAUDE_CODE_VERSION = "9.9.9";',
-      '/* export const CLAUDE_CODE_VERSION = "8.8.8"; */',
-      SAMPLE_ADAPTER,
-    ].join("\n");
-    const matrix = resolveClaudeCodeContractMatrix({
-      adapterSource: commented,
-      distTags: { latest: "2.2.5" },
-    });
-    assert.deepEqual(matrix[0], { channel: "stable", version: "2.1.312" });
   });
 
-  test("the matrix CLI emits GitHub matrix JSON from local fixtures", () => {
+  test("the matrix CLI emits GitHub matrix JSON from local fixtures using CLAUDE_CODE_VERSION", () => {
     const dir = mkdtempSync(join(tmpdir(), "aiand-claude-channels-"));
     try {
       const fixture = join(dir, "dist-tags.json");
@@ -147,11 +136,13 @@ describe("Claude Code contract channel resolver", () => {
         env,
         encoding: "utf8",
       });
-      const expected = resolveClaudeCodeContractMatrix({
-        adapterSource: ADAPTER_SOURCE,
-        distTags: { stable: "0.0.1", latest: "2.4.0", next: "2.5.0-beta.1" },
+      assert.deepEqual(JSON.parse(out), {
+        include: [
+          { channel: "stable", version: CLAUDE_CODE_VERSION },
+          { channel: "latest", version: "2.4.0" },
+          { channel: "next", version: "2.5.0-beta.1" },
+        ],
       });
-      assert.deepEqual(JSON.parse(out), { include: expected });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -32,6 +32,8 @@ jobs:
         with:
           node-version: 22.23.4
           cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build
       - name: Resolve Claude Code release channels
         id: resolve
         run: |

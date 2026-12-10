@@ -36,8 +36,9 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/release-channels.mjs "$AGENT" > "$RUNNER_TEMP/channels.json"
-          node -e '
-            const fs = require("node:fs");
+          node --input-type=module -e '
+            import fs from "node:fs";
+            import { isExactSemver } from "./scripts/release-channels.mjs";
             const channels = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/channels.json`, "utf8"));
             const entry = channels.find((item) => item.channel === process.env.CHANNEL);
             if (!entry) throw new Error(`missing channel ${process.env.CHANNEL}`);
@@ -48,8 +49,7 @@ jobs:
               fs.appendFileSync(out, "skip=true\n");
               process.exit(0);
             }
-            const semver = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
-            if (typeof entry.version !== "string" || !semver.test(entry.version)) {
+            if (!isExactSemver(entry.version)) {
               throw new Error(`${entry.agent}@${entry.channel} is not an exact semantic version: ${JSON.stringify(entry.version)}`);
             }
             console.log(`${entry.agent} release: channel=${entry.channel} package=${entry.packageName} version=${entry.version}`);
@@ -65,9 +65,14 @@ jobs:
           set -euo pipefail
           # Override .npmrc min-release-age only for this ephemeral audit install so
           # newly published latest/next releases are tested without changing repo policy.
-          # opencode-ai requires its postinstall to link the platform binary; this job
-          # carries no live gateway key or other secret.
-          NPM_CONFIG_MIN_RELEASE_AGE=0 npm install -g "${PACKAGE}@${VERSION}"
+          # Only opencode-ai requires its postinstall to link the platform binary; Codex
+          # ships its binary via optionalDependencies and stays on --ignore-scripts.
+          # This job carries no live gateway key or other secret.
+          install_args=(-g)
+          if [ "$AGENT" != "opencode" ]; then
+            install_args+=(--ignore-scripts)
+          fi
+          NPM_CONFIG_MIN_RELEASE_AGE=0 npm install "${install_args[@]}" "${PACKAGE}@${VERSION}"
           actual="$("$AGENT" --version 2>&1)"
           printf '%s --version: %s\n' "$AGENT" "$actual"
           ACTUAL="$actual" node -e '

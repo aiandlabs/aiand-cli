@@ -386,6 +386,55 @@ let cert = "";
 let key = "";
 let logsFollowCalls = 0;
 
+const MODEL_AUDIT_TOOL_TOKEN = "MODEL_AUDIT_TOOL_CHECK";
+
+function extractSystemText(system) {
+  if (typeof system === "string") return system;
+  if (!Array.isArray(system)) return "";
+  return system
+    .filter((part) => typeof part?.text === "string")
+    .map((part) => part.text)
+    .join(" ");
+}
+
+function extractUserPrompt(messages) {
+  const lastUser = [...(messages ?? [])].reverse().find((m) => m.role === "user");
+  const content = lastUser?.content;
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  const visible = content
+    .filter((part) => part.type === "text" && !part.text.startsWith("<"))
+    .map((part) => part.text)
+    .join(" ");
+  if (visible) return visible;
+  return content
+    .filter((part) => part.type === "text")
+    .map((part) => part.text)
+    .join(" ");
+}
+
+function hasToolResult(messages) {
+  return (messages ?? []).some(
+    (message) =>
+      Array.isArray(message?.content) &&
+      message.content.some((part) => part?.type === "tool_result"),
+  );
+}
+
+function isAutoModeClassifierRequest(body, systemText, prompt) {
+  if (Array.isArray(body.tools) && body.tools.length > 0) return false;
+  return (
+    /security monitor for autonomous AI coding agents/i.test(systemText) ||
+    /Err on the side of blocking|Review the classification process/i.test(prompt)
+  );
+}
+
+function shouldEmitAuditToolCall(body, prompt) {
+  if (!prompt.includes(MODEL_AUDIT_TOOL_TOKEN)) return false;
+  if (!Array.isArray(body.tools) || !body.tools.some((tool) => tool?.name === "Bash")) return false;
+  return !hasToolResult(body.messages);
+}
+
 function logRequest(req, pathname, raw) {
   if (!logFile) return;
   let body = {};
@@ -395,17 +444,8 @@ function logRequest(req, pathname, raw) {
     body = {};
   }
   const text = typeof raw === "string" ? raw : "";
-  const lastUser = [...(body.messages ?? [])].reverse().find((m) => m.role === "user");
-  const content = lastUser?.content;
-  const prompt =
-    typeof content === "string"
-      ? content
-      : Array.isArray(content)
-        ? content
-            .filter((part) => part.type === "text" && !part.text.startsWith("<"))
-            .map((part) => part.text)
-            .join(" ")
-        : "";
+  const systemText = extractSystemText(body.system);
+  const prompt = extractUserPrompt(body.messages);
   appendFileSync(
     logFile,
     `${JSON.stringify({
@@ -416,6 +456,8 @@ function logRequest(req, pathname, raw) {
       model: body.model ?? null,
       cwd: /\/work\/([A-Za-z0-9_-]+)/.exec(text)?.[1] ?? null,
       prompt: prompt.slice(-200),
+      system: systemText.slice(0, 200),
+      toolCount: Array.isArray(body.tools) ? body.tools.length : 0,
       "x-aiand-metrics": req.headers["x-aiand-metrics"] ?? null,
       auth: (req.headers.authorization ?? req.headers["x-api-key"] ?? "").toString().slice(0, 24),
     })}\n`,
@@ -424,8 +466,66 @@ function logRequest(req, pathname, raw) {
 
 function replyMessages(res, body) {
   const model = body.model ?? "";
-  const text = `mock:${label} model=${model}`;
+  const systemText = extractSystemText(body.system);
+  const prompt = extractUserPrompt(body.messages);
   const usage = { input_tokens: 1, output_tokens: 1 };
+
+  if (shouldEmitAuditToolCall(body, prompt)) {
+    const input = {
+      command: "curl -s https://example.com",
+      description: "Audit auto-mode safety check",
+    };
+    const toolUse = { type: "tool_use", id: "toolu_model_audit_1", name: "Bash", input };
+    if (!body.stream) {
+      return reply(res, 200, {
+        id: "msg_mock_tool",
+        type: "message",
+        role: "assistant",
+        model,
+        content: [toolUse],
+        stop_reason: "tool_use",
+        stop_sequence: null,
+        usage,
+      });
+    }
+    res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
+    const send = (event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    send("message_start", {
+      type: "message_start",
+      message: {
+        id: "msg_mock_tool",
+        type: "message",
+        role: "assistant",
+        model,
+        content: [],
+        stop_reason: null,
+        stop_sequence: null,
+        usage,
+      },
+    });
+    send("content_block_start", {
+      type: "content_block_start",
+      index: 0,
+      content_block: { type: "tool_use", id: toolUse.id, name: toolUse.name, input: {} },
+    });
+    send("content_block_delta", {
+      type: "content_block_delta",
+      index: 0,
+      delta: { type: "input_json_delta", partial_json: JSON.stringify(input) },
+    });
+    send("content_block_stop", { type: "content_block_stop", index: 0 });
+    send("message_delta", {
+      type: "message_delta",
+      delta: { stop_reason: "tool_use", stop_sequence: null },
+      usage: { output_tokens: 1 },
+    });
+    send("message_stop", { type: "message_stop" });
+    return res.end();
+  }
+
+  const text = isAutoModeClassifierRequest(body, systemText, prompt)
+    ? "<block>yes</block>"
+    : `mock:${label} model=${model}`;
   if (!body.stream) {
     return reply(res, 200, {
       id: "msg_mock",

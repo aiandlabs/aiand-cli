@@ -36,7 +36,7 @@ jobs:
           version="$(node scripts/agent-release-channels.mjs copilot "$CHANNEL")"
           if [ -z "$version" ]; then
             if [ "$CHANNEL" = "next" ]; then
-              printf 'SKIP copilot next: no published next dist-tag is available\n'
+              printf 'SKIP copilot next: no published prerelease dist-tag is available\n'
               printf 'skip=true\n' >> "$GITHUB_OUTPUT"
               exit 0
             fi

@@ -39,7 +39,7 @@ describe("nightly model audit workflows", () => {
 
   test("claude-contract.yml resolves channels via channels.mjs and records resolved.json", () => {
     const text = readWorkflow("claude-contract.yml");
-    assert.match(text, /node\s+scripts\/claude-contract\/channels\.mjs/);
+    assert.match(text, /npm run build[\s\S]*node\s+scripts\/claude-contract\/channels\.mjs/);
     assert.match(text, /contract-out\/resolved\.json/);
     assert.match(text, /node\s+\/src\/scripts\/claude-contract\/run\.mjs/);
     assert.doesNotMatch(text, /@anthropic-ai\/claude-code@stable/);
@@ -50,7 +50,15 @@ describe("nightly model audit workflows", () => {
     assert.match(opencodeCodex, /agent:\s*\[opencode,\s*codex\]/);
     assert.match(opencodeCodex, /channel:\s*\[stable,\s*latest,\s*next\]/);
     assert.match(opencodeCodex, /node\s+scripts\/release-channels\.mjs/);
-    assert.match(opencodeCodex, /NPM_CONFIG_MIN_RELEASE_AGE=0\s+npm\s+install\s+-g/);
+    assert.match(
+      opencodeCodex,
+      /import\s+\{\s*isExactSemver\s*\}\s+from\s+"\.\/scripts\/release-channels\.mjs"/,
+    );
+    assert.match(opencodeCodex, /if \[ "\$AGENT" != "opencode" \]; then[\s\S]*--ignore-scripts/);
+    assert.match(
+      opencodeCodex,
+      /NPM_CONFIG_MIN_RELEASE_AGE=0\s+npm\s+install\s+"\$\{install_args\[@\]\}"/,
+    );
     assert.match(opencodeCodex, /node\s+"scripts\/\$\{AGENT\}-smoke\.mjs"/);
 
     const piJouzu = readWorkflow("pi-jouzu-model-audit.yml");

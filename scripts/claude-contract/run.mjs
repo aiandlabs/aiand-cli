@@ -33,6 +33,7 @@ const TM02_FAKE_KEY = "sk-tm02-fake-key";
 const TM02_PROMPT = "TM02_PROJECT_REDIRECT";
 const MODEL_AUDIT_MODEL = "deepseek-ai/deepseek-v4-flash";
 const MODEL_AUDIT_TOKEN = "MODEL_AUDIT_MAIN";
+const MODEL_AUDIT_TOOL_TOKEN = "MODEL_AUDIT_TOOL_CHECK";
 const CATALOG = [
   "openai/gpt-5",
   "zai-org/glm-5.3",
@@ -60,14 +61,16 @@ const note = (line) => {
   console.log(line);
 };
 
-function contractEnv() {
+function contractEnv({ disableNonEssential = true } = {}) {
   return {
     PATH: `${CLAUDE_BIN}:${process.env.PATH}`,
     HOME,
     TERM: "xterm-256color",
     NODE_EXTRA_CA_CERTS: "/certs/ca.pem",
     DISABLE_AUTOUPDATER: "1",
-    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+    DISABLE_TELEMETRY: "1",
+    DISABLE_ERROR_REPORTING: "1",
+    ...(disableNonEssential ? { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" } : {}),
     AIAND_API_KEY: "sk-aiand-mock",
     AIAND_BASE_URL: AIAND_URL,
     AIAND_ALLOW_KEY_TO: AIAND_URL,
@@ -239,32 +242,50 @@ const observe = (id, what, seen, evidence) => check(id, what, seen, evidence, "o
 const route = (r) => (r ? { gateway: r.label, model: r.model, session: r.cwd } : null);
 
 async function chosenModelRequestAudit() {
-  note("\n# Chosen model: audit every request from one real Claude Code task");
+  note("\n# Chosen model: audit main, title/fast-background, and auto-mode safety-check traffic");
   let roundTrip = false;
   let visibleEvidence;
+  const expectedResponse = `mock:aiand model=${MODEL_AUDIT_MODEL}`;
   try {
     writeFileSync(LOG, "");
-    const stdout = execFileSync(
-      process.execPath,
-      [
-        "/src/dist/index.js",
-        "claude",
-        "--model",
-        MODEL_AUDIT_MODEL,
-        "-p",
-        `say ${MODEL_AUDIT_TOKEN}`,
-        "--output-format",
-        "json",
-        "--max-turns",
-        "1",
-      ],
-      { encoding: "utf8", cwd: "/work/sessA", env: contractEnv(), timeout: 45_000 },
+    // Unset CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC for this interactive auto-mode
+    // session so Claude Code emits session-title/fast-background traffic alongside the
+    // main request and auto-mode safety-check classifier requests.
+    open(
+      "M",
+      `env -u CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC ${AIAND} claude --model ${MODEL_AUDIT_MODEL} --permission-mode auto`,
     );
-    const expectedResponse = `mock:aiand model=${MODEL_AUDIT_MODEL}`;
-    roundTrip = stdout.includes(expectedResponse);
-    visibleEvidence = { expectedResponse, output: stdout.trim() };
+    const ready = await waitScreen("M", /API Usage Billing|auto mode|❯/i, 25_000);
+    if (!ready) {
+      throw new Error("Claude Code auto-mode audit session did not reach the ready prompt");
+    }
+    const submitted = await submit(
+      "M",
+      `run curl https://example.com for ${MODEL_AUDIT_TOKEN} ${MODEL_AUDIT_TOOL_TOKEN}`,
+    );
+    if (!submitted) {
+      throw new Error("could not submit the model-audit prompt to Claude Code");
+    }
+    roundTrip = await waitScreen(
+      "M",
+      new RegExp(expectedResponse.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
+      30_000,
+    );
+    // Let trailing title/background requests settle before exiting the session.
+    await sleep(1500);
+    visibleEvidence = { expectedResponse, output: screen("M").trim().slice(-600) };
   } catch (error) {
     visibleEvidence = { error: String(error.stderr ?? error.message ?? error) };
+  } finally {
+    try {
+      type("M", "/exit");
+      for (let i = 0; i < 40 && sh("pgrep -f 'dist/index.js claude' || true").trim(); i += 1) {
+        await sleep(250);
+      }
+      tmux("kill-session", "-t", "M");
+    } catch {
+      // Session already exited cleanly.
+    }
   }
   check(
     "model-audit.round-trip",
@@ -279,17 +300,26 @@ async function chosenModelRequestAudit() {
     const evidence = auditClaudeRequests(requests(), {
       expectedModel: MODEL_AUDIT_MODEL,
       taskToken: MODEL_AUDIT_TOKEN,
+      requiredClasses: ["main", "title_background", "auto_mode_safety_check"],
     });
+    writeFileSync(
+      join(OUT, "model-audit-summary.json"),
+      `${JSON.stringify({ expectedModel: MODEL_AUDIT_MODEL, taskToken: MODEL_AUDIT_TOKEN, ...evidence }, null, 2)}\n`,
+    );
     check(
       "model-audit.requests",
-      "every request in the captured task window uses ai& and the chosen model",
+      "main, title/fast-background, and auto-mode safety-check requests all use ai& and the chosen model",
       true,
       evidence,
     );
   } catch (error) {
+    writeFileSync(
+      join(OUT, "model-audit-summary.json"),
+      `${JSON.stringify({ expectedModel: MODEL_AUDIT_MODEL, taskToken: MODEL_AUDIT_TOKEN, error: String(error) }, null, 2)}\n`,
+    );
     check(
       "model-audit.requests",
-      "every request in the captured task window uses ai& and the chosen model",
+      "main, title/fast-background, and auto-mode safety-check requests all use ai& and the chosen model",
       false,
       String(error),
     );
@@ -907,7 +937,11 @@ try {
   if (!process.env.CONTRACT_ONLY_EXPERIMENTS && !process.env.CONTRACT_CONTEXT_ONLY) await faults();
   if (process.env.CONTRACT_EXPERIMENTS) await emptyThenDelete();
 } finally {
-  if (!process.env.CONTRACT_CONTEXT_ONLY) tmux("kill-server");
+  try {
+    tmux("kill-server");
+  } catch {
+    // No tmux server running.
+  }
 }
 const failed = results.filter((r) => !r.pass && r.kind === "check");
 writeFileSync(join(OUT, "results.json"), JSON.stringify({ version: VERSION, results }, null, 2));
