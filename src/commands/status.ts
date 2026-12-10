@@ -4,6 +4,7 @@ import { authStatus } from "../auth/identity.js";
 import { bool, parse, str } from "../cli/args.js";
 import { CliError, EXIT } from "../cli/errors.js";
 import { err, fields, json, out, safeLine, style, styled, table } from "../cli/output.js";
+import { applyManagedBaseUrl } from "../endpoint-policy.js";
 import { type LoadedPolicy, readManagedPolicy } from "../policy.js";
 import { stateLabel } from "./agent.js";
 
@@ -38,6 +39,7 @@ export async function run(
   }
 
   const policy = await readPolicy();
+  applyManagedBaseUrl(policy);
   const [auth, agents] = await Promise.all([
     authStatus({
       profile: str(parsed, "profile"),
@@ -47,7 +49,7 @@ export async function run(
   ]);
 
   if (bool(parsed, "json")) {
-    json({ auth, agents, locks: policy.sources });
+    json({ version: 1, auth, agents, locks: policy.sources });
     // Set the exit code and return rather than throw, so stdout stays pure
     // JSON. Only a reachable signed-out profile exits 1.
     if (!auth.signed_in && auth.reachable) process.exitCode = EXIT.ERROR;

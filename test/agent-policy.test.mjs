@@ -35,6 +35,7 @@ const box = withTestEnv("aiand-agent-policy-", (dir) => {
 const FIXTURE_ID = "policy-fixture";
 const FIXTURE_ALIAS = "policy-fixture-alias";
 const MODEL = "zai-org/glm-5.3";
+const OTHER_MODEL = "other/model";
 const POLICY_SOURCE = "/etc/aiand/policy.json";
 const WINDOWS_USER_POLICY_KEY = "HKCU\\Software\\Policies\\aiand\\cli";
 const WINDOWS_MACHINE_POLICY_KEY = "HKLM\\Software\\Policies\\aiand\\cli";
@@ -53,10 +54,16 @@ function sandbox(prefix) {
   };
 }
 
-function policy(allowedAgents) {
+function policy(allowedAgents, allowedModels) {
   return {
-    settings: allowedAgents === undefined ? {} : { allowedAgents },
-    sources: allowedAgents === undefined ? {} : { allowedAgents: POLICY_SOURCE },
+    settings: {
+      ...(allowedAgents === undefined ? {} : { allowedAgents }),
+      ...(allowedModels === undefined ? {} : { allowedModels }),
+    },
+    sources: {
+      ...(allowedAgents === undefined ? {} : { allowedAgents: POLICY_SOURCE }),
+      ...(allowedModels === undefined ? {} : { allowedModels: POLICY_SOURCE }),
+    },
   };
 }
 
@@ -100,10 +107,22 @@ function assertNoSetupWrites({ home, cfg, copilotHome }) {
   }
 }
 
-function windowsPolicyCli() {
+function assertNoSetupState({ home, cfg }) {
+  assert.equal(existsSync(fixtureFile(home, FIXTURE_ID)), false);
+  assert.equal(existsSync(join(cfg, "snapshots")), false);
+  assert.equal(existsSync(join(cfg, "wired.json")), false);
+}
+
+function windowsPolicyCli({ allowedAgents = ["codex"], allowedModels } = {}) {
   const paths = sandbox("windows-policy-");
   const sysroot = join(paths.root, "sysroot");
-  const machineOutput = `\r\n${WINDOWS_MACHINE_POLICY_KEY}\r\n    allowedAgents    REG_MULTI_SZ    codex\r\n`;
+  const values = [
+    `    allowedAgents    REG_MULTI_SZ    ${allowedAgents.join("\\0")}`,
+    ...(allowedModels === undefined
+      ? []
+      : [`    allowedModels    REG_MULTI_SZ    ${allowedModels.join("\\0")}`]),
+  ];
+  const machineOutput = `\r\n${WINDOWS_MACHINE_POLICY_KEY}\r\n${values.join("\r\n")}\r\n`;
   plantWindowsTools(sysroot, {
     "System32/reg.exe": `
 const hive = process.argv[3];
@@ -145,6 +164,7 @@ test("agentOn leaves setup unchanged when allowedAgents is absent or includes th
       model: MODEL,
     });
     assert.deepEqual(result, {
+      version: 1,
       agent: FIXTURE_ID,
       state: "on",
       model: MODEL,
@@ -228,6 +248,197 @@ test("agentOn propagates policy read failures before detection", async () => {
   assert.equal(existsSync(fixtureFile(paths.home, FIXTURE_ID)), false);
 });
 
+test("agentOn keeps model setup unchanged when allowedModels is absent or allows the selection", async () => {
+  for (const [name, allowedModels] of [
+    ["absent", undefined],
+    ["allowed", [MODEL, OTHER_MODEL]],
+  ]) {
+    const paths = sandbox(`model-selection-${name}-`);
+    const adapter = makeFixture(paths.home, { id: FIXTURE_ID });
+    adapter.fastModelFlag = true;
+    const enable = adapter.enable;
+    let enabledInput;
+    adapter.enable = async (input) => {
+      enabledInput = input;
+      return enable(input);
+    };
+    seedCatalogCache(paths.cfg);
+
+    const result = await withEnv(isolatedEnv(paths.home, paths.cfg, paths.copilotHome), () =>
+      agentOn(adapter, { model: OTHER_MODEL, fastModel: MODEL }, async () =>
+        policy(undefined, allowedModels),
+      ),
+    );
+
+    const managedFile = fixtureFile(paths.home, FIXTURE_ID);
+    assert.deepEqual(JSON.parse(readFileSync(managedFile, "utf8")), {
+      aiand: true,
+      model: OTHER_MODEL,
+    });
+    assert.equal(enabledInput.model, OTHER_MODEL);
+    assert.equal(enabledInput.fastModel, MODEL);
+    assert.deepEqual(
+      enabledInput.catalog.map((model) => model.id),
+      [MODEL, OTHER_MODEL],
+    );
+    assert.deepEqual(result, {
+      version: 1,
+      agent: FIXTURE_ID,
+      state: "on",
+      model: OTHER_MODEL,
+      files: [managedFile],
+      warnings: [],
+    });
+  }
+});
+
+test("agentOn rejects disallowed --model and --fast-model before setup writes", async () => {
+  for (const [option, fastModelFlag] of [
+    ["model", false],
+    ["fastModel", true],
+  ]) {
+    const paths = sandbox(`disallowed-${option}-`);
+    const fixture = makeFixture(paths.home, { id: FIXTURE_ID });
+    if (fastModelFlag) fixture.fastModelFlag = true;
+    const { adapter, calls } = trackAdapter(fixture);
+
+    await withEnv(isolatedEnv(paths.home, paths.cfg, paths.copilotHome), () =>
+      assert.rejects(
+        agentOn(adapter, { [option]: OTHER_MODEL }, async () => policy(undefined, [MODEL])),
+        (error) => {
+          assert.ok(error instanceof CliError);
+          assert.equal(
+            error.message,
+            `Managed policy "${POLICY_SOURCE}" does not allow model "${OTHER_MODEL}" to be written.`,
+          );
+          return true;
+        },
+      ),
+    );
+
+    assertNoAdapterWork(calls);
+    assertNoSetupWrites(paths);
+  }
+});
+
+test("agentOn applies allowedModels after resolving an agent launch model", async () => {
+  const deniedPaths = sandbox("disallowed-launch-model-");
+  const denied = trackAdapter(makeFixture(deniedPaths.home, { id: FIXTURE_ID }));
+  seedCatalogCache(deniedPaths.cfg);
+
+  await withEnv(isolatedEnv(deniedPaths.home, deniedPaths.cfg, deniedPaths.copilotHome), () =>
+    assert.rejects(
+      agentOn(denied.adapter, { launchModel: `aiand/${OTHER_MODEL}` }, async () =>
+        policy(undefined, [MODEL]),
+      ),
+      (error) => {
+        assert.ok(error instanceof CliError);
+        assert.equal(
+          error.message,
+          `Managed policy "${POLICY_SOURCE}" does not allow model "${OTHER_MODEL}" to be written.`,
+        );
+        return true;
+      },
+    ),
+  );
+
+  assert.equal(denied.calls.enable, 0);
+  assertNoSetupState(deniedPaths);
+
+  const allowedPaths = sandbox("allowed-launch-model-");
+  const adapter = makeFixture(allowedPaths.home, { id: FIXTURE_ID });
+  seedCatalogCache(allowedPaths.cfg);
+
+  const result = await withEnv(
+    isolatedEnv(allowedPaths.home, allowedPaths.cfg, allowedPaths.copilotHome),
+    () =>
+      agentOn(adapter, { launchModel: `aiand/${MODEL}` }, async () => policy(undefined, [MODEL])),
+  );
+
+  assert.equal(result.model, MODEL);
+  assert.deepEqual(JSON.parse(readFileSync(fixtureFile(allowedPaths.home, FIXTURE_ID), "utf8")), {
+    aiand: true,
+    model: MODEL,
+  });
+});
+
+test("agentOn chooses defaults and adapter catalogs only from allowedModels", async () => {
+  const paths = sandbox("allowed-default-");
+  const adapter = makeFixture(paths.home, { id: FIXTURE_ID });
+  const enable = adapter.enable;
+  let enabledInput;
+  adapter.enable = async (input) => {
+    enabledInput = input;
+    return enable(input);
+  };
+  seedCatalogCache(paths.cfg);
+
+  const result = await withEnv(isolatedEnv(paths.home, paths.cfg, paths.copilotHome), () =>
+    agentOn(adapter, {}, async () => policy(undefined, [OTHER_MODEL])),
+  );
+
+  assert.equal(result.model, OTHER_MODEL);
+  assert.equal(enabledInput.model, OTHER_MODEL);
+  assert.deepEqual(
+    enabledInput.catalog.map((model) => model.id),
+    [OTHER_MODEL],
+  );
+  assert.deepEqual(JSON.parse(readFileSync(fixtureFile(paths.home, FIXTURE_ID), "utf8")), {
+    aiand: true,
+    model: OTHER_MODEL,
+  });
+});
+
+test("agentOn fails closed when allowedModels leaves no served default", async () => {
+  for (const allowedModels of [[], ["not-served/model"]]) {
+    const paths = sandbox("no-served-default-");
+    const { adapter, calls } = trackAdapter(makeFixture(paths.home, { id: FIXTURE_ID }));
+    seedCatalogCache(paths.cfg);
+
+    await withEnv(isolatedEnv(paths.home, paths.cfg, paths.copilotHome), () =>
+      assert.rejects(
+        agentOn(adapter, {}, async () => policy(undefined, allowedModels)),
+        (error) => {
+          assert.ok(error instanceof CliError);
+          assert.equal(
+            error.message,
+            `Managed policy "${POLICY_SOURCE}" does not allow any model in the signed-in catalog.`,
+          );
+          return true;
+        },
+      ),
+    );
+
+    assert.equal(calls.enable, 0);
+    assertNoSetupState(paths);
+  }
+});
+
+test("agentOn preserves native model setup under an empty allowedModels list", async () => {
+  const paths = sandbox("native-empty-allowlist-");
+  const adapter = makeFixture(paths.home, { id: FIXTURE_ID });
+  const enable = adapter.enable;
+  let enabledInput;
+  adapter.enable = async (input) => {
+    enabledInput = input;
+    return enable(input);
+  };
+  seedCatalogCache(paths.cfg);
+
+  const result = await withEnv(isolatedEnv(paths.home, paths.cfg, paths.copilotHome), () =>
+    agentOn(adapter, { model: "native" }, async () => policy(undefined, [])),
+  );
+
+  assert.equal(result.model, "native");
+  assert.equal(enabledInput.model, "native");
+  assert.equal(enabledInput.pinModel, false);
+  assert.deepEqual(enabledInput.catalog, []);
+  assert.deepEqual(JSON.parse(readFileSync(fixtureFile(paths.home, FIXTURE_ID), "utf8")), {
+    aiand: true,
+    model: "native",
+  });
+});
+
 test("aiand opencode on enforces allowedAgents through dist/index.js", async () => {
   const cli = windowsPolicyCli();
   const result = await runCli(["opencode", "on"], { env: cli.env });
@@ -238,6 +449,24 @@ test("aiand opencode on enforces allowedAgents through dist/index.js", async () 
   assert.ok(result.stderr.includes("opencode"), result.stderr);
   assert.ok(result.stderr.includes(WINDOWS_MACHINE_POLICY_KEY), result.stderr);
   assert.doesNotMatch(result.stderr, /not installed|Not logged in|Not signed in/i);
+  assertNoSetupWrites(cli);
+});
+
+test("aiand opencode on --model enforces allowedModels through dist/index.js", async () => {
+  const cli = windowsPolicyCli({ allowedAgents: ["opencode"], allowedModels: [MODEL] });
+  const result = await runCli(["opencode", "on", "--model", OTHER_MODEL], { env: cli.env });
+
+  assert.equal(result.code, 1, result.stderr);
+  assert.equal(result.stdout, "");
+  assert.ok(
+    result.stderr.includes(
+      `Managed policy "${WINDOWS_MACHINE_POLICY_KEY}" does not allow model "${OTHER_MODEL}" to be written.`,
+    ),
+    result.stderr,
+  );
+  assert.ok(result.stderr.includes(OTHER_MODEL), result.stderr);
+  assert.ok(result.stderr.includes(WINDOWS_MACHINE_POLICY_KEY), result.stderr);
+  assert.doesNotMatch(result.stderr, /not installed|not logged in|not signed in/i);
   assertNoSetupWrites(cli);
 });
 

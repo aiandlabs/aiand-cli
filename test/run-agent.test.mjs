@@ -1179,6 +1179,7 @@ exit 42`,
   for (const [signal, expectedCode] of [
     ["SIGINT", 0],
     ["SIGTERM", 143],
+    ["SIGHUP", 129],
   ]) {
     test(`${signal} to run-agent removes the throwaway key dir only after the agent exits`, async () => {
       if (process.platform === "win32") return;

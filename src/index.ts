@@ -20,7 +20,7 @@ import { printBanner } from "./cli/ui/banner.js";
 import { agentHelp, runAgentCommand } from "./commands/agent.js";
 import { COMMANDS, findCommand, suggest } from "./commands/index.js";
 import { finalizeOnVersionChange } from "./housekeeping/finalize.js";
-import { updateNoticeAllowed } from "./housekeeping/package-install.js";
+import { installPackage } from "./housekeeping/package-install.js";
 import { checkForUpdate } from "./housekeeping/update.js";
 
 const USAGE = `${style.bold("aiand")} -- the ai& command line interface
@@ -105,8 +105,8 @@ function shellQuote(value: string): string {
  * Background housekeeping shown only on an interactive terminal with a real
  * command (never --version, never --json, never CI). Update notice and
  * version-change notes both go to stderr as dim lines so they never pollute
- * a command's stdout. Any failure is swallowed — housekeeping never breaks a
- * command.
+ * a command's stdout. Registry/cache and version-change failures degrade
+ * quietly, while managed-policy failures reach the top-level error handler.
  */
 async function runSystemHousekeeping(): Promise<void> {
   const interactive =
@@ -116,9 +116,7 @@ async function runSystemHousekeeping(): Promise<void> {
   if (!interactive) return;
 
   const [update, notes] = await Promise.all([
-    updateNoticeAllowed()
-      .then((allowed) => (allowed ? checkForUpdate() : undefined))
-      .catch(() => undefined),
+    installPackage() === undefined ? checkForUpdate() : Promise.resolve(null),
     finalizeOnVersionChange().catch(() => []),
   ]);
   if (update) {
