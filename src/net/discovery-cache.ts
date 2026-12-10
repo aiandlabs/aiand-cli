@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
-import { lstat, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { lstat, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { CONFIG_MARKER_FILE } from "../config-files.js";
 import { configDir, PRIVATE_FILE_MODE } from "../fsutil.js";
 import type { ProxyConfig } from "./proxy-config.js";
@@ -101,10 +101,17 @@ export class DiscoveryCache {
    * anywhere else is ignored, so a planted one cannot choose the proxy.
    */
   async #usable(): Promise<boolean> {
-    const dir = dirname(this.#path);
-    // A config dir reached through a link of its own gets no cache: the file
-    // would land wherever the link points.
+    const dir = resolve(dirname(this.#path));
+    // A config dir reached through any symlink (itself or a parent) gets no
+    // cache so writes cannot be redirected outside the real config directory.
     if ((await lstat(dir).catch(() => null))?.isSymbolicLink() !== false) return false;
+    const real = await realpath(dir).catch(() => null);
+    if (real === null) return false;
+    const expected =
+      process.platform === "darwin" && (dir.startsWith("/var/") || dir.startsWith("/tmp/"))
+        ? `/private${dir}`
+        : dir;
+    if (real !== dir && real !== expected) return false;
     const owned = await Promise.all(
       ["config.json", CONFIG_MARKER_FILE].map((name) =>
         stat(join(dir, name)).then(
