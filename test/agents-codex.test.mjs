@@ -10,6 +10,7 @@ import { promisify } from "node:util";
 import {
   enableInput as baseEnableInput,
   catalogModel,
+  hermeticPath,
   plantStub,
   withEnv,
   withTestEnv,
@@ -26,7 +27,7 @@ withTestEnv("aiand-codex-test-", (dir) => {
 const { CODEX_VERSION, codexAdapter, resolveAuthLauncher } = await import(
   "../dist/agents/codex/adapter.js"
 );
-const { predatesStatsigGates } = await import("../dist/agents/codex/version.js");
+const { acceptsStatsigGates } = await import("../dist/agents/codex/version.js");
 const { CliError } = await import("../dist/cli/errors.js");
 const { hasSnapshot, snapshotFiles } = await import("../dist/agents/snapshot.js");
 
@@ -63,19 +64,28 @@ const withCodexVersion = async (script, fn) => {
 const SUPPORTED_VERSION = 'echo "codex-cli 0.174.0-alpha.7"';
 const OLDER_VERSION = 'echo "codex-cli 0.165.0"';
 
-test("only recognized Codex versions before alpha.6 omit statsig_gates", () => {
-  for (const version of ["0.165.0", "0.171.0", "0.173.1", "0.174.0-alpha.1", "0.174.0-alpha.5"]) {
-    assert.equal(predatesStatsigGates(`codex-cli ${version}\n`), true, version);
+test("only recognized Codex versions from alpha.6 onward accept statsig_gates", () => {
+  for (const version of [
+    "0.165.0",
+    "0.171.0",
+    "0.172.0",
+    "0.173.1",
+    "0.174.0-alpha.1",
+    "0.174.0-alpha.5",
+  ]) {
+    assert.equal(acceptsStatsigGates(`codex-cli ${version}\n`), false, version);
   }
   for (const version of [
     "0.174.0-alpha.6",
     "0.174.0-alpha.10",
     "0.174.0",
+    "0.174.1-alpha.3",
     "0.174.1",
     "0.175.0",
     "1.0.0",
+    "1.0.0-alpha.1",
   ]) {
-    assert.equal(predatesStatsigGates(`codex-cli ${version}`), false, version);
+    assert.equal(acceptsStatsigGates(`codex-cli ${version}`), true, version);
   }
   for (const output of [
     null,
@@ -83,9 +93,11 @@ test("only recognized Codex versions before alpha.6 omit statsig_gates", () => {
     "codex-cli not-a-version",
     "codex-cli 0.0165.0",
     "codex-cli 0.165.0-custom",
-    "error: codex-cli 0.165.0",
+    "error: codex-cli 0.174.0-alpha.9",
+    "warning: something\ncodex-cli 0.165.0",
+    "warning: something\ncodex-cli 0.174.0-alpha.9",
   ]) {
-    assert.equal(predatesStatsigGates(output), false, String(output));
+    assert.equal(acceptsStatsigGates(output), false, String(output));
   }
 });
 
@@ -192,11 +204,31 @@ describe("codex on", () => {
     assert.match(readProfile(), /^statsig_gates = false$/m);
   });
 
-  test("a Codex whose version the probe cannot read keeps the explicit statsig disable", async () => {
-    for (const script of ['echo "codex-cli not-a-version"', `${OLDER_VERSION}; exit 3`, "exit 0"]) {
+  test("a Codex whose version the probe cannot read omits statsig_gates", async () => {
+    for (const script of [
+      'echo "codex-cli not-a-version"',
+      'echo "warning: something"; echo "codex-cli 0.165.0"',
+      'echo "warning: something"; echo "codex-cli 0.174.0-alpha.9"',
+      `${SUPPORTED_VERSION}; exit 3`,
+      "exit 0",
+    ]) {
       await withCodexVersion(script, () => codexAdapter.enable(enableInput()));
-      assert.match(readProfile(), /^statsig_gates = false$/m, script);
+      assert.doesNotMatch(readProfile(), /statsig_gates/, script);
     }
+    const emptyDir = mkdtempSync(join(tmpdir(), "aiand-no-codex-"));
+    try {
+      await withEnv({ PATH: hermeticPath(emptyDir) }, () => codexAdapter.enable(enableInput()));
+      assert.doesNotMatch(readProfile(), /statsig_gates/, "no codex on PATH");
+    } finally {
+      rmSync(emptyDir, { recursive: true, force: true });
+    }
+  });
+
+  test("a slow codex --version probe times out and omits statsig_gates", async () => {
+    const node = process.execPath.replaceAll("\\", "/");
+    const slow = `exec "${node}" -e "setTimeout(() => console.log('codex-cli 0.174.0-alpha.9'), 4000)"`;
+    await withCodexVersion(slow, () => codexAdapter.enable(enableInput()));
+    assert.doesNotMatch(readProfile(), /statsig_gates/);
   });
 
   test("the version probe runs the trusted codex by absolute path with only --version and no aiand credentials", async () => {
@@ -279,7 +311,10 @@ ${SUPPORTED_VERSION}`;
       await once(proxy, "listening");
       const proxyUrl = `http://127.0.0.1:${proxy.address().port}`;
       try {
-        const { stdout } = await execFileAsync(process.execPath, [CODEX_SMOKE], {
+        const smokeArgs = acceptsStatsigGates(`codex-cli ${version}`)
+          ? [CODEX_SMOKE, "--seed-statsig-gate"]
+          : [CODEX_SMOKE];
+        const { stdout } = await execFileAsync(process.execPath, smokeArgs, {
           encoding: "utf8",
           timeout: 420_000,
           maxBuffer: 4 * 1024 * 1024,
@@ -771,10 +806,15 @@ describe("codex sessionLaunch", () => {
     await withCodexVersion(SUPPORTED_VERSION, async () => {
       assert.ok((await launch()).args.includes("features.statsig_gates=false"));
     });
-    // An older build rejects the key under --strict-config, so it must not ride along.
-    await withCodexVersion(OLDER_VERSION, async () => {
-      assert.ok(!(await launch()).args.some((arg) => arg.startsWith("features.statsig_gates")));
-    });
+    // An older build or unreadable probe must omit the key so --strict-config keeps working.
+    for (const script of [OLDER_VERSION, 'echo "warning: something"; echo "codex-cli 0.165.0"']) {
+      await withCodexVersion(script, async () => {
+        assert.ok(
+          !(await launch()).args.some((arg) => arg.startsWith("features.statsig_gates")),
+          script,
+        );
+      });
+    }
   });
 
   test("hands no key over when the session came from a stored login", async () => {
