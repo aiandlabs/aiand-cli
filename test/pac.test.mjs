@@ -178,10 +178,43 @@ test("a PAC answer becomes routes in order, skipping what aiand cannot use", () 
   assert.throws(() => parsePacResult("x".repeat(5000)), PacError);
 });
 
+test("a PAC that calls dnsResolve on Object.prototype keys terminates without looping", async () => {
+  const lookups = [];
+  const pac = new PacScript(`function FindProxyForURL() {
+    var a = dnsResolve("__proto__");
+    var b = dnsResolve("constructor");
+    var c = dnsResolve("toString");
+    return (a === null && b === null && c === null) ? "DIRECT" : "PROXY bad:80";
+  }`);
+  try {
+    const result = await pac.find(new URL("https://api.aiand.com/"), {
+      resolve: async (host) => {
+        lookups.push(host);
+        return null;
+      },
+      myIpAddress: "10.0.0.5",
+      now: () => 0,
+    });
+    assert.equal(result, "DIRECT");
+    assert.deepEqual(lookups, ["__proto__", "constructor", "tostring"]);
+  } finally {
+    pac.close();
+  }
+});
+
 test("proxy endpoints parse the way Windows and PAC write them", () => {
   assert.deepEqual(parseEndpoint("proxy:8080", 80), { host: "proxy", port: 8080 });
   assert.deepEqual(parseEndpoint("http://proxy/", 80), { host: "proxy", port: 80 });
   assert.deepEqual(parseEndpoint("[::1]:3128", 80), { host: "::1", port: 3128 });
+  assert.deepEqual(parseEndpoint("134744072:3128", 80), { host: "8.8.8.8", port: 3128 });
+  assert.deepEqual(parseEndpoint("0x08080808:3128", 80), { host: "8.8.8.8", port: 3128 });
+  assert.deepEqual(parseEndpoint("010.010.010.010:3128", 80), { host: "8.8.8.8", port: 3128 });
+  assert.deepEqual(parseEndpoint("8.8.2056:3128", 80), { host: "8.8.8.8", port: 3128 });
+  assert.deepEqual(parseEndpoint("167772161:3128", 80), { host: "10.0.0.1", port: 3128 });
+  assert.equal(parseEndpoint("0:3128", 80), null);
+  assert.equal(parseEndpoint("0x0:3128", 80), null);
+  assert.equal(parseEndpoint("0x100000000:3128", 80), null);
+  assert.equal(parseEndpoint("[127.0.0.1]:3128", 80), null);
   assert.equal(parseEndpoint("https://proxy:443", 80), null);
   assert.equal(parseEndpoint("user@proxy:1", 80), null);
   assert.equal(parseEndpoint("proxy:0", 80), null);

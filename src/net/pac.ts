@@ -94,17 +94,17 @@ export class PacScript {
 
   /** The PAC's answer for `url`, as the string FindProxyForURL returned. */
   async find(url: URL, host: PacHost): Promise<string> {
-    const table: Record<string, string | null> = {};
+    const table = new Map<string, string | null>();
     for (;;) {
       const { result, need } = await this.#run(pacUrl(url), pacHost(url), table, host);
-      if (need === null || Object.hasOwn(table, need)) {
+      if (need === null || table.has(need)) {
         if (result === null) throw new PacError("FindProxyForURL failed in the PAC file.");
         return result;
       }
-      if (Object.keys(table).length >= MAX_LOOKUPS) {
+      if (table.size >= MAX_LOOKUPS) {
         throw new PacError(`The PAC file looked up more than ${MAX_LOOKUPS} host names.`);
       }
-      table[need] = await host.resolve(need).catch(() => null);
+      table.set(need, await host.resolve(need).catch(() => null));
     }
   }
 
@@ -139,7 +139,7 @@ export class PacScript {
   async #run(
     url: string,
     hostname: string,
-    table: Record<string, string | null>,
+    table: Map<string, string | null>,
     host: PacHost,
   ): Promise<{ result: string | null; need: string | null }> {
     this.#worker ??= this.#start();
@@ -148,7 +148,7 @@ export class PacScript {
     const job: Job = {
       id,
       prelude: [
-        `var __aiand_dns = JSON.parse(${JSON.stringify(JSON.stringify(table))});`,
+        `var __aiand_dns = Object.assign(Object.create(null), JSON.parse(${JSON.stringify(JSON.stringify(Object.fromEntries(table)))}));`,
         `var __aiand_ip = ${JSON.stringify(host.myIpAddress)};`,
         `var __aiand_now = ${JSON.stringify(host.now())};`,
       ].join("\n"),
@@ -222,6 +222,25 @@ export function parsePacResult(answer: string): Route[] {
   return routes.length === 0 ? [{ kind: "direct" }] : routes;
 }
 
+/**
+ * Normalize a host name or IP address through the URL parser so non-canonical
+ * IPv4 spellings (decimal, hex, octal, shorthand dotted) become dotted IPv4
+ * and IPv6 addresses are compressed. Returns null for invalid hosts.
+ */
+export function normalizeEndpointHost(rawHost: string): string | null {
+  const unbracketed = rawHost.replace(/^\[|\]$/g, "");
+  if (rawHost.startsWith("[") && isIP(unbracketed) !== 6) return null;
+  if (unbracketed === "") return null;
+  try {
+    const parsed = new URL(
+      `http://${unbracketed.includes(":") ? `[${unbracketed}]` : unbracketed}/`,
+    ).hostname.replace(/^\[|\]$/g, "");
+    return parsed === "" ? null : parsed;
+  } catch {
+    return null;
+  }
+}
+
 /** `host:port`, `[v6]:port` or a bare host, with an optional http:// prefix. */
 export function parseEndpoint(
   text: string,
@@ -236,13 +255,14 @@ export function parseEndpoint(
   if (!match) return null;
   const port = match[2] === undefined ? defaultPort : Number(match[2]);
   if (!(port > 0 && port < 65_536)) return null;
-  const host = match[1]!.replace(/^\[|\]$/g, "");
+  const host = normalizeEndpointHost(match[1]!);
+  if (host === null) return null;
   return isUnspecified(host) ? null : { host, port };
 }
 
 /** 0.0.0.0 or :: (in any spelling): the unspecified address, which names no proxy. */
 export function isUnspecified(host: string): boolean {
-  const name = host.replace(/^\[|\]$/g, "").toLowerCase();
+  const name = normalizeEndpointHost(host) ?? host.replace(/^\[|\]$/g, "").toLowerCase();
   if (isIP(name) === 4) return name.split(".").every((octet) => Number(octet) === 0);
   if (isIP(name) === 6) return name.split(/[:.]/).every((part) => part === "" || /^0+$/.test(part));
   return false;

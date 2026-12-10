@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { CONFIG_MARKER_FILE } from "../config-files.js";
 import { configDir, PRIVATE_FILE_MODE } from "../fsutil.js";
 import type { ProxyConfig } from "./proxy-config.js";
-import type { ResolverState } from "./resolver.js";
+import { displayUrl, type ResolverState } from "./resolver.js";
 
 /**
  * The outcome of proxy discovery (the settings read, the PAC found by WPAD
@@ -122,8 +122,27 @@ export class DiscoveryCache {
   async write(key: string, value: CachedDiscovery): Promise<void> {
     if (value.config?.fixed !== undefined) return;
     if (!(await this.#usable())) return;
-    const state = value.state === null ? null : { ...value.state, pacFailure: null };
-    const text = JSON.stringify({ key, at: this.#now(), config: value.config, state });
+    const config =
+      value.config === null
+        ? null
+        : {
+            ...value.config,
+            ...(value.config.pacUrl !== undefined
+              ? { pacUrl: displayUrl(value.config.pacUrl) }
+              : {}),
+            ...(value.config.wpadDhcp !== undefined
+              ? { wpadDhcp: value.config.wpadDhcp.map(displayUrl) }
+              : {}),
+          };
+    const state =
+      value.state === null
+        ? null
+        : {
+            ...value.state,
+            pacUrl: value.state.pacUrl === null ? null : displayUrl(value.state.pacUrl),
+            pacFailure: null,
+          };
+    const text = JSON.stringify({ key, at: this.#now(), config, state });
     // Not writeFileAtomic: it follows a link at the path (for dotfile
     // managers) and would write through it. A new file and a rename replace
     // whatever is at the path, a link included, and touch nothing else.

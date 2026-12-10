@@ -10,7 +10,7 @@ import { DISCOVERY_TTL_MS, DiscoveryCache, discoveryKey } from "../dist/net/disc
 import { startBridge } from "../dist/net/forwarder.js";
 import { PacError, PacScript } from "../dist/net/pac.js";
 import { curlEnv, systemCurl } from "../dist/net/proxy-auth.js";
-import { displayUrl, loadPac, localAddressFor } from "../dist/net/resolver.js";
+import { displayUrl, loadPac, localAddressFor, ProxyResolver } from "../dist/net/resolver.js";
 import { SocketReader } from "../dist/net/socket-reader.js";
 import { bridgeOrWarn } from "../dist/net/system-bridge.js";
 import { startAuthProxy } from "./auth-proxy.mjs";
@@ -401,19 +401,23 @@ function plantCurl(body) {
     path,
     `#!${process.execPath}
 const net = require("node:net");
-const args = process.argv.slice(2);
-const socks = new URL(args[args.indexOf("--preproxy") + 1]);
+const fs = require("node:fs");
+const stdin = fs.readFileSync(0, "utf8");
+const match = /^preproxy = "([^"]+)"$/m.exec(stdin);
+const hdr = /^proxy-header = "([^"]+)"$/m.exec(stdin);
+if (!match || !hdr) process.exit(2);
+const socks = new URL(match[1]);
+const handshakeHeader = hdr[1];
 const s = net.connect(Number(socks.port), socks.hostname, () => { ${body} });
 s.on("error", () => process.exit(0));
 s.on("close", () => process.exit(0));
-process.stdin.resume();
 `,
   );
   chmodSync(path, 0o755);
   return path;
 }
 
-test("curl that does not speak SOCKS, names another host, or answers in another scheme gives no token", {
+test("curl that does not speak SOCKS, omits or mismatches the handshake header, names another host, or answers in another scheme gives no token", {
   skip: process.platform === "win32" ? "the stand-in curl is a script" : false,
 }, async () => {
   const { CurlHandshake } = await import("../dist/net/proxy-auth.js");
@@ -425,7 +429,19 @@ test("curl that does not speak SOCKS, names another host, or answers in another 
        let n = 0;
        s.on("data", () => { n += 1;
          if (n === 1) { const h = Buffer.from("proxy.example"); s.write(Buffer.concat([Buffer.from([5, 1, 0, 3, h.length]), h, Buffer.from([0, 80])])); }
-         if (n === 2) s.write("GET http://x/ HTTP/1.1\\r\\nProxy-Authorization: Basic eDp5\\r\\n\\r\\n");
+         if (n === 2) s.write("GET http://x/ HTTP/1.1\\r\\nProxy-Authorization: Negotiate forged\\r\\n\\r\\n");
+       });`,
+    `s.write(Buffer.from([5, 1, 0]));
+       let n = 0;
+       s.on("data", () => { n += 1;
+         if (n === 1) { const h = Buffer.from("proxy.example"); s.write(Buffer.concat([Buffer.from([5, 1, 0, 3, h.length]), h, Buffer.from([0, 80])])); }
+         if (n === 2) s.write(["GET http://x/ HTTP/1.1", "X-Aiand-Handshake: wrong", "Proxy-Authorization: Negotiate forged", "", ""].join("\\r\\n"));
+       });`,
+    `s.write(Buffer.from([5, 1, 0]));
+       let n = 0;
+       s.on("data", () => { n += 1;
+         if (n === 1) { const h = Buffer.from("proxy.example"); s.write(Buffer.concat([Buffer.from([5, 1, 0, 3, h.length]), h, Buffer.from([0, 80])])); }
+         if (n === 2) s.write("GET http://x/ HTTP/1.1\\r\\n" + handshakeHeader + "\\r\\nProxy-Authorization: Basic eDp5\\r\\n\\r\\n");
        });`,
   ];
   for (const body of cases) {
@@ -587,7 +603,7 @@ test("curl's SOCKS request may name the proxy by IPv4 or IPv6 address, but only 
         let n = 0;
         s.on("data", () => { n += 1;
           if (n === 1) s.write(Buffer.concat([Buffer.from([5, 1, 0]), ${address}, Buffer.from([0, 80])]));
-          if (n === 2) s.write("GET http://x/ HTTP/1.1\\r\\nProxy-Authorization: Negotiate abc\\r\\n\\r\\n");
+          if (n === 2) s.write("GET http://x/ HTTP/1.1\\r\\n" + handshakeHeader + "\\r\\nProxy-Authorization: Negotiate abc\\r\\n\\r\\n");
         });`;
     const handshake = await CurlHandshake.start({
       curl: plantCurl(body),
@@ -1161,4 +1177,277 @@ test("a fragment never reaches the proxy, and a token in one is refused", async 
   } finally {
     await Promise.all([bridge.close(), proxy.close()]);
   }
+});
+
+test("WPAD PAC numeric IPv4 proxy hosts are canonicalized and never treated as dotless intranet", async () => {
+  const resolver = new ProxyResolver(
+    {
+      source: "WPAD",
+      autoDetect: true,
+      wpadDomains: ["corp.example"],
+      wpadDhcp: ["http://wpad.corp.example/wpad.dat"],
+    },
+    {
+      loadPac: async () => `function FindProxyForURL() {
+        return "PROXY 134744072:3128; PROXY 0x08080808:3128; PROXY 010.010.010.010:3128; PROXY 8.8.2056:3128; PROXY 167772161:3128; PROXY proxy:3128";
+      }`,
+      resolve: async () => "10.0.0.1",
+      localAddress: async () => "10.0.0.5",
+      now: () => 0,
+    },
+    {},
+  );
+  try {
+    assert.equal(await resolver.prepare(), true);
+    assert.deepEqual(await resolver.routes(new URL("https://api.aiand.com/")), [
+      { kind: "proxy", host: "8.8.8.8", port: 3128, trust: "none" },
+      { kind: "proxy", host: "8.8.8.8", port: 3128, trust: "none" },
+      { kind: "proxy", host: "8.8.8.8", port: 3128, trust: "none" },
+      { kind: "proxy", host: "8.8.8.8", port: 3128, trust: "none" },
+      { kind: "proxy", host: "10.0.0.1", port: 3128, trust: "intranet" },
+      { kind: "proxy", host: "proxy", port: 3128, trust: "intranet" },
+    ]);
+  } finally {
+    resolver.close();
+  }
+});
+
+test("NO_PROXY wins over a PAC that sends every host to a proxy", async () => {
+  const pacSource = 'function FindProxyForURL() { return "PROXY proxy.corp.example:8080"; }';
+  const resolver = new ProxyResolver(
+    { source: "AIAND_PROXY_PAC", autoDetect: false, pacUrl: "http://pac.corp.example/p.pac" },
+    {
+      loadPac: async () => pacSource,
+      resolve: async () => "10.0.0.1",
+      localAddress: async () => "10.0.0.5",
+      now: () => 0,
+    },
+    { NO_PROXY: "direct.example,port.example:8443" },
+  );
+  const lower = new ProxyResolver(
+    { source: "AIAND_PROXY_PAC", autoDetect: false, pacUrl: "http://pac.corp.example/p.pac" },
+    {
+      loadPac: async () => pacSource,
+      resolve: async () => "10.0.0.1",
+      localAddress: async () => "10.0.0.5",
+      now: () => 0,
+    },
+    { no_proxy: ".internal.example" },
+  );
+  try {
+    assert.equal(await resolver.prepare(), true);
+    assert.deepEqual(await resolver.routes(new URL("https://direct.example/v1")), [
+      { kind: "direct" },
+    ]);
+    assert.deepEqual(await resolver.routes(new URL("https://sub.direct.example/v1")), [
+      { kind: "direct" },
+    ]);
+    assert.deepEqual(await resolver.routes(new URL("https://port.example:8443/v1")), [
+      { kind: "direct" },
+    ]);
+    assert.deepEqual(await resolver.routes(new URL("https://port.example:443/v1")), [
+      { kind: "proxy", host: "proxy.corp.example", port: 8080, trust: "full" },
+    ]);
+    assert.deepEqual(await resolver.routes(new URL("https://api.aiand.com/v1")), [
+      { kind: "proxy", host: "proxy.corp.example", port: 8080, trust: "full" },
+    ]);
+
+    assert.equal(await lower.prepare(), true);
+    assert.deepEqual(await lower.routes(new URL("https://svc.internal.example/v1")), [
+      { kind: "direct" },
+    ]);
+    assert.deepEqual(await lower.routes(new URL("https://api.aiand.com/v1")), [
+      { kind: "proxy", host: "proxy.corp.example", port: 8080, trust: "full" },
+    ]);
+  } finally {
+    resolver.close();
+    lower.close();
+  }
+});
+
+test("proxy-discovery.json strips credentials, query and fragment from PAC URLs", async () => {
+  const dir = mkdtempSync(join(root, "pac-cred-cache-"));
+  writeConfigMarker(dir);
+  const path = join(dir, "proxy-discovery.json");
+  const cache = new DiscoveryCache(path, () => 1000);
+  const secretPac = "http://pacuser:pacpass@pac.corp.example:8080/p.pac?token=supersecret#frag";
+  await cache.write("k", {
+    config: {
+      source: "AIAND_PROXY_PAC",
+      autoDetect: false,
+      pacUrl: secretPac,
+      wpadDhcp: ["http://dhcpuser:dhcppass@wpad.corp.example/wpad.dat?sig=dhcpsecret"],
+    },
+    state: {
+      pacUrl: secretPac,
+      pacSource: 'function FindProxyForURL() { return "DIRECT"; }',
+      fromWpad: false,
+      myIp: "10.0.0.5",
+      pacFailure: null,
+    },
+  });
+  const raw = readFileSync(path, "utf8");
+  for (const leak of [
+    "pacuser",
+    "pacpass",
+    "supersecret",
+    "frag",
+    "dhcpuser",
+    "dhcppass",
+    "dhcpsecret",
+  ]) {
+    assert.equal(raw.includes(leak), false, `proxy-discovery.json must not contain ${leak}`);
+  }
+  const parsed = JSON.parse(raw);
+  assert.equal(parsed.config.pacUrl, "http://pac.corp.example:8080/p.pac");
+  assert.deepEqual(parsed.config.wpadDhcp, ["http://wpad.corp.example/wpad.dat"]);
+  assert.equal(parsed.state.pacUrl, "http://pac.corp.example:8080/p.pac");
+
+  // End-to-end through startSystemBridge with AIAND_PROXY_PAC carrying userinfo and query token.
+  const dir2 = mkdtempSync(join(root, "pac-cred-bridge-"));
+  writeConfigMarker(dir2);
+  const path2 = join(dir2, "proxy-discovery.json");
+  const { startSystemBridge } = await import("../dist/net/system-bridge.js");
+  const env = { AIAND_PROXY_PAC: "http://alice:s3cr3t@127.0.0.1:1/p.pac?token=topsecret" };
+  const result = await startSystemBridge({
+    env,
+    platform: "linux",
+    cache: new DiscoveryCache(path2),
+    discovery: {
+      platform: "linux",
+      env,
+      run: async () => ({ code: 1, stdout: "" }),
+      readFile: () => null,
+      exists: () => false,
+      policy: async () => ({ settings: {}, sources: {} }),
+      addresses: () => [],
+    },
+    resolverDeps: {
+      loadPac: async () => {
+        throw new Error("unreachable");
+      },
+      resolve: async () => null,
+      localAddress: async () => "127.0.0.1",
+      now: () => 0,
+    },
+  });
+  assert.equal(result, null);
+  const raw2 = readFileSync(path2, "utf8");
+  for (const leak of ["alice", "s3cr3t", "topsecret"]) {
+    assert.equal(raw2.includes(leak), false, `proxy-discovery.json must not contain ${leak}`);
+  }
+  assert.match(raw2, /http:\/\/127\.0\.0\.1:1\/p\.pac/);
+});
+
+test("startBridge binds strictly to 127.0.0.1", async () => {
+  const { Server } = await import("node:net");
+  const originalListen = Server.prototype.listen;
+  const bound = [];
+  Server.prototype.listen = function (...args) {
+    this.once("listening", () => bound.push(this.address()));
+    return originalListen.apply(this, args);
+  };
+  let bridge;
+  try {
+    bridge = await startBridge({
+      routes: async () => [{ kind: "direct" }],
+      auth: { platform: process.platform, curl: null, credentials: null },
+    });
+  } finally {
+    Server.prototype.listen = originalListen;
+  }
+  try {
+    const port = Number(new URL(bridge.url).port);
+    assert.deepEqual(bound, [{ address: "127.0.0.1", family: "IPv4", port }]);
+  } finally {
+    await bridge.close();
+  }
+});
+
+test("plain http guards empty-body non-GET through proxies and credentials off loopback on direct routes", async () => {
+  const proxy = await startAuthProxy({ schemes: ["Basic"], ...USER, refuseConnectTo80: true });
+  const proxyBridge = await startBridge({
+    routes: async () => [{ kind: "proxy", host: "127.0.0.1", port: proxy.port }],
+    auth: { platform: process.platform, curl: null, credentials: USER },
+  });
+  const directBridge = await startBridge({
+    routes: async () => [{ kind: "direct" }],
+    auth: { platform: process.platform, curl: null, credentials: null },
+  });
+  const sendTo = async (bridge, url, headers = {}, method = "GET") => {
+    const { port } = new URL(bridge.url);
+    const req = request({
+      host: "127.0.0.1",
+      port,
+      method,
+      path: url,
+      headers: { "proxy-authorization": bridgeAuth(bridge.url), ...headers },
+    });
+    req.end();
+    const [res] = await once(req, "response");
+    res.resume();
+    return res.statusCode;
+  };
+  try {
+    assert.equal(await sendTo(proxyBridge, `http://127.0.0.1:${apiPort}/a`, {}, "POST"), 502);
+    assert.equal(await sendTo(proxyBridge, `http://127.0.0.1:${apiPort}/a`, {}, "DELETE"), 502);
+    assert.deepEqual(proxy.plainRequests, []);
+
+    // Non-loopback direct plain http carrying credentials is refused before connecting.
+    assert.equal(
+      await sendTo(directBridge, "http://api.example.com/v1", { authorization: "Bearer sk-1" }),
+      502,
+    );
+    assert.equal(
+      await sendTo(directBridge, "http://api.example.com/v1", { "x-api-key": "k" }),
+      502,
+    );
+    assert.equal(await sendTo(directBridge, "http://api.example.com/v1?token=abc"), 502);
+    assert.match(directBridge.failures().join("\n"), /off loopback in clear text/);
+    // Loopback direct plain http with credentials still works (local gateways / tests).
+    assert.equal(
+      await sendTo(directBridge, `http://127.0.0.1:${apiPort}/hello`, {
+        authorization: "Bearer sk-local",
+      }),
+      200,
+    );
+  } finally {
+    await Promise.all([proxyBridge.close(), directBridge.close(), proxy.close()]);
+  }
+});
+
+test("managed-policy CliError surfaces through startSystemBridge and bridgeOrWarn", async () => {
+  const { CliError } = await import("../dist/cli/errors.js");
+  const { startSystemBridge } = await import("../dist/net/system-bridge.js");
+  const policyError = new CliError('Managed policy "/etc/aiand/policy.json" is not valid JSON.');
+  await assert.rejects(
+    startSystemBridge({
+      env: {},
+      platform: "linux",
+      cache: null,
+      discovery: {
+        platform: "linux",
+        env: {},
+        run: async () => ({ code: 1, stdout: "" }),
+        readFile: () => null,
+        exists: () => false,
+        policy: async () => {
+          throw policyError;
+        },
+        addresses: () => [],
+      },
+    }),
+    (error) => error === policyError,
+  );
+  const warnings = [];
+  await assert.rejects(
+    bridgeOrWarn(
+      async () => {
+        throw policyError;
+      },
+      (line) => warnings.push(line),
+    ),
+    (error) => error === policyError,
+  );
+  assert.deepEqual(warnings, []);
 });

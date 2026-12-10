@@ -7,6 +7,7 @@ import { isIP } from "node:net";
 import { networkInterfaces } from "node:os";
 import { getCACertificates } from "node:tls";
 import {
+  normalizeEndpointHost,
   PacError,
   type PacHost,
   PacScript,
@@ -326,10 +327,11 @@ export class ProxyResolver {
   /** How far a proxy named by the PAC in use is trusted with the user's sign-in. */
   #trust(host: string): Trust {
     if (!this.#state.fromWpad) return "full";
-    const name = host.toLowerCase();
-    if (!name.includes(".") && !name.includes(":")) return "intranet";
+    const name = normalizeEndpointHost(host);
+    if (name === null) return "none";
     if (isIP(name) === 4) return PRIVATE_V4.test(name) ? "intranet" : "none";
     if (isIP(name) === 6) return /^(?:fc|fd|fe80|::1$)/i.test(name) ? "intranet" : "none";
+    if (!name.includes(".") && !name.includes(":")) return "intranet";
     const suffixes = wpadSuffixes(this.config.wpadDomains ?? []);
     return suffixes.some((s) => name === s || name.endsWith(`.${s}`)) ? "intranet" : "none";
   }

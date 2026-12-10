@@ -267,18 +267,24 @@ test("NTLM with a wrong password fails at the proxy, not before", {
   }
 });
 
-/** A stand-in for curl's Negotiate: speaks SOCKS5 to aiand and sends a fixed token. */
+/** A stand-in for curl's Negotiate: speaks SOCKS5 with the handshake header and sends a fixed token. */
 function plantNegotiateCurl(dir) {
   const path = join(dir, "curl");
   const record = join(dir, "curl-config.txt");
+  const argvRecord = join(dir, "curl-argv.txt");
   writeFileSync(
     path,
     `#!${process.execPath}
 const net = require("node:net");
 const fs = require("node:fs");
 const args = process.argv.slice(2);
-fs.writeFileSync(${JSON.stringify(record)}, fs.readFileSync(0, "utf8") + args.join(" "));
-const socks = new URL(args[args.indexOf("--preproxy") + 1]);
+const stdin = fs.readFileSync(0, "utf8");
+fs.writeFileSync(${JSON.stringify(record)}, stdin + args.join(" "));
+fs.writeFileSync(${JSON.stringify(argvRecord)}, args.join(" "));
+const preproxy = /^preproxy = "([^"]+)"$/m.exec(stdin);
+const handshakeHeader = /^proxy-header = "([^"]+)"$/m.exec(stdin);
+if (!preproxy || !handshakeHeader) process.exit(2);
+const socks = new URL(preproxy[1]);
 const proxy = new URL(args[args.indexOf("--proxy") + 1]);
 const s = net.connect(Number(socks.port), socks.hostname, () => s.write(Buffer.from([5, 1, 0])));
 let stage = 0;
@@ -295,14 +301,14 @@ s.on("data", (d) => {
   }
   if (stage === 1 && buf.length >= 10) {
     buf = buf.subarray(10);
-    s.write("GET http://aiand.invalid/ HTTP/1.1\\r\\nHost: aiand.invalid\\r\\n\\r\\n");
+    s.write("GET http://aiand.invalid/ HTTP/1.1\\r\\nHost: aiand.invalid\\r\\n" + handshakeHeader[1] + "\\r\\n\\r\\n");
     stage = 2;
   }
   if (stage === 2 && buf.includes("\\r\\n\\r\\n")) {
     const head = buf.toString("latin1");
     buf = Buffer.alloc(0);
     if (/Proxy-Authenticate: Negotiate\\r\\n/.test(head)) {
-      s.write("GET http://aiand.invalid/ HTTP/1.1\\r\\nHost: aiand.invalid\\r\\nProxy-Authorization: Negotiate ${NEGOTIATE_TOKEN}\\r\\n\\r\\n");
+      s.write("GET http://aiand.invalid/ HTTP/1.1\\r\\nHost: aiand.invalid\\r\\n" + handshakeHeader[1] + "\\r\\nProxy-Authorization: Negotiate ${NEGOTIATE_TOKEN}\\r\\n\\r\\n");
       stage = 3;
     }
   }
@@ -311,7 +317,7 @@ s.on("close", () => process.exit(0));
 `,
   );
   chmodSync(path, 0o755);
-  return { path, record };
+  return { path, record, argvRecord };
 }
 
 test("Negotiate: curl's token is relayed, the proxy host is what curl names, and no password reaches curl", {
@@ -329,9 +335,104 @@ test("Negotiate: curl's token is relayed, the proxy host is what curl names, and
     assert.equal(result.status, 200, bridge.failures().join("\n"));
     assert.deepEqual(proxy.signIns, ["Negotiate"]);
     const record = readFileSync(stub.record, "utf8");
-    assert.match(record, /^proxy-user = ":"\n/);
-    assert.match(record, /--proxy http:\/\/localhost:\d+ --proxy-negotiate/);
-    assert.match(record, /^-q /m);
+    const argv = readFileSync(stub.argvRecord, "utf8");
+    assert.match(
+      record,
+      /^proxy-user = ":"\npreproxy = "socks5h:\/\/127\.0\.0\.1:\d+"\nproxy-header = "X-Aiand-Handshake: [A-Za-z0-9_-]{24,}"\n/,
+    );
+    assert.doesNotMatch(argv, /--preproxy|socks5h|X-Aiand-Handshake/);
+    assert.match(argv, /--proxy http:\/\/localhost:\d+ --proxy-negotiate/);
+    assert.match(argv, /^-q /);
+  } finally {
+    await Promise.all([bridge.close(), proxy.close()]);
+  }
+});
+
+test("handshake listener rejects unauthenticated and wrong-secret local clients without breaking real curl", {
+  skip:
+    process.platform === "win32" || !curlNtlm
+      ? "needs Unix wrapper and system curl with NTLM"
+      : false,
+}, async () => {
+  const dir = mkdtempSync(join(root, "curl-race-"));
+  const wrapper = join(dir, "curl");
+  const probeLog = join(dir, "probes.json");
+  // Before handing off to the real curl, simulate another local user racing
+  // the SOCKS listener with a forged Proxy-Authorization (missing or wrong
+  // per-handshake secret). Both must be closed without consuming the handshake.
+  writeFileSync(
+    wrapper,
+    `#!${process.execPath}
+const net = require("node:net");
+const fs = require("node:fs");
+const { spawn } = require("node:child_process");
+const stdin = fs.readFileSync(0, "utf8");
+const match = /^preproxy = "([^"]+)"$/m.exec(stdin);
+if (!match) process.exit(2);
+const socks = new URL(match[1]);
+const proxy = new URL(process.argv[process.argv.indexOf("--proxy") + 1]);
+const port = Number(socks.port);
+const host = socks.hostname;
+
+function probeRogue(extraHeader) {
+  return new Promise((resolve) => {
+    const s = net.connect(port, host, () => s.write(Buffer.from([5, 1, 0])));
+    let step = 0;
+    let buf = Buffer.alloc(0);
+    let httpResponse = "";
+    s.on("data", (d) => {
+      buf = Buffer.concat([buf, d]);
+      if (step === 0 && buf.length >= 2) {
+        buf = buf.subarray(2);
+        const h = Buffer.from(proxy.hostname);
+        const p = Buffer.alloc(2);
+        p.writeUInt16BE(Number(proxy.port));
+        s.write(Buffer.concat([Buffer.from([5, 1, 0, 3, h.length]), h, p]));
+        step = 1;
+      }
+      if (step === 1 && buf.length >= 10) {
+        buf = buf.subarray(10);
+        s.write(
+          "GET http://aiand.invalid/ HTTP/1.1\\r\\nHost: aiand.invalid\\r\\n" +
+            (extraHeader ? extraHeader + "\\r\\n" : "") +
+            "Proxy-Authorization: NTLM forged\\r\\n\\r\\n",
+        );
+        step = 2;
+      } else if (step === 2) {
+        httpResponse += buf.toString("latin1");
+        buf = Buffer.alloc(0);
+      }
+    });
+    s.on("close", () => resolve({ step, httpResponse }));
+    s.on("error", () => resolve({ step, httpResponse }));
+  });
+}
+
+(async () => {
+  const noSecret = await probeRogue("");
+  const wrongSecret = await probeRogue("X-Aiand-Handshake: wrong-secret");
+  fs.writeFileSync(${JSON.stringify(probeLog)}, JSON.stringify({ noSecret, wrongSecret }));
+  const real = spawn(${JSON.stringify(curl)}, process.argv.slice(2), {
+    stdio: ["pipe", "inherit", "inherit"],
+  });
+  real.stdin.end(stdin);
+  real.on("exit", (code) => process.exit(code ?? 1));
+})();
+`,
+  );
+  chmodSync(wrapper, 0o755);
+  const proxy = await startAuthProxy({ schemes: ["NTLM"], ...USER });
+  const bridge = await startBridge({
+    routes: async () => [{ kind: "proxy", host: "127.0.0.1", port: proxy.port }],
+    auth: { platform: process.platform, curl: wrapper, credentials: USER },
+  });
+  try {
+    const result = await getThrough(bridge.url);
+    assert.equal(result.status, 200, bridge.failures().join("\n"));
+    assert.deepEqual(proxy.signIns, ["NTLM"]);
+    const probes = JSON.parse(readFileSync(probeLog, "utf8"));
+    assert.deepEqual(probes.noSecret, { step: 2, httpResponse: "" });
+    assert.deepEqual(probes.wrongSecret, { step: 2, httpResponse: "" });
   } finally {
     await Promise.all([bridge.close(), proxy.close()]);
   }
@@ -486,9 +587,21 @@ test("the bridge relaunch points every proxy variable at the bridge and drops th
     env: {},
     sea: true,
     platform: "linux",
+    execPath: "/opt/aiand",
     argv: ["/opt/aiand", "models", "--json"],
+    argv0: "aiand",
   });
   assert.deepEqual(bare.args, ["models", "--json"]);
+  const repeatedExec = bridgeRelaunchPlan({
+    ...base,
+    env: {},
+    sea: true,
+    platform: "linux",
+    execPath: "/opt/aiand",
+    argv: ["/opt/aiand", "/opt/aiand", "models", "--json"],
+    argv0: "aiand",
+  });
+  assert.deepEqual(repeatedExec.args, ["models", "--json"]);
   assert.deepEqual(Object.keys(windows.env).sort(), [
     "AIAND_PROXY_BRIDGE",
     "AIAND_PROXY_RELAUNCHED",
@@ -557,7 +670,7 @@ test("with no proxy variable, aiand follows AIAND_PROXY_PAC through its bridge, 
       AIAND_DEBUG: "1",
     });
     assert.equal(result.code, 0, result.stderr);
-    assert.equal(result.stdout, "[]\n");
+    assert.deepEqual(JSON.parse(result.stdout), { version: 1, models: [] });
     assert.match(
       result.stderr,
       /Proxy: AIAND_PROXY_PAC \(PAC http:\/\/127\.0\.0\.1:\d+\/basic\.pac\)/,

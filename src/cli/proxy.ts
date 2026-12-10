@@ -92,7 +92,10 @@ export function bridgeRelaunchPlan(opts: {
   // The bridge only tunnels, so the relaunch keeps the trusted roots this
   // process started with: no --use-system-ca here.
   const quiet = opts.execArgv.includes(QUIET_EHPA) ? [] : [QUIET_EHPA];
-  const seaArgs = opts.argv.slice(opts.argv0 !== undefined && opts.argv[1] === opts.argv0 ? 2 : 1);
+  const skipSecond =
+    opts.argv[1] !== undefined &&
+    (opts.argv[1] === opts.execPath || (opts.argv0 !== undefined && opts.argv[1] === opts.argv0));
+  const seaArgs = opts.argv.slice(skipSecond ? 2 : 1);
   const args = opts.sea ? seaArgs : [...quiet, ...opts.execArgv, ...opts.argv.slice(1)];
   return { cmd: opts.execPath, args, env };
 }

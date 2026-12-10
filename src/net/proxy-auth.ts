@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { windowsSystemTool } from "../cli/win-spawn.js";
@@ -122,6 +123,14 @@ function curlQuote(value: string): string {
 }
 
 const HANDSHAKE_TIMEOUT_MS = 20_000;
+const HANDSHAKE_HEADER = "x-aiand-handshake";
+
+function matchesSecret(head: Head, expected: Buffer): boolean {
+  const values = header(head, HANDSHAKE_HEADER);
+  if (values.length !== 1) return false;
+  const given = Buffer.from(values[0]!, "utf8");
+  return given.length === expected.length && timingSafeEqual(given, expected);
+}
 
 /**
  * One sign-in handshake through curl. `next` returns the next
@@ -132,7 +141,10 @@ export class CurlHandshake {
   readonly #server: Server;
   readonly #child: ReturnType<typeof spawn>;
   readonly #scheme: Scheme;
+  readonly #secret: Buffer;
+  readonly #pending = new Set<Socket>();
   #reader: SocketReader | null = null;
+  #firstHead: Head | null = null;
   #ready: Promise<SocketReader | null>;
   #closed = false;
 
@@ -141,27 +153,52 @@ export class CurlHandshake {
     child: ReturnType<typeof spawn>,
     scheme: Scheme,
     proxyHost: string,
+    secret: Buffer,
   ) {
     this.#server = server;
     this.#child = child;
     this.#scheme = scheme;
+    this.#secret = secret;
     this.#ready = new Promise((resolve) => {
-      const timer = setTimeout(() => resolve(null), HANDSHAKE_TIMEOUT_MS);
-      timer.unref();
-      child.once("exit", () => resolve(null));
-      child.once("error", () => resolve(null));
-      server.once("connection", (socket: Socket) => {
+      let settled = false;
+      const finish = (accepted: { reader: SocketReader; firstHead: Head } | null): void => {
+        if (settled) {
+          accepted?.reader.socket.destroy();
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
         server.close();
-        socket.on("error", () => {});
-        acceptSocks(socket, proxyHost).then(
-          (reader) => {
-            clearTimeout(timer);
-            this.#reader = reader;
-            resolve(reader);
+        for (const other of this.#pending) {
+          if (other !== accepted?.reader.socket) other.destroy();
+        }
+        this.#pending.clear();
+        this.#reader = accepted?.reader ?? null;
+        this.#firstHead = accepted?.firstHead ?? null;
+        resolve(this.#reader);
+      };
+      const timer = setTimeout(() => finish(null), HANDSHAKE_TIMEOUT_MS);
+      timer.unref();
+      child.once("exit", () => finish(null));
+      child.once("error", () => finish(null));
+      server.on("connection", (socket: Socket) => {
+        if (settled || this.#closed) {
+          socket.destroy();
+          return;
+        }
+        this.#pending.add(socket);
+        socket.on("close", () => this.#pending.delete(socket));
+        socket.on("error", () => socket.destroy());
+        acceptCurl(socket, proxyHost, secret).then(
+          (accepted) => {
+            if (settled || this.#closed) {
+              accepted.reader.socket.destroy();
+              return;
+            }
+            finish(accepted);
           },
           () => {
             socket.destroy();
-            resolve(null);
           },
         );
       });
@@ -178,15 +215,27 @@ export class CurlHandshake {
     const user = options.credentials
       ? `${options.credentials.username}:${options.credentials.password}`
       : ":";
-    // The credentials reach curl on stdin, never on its command line.
-    const config = `proxy-user = ${curlQuote(user)}\n`;
+    // Validate before opening the listener so an invalid credential leaves no socket behind.
+    const quotedUser = curlQuote(user);
+    const handshakeSecret = randomBytes(24).toString("base64url");
     const server = createServer();
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
       server.listen(0, "127.0.0.1", () => resolve());
     });
+    server.unref();
     const address = server.address();
     const port = typeof address === "object" && address ? address.port : 0;
+    // libcurl shares one proxy-user slot between --preproxy and --proxy, so
+    // putting credentials in the SOCKS URL would overwrite proxy-user (breaking
+    // NTLM and SSPI). Authenticate our curl with a per-handshake header passed
+    // only on stdin (-K -), never on argv and never relayed off loopback.
+    const config = [
+      `proxy-user = ${quotedUser}`,
+      `preproxy = ${curlQuote(`socks5h://127.0.0.1:${port}`)}`,
+      `proxy-header = ${curlQuote(`X-Aiand-Handshake: ${handshakeSecret}`)}`,
+      "",
+    ].join("\n");
     const proxyHost = options.proxy.host.includes(":")
       ? `[${options.proxy.host}]`
       : options.proxy.host;
@@ -199,8 +248,6 @@ export class CurlHandshake {
       "-",
       "--max-time",
       String(HANDSHAKE_TIMEOUT_MS / 1000),
-      "--preproxy",
-      `socks5h://127.0.0.1:${port}`,
       "--proxy",
       `http://${proxyHost}:${options.proxy.port}`,
       options.scheme === "Negotiate" ? "--proxy-negotiate" : "--proxy-ntlm",
@@ -214,7 +261,13 @@ export class CurlHandshake {
     });
     child.stdin?.on("error", () => {});
     child.stdin?.end(config);
-    return new CurlHandshake(server, child, options.scheme, options.proxy.host);
+    return new CurlHandshake(
+      server,
+      child,
+      options.scheme,
+      options.proxy.host,
+      Buffer.from(handshakeSecret, "utf8"),
+    );
   }
 
   /** curl's next Proxy-Authorization value, after passing it `challenge`. */
@@ -224,8 +277,14 @@ export class CurlHandshake {
     if (challenge !== null) reader.socket.write(challengeResponse(challenge));
     try {
       for (;;) {
-        const head = await withTimeout(reader.head(false), HANDSHAKE_TIMEOUT_MS);
-        if (head === null) return null;
+        let head: Head | null;
+        if (this.#firstHead !== null) {
+          head = this.#firstHead;
+          this.#firstHead = null;
+        } else {
+          head = await withTimeout(reader.head(false), HANDSHAKE_TIMEOUT_MS);
+        }
+        if (head === null || !matchesSecret(head, this.#secret)) return null;
         const authorization = header(head, "proxy-authorization")[0];
         if (authorization === undefined) {
           reader.socket.write(challengeResponse(this.#scheme));
@@ -242,6 +301,8 @@ export class CurlHandshake {
   close(): void {
     this.#closed = true;
     this.#server.close();
+    for (const socket of this.#pending) socket.destroy();
+    this.#pending.clear();
     this.#reader?.socket.destroy();
     if (this.#child.exitCode === null && this.#child.signalCode === null) this.#child.kill();
   }
@@ -289,19 +350,38 @@ function canonicalHost(host: string): string {
 }
 
 /**
- * Answer curl's SOCKS5 greeting and CONNECT, as a server that accepts only
- * "no authentication" and only the proxy host aiand named, whether curl
- * sends it as a name or as an IPv4 or IPv6 address.
+ * Answer curl's SOCKS5 greeting and CONNECT, then verify the per-handshake
+ * secret header on curl's first HTTP request before accepting the connection.
+ */
+async function acceptCurl(
+  socket: Socket,
+  proxyHost: string,
+  expectedSecret: Buffer,
+): Promise<{ reader: SocketReader; firstHead: Head }> {
+  const reader = await acceptSocks(socket, proxyHost);
+  const firstHead = await withTimeout(reader.head(false), HANDSHAKE_TIMEOUT_MS);
+  if (firstHead === null || !matchesSecret(firstHead, expectedSecret)) {
+    throw new Error("unauthenticated handshake connection");
+  }
+  return { reader, firstHead };
+}
+
+/**
+ * Answer curl's SOCKS5 greeting and CONNECT, accepting only the proxy host
+ * aiand named, whether curl sends it as a name or as an IPv4 or IPv6 address.
  */
 async function acceptSocks(socket: Socket, proxyHost: string): Promise<SocketReader> {
   const reader = new SocketReader(socket);
   const [version, count] = await reader.bytes(2);
-  if (version !== 5 || count === undefined) throw new Error("not SOCKS5");
+  if (version !== 5 || count === undefined || count === 0) throw new Error("not SOCKS5");
   const methods = await reader.bytes(count);
-  if (!methods.includes(0)) throw new Error("no usable SOCKS method");
+  if (!methods.includes(0)) {
+    socket.write(Buffer.from([5, 0xff]));
+    throw new Error("no usable SOCKS method");
+  }
   socket.write(Buffer.from([5, 0]));
-  const [, command, , type] = await reader.bytes(4);
-  if (command !== 1) throw new Error("not a SOCKS CONNECT");
+  const [connectVersion, command, , type] = await reader.bytes(4);
+  if (connectVersion !== 5 || command !== 1) throw new Error("not a SOCKS CONNECT");
   let host: string;
   if (type === 3) {
     const [length = 0] = await reader.bytes(1);

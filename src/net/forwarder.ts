@@ -4,6 +4,7 @@ import { isIP, type Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import { isUnspecified, type Route } from "./pac.js";
 import type { AuthOptions } from "./proxy-auth.js";
+import { isLoopback } from "./proxy-config.js";
 import { connectSocket, ProxySessions, TunnelError } from "./proxy-session.js";
 import type { Head } from "./socket-reader.js";
 
@@ -114,15 +115,32 @@ const PLAIN_SAFE_HEADERS = new Set([
   "te",
 ]);
 
+/** Query parameter names that commonly carry a secret. */
+const CREDENTIAL_PARAM = /auth|token|key|secret|session|passw|credential|sig|code/i;
+/** Request headers that carry credentials and must not cross plain http off loopback. */
+const SENSITIVE_PLAIN_HEADERS = new Set(["authorization", "x-api-key", "cookie"]);
+
+function hasPlainCredentials(req: IncomingMessage, target: URL): boolean {
+  for (let i = 0; i < req.rawHeaders.length; i += 2) {
+    if (SENSITIVE_PLAIN_HEADERS.has(req.rawHeaders[i]!.toLowerCase())) return true;
+  }
+  for (const name of target.searchParams.keys()) {
+    if (CREDENTIAL_PARAM.test(name)) return true;
+  }
+  return false;
+}
+
 /**
  * Whether a plain http request may go through a proxy, which can read it.
- * Only a plain fetch qualifies: no body, no header outside a short
+ * Only a plain fetch qualifies: GET or HEAD, no body, no header outside a short
  * allowlist, no user name or password, no query parameter named like a
  * credential, and no long token-like run in a header value, the path or the
  * query (where keys, refresh tokens and signed links travel).
  * Anything else needs https, where it stays inside a tunnel.
  */
 function plainFetchMayUseProxy(req: IncomingMessage, target: URL, body: Buffer): boolean {
+  const method = (req.method ?? "GET").toUpperCase();
+  if (method !== "GET" && method !== "HEAD") return false;
   if (body.length > 0 || target.username !== "" || target.password !== "") return false;
   for (let i = 0; i < req.rawHeaders.length; i += 2) {
     const name = req.rawHeaders[i]!.toLowerCase();
@@ -132,7 +150,7 @@ function plainFetchMayUseProxy(req: IncomingMessage, target: URL, body: Buffer):
     if (TOKEN_RUN.test(req.rawHeaders[i + 1]!)) return false;
   }
   for (const name of target.searchParams.keys()) {
-    if (/auth|token|key|secret|session|passw|credential|sig|code/i.test(name)) return false;
+    if (CREDENTIAL_PARAM.test(name)) return false;
   }
   // Checked as sent and decoded (repeatedly, so double encoding hides nothing);
   // an encoding that does not decode is refused rather than guessed at.
@@ -204,6 +222,11 @@ async function forwardPlain(
     try {
       if (route.kind === "direct") {
         log(`${target.host}: DIRECT`);
+        if (!isLoopback(host) && hasPlainCredentials(req, target)) {
+          throw new TunnelError(
+            `a plain http request to ${target.host} carries credentials, so aiand does not send it off loopback in clear text; use https`,
+          );
+        }
         const socket = await connectSocket(host, port);
         const lines = [`${method} ${target.pathname}${target.search} HTTP/1.1`];
         for (const [name, value] of headers) lines.push(`${name}: ${value}`);
