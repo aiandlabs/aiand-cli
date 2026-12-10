@@ -1199,6 +1199,14 @@ function Initialize-OfflineBundle {
                 if (-not $expanded) {
                     Get-ChildItem -LiteralPath $dir -Force | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
                     $tarReason = Expand-BundleWithTar -Archive $archive -Destination $dir -Flags '-xf'
+                    if ($null -ne $tarReason) {
+                        $unzipCmd = Get-Command unzip -ErrorAction SilentlyContinue
+                        if ($unzipCmd) {
+                            Get-ChildItem -LiteralPath $dir -Force | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+                            $null = & $unzipCmd.Source -q $archive -d $dir 2>&1
+                            if ($LASTEXITCODE -eq 0) { $tarReason = $null }
+                        }
+                    }
                     if ($null -ne $tarReason) { throw (Format-PrebuiltText "error: could not unpack the offline bundle ${from}: $reason $tarReason; unpack it yourself and pass the directory to --from. $unchanged") }
                 }
             }
