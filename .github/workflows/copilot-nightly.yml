@@ -1,0 +1,64 @@
+name: Copilot CLI nightly model audit
+
+# Run the offline Copilot CLI release-channel smoke and request-model audit nightly.
+on:
+  schedule:
+    - cron: "3 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: [stable, latest, next]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.23.4
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - name: Resolve Copilot CLI release channel
+        id: release
+        env:
+          CHANNEL: ${{ matrix.channel }}
+        run: |
+          set -euo pipefail
+          version="$(node scripts/agent-release-channels.mjs copilot "$CHANNEL")"
+          if [ -z "$version" ]; then
+            if [ "$CHANNEL" = "next" ]; then
+              printf 'SKIP copilot next: no published prerelease dist-tag is available\n'
+              printf 'skip=true\n' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            printf 'FAIL copilot %s resolved no version\n' "$CHANNEL" >&2
+            exit 1
+          fi
+          printf 'Copilot CLI release: channel=%s version=%s\n' "$CHANNEL" "$version"
+          printf 'skip=false\nversion=%s\n' "$version" >> "$GITHUB_OUTPUT"
+      - name: Install selected Copilot CLI release
+        if: steps.release.outputs.skip != 'true'
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          # Override .npmrc min-release-age only for this ephemeral audit install so
+          # newly published latest/next releases are tested without changing repo policy.
+          NPM_CONFIG_MIN_RELEASE_AGE=0 npm install -g --ignore-scripts "@github/copilot@${VERSION}"
+      - name: Verify installed release and run offline smoke
+        if: steps.release.outputs.skip != 'true'
+        env:
+          CHANNEL: ${{ matrix.channel }}
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          node scripts/copilot-smoke.mjs "$CHANNEL" "$VERSION"

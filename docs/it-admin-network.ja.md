@@ -23,7 +23,7 @@
 
 ## 企業プロキシと CA 証明書
 
-`aiand` は、`relaunchPlan` による再起動を通じて `HTTPS_PROXY`/`HTTP_PROXY`(および表にある小文字形式)を読み取ります。この再起動では `NODE_USE_ENV_PROXY=1` を設定し、Node の `--use-system-ca` フラグを追加します。`NO_PROXY` を含むプロキシ環境設定は Node が処理します。`NO_PROXY` は Node に委譲され、aiand がローカルで解析するものではありません。企業プロキシを経由させないオリジンに使用してください。
+`aiand` は、`relaunchPlan` による再起動を通じて `HTTPS_PROXY`/`HTTP_PROXY`(および表にある小文字形式)を読み取ります。この再起動では `NODE_USE_ENV_PROXY=1` を設定し、Windows と macOS では Node の `--use-system-ca` フラグを追加します。`NO_PROXY` を含むプロキシ環境設定は Node が処理します。`NO_PROXY` は Node に委譲され、aiand がローカルで解析するものではありません。企業プロキシを経由させないオリジンに使用してください。
 
 | 設定または Node.js バージョン | 環境変数プロキシのサポート |
 | --- | --- |
@@ -32,9 +32,9 @@
 | `v22.21.0` | はい |
 | 安全に利用するための要件: **Node.js 22.21 以降** |  |
 
-この再起動では `--use-system-ca` が追加されるため、企業の CA がオペレーティングシステムの証明書ストアにインストールされていれば、この経路で利用できます。企業の CA がそのストアにない場合は、`aiand` を起動する前に、その CA を含む PEM ファイルのパスを `NODE_EXTRA_CA_CERTS` に設定してください。TLS 検証を無効にして証明書エラーを回避しないでください。
+`aiand` はプロキシの有無にかかわらず、起動のたびにオペレーティングシステムの証明書ストアを信頼します。そのため、企業の CA がこのストアにインストールされていれば、変数を設定しなくても利用できます。この再起動では、Windows と macOS で `--use-system-ca` も追加されます(Linux では `SSL_CERT_FILE` と `SSL_CERT_DIR` を読まないよう、CLI 自身がディストリビューションの CA バンドルを読み込みます)。企業の CA がそのストアにない場合は、`aiand` を起動する前に、その CA を含む PEM ファイルのパスを `NODE_EXTRA_CA_CERTS` に設定してください。TLS 検証を無効にして証明書エラーを回避しないでください。インストーラーとコーディングエージェントについては、[企業のルート証明書ガイド](it-admin-certificates.ja.md)を参照してください。
 
-あらかじめ `NODE_USE_ENV_PROXY=1` を設定すると `relaunchPlan` がバイパスされるため、この経路では `--use-system-ca` が自動的に追加されません。CLI は `HTTPS_PROXY` または `HTTP_PROXY` が設定されている場合に `NODE_USE_ENV_PROXY` を自身で設定するため、管理者が設定する必要はありません。管理者が Node 22 で `NODE_USE_ENV_PROXY=1` を自分で設定すると、Node は `EnvHttpProxyAgent is experimental` という警告を出力します。`NODE_OPTIONS` に `--disable-warning=UNDICI-EHPA` を追加すると、その警告だけを抑制できます。すべての警告を隠す `NODE_NO_WARNINGS` は使用しないでください。明示的な Node フラグを使用する管理者は、再起動に頼らず、必要な CA の動作を自分で設定する必要があります。
+あらかじめ `NODE_USE_ENV_PROXY=1` を設定すると `relaunchPlan` がバイパスされるため、この経路では `--use-system-ca` が自動的に追加されません。CLI は `HTTPS_PROXY` または `HTTP_PROXY` が設定されている場合に `NODE_USE_ENV_PROXY` を自身で設定するため、管理者が設定する必要はありません。管理者が Node 22 で `NODE_USE_ENV_PROXY=1` を自分で設定すると、Node は `EnvHttpProxyAgent is experimental` という警告を出力します。`NODE_OPTIONS` に `--disable-warning=UNDICI-EHPA` を追加すると、その警告だけを抑制できます。すべての警告を隠す `NODE_NO_WARNINGS` は使用しないでください。この経路でも CLI はオペレーティングシステムの証明書ストアを自身で追加するため、そこにインストールされたルート証明書のために CA のフラグを指定する必要はありません。
 
 ## コーディングエージェントの独立した通信
 
