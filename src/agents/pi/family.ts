@@ -21,12 +21,14 @@ import {
   recordAddedState,
 } from "../snapshot.js";
 import type {
+  DisableInput,
   DisableResult,
   EnableInput,
   EnableResult,
   ProbeDetail,
   ProbeResult,
 } from "../types.js";
+import { OFF_AGENT_LOCK_WAIT_MS, withAgentConfigLock } from "./lock.js";
 import {
   aiandProvider,
   dropPiProvider,
@@ -36,8 +38,6 @@ import {
   parseConfigQuiet,
   routingStillOurs,
   withInstallTelemetryOff,
-  withoutInstallTelemetryOff,
-  withoutPiKeyExportGuard,
   withPiKeyExportGuard,
 } from "./ownership.js";
 import { buildPiProvider, piBaseUrl } from "./provider.js";
@@ -79,7 +79,7 @@ export type PiFamilyCore = {
   bakedBaseUrl(): Promise<string | undefined>;
   enableGuard(): Promise<void>;
   enable(input: EnableInput): Promise<EnableResult>;
-  disable(): Promise<DisableResult>;
+  disable(input?: DisableInput): Promise<DisableResult>;
   refreshKey(input: { apiKey: string; previousKey?: string }): Promise<boolean>;
 };
 
@@ -174,7 +174,7 @@ export function createPiFamily(spec: PiFamilySpec): PiFamilyCore {
     });
   }
 
-  async function enable(input: EnableInput): Promise<EnableResult> {
+  async function enableUnlocked(input: EnableInput): Promise<EnableResult> {
     const paths = { models: modelsPath(), auth: authPath(), settings: settingsPath() };
     const raw = {
       models: await readTextIfExists(paths.models),
@@ -362,7 +362,7 @@ export function createPiFamily(spec: PiFamilySpec): PiFamilyCore {
     };
   }
 
-  async function disable(): Promise<DisableResult> {
+  async function disableUnlocked(): Promise<DisableResult> {
     const paths = { models: modelsPath(), auth: authPath(), settings: settingsPath() };
     const added = await getAddedState<PiRecord>(id);
     const raw = {
@@ -440,18 +440,10 @@ export function createPiFamily(spec: PiFamilySpec): PiFamilyCore {
       }
 
       // settings.json: hand back the defaultProvider on replaced and the
-      // defaultModel on set aside or wrote. An extension entry we added
-      // leaves with them; one that predated aiand stays the user's.
+      // defaultModel on set aside or wrote. An extension entry or telemetry
+      // flag we added leaves with them; values that predated aiand stay.
       const handedBack = handBackSettings(raw.settings, added);
       notes.push(...handedBack.notes);
-      if (added?.addedKeyExportGuard === true) {
-        handedBack.text = withoutPiKeyExportGuard(handedBack.text);
-      }
-      if (added?.addedInstallTelemetryOff === true) {
-        const telemetry = withoutInstallTelemetryOff(handedBack.text);
-        handedBack.text = telemetry.text;
-        notes.push(...telemetry.notes);
-      }
       await writeStrippedJsonc(
         id,
         paths.settings,
@@ -544,13 +536,7 @@ export function createPiFamily(spec: PiFamilySpec): PiFamilyCore {
         // record. Values the user changed in between are theirs and stay.
         const handedBack = handBackSettings(rawStale, added);
         next = handedBack.text;
-        if (added?.addedKeyExportGuard === true) next = withoutPiKeyExportGuard(next);
         notes.push(...handedBack.notes);
-        if (added?.addedInstallTelemetryOff === true) {
-          const telemetry = withoutInstallTelemetryOff(next);
-          next = telemetry.text;
-          notes.push(...telemetry.notes);
-        }
       }
       const mode: Record<typeof kind, number | undefined> = {
         auth: added?.previousAuthMode,
@@ -576,7 +562,10 @@ export function createPiFamily(spec: PiFamilySpec): PiFamilyCore {
     return { stripped, notes };
   }
 
-  async function refreshKey(input: { apiKey: string; previousKey?: string }): Promise<boolean> {
+  async function refreshKeyUnlocked(input: {
+    apiKey: string;
+    previousKey?: string;
+  }): Promise<boolean> {
     // Gated like disable(): our stamp, or a live record whose
     // routing still proves itself ours. A repointed block (stamp
     // kept or dropped) is the user's — swapping our orphaned key
@@ -643,8 +632,9 @@ export function createPiFamily(spec: PiFamilySpec): PiFamilyCore {
     probe,
     bakedBaseUrl: async () => (await probeDetail()).baseUrl,
     enableGuard,
-    enable,
-    disable,
-    refreshKey,
+    enable: (input) => withAgentConfigLock(spec, () => enableUnlocked(input)),
+    disable: (input) =>
+      withAgentConfigLock(spec, disableUnlocked, input?.lockWaitMs ?? OFF_AGENT_LOCK_WAIT_MS),
+    refreshKey: (input) => withAgentConfigLock(spec, () => refreshKeyUnlocked(input)),
   };
 }

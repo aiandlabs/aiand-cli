@@ -672,6 +672,7 @@ describe("claude on", () => {
     const jsonStatus = await runCli(["claude", "status", "--json"], { env });
     assert.equal(jsonStatus.code, 0, jsonStatus.stderr);
     const parsed = JSON.parse(jsonStatus.stdout);
+    assert.equal(parsed.version, 1);
     assert.equal(parsed.state, "unknown");
     assert.equal(parsed.model, null);
     assert.equal(parsed.error, message);

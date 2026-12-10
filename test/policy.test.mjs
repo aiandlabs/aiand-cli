@@ -9,6 +9,7 @@ import {
   MACOS_POLICY_PATH,
   readLinuxPolicy,
   readMacOSPolicy,
+  readManagedPolicy,
   readWindowsPolicy,
   WINDOWS_MACHINE_POLICY_KEY,
   WINDOWS_USER_POLICY_KEY,
@@ -637,4 +638,77 @@ test("fails closed on malformed Windows registry output and invalid policy setti
     });
     await assertWindowsPolicyError(() => readWindows(fake), { key });
   }
+});
+
+async function assertSelectedReader(platform, selectedReader) {
+  const expected = {
+    settings: { telemetry: false },
+    sources: { telemetry: `${platform} policy` },
+  };
+  const calls = [];
+  const reader = (name) => () => {
+    calls.push(name);
+    assert.equal(name, selectedReader, "only the selected platform reader may run");
+    return expected;
+  };
+
+  const loaded = await readManagedPolicy({
+    platform,
+    readLinux: reader("readLinux"),
+    readMacOS: reader("readMacOS"),
+    readWindows: reader("readWindows"),
+  });
+
+  assert.equal(loaded, expected, "the reader's LoadedPolicy is returned unchanged");
+  assert.deepEqual(calls, [selectedReader]);
+}
+
+test("readManagedPolicy selects the Linux reader", async () => {
+  await assertSelectedReader("linux", "readLinux");
+});
+
+test("readManagedPolicy selects the macOS reader", async () => {
+  await assertSelectedReader("darwin", "readMacOS");
+});
+
+test("readManagedPolicy selects the Windows reader", async () => {
+  await assertSelectedReader("win32", "readWindows");
+});
+
+test("readManagedPolicy returns no locks on unsupported platforms", async () => {
+  const calls = [];
+  const reader = (name) => () => {
+    calls.push(name);
+    return { settings: { telemetry: false }, sources: { telemetry: name } };
+  };
+
+  assert.deepEqual(
+    await readManagedPolicy({
+      platform: "freebsd",
+      readLinux: reader("readLinux"),
+      readMacOS: reader("readMacOS"),
+      readWindows: reader("readWindows"),
+    }),
+    { settings: {}, sources: {} },
+  );
+  assert.deepEqual(calls, []);
+});
+
+test("readManagedPolicy propagates reader failures", async () => {
+  const failure = new CliError('Managed policy "/etc/aiand/policy.json" could not be read.');
+
+  await assert.rejects(
+    readManagedPolicy({
+      platform: "linux",
+      readLinux: () => {
+        throw failure;
+      },
+      readMacOS: () => assert.fail("the macOS reader must not run"),
+      readWindows: () => assert.fail("the Windows reader must not run"),
+    }),
+    (error) => {
+      assert.equal(error, failure, "the original CliError is neither swallowed nor rewritten");
+      return true;
+    },
+  );
 });

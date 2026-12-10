@@ -402,6 +402,13 @@ added, and leaves a value you changed in between. The key sits in that file
 while Copilot is wired, so keep it out of a dotfiles repo. `--model native`
 leaves settings.json's model as it is.
 
+Both `aiand copilot` and `aiand run-agent copilot` pass
+`--deny-tool=shell(aiand key export)` so Copilot CLI denies that direct shell
+command. This is launch-only protection: after permanent wiring, a bare
+`copilot` invocation is not protected. It is command policy, not an OS
+filesystem or network sandbox. It does not prevent indirect invocation, other
+programs, or reads of the key-bearing `providers.json`.
+
 ## GitHub Copilot app
 
 The desktop app takes the same wiring through its own provider store, and

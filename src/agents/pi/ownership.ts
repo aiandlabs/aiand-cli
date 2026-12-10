@@ -224,7 +224,7 @@ export function withInstallTelemetryOff(text: string): { text: string; added: bo
 }
 
 /** Drop the `false` on wrote; a value changed since then is the user's. */
-export function withoutInstallTelemetryOff(text: string): { text: string; notes: string[] } {
+function withoutInstallTelemetryOff(text: string): { text: string; notes: string[] } {
   const value = (text.trim() ? parseWrittenObject(text) : {})[PI_INSTALL_TELEMETRY_KEY];
   if (value === false) return { text: jsoncDelete(text, [PI_INSTALL_TELEMETRY_KEY]), notes: [] };
   if (value === undefined) return { text, notes: [] };
@@ -308,6 +308,14 @@ export function handBackSettings(
         : jsoncDelete(out, ["defaultProvider"]);
   } else if (settings.defaultProvider !== undefined) {
     notes.push("left defaultProvider because you edited it");
+  }
+  if (added?.addedKeyExportGuard === true) {
+    out = withoutPiKeyExportGuard(out);
+  }
+  if (added?.addedInstallTelemetryOff === true) {
+    const telemetry = withoutInstallTelemetryOff(out);
+    out = telemetry.text;
+    notes.push(...telemetry.notes);
   }
   return { text: out, notes };
 }

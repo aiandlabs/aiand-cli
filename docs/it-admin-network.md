@@ -295,6 +295,10 @@ storage.googleapis.com
 unofficial-builds.nodejs.org
 ```
 
+## Telemetry and managed policy
+
+The direct CLI has no separate automatic telemetry reporter or telemetry destination. When managed telemetry is absent or `true`, `aiand run` and `aiand chat` send optional `X-Aiand-Metrics: true` inference request metadata. A managed `telemetry: false` omits only that header, without blocking inference or explicit `aiand usage` reads. It does not govern coding agents' independent traffic.
+
 ## Corporate proxy and CA certificates
 
 `aiand` reads `HTTPS_PROXY`/`HTTP_PROXY` (and the lowercase forms in the table) through the relaunch in `relaunchPlan`. The relaunch sets `NODE_USE_ENV_PROXY=1` and adds Node's `--use-system-ca` flag. Node handles the proxy environment configuration, including `NO_PROXY`: `NO_PROXY` is delegated to Node rather than parsed locally. Use it for origins that must bypass the corporate proxy.
@@ -312,4 +316,4 @@ Pre-setting `NODE_USE_ENV_PROXY=1` bypasses `relaunchPlan`, so that path does no
 
 ## Coding agents have independent traffic
 
-Coding agents have their own HTTP clients. Variables inherited by an opened agent do not make aiand's proxy relaunch a guarantee about that agent's independent traffic. Configure each agent's proxy and CA according to that agent's documentation. Beyond the hosts listed for it, an agent also reaches any URL its web-fetch tool or an MCP server you add is pointed at.
+Coding agents have their own HTTP clients. Variables inherited by an opened agent do not make aiand's proxy relaunch a guarantee about that agent's independent traffic. Configure each agent's proxy and CA according to that agent's documentation. Beyond the hosts listed for it, an agent also reaches any URL its web-fetch tool or an MCP server you add is pointed at. The unconditional Codex Statsig/OTEL shutdown (`statsig_gates = false` and `metrics_exporter = "none"`) and the Copilot launcher's `COPILOT_OFFLINE=true` safeguard remain in force independently of managed `telemetry`.
