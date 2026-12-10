@@ -17,6 +17,7 @@ const AGENTS = [
     packageName: "@earendil-works/pi-coding-agent",
     stable: PI_VERSION,
     latest: "0.88.1",
+    nextTag: "next",
     next: "0.89.0-next.2",
   },
   {
@@ -24,6 +25,7 @@ const AGENTS = [
     packageName: "jouzu",
     stable: JOUZU_VERSION,
     latest: "0.2.6",
+    nextTag: "next",
     next: "0.3.0-next.1",
   },
   {
@@ -31,7 +33,8 @@ const AGENTS = [
     packageName: "@github/copilot",
     stable: COPILOT_VERSION,
     latest: "1.0.90",
-    next: "1.1.0-next.1",
+    nextTag: "prerelease",
+    next: "1.0.125-0",
   },
 ];
 
@@ -66,6 +69,7 @@ case "$2" in
   "@earendil-works/pi-coding-agent@latest") printf '%s\\n' "0.88.1" ;;
   "jouzu@latest") printf '%s\\n' "0.2.6" ;;
   "@github/copilot@latest") printf '%s\\n' "1.0.90" ;;
+  "@github/copilot@prerelease") printf '%s\\n' "1.0.125-0" ;;
   *) printf '%s\\n' "unexpected npm arguments: $*" >&2; exit 9 ;;
 esac`,
   );
@@ -124,9 +128,9 @@ test("resolves latest and next from the selected package dist-tags", () => {
   }
   assert.deepEqual(
     calls,
-    AGENTS.flatMap(({ packageName }) => [
+    AGENTS.flatMap(({ packageName, nextTag }) => [
       [packageName, "latest"],
-      [packageName, "next"],
+      [packageName, nextTag],
     ]),
   );
 });
@@ -181,11 +185,16 @@ test("the command prints the resolved version without host or network access", (
   assert.equal(unavailable.result.stderr, "");
   assert.deepEqual(unavailable.npmArgs, ["view", "jouzu@next", "version"]);
 
+  const copilotPrerelease = runCommand(t, "copilot", "next", { version: "1.0.125-0" });
+  assert.equal(copilotPrerelease.result.status, 0, copilotPrerelease.result.stderr);
+  assert.equal(copilotPrerelease.result.stderr, "");
+  assert.deepEqual(copilotPrerelease.npmArgs, ["view", "@github/copilot@prerelease", "version"]);
+
   const copilotUnavailable = runCommand(t, "copilot", "next", { mode: "missing-next" });
   assert.equal(copilotUnavailable.result.status, 0, copilotUnavailable.result.stderr);
   assert.equal(copilotUnavailable.result.stdout, "");
   assert.equal(copilotUnavailable.result.stderr, "");
-  assert.deepEqual(copilotUnavailable.npmArgs, ["view", "@github/copilot@next", "version"]);
+  assert.deepEqual(copilotUnavailable.npmArgs, ["view", "@github/copilot@prerelease", "version"]);
 
   const failure = runCommand(t, "pi", "latest", { mode: "failure" });
   assert.notEqual(failure.result.status, 0);
