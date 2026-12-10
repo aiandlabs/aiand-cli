@@ -42,8 +42,8 @@ the way every other managed application needs it. Nothing else is required for
 - `AIAND_SYSTEM_CA=0` stops the CLI adding the store itself and passing it on
   to agents (below). Trust settings made elsewhere still apply:
   `NODE_EXTRA_CA_CERTS`, `NODE_USE_SYSTEM_CA=1` or `--use-system-ca` set by an
-  administrator, the `--use-system-ca` the proxy relaunch adds, and the one
-  the release binaries are built with.
+  administrator, the `--use-system-ca` the proxy relaunch adds on Windows and
+  macOS, and the one the release binaries are built with.
 - When a request does fail on the certificate, the CLI says so in plain words:
   `Could not reach https://api.aiand.com: its certificate is not trusted on this
   computer.`, followed by what to do. `aiand status` prints the same reason in
@@ -91,9 +91,14 @@ process only, and to nothing else on the machine:
   is set only when the store holds such roots. `aiand logout --all` deletes it
   with the rest of the config folder.
 
-A variable that is already set is left as it is. `SSL_CERT_FILE` is never set:
-on Linux it replaces Codex's store instead of adding to it. The variables are
-inherited by what the agent itself runs.
+A variable that is already set is left as it is, except on Linux when
+`NODE_EXTRA_CA_CERTS` points to a readable PEM file: because Linux does not set
+`NODE_USE_SYSTEM_CA=1`, `aiand` writes a combined `system-ca.pem` holding both
+that file's certificates and the store's extra roots and points
+`NODE_EXTRA_CA_CERTS` at it (falling back to the caller's value if the file
+cannot be read). `SSL_CERT_FILE` is never set: on Linux it replaces Codex's
+store instead of adding to it. The variables are inherited by what the agent
+itself runs.
 
 | Agent | Reads the store by itself | Running the agent directly, without `aiand` |
 | --- | --- | --- |

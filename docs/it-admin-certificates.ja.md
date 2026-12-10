@@ -20,7 +20,7 @@ HTTPS を検査するネットワーク(ゲートウェイがすべてのサイ�
 - これはプロキシの有無にかかわらず同じです。CLI は最初のリクエストの前に、Node.js 自身のシステムストア機能(`node --use-system-ca` が読むのと同じストア)を使ってストアを読み込みます。リリース版のバイナリは `--use-system-ca` 付きでビルドされています。
 - Linux では、ストアはディストリビューションのバンドルファイルです。`/etc/ssl/certs/ca-certificates.crt`、`/etc/pki/tls/certs/ca-bundle.crt`、`/etc/ssl/ca-bundle.pem`、`/etc/pki/tls/cacert.pem`、`/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem`、`/etc/ssl/cert.pem` のうち、最初に存在するものを使います。`SSL_CERT_FILE` と `SSL_CERT_DIR` は読みません。これらはプロジェクトの環境(`.envrc` や開発コンテナー)から設定できるため、API キーを送るリクエストが信頼するルート証明書をそれらに決めさせないためです。ルート証明書はバンドルにインストールするか、`NODE_EXTRA_CA_CERTS` を使ってください。
 - 要件: Node.js 22.21 以降(CLI の動作要件と同じ)。古い Node.js はストアを読めません。その場合は、企業のルート証明書を含む PEM ファイルを `NODE_EXTRA_CA_CERTS` に設定してください。
-- `AIAND_SYSTEM_CA=0` を設定すると、CLI が自身でストアを追加する動作と、エージェントにストアを引き渡す動作(後述)が止まります。ほかで行われた信頼の設定は引き続き有効です: `NODE_EXTRA_CA_CERTS`、管理者が設定した `NODE_USE_SYSTEM_CA=1` や `--use-system-ca`、プロキシのための再起動が追加する `--use-system-ca`、リリース版のバイナリに組み込まれた `--use-system-ca`。
+- `AIAND_SYSTEM_CA=0` を設定すると、CLI が自身でストアを追加する動作と、エージェントにストアを引き渡す動作(後述)が止まります。ほかで行われた信頼の設定は引き続き有効です: `NODE_EXTRA_CA_CERTS`、管理者が設定した `NODE_USE_SYSTEM_CA=1` や `--use-system-ca`、Windows と macOS でプロキシのための再起動が追加する `--use-system-ca`、リリース版のバイナリに組み込まれた `--use-system-ca`。
 - 証明書が原因でリクエストが失敗した場合、CLI はそのことをはっきり表示します: `Could not reach https://api.aiand.com: its certificate is not trusted on this computer.` と、その後に対処方法を表示します。`aiand status` は「Check your network and retry.」の代わりに同じ理由を表示し、`aiand status --json` は `auth.reason` にその理由を入れます。
 
 ## インストーラー
@@ -46,7 +46,7 @@ HTTPS を検査するネットワーク(ゲートウェイがすべてのサイ�
 - `NODE_USE_SYSTEM_CA=1`(Windows と macOS のみ): エージェントの Node.js(22.19 以降。エージェントのランタイムは `aiand` が必要とする Node.js より古いことがあります)や Bun(1.2.23 以降)がストアを読むようになります。Linux では `SSL_CERT_FILE` と `SSL_CERT_DIR` を読んでしまうため設定しません。
 - `NODE_EXTRA_CA_CERTS`: aiand の設定フォルダー(既定では `~/.config/aiand/`、Windows では `%USERPROFILE%\.config\aiand\`)にある `system-ca.pem` を指します。Pi、Oh My Pi、Jouzu と `npm` にだけ設定し、自身でストアを読むエージェントにはファイルを作りません。このファイルには、ストアにあって Node.js 自身のルート証明書にないものが入っており、起動のたびにストアから書き直されます。そのようなルート証明書がストアにある場合にだけ設定します。`aiand logout --all` は、設定フォルダーのほかのファイルと一緒にこのファイルも削除します。
 
-すでに設定されている変数はそのままにします。`SSL_CERT_FILE` は設定しません。Linux では、この変数は Codex のストアに追加されるのではなく、ストアを置き換えてしまうためです。これらの変数は、エージェントが実行するプロセスにも引き継がれます。
+すでに設定されている変数はそのままにします。ただし Linux で `NODE_EXTRA_CA_CERTS` が読み取り可能な PEM ファイルを指している場合は例外です。Linux では `NODE_USE_SYSTEM_CA=1` を設定しないため、そのファイルの証明書とストアの追加ルート証明書をあわせた `system-ca.pem` を書き出し、`NODE_EXTRA_CA_CERTS` がそこを指すようにします(ファイルを読めない場合は元の値のままにします)。`SSL_CERT_FILE` は設定しません。Linux では、この変数は Codex のストアに追加されるのではなく、ストアを置き換えてしまうためです。これらの変数は、エージェントが実行するプロセスにも引き継がれます。
 
 | エージェント | 自身でストアを読むか | `aiand` を使わずにエージェントを直接起動する場合 |
 | --- | --- | --- |

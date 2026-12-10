@@ -4,6 +4,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   symlinkSync,
   writeFileSync,
@@ -30,7 +31,15 @@ import {
   UNTRUSTED_CERTIFICATE,
   untrustedCertificateHint,
 } from "../dist/cli/system-ca.js";
-import { cliEnv, FAKE_API_KEY, runCli, startMockGateway, withTestEnv } from "./helpers.mjs";
+import {
+  cliEnv,
+  FAKE_API_KEY,
+  hermeticPath,
+  plantStub,
+  runCli,
+  startMockGateway,
+  withTestEnv,
+} from "./helpers.mjs";
 
 // A company that inspects HTTPS re-signs every site with its own root, which
 // sits in the OS store only. These tests make a throwaway root and a server
@@ -55,7 +64,7 @@ function openssl(args, cwd) {
 }
 
 /** A throwaway root and a 127.0.0.1 server certificate it signs. */
-function makePki(dir) {
+function makePki(dir, cn = "aiand test inspection root") {
   mkdirSync(dir, { recursive: true });
   openssl(
     [
@@ -67,7 +76,7 @@ function makePki(dir) {
       "-days",
       "2",
       "-subj",
-      "/CN=aiand test inspection root",
+      `/CN=${cn}`,
       "-addext",
       "basicConstraints=critical,CA:TRUE",
       "-addext",
@@ -150,6 +159,7 @@ function makePki(dir) {
 
 let server;
 let serverUrl;
+let runtimeHonoursSslCertFile = false;
 before(async () => {
   if (!HAS_OPENSSL) return;
   pki = makePki(join(env.dir, "pki"));
@@ -162,12 +172,18 @@ before(async () => {
   );
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   serverUrl = `https://127.0.0.1:${server.address().port}/`;
+  const probe = await fetchFromChild({
+    PATH: process.env.PATH,
+    SYSTEMROOT: process.env.SYSTEMROOT,
+    SSL_CERT_FILE: pki.caFile,
+  });
+  runtimeHonoursSslCertFile = probe.code === 0;
 });
 after(() => server?.close());
 
-/** A plain Node process (an agent's runtime) fetching the test server with `childEnv`. */
-function fetchFromChild(childEnv) {
-  const probe = `fetch(${JSON.stringify(serverUrl)}).then(r => r.text()).then(t => { console.log(t); }, e => { console.log(e.cause?.code); process.exitCode = 1; })`;
+/** A plain Node process (an agent's runtime) fetching `url` with `childEnv`. */
+function fetchFromChild(childEnv, url = serverUrl) {
+  const probe = `fetch(${JSON.stringify(url)}).then(r => r.text()).then(t => { console.log(t); }, e => { console.log(e.cause?.code); process.exitCode = 1; })`;
   return new Promise((resolve) => {
     const child = spawn(process.execPath, ["-e", probe], { env: childEnv });
     let out = "";
@@ -489,7 +505,11 @@ describe("the CLI trusts the store with no flag and no variable", needsOpenssl, 
   // On Linux, Node's own system read follows SSL_CERT_FILE and SSL_CERT_DIR, so
   // a variable a project's environment sets would choose what the CLI trusts
   // with the key. The CLI reads only the distribution's bundle.
-  test("a root an environment variable names is not trusted", async () => {
+  test("a root an environment variable names is not trusted", async (t) => {
+    if (runtimeHonoursSslCertFile) {
+      t.skip("this Node build honours SSL_CERT_FILE itself");
+      return;
+    }
     const dir = join(env.dir, "env-cert-dir");
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "planted.pem"), pki.ca);
@@ -545,19 +565,42 @@ describe("agents and npm get the store too", () => {
     assert.equal(existsSync(path), false);
   });
 
-  test("values the caller set are kept, in any case on Windows", async () => {
-    const mine = await withStoreTrust(
+  test("values the caller set are kept on macOS and Windows, in any case on Windows", async () => {
+    const mac = await withStoreTrust(
       { NODE_USE_SYSTEM_CA: "0", NODE_EXTRA_CA_CERTS: "/etc/company.pem" },
-      { certs: ["C"], bundlePath: bundlePath(), platform: "linux" },
+      { certs: ["C"], bundlePath: bundlePath(), platform: "darwin" },
     );
-    assert.equal(mine[USE_SYSTEM_CA_VAR], "0");
-    assert.equal(mine[EXTRA_CA_VAR], "/etc/company.pem");
+    assert.equal(mac[USE_SYSTEM_CA_VAR], "0");
+    assert.equal(mac[EXTRA_CA_VAR], "/etc/company.pem");
     const win = await withStoreTrust(
       { node_extra_ca_certs: "C:\\company.pem", Node_Use_System_CA: "1" },
       { certs: ["C"], bundlePath: bundlePath(), platform: "win32" },
     );
     assert.equal(win[EXTRA_CA_VAR], undefined);
     assert.equal(win[USE_SYSTEM_CA_VAR], undefined);
+  });
+
+  test("withStoreTrust never sets SSL_CERT_FILE", async () => {
+    const pem = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----";
+    const userPem = join(env.dir, "ssl-check-user.pem");
+    writeFileSync(userPem, "-----BEGIN CERTIFICATE-----\nUSER\n-----END CERTIFICATE-----\n");
+    for (const platform of ["darwin", "win32", "linux"]) {
+      for (const agent of [undefined, "pi", "codex", "claude"]) {
+        for (const base of [{ PATH: "/bin" }, { PATH: "/bin", NODE_EXTRA_CA_CERTS: userPem }]) {
+          const next = await withStoreTrust(base, {
+            agent,
+            certs: [pem],
+            bundlePath: join(env.dir, `no-ssl-${platform}-${agent ?? "npm"}.pem`),
+            platform,
+          });
+          assert.equal(
+            Object.keys(next).some((k) => k.toUpperCase() === "SSL_CERT_FILE"),
+            false,
+            `${platform} / ${agent ?? "npm"} must never set SSL_CERT_FILE`,
+          );
+        }
+      }
+    }
   });
 
   test("AIAND_SYSTEM_CA=0 passes the environment through untouched", async () => {
@@ -581,7 +624,11 @@ describe("agents and npm get the store too", () => {
     },
   );
 
-  test("a root an environment variable names reaches no agent", needsOpenssl, async () => {
+  test("a root an environment variable names reaches no agent", needsOpenssl, async (t) => {
+    if (runtimeHonoursSslCertFile) {
+      t.skip("this Node build honours SSL_CERT_FILE itself");
+      return;
+    }
     const dir = join(env.dir, "agent-env-cert-dir");
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "planted.pem"), pki.ca);
@@ -612,6 +659,249 @@ describe("agents and npm get the store too", () => {
     );
     assert.equal(next[USE_SYSTEM_CA_VAR], undefined);
     assert.equal(next[EXTRA_CA_VAR], join(env.dir, "linux.pem"));
+  });
+
+  test("on Linux, an existing NODE_EXTRA_CA_CERTS file is combined with the store's roots", async () => {
+    const userCert = "-----BEGIN CERTIFICATE-----\nUSER-MKCERT\n-----END CERTIFICATE-----";
+    const storeCert = "-----BEGIN CERTIFICATE-----\nSTORE-COMPANY\n-----END CERTIFICATE-----";
+    const userFile = join(env.dir, "linux-user.pem");
+    writeFileSync(userFile, `# user comment\n${userCert}\n`);
+    const combined = join(env.dir, "linux-combined.pem");
+    const next = await withStoreTrust(
+      { NODE_EXTRA_CA_CERTS: userFile },
+      { certs: [storeCert], bundlePath: combined, platform: "linux" },
+    );
+    assert.equal(next[USE_SYSTEM_CA_VAR], undefined);
+    assert.equal(next[EXTRA_CA_VAR], combined);
+    assert.equal(readFileSync(combined, "utf8"), `${userCert}\n${storeCert}\n`);
+
+    // When the user's file already holds every store root, keep the user's path untouched.
+    const alreadyPath = join(env.dir, "linux-already.pem");
+    const kept = await withStoreTrust(
+      { NODE_EXTRA_CA_CERTS: combined },
+      { certs: [storeCert], bundlePath: alreadyPath, platform: "linux" },
+    );
+    assert.equal(kept[EXTRA_CA_VAR], combined);
+    assert.equal(existsSync(alreadyPath), false);
+
+    // Self-reading agents on Linux keep their existing NODE_EXTRA_CA_CERTS with no bundle.
+    const selfPath = join(env.dir, "linux-self.pem");
+    const selfNext = await withStoreTrust(
+      { NODE_EXTRA_CA_CERTS: userFile },
+      { agent: "claude", certs: [storeCert], bundlePath: selfPath, platform: "linux" },
+    );
+    assert.equal(selfNext[EXTRA_CA_VAR], userFile);
+    assert.equal(existsSync(selfPath), false);
+  });
+
+  test("on Linux, combining into a symlinked bundle path replaces the link without touching its target", async (t) => {
+    const outside = join(env.dir, "linux-combined-outside.txt");
+    writeFileSync(outside, "original");
+    const link = join(env.dir, "linux-combined-link.pem");
+    try {
+      symlinkSync(outside, link);
+    } catch {
+      t.skip("this system cannot make symlinks");
+      return;
+    }
+    const userCert = "-----BEGIN CERTIFICATE-----\nUSER-LINK\n-----END CERTIFICATE-----";
+    const storeCert = "-----BEGIN CERTIFICATE-----\nSTORE-LINK\n-----END CERTIFICATE-----";
+    const userFile = join(env.dir, "linux-link-user.pem");
+    writeFileSync(userFile, `${userCert}\n`);
+    const next = await withStoreTrust(
+      { NODE_EXTRA_CA_CERTS: userFile },
+      { certs: [storeCert], bundlePath: link, platform: "linux" },
+    );
+    assert.equal(readFileSync(outside, "utf8"), "original");
+    assert.equal(lstatSync(link).isSymbolicLink(), false);
+    assert.equal(readFileSync(link, "utf8"), `${userCert}\n${storeCert}\n`);
+    assert.equal(next[EXTRA_CA_VAR], link);
+  });
+
+  test("on Linux, an unreadable or non-PEM NODE_EXTRA_CA_CERTS falls back to the caller's value", async () => {
+    const storeCert = "-----BEGIN CERTIFICATE-----\nSTORE-ONLY\n-----END CERTIFICATE-----";
+    const missing = join(env.dir, "does-not-exist.pem");
+    const nonPem = join(env.dir, "not-a-cert.txt");
+    writeFileSync(nonPem, "not a certificate\nsecret=123\n");
+    const dirPath = join(env.dir, "cert-dir-not-file");
+    mkdirSync(dirPath, { recursive: true });
+    for (const [label, userPath] of [
+      ["missing", missing],
+      ["non-pem", nonPem],
+      ["directory", dirPath],
+    ]) {
+      const outPath = join(env.dir, `fallback-${label}.pem`);
+      const next = await withStoreTrust(
+        { NODE_EXTRA_CA_CERTS: userPath },
+        { certs: [storeCert], bundlePath: outPath, platform: "linux" },
+      );
+      assert.equal(next[EXTRA_CA_VAR], userPath, label);
+      assert.equal(existsSync(outPath), false, label);
+    }
+  });
+
+  test(
+    "on Linux, a Node child with an existing NODE_EXTRA_CA_CERTS trusts both that root and the store root",
+    needsOpenssl,
+    async () => {
+      const userPki = makePki(join(env.dir, "user-pki"), "aiand test user root");
+      const userServer = createServer(
+        { cert: readFileSync(userPki.certFile), key: readFileSync(userPki.keyFile) },
+        (_req, res) => {
+          res.setHeader("content-type", "application/json");
+          res.end('{"ok":true}');
+        },
+      );
+      await new Promise((resolve) => userServer.listen(0, "127.0.0.1", resolve));
+      const userServerUrl = `https://127.0.0.1:${userServer.address().port}/`;
+      try {
+        const base = {
+          PATH: process.env.PATH,
+          SYSTEMROOT: process.env.SYSTEMROOT,
+          NODE_EXTRA_CA_CERTS: userPki.caFile,
+        };
+        const agentEnv = await withStoreTrust(base, {
+          certs: [pki.ca],
+          bundlePath: join(env.dir, "linux-both.pem"),
+          platform: "linux",
+        });
+        assert.equal(agentEnv[USE_SYSTEM_CA_VAR], undefined);
+        assert.equal(agentEnv[EXTRA_CA_VAR], join(env.dir, "linux-both.pem"));
+        const [fromStore, fromUser] = await Promise.all([
+          fetchFromChild(agentEnv, serverUrl),
+          fetchFromChild(agentEnv, userServerUrl),
+        ]);
+        assert.equal(fromStore.code, 0, fromStore.out);
+        assert.equal(fromStore.out, '{"ok":true}');
+        assert.equal(fromUser.code, 0, fromUser.out);
+        assert.equal(fromUser.out, '{"ok":true}');
+      } finally {
+        userServer.close();
+      }
+    },
+  );
+
+  /** Run an inline ESM script with FAKE_STORE preloaded so launch.ts sees a fake OS store root. */
+  function runLaunchWithStore(script, { storeFile, cfgDir, binDir, extraEnv = {} }) {
+    return new Promise((resolve, reject) => {
+      const child = spawn(
+        process.execPath,
+        ["--import", FAKE_STORE, "--input-type=module", "-e", script],
+        {
+          env: cliEnv({
+            AIAND_TEST_SYSTEM_STORE: storeFile,
+            AIAND_CONFIG_DIR: cfgDir,
+            AIAND_TEST_NODE: process.execPath,
+            PATH: hermeticPath(binDir, "/usr/bin", "/bin"),
+            NODE_USE_SYSTEM_CA: undefined,
+            NODE_EXTRA_CA_CERTS: undefined,
+            SSL_CERT_FILE: undefined,
+            SSL_CERT_DIR: undefined,
+            AIAND_SYSTEM_CA: undefined,
+            ...extraEnv,
+          }),
+          stdio: ["pipe", "pipe", "pipe"],
+        },
+      );
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (chunk) => (stdout += chunk));
+      child.stderr.on("data", (chunk) => (stderr += chunk));
+      child.on("error", reject);
+      child.on("close", (code) => resolve({ code: code ?? 1, stdout, stderr }));
+      child.stdin.end("\n");
+    });
+  }
+
+  const CAPTURE_CA_ENV_STUB =
+    '"$AIAND_TEST_NODE" -e \'const fs=require("node:fs"); fs.writeFileSync(process.env.AIAND_TEST_OUT, JSON.stringify({ use: process.env.NODE_USE_SYSTEM_CA ?? null, extra: process.env.NODE_EXTRA_CA_CERTS ?? null, ssl: process.env.SSL_CERT_FILE ?? null })); if (process.env.AIAND_TEST_MARKER) fs.writeFileSync(process.env.AIAND_TEST_MARKER, "");\'';
+
+  test("installIfMissing passes the OS store to npm install -g", async () => {
+    const runDir = mkdtempSync(join(env.dir, "npm-store-"));
+    const cfgDir = join(runDir, "cfg");
+    const binDir = join(runDir, "bin");
+    const outFile = join(runDir, "npm-env.json");
+    const marker = join(runDir, "installed-agent");
+    const storeFile = join(runDir, "store.pem");
+    const storePem = "-----BEGIN CERTIFICATE-----\nAIANDTESTNPMROOT\n-----END CERTIFICATE-----\n";
+    writeFileSync(storeFile, storePem);
+    plantStub(binDir, "npm", CAPTURE_CA_ENV_STUB);
+
+    const launchUrl = new URL("../dist/agents/launch.js", import.meta.url).href;
+    const script = `
+      import { existsSync } from "node:fs";
+      import { installIfMissing } from ${JSON.stringify(launchUrl)};
+      Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+      Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
+      const marker = ${JSON.stringify(marker)};
+      const adapter = {
+        id: "fixture-agent",
+        label: "Fixture Agent",
+        bin: "fixture-agent",
+        install: { command: "npm install -g fixture-agent@1.0.0", url: "https://example.com" },
+        detect: () => existsSync(marker) ? { installed: true, path: marker } : { installed: false, path: null },
+      };
+      try {
+        await installIfMissing(adapter);
+      } finally {
+        process.stdin.destroy();
+      }
+    `;
+    const r = await runLaunchWithStore(script, {
+      storeFile,
+      cfgDir,
+      binDir,
+      extraEnv: { AIAND_TEST_OUT: outFile, AIAND_TEST_MARKER: marker },
+    });
+    assert.equal(r.code, 0, r.stderr);
+    const captured = JSON.parse(readFileSync(outFile, "utf8"));
+    const expectedBundle = join(cfgDir, "system-ca.pem");
+    assert.equal(captured.extra, expectedBundle);
+    assert.equal(readFileSync(expectedBundle, "utf8"), storePem);
+    assert.equal(captured.use, process.platform === "linux" ? null : "1");
+    assert.equal(captured.ssl, null);
+  });
+
+  test("runAgentBinary passes the OS store to the spawned agent", async () => {
+    const runDir = mkdtempSync(join(env.dir, "agent-store-"));
+    const binDir = join(runDir, "bin");
+    const storeFile = join(runDir, "store.pem");
+    const storePem = "-----BEGIN CERTIFICATE-----\nAIANDTESTAGENTROOT\n-----END CERTIFICATE-----\n";
+    writeFileSync(storeFile, storePem);
+    plantStub(binDir, "pi", CAPTURE_CA_ENV_STUB);
+    plantStub(binDir, "claude", CAPTURE_CA_ENV_STUB);
+
+    const launchUrl = new URL("../dist/agents/launch.js", import.meta.url).href;
+    const runOne = async (id) => {
+      const cfgDir = join(runDir, `cfg-${id}`);
+      const outFile = join(runDir, `${id}-env.json`);
+      const script = `
+        import { runAgentBinary } from ${JSON.stringify(launchUrl)};
+        const adapter = { id: ${JSON.stringify(id)}, label: ${JSON.stringify(id)}, bin: ${JSON.stringify(id)} };
+        await runAgentBinary(adapter, [], process.env);
+      `;
+      const r = await runLaunchWithStore(script, {
+        storeFile,
+        cfgDir,
+        binDir,
+        extraEnv: { AIAND_TEST_OUT: outFile },
+      });
+      assert.equal(r.code, 0, r.stderr);
+      return { cfgDir, captured: JSON.parse(readFileSync(outFile, "utf8")) };
+    };
+
+    const pi = await runOne("pi");
+    const expectedBundle = join(pi.cfgDir, "system-ca.pem");
+    assert.equal(pi.captured.extra, expectedBundle);
+    assert.equal(readFileSync(expectedBundle, "utf8"), storePem);
+    assert.equal(pi.captured.use, process.platform === "linux" ? null : "1");
+    assert.equal(pi.captured.ssl, null);
+
+    const claude = await runOne("claude");
+    assert.equal(claude.captured.extra, null);
+    assert.equal(existsSync(join(claude.cfgDir, "system-ca.pem")), false);
+    assert.equal(claude.captured.use, process.platform === "linux" ? null : "1");
+    assert.equal(claude.captured.ssl, null);
   });
 });
 

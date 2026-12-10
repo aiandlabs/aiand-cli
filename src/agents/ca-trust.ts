@@ -15,11 +15,17 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import * as tls from "node:tls";
 import { PROXY_VARS } from "../cli/proxy.js";
-import { isUntrustedCertificate, SYSTEM_CA_VAR, storeOnlyCertificates } from "../cli/system-ca.js";
+import {
+  extractPemCertificates,
+  isUntrustedCertificate,
+  missingFrom,
+  SYSTEM_CA_VAR,
+  storeOnlyCertificates,
+} from "../cli/system-ca.js";
 import { configDir } from "../fsutil.js";
 import type { AgentAdapter } from "./types.js";
 
@@ -45,12 +51,42 @@ const READS_STORE_ITSELF: ReadonlySet<string> = new Set([
   "hermes",
 ]);
 
-function hasVar(env: NodeJS.ProcessEnv, name: string, platform: NodeJS.Platform): boolean {
+function getVar(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  platform: NodeJS.Platform,
+): string | undefined {
   const key =
     platform === "win32"
       ? Object.keys(env).find((k) => k.toUpperCase() === name.toUpperCase())
       : name;
-  return key !== undefined && env[key] !== undefined && env[key] !== "";
+  if (key === undefined) return undefined;
+  const value = env[key];
+  return value !== undefined && value !== "" ? value : undefined;
+}
+
+function hasVar(env: NodeJS.ProcessEnv, name: string, platform: NodeJS.Platform): boolean {
+  return getVar(env, name, platform) !== undefined;
+}
+
+/** Upper bound on a caller's `NODE_EXTRA_CA_CERTS` file when merging on Linux. */
+const MAX_EXTRA_CA_BYTES = 10 * 1024 * 1024;
+
+/**
+ * Read PEM certificates from a caller's `NODE_EXTRA_CA_CERTS` file, or null
+ * when the path is unreadable, not a regular file, too large, or non-PEM text.
+ */
+async function readUserExtraCa(path: string): Promise<string[] | null> {
+  try {
+    const info = await stat(path);
+    if (!info.isFile() || info.size > MAX_EXTRA_CA_BYTES) return null;
+    const text = await readFile(path, "utf8");
+    const certs = extractPemCertificates(text);
+    if (certs.length === 0 && text.trim() !== "") return null;
+    return certs;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -81,9 +117,12 @@ async function writeBundle(path: string, certs: readonly string[]): Promise<bool
 
 /**
  * `env` for a child the CLI starts, with the OS store trusted. A variable
- * the caller already set is theirs and stays as it is; `AIAND_SYSTEM_CA=0`
- * leaves `env` untouched. `agent` names an agent that reads the store itself:
- * it gets no bundle file.
+ * the caller already set is theirs and stays as it is — except on Linux when
+ * `NODE_EXTRA_CA_CERTS` points to a readable PEM file, where the caller's
+ * certificates and the store's extra roots are combined into the bundle
+ * because Linux never sets `NODE_USE_SYSTEM_CA`. `AIAND_SYSTEM_CA=0` leaves
+ * `env` untouched. `agent` names an agent that reads the store itself: it
+ * gets no bundle file.
  */
 export async function withStoreTrust(
   env: NodeJS.ProcessEnv,
@@ -101,10 +140,23 @@ export async function withStoreTrust(
     next[USE_SYSTEM_CA_VAR] = "1";
   }
   if (opts.agent !== undefined && READS_STORE_ITSELF.has(opts.agent)) return next;
-  if (!hasVar(env, EXTRA_CA_VAR, platform)) {
+  const existingExtra = getVar(env, EXTRA_CA_VAR, platform);
+  if (existingExtra === undefined) {
     const certs = opts.certs ?? storeOnlyCertificates({ env, platform });
     const path = opts.bundlePath ?? storeBundlePath();
     if (certs.length > 0 && (await writeBundle(path, certs))) next[EXTRA_CA_VAR] = path;
+  } else if (platform === "linux") {
+    const certs = opts.certs ?? storeOnlyCertificates({ env, platform });
+    if (certs.length > 0) {
+      const userCerts = await readUserExtraCa(existingExtra);
+      if (userCerts !== null) {
+        const added = missingFrom(userCerts, certs);
+        if (added.length > 0) {
+          const path = opts.bundlePath ?? storeBundlePath();
+          if (await writeBundle(path, [...userCerts, ...added])) next[EXTRA_CA_VAR] = path;
+        }
+      }
+    }
   }
   return next;
 }

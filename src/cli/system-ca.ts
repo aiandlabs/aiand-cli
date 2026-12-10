@@ -7,7 +7,9 @@
  * `--use-system-ca`, which a plain `node` launch does not pass, so the CLI adds
  * the store to this process itself before its first request, with the tls
  * API every Node the CLI runs on (22.21 or later) has. The relaunch for a
- * proxy keeps adding the flag; this covers every launch without one.
+ * proxy keeps adding the flag on Windows and macOS (Linux omits it so
+ * `SSL_CERT_FILE` and `SSL_CERT_DIR` are never read); this covers every launch
+ * without one and Linux with or without one.
  *
  * {@link ensureSystemCertificates} is the one call for code that makes a
  * request outside `fetchOrFail`; it is cheap after the first time.
@@ -64,6 +66,11 @@ export type StoreSource = {
 
 const PEM_BLOCK = /-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g;
 
+/** Extract PEM certificate blocks from text, each terminated with a newline. */
+export function extractPemCertificates(text: string): string[] {
+  return (text.match(PEM_BLOCK) ?? []).map((pem) => `${pem}\n`);
+}
+
 function readIfPresent(path: string): string | null {
   try {
     return fs.readFileSync(path, "utf8");
@@ -80,7 +87,7 @@ function systemCertificates(api: CaApi, source: StoreSource): string[] {
   const read = source.readFile ?? readIfPresent;
   for (const path of LINUX_BUNDLES) {
     const text = read(path);
-    if (text !== null) return (text.match(PEM_BLOCK) ?? []).map((pem) => `${pem}\n`);
+    if (text !== null) return extractPemCertificates(text);
   }
   return [];
 }
