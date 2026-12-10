@@ -14,7 +14,7 @@
  * alone: on Linux it replaces Codex's store outright.
  */
 
-import { randomBytes } from "node:crypto";
+import { randomBytes, X509Certificate } from "node:crypto";
 import { lstat, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import * as tls from "node:tls";
@@ -73,8 +73,9 @@ function hasVar(env: NodeJS.ProcessEnv, name: string, platform: NodeJS.Platform)
 const MAX_EXTRA_CA_BYTES = 10 * 1024 * 1024;
 
 /**
- * Read PEM certificates from a caller's `NODE_EXTRA_CA_CERTS` file, or null
- * when the path is unreadable, not a regular file, too large, or non-PEM text.
+ * Read valid X.509 PEM certificates from a caller's `NODE_EXTRA_CA_CERTS` file,
+ * or null when the path is unreadable, not a regular file, too large, non-PEM
+ * text, or contains any block that does not parse as an X.509 certificate.
  */
 async function readUserExtraCa(path: string): Promise<string[] | null> {
   try {
@@ -83,7 +84,7 @@ async function readUserExtraCa(path: string): Promise<string[] | null> {
     const text = await readFile(path, "utf8");
     const certs = extractPemCertificates(text);
     if (certs.length === 0 && text.trim() !== "") return null;
-    return certs;
+    return certs.map((cert) => new X509Certificate(cert).toString());
   } catch {
     return null;
   }

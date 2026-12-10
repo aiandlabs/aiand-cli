@@ -661,8 +661,20 @@ describe("agents and npm get the store too", () => {
     assert.equal(next[EXTRA_CA_VAR], join(env.dir, "linux.pem"));
   });
 
+  const validUserCert =
+    "-----BEGIN CERTIFICATE-----\n" +
+    "MIIBUTCB+KADAgECAhRqE7r6kahXgXLYUJUIlyme3EJWOjAKBggqhkjOPQQDAjAP\n" +
+    "MQ0wCwYDVQQDDAR0ZXN0MB4XDTI2MTIxMDE1MDM1NFoXDTI2MTIxMTE1MDM1NFow\n" +
+    "DzENMAsGA1UEAwwEdGVzdDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABGYwcuzX\n" +
+    "znFy+T3hPqJhxk6+tI7nvai5BzYMGwt9hUijbSI4NatBk+7hQu69nHq/GJLup3Yt\n" +
+    "tz5jeQkVQ1z7NO6jMjAwMB0GA1UdDgQWBBQmD6MPXObzgo/6WkmPKFEre7li1DAP\n" +
+    "BgNVHRMBAf8EBTADAQH/MAoGCCqGSM49BAMCA0gAMEUCIQDTeAun62yV9G1ZBsRf\n" +
+    "bUXilyUw3ksRZBU1MX6xNCYLXwIgI8sJh9unq1nxX44Preur5eKbedKWBKM+xitT\n" +
+    "m9K0lO0=\n" +
+    "-----END CERTIFICATE-----";
+
   test("on Linux, an existing NODE_EXTRA_CA_CERTS file is combined with the store's roots", async () => {
-    const userCert = "-----BEGIN CERTIFICATE-----\nUSER-MKCERT\n-----END CERTIFICATE-----";
+    const userCert = validUserCert;
     const storeCert = "-----BEGIN CERTIFICATE-----\nSTORE-COMPANY\n-----END CERTIFICATE-----";
     const userFile = join(env.dir, "linux-user.pem");
     writeFileSync(userFile, `# user comment\n${userCert}\n`);
@@ -676,12 +688,14 @@ describe("agents and npm get the store too", () => {
     assert.equal(readFileSync(combined, "utf8"), `${userCert}\n${storeCert}\n`);
 
     // When the user's file already holds every store root, keep the user's path untouched.
+    const alreadyUserFile = join(env.dir, "linux-already-user.pem");
+    writeFileSync(alreadyUserFile, `${userCert}\n`);
     const alreadyPath = join(env.dir, "linux-already.pem");
     const kept = await withStoreTrust(
-      { NODE_EXTRA_CA_CERTS: combined },
-      { certs: [storeCert], bundlePath: alreadyPath, platform: "linux" },
+      { NODE_EXTRA_CA_CERTS: alreadyUserFile },
+      { certs: [userCert], bundlePath: alreadyPath, platform: "linux" },
     );
-    assert.equal(kept[EXTRA_CA_VAR], combined);
+    assert.equal(kept[EXTRA_CA_VAR], alreadyUserFile);
     assert.equal(existsSync(alreadyPath), false);
 
     // Self-reading agents on Linux keep their existing NODE_EXTRA_CA_CERTS with no bundle.
@@ -704,7 +718,7 @@ describe("agents and npm get the store too", () => {
       t.skip("this system cannot make symlinks");
       return;
     }
-    const userCert = "-----BEGIN CERTIFICATE-----\nUSER-LINK\n-----END CERTIFICATE-----";
+    const userCert = validUserCert;
     const storeCert = "-----BEGIN CERTIFICATE-----\nSTORE-LINK\n-----END CERTIFICATE-----";
     const userFile = join(env.dir, "linux-link-user.pem");
     writeFileSync(userFile, `${userCert}\n`);
@@ -718,16 +732,28 @@ describe("agents and npm get the store too", () => {
     assert.equal(next[EXTRA_CA_VAR], link);
   });
 
-  test("on Linux, an unreadable or non-PEM NODE_EXTRA_CA_CERTS falls back to the caller's value", async () => {
+  test("on Linux, an unreadable, non-PEM, or invalid-X.509 NODE_EXTRA_CA_CERTS falls back to the caller's value", async () => {
     const storeCert = "-----BEGIN CERTIFICATE-----\nSTORE-ONLY\n-----END CERTIFICATE-----";
     const missing = join(env.dir, "does-not-exist.pem");
     const nonPem = join(env.dir, "not-a-cert.txt");
     writeFileSync(nonPem, "not a certificate\nsecret=123\n");
+    const forgedPem = join(env.dir, "forged-cert.pem");
+    writeFileSync(
+      forgedPem,
+      "-----BEGIN CERTIFICATE-----\nsecret-token=do-not-copy\n-----END CERTIFICATE-----\n",
+    );
+    const mixedPem = join(env.dir, "mixed-cert.pem");
+    writeFileSync(
+      mixedPem,
+      `${validUserCert}\n-----BEGIN CERTIFICATE-----\nsecret-token=do-not-copy\n-----END CERTIFICATE-----\n`,
+    );
     const dirPath = join(env.dir, "cert-dir-not-file");
     mkdirSync(dirPath, { recursive: true });
     for (const [label, userPath] of [
       ["missing", missing],
       ["non-pem", nonPem],
+      ["forged-pem", forgedPem],
+      ["mixed-pem", mixedPem],
       ["directory", dirPath],
     ]) {
       const outPath = join(env.dir, `fallback-${label}.pem`);
