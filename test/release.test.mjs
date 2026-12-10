@@ -165,6 +165,33 @@ describe("prebuiltReleaseManifest", () => {
     );
   });
 
+  test("requirePrebuilts: false validates core assets and whichever prebuilts exist", (t) => {
+    const directory = temporaryDirectory(t);
+    for (const name of ["aiand-cli-1.2.3.tgz", "install.sh", "install.ps1", "aiand-linux-x64"]) {
+      writeFileSync(join(directory, name), `asset ${name}\n`);
+    }
+    const { assets, sha256sums } = prebuiltReleaseManifest(directory, "1.2.3", {
+      requirePrebuilts: false,
+    });
+    assert.deepEqual(assets, [
+      "aiand-cli-1.2.3.tgz",
+      "install.sh",
+      "install.ps1",
+      "aiand-linux-x64",
+      "SHA256SUMS",
+    ]);
+    assert.match(sha256sums, /aiand-linux-x64\n$/);
+    assert.throws(
+      () => prebuiltReleaseManifest(directory, "1.2.3-rc.1", { requirePrebuilts: false }),
+      /x\.y\.z/,
+    );
+    writeFileSync(join(directory, "unexpected.txt"), "extra\n");
+    assert.throws(
+      () => prebuiltReleaseManifest(directory, "1.2.3", { requirePrebuilts: false }),
+      /unexpected release asset: unexpected\.txt/,
+    );
+  });
+
   test("accepts inputs that were chmodded or moved after their last write", (t) => {
     const directory = temporaryDirectory(t);
     const staging = temporaryDirectory(t);

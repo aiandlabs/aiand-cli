@@ -119,6 +119,40 @@ test("locks only fields present in the policy", () => {
   }
 });
 
+test("downloadMirror is an https URL with no user name, query or fragment", () => {
+  for (const valid of [
+    "https://mirror.example/aiand-cli/releases",
+    "https://mirror.example:8443/releases@v1",
+    "https://[::1]:8443/releases",
+  ]) {
+    assert.deepEqual(read(fakeJson({ downloadMirror: valid })).settings, {
+      downloadMirror: valid,
+    });
+  }
+  for (const value of [
+    "http://mirror.example/releases",
+    "HTTPS://mirror.example/releases",
+    "https://user@mirror.example/releases",
+    "https://mirror.example/releases?x=1",
+    "https://mirror.example/releases#x",
+    "https://m.example/a b",
+    "https://m.example/a\\b",
+    "https://m.example/a\x1bb",
+    "https://:443/releases",
+    "https://m.example:65536/releases",
+    "https://m.example:0/releases",
+    "https://-bad.example/releases",
+    "https://a..b/releases",
+    42,
+  ]) {
+    assert.throws(
+      () => read(fakeJson({ downloadMirror: value })),
+      /invalid "downloadMirror" setting/,
+      String(value),
+    );
+  }
+});
+
 test("rejects a policy file that is not root-owned", () => {
   const fake = fakeJson({ telemetry: false }, { uid: 1000 });
 
