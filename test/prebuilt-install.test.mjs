@@ -49,6 +49,12 @@ const packageAt = (home) =>
   JSON.parse(readFileSync(join(installDir(home), "package.json"), "utf8"));
 const requestsSince = (offset) => double.requests.slice(offset);
 
+function assertNoninteractiveLoginOffer(run) {
+  assert.ok(run.stderr.includes("Done. Run 'aiand login' to sign in."));
+  assert.ok(!run.stdout.includes("Log in to ai& now?"));
+  assert.ok(!run.stderr.includes("Log in to ai& now?"));
+}
+
 function seedLaunchers(home) {
   const bin = join(home, ".local", "bin");
   mkdirSync(bin, { recursive: true });
@@ -107,6 +113,7 @@ for (const [file, kind, skip] of HOSTS) {
         path: fixture.path,
       });
       assert.equal(run.status, 0, run.stderr);
+      assertNoninteractiveLoginOffer(run);
       const installed = packageAt(run.home);
       assert.deepEqual(installed, { name: "@aiand/cli", version });
       const nativeName = process.platform === "win32" ? "aiand.exe" : "aiand";
@@ -167,6 +174,7 @@ for (const [file, kind, skip] of HOSTS) {
       const requestOffset = double.requests.length;
       const run = await runInstaller(kind, c.dir, { env: releaseEnv(version) });
       assert.equal(run.status, 0, run.stderr);
+      assertNoninteractiveLoginOffer(run);
       assert.equal(packageAt(run.home).version, version);
       assert.ok(existsSync(join(installDir(run.home), "dist", "index.js")));
       assert.match(

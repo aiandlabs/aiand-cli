@@ -281,9 +281,9 @@ async function refresh(
     }
     const current: LoadedCredential = { ...reloaded, bound_to: binding };
     if (
-      expiring &&
       current.access_token !== stored.access_token &&
-      (current.expires_at ?? 0) - nowSeconds() > ROTATE_BEFORE_SECONDS
+      (!current.refresh_token ||
+        (expiring && (current.expires_at ?? 0) - nowSeconds() > ROTATE_BEFORE_SECONDS))
     ) {
       return { token: current.access_token, credential: current };
     }

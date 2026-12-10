@@ -25,11 +25,19 @@ const ASSET_SHA256: Record<string, string> = {
  * The release asset for a platform, in the naming the release publishes
  * (omp-darwin-arm64, omp-linux-x64, omp-windows-x64.exe, ...).
  */
-function ompReleaseAsset(platform: NodeJS.Platform, arch: string): string {
+export function ompReleaseAsset(platform: NodeJS.Platform, arch: string): string {
   const cpu = arch === "arm64" ? "arm64" : "x64";
   if (platform === "darwin") return `omp-darwin-${cpu}`;
   if (platform === "win32") return `omp-windows-${cpu}.exe`;
   return `omp-linux-${cpu}`;
+}
+
+/** The digest pinned for a platform asset, if the table contains that asset. */
+export function ompPinnedAssetSha256(
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+): string | undefined {
+  return ASSET_SHA256[ompReleaseAsset(platform, arch)];
 }
 
 /**
@@ -48,7 +56,7 @@ export function ompInstallCommand(
 ): string {
   const asset = ompReleaseAsset(platform, arch);
   const url = `${BASE_URL}/${asset}`;
-  const digest = ASSET_SHA256[asset];
+  const digest = ompPinnedAssetSha256(platform, arch);
   // Every asset has a digest; guard the table against a future asset rename
   // rather than emitting a command that verifies nothing.
   if (digest === undefined) {

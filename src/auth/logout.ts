@@ -38,6 +38,7 @@ export async function logout(opts: LogoutOptions = {}): Promise<void> {
   const reportNotSignedIn = (): void => {
     if (opts.json) {
       json({
+        version: 1,
         profile: profile.name,
         revoked: false,
         signed_in: false,
@@ -248,6 +249,7 @@ export async function logout(opts: LogoutOptions = {}): Promise<void> {
 
   if (opts.json) {
     return json({
+      version: 1,
       profile: profile.name,
       revoked,
       source: classifySource(credential),

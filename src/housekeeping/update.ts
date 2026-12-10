@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { publicJson, VERSION } from "../api/client.js";
 import { configDir, writeFileAtomic } from "../config.js";
+import { type LoadedPolicy, readManagedPolicy } from "../policy.js";
 import { DAY_MS, HOUR_MS, SECOND_MS } from "../time.js";
 
 const CACHE_TTL_MS = DAY_MS; // fresh ok-cache window
@@ -98,11 +99,17 @@ function shouldOfferUpdate(latest: string, current: string): boolean {
 
 /**
  * Check the npm registry for a newer @aiand/cli, caching the result for 24h
- * (or retrying after 1h on failure). Never throws: any failure degrades to
- * "no update" and writes a failed cache so the next run retries later.
+ * (or retrying after 1h on failure). Managed selfUpdate: false skips all
+ * cache and registry work. Registry/cache failures degrade to "no update"
+ * and write a failed cache; managed-policy reader failures propagate.
  */
-export async function checkForUpdate(): Promise<UpdateInfo | null> {
+export async function checkForUpdate(
+  readPolicy: () => Promise<LoadedPolicy> = readManagedPolicy,
+): Promise<UpdateInfo | null> {
   if (updateDisabled(process.env)) return null;
+
+  const policy = await readPolicy();
+  if (policy.settings.selfUpdate === false) return null;
 
   const cache = readUpdateCache();
   const checkedAt = cache?.checkedAt ?? 0;

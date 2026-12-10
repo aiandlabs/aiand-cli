@@ -12,6 +12,7 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -39,6 +40,7 @@ import {
 
 const { logoutAll } = await import("../dist/auth/logout-all.js");
 const { logout } = await import("../dist/auth/logout.js");
+const { withFileLock } = await import("../dist/filelock.js");
 const { makeOverlayDir, sweepOverlays } = await import("../dist/agents/overlays.js");
 const config = await import("../dist/config.js");
 const snapshot = await import("../dist/agents/snapshot.js");
@@ -150,10 +152,10 @@ const writeFileAtomicIn = async (file) => {
   await writeFileAtomic(file, "{}\n", { mode: 0o600 });
 };
 
-async function runAll(opts) {
+async function runAll(opts, flow = logoutAll) {
   const captured = captureOutput();
   try {
-    await logoutAll({ force: true, ...opts });
+    await flow({ force: true, ...opts });
   } finally {
     captured.restore();
   }
@@ -236,6 +238,25 @@ describe("logout --all (serial)", { concurrency: 1 }, () => {
     }
     const result = await wipeConfigDir(stray, { keep: new Set(), keepSnapshots: new Set() });
     assert.deepEqual(result, { removed: true, left: [], kept: [] });
+  });
+
+  test("a symlinked locks directory is left alone, and nothing it points at is deleted", async () => {
+    const { wipeConfigDir } = await import("../dist/auth/logout-all.js");
+    const real = join(dir, "symlinked-locks");
+    const elsewhere = join(dir, "symlinked-locks-target");
+    mkdirSync(real, { recursive: true });
+    mkdirSync(elsewhere, { recursive: true });
+    writeFileSync(join(real, ".aiand-config"), "123");
+    const victim = join(elsewhere, "agent-pi");
+    writeFileSync(victim, "2147483646 0123456789abcdef");
+    const old = new Date(Date.now() - 3_600_000);
+    utimesSync(victim, old, old);
+    symlinkSync(elsewhere, join(real, "locks"));
+
+    const result = await wipeConfigDir(real, { keep: new Set(), keepSnapshots: new Set() });
+
+    assert.deepEqual(result, { removed: false, left: ["locks"], kept: [] });
+    assert.equal(existsSync(victim), true);
   });
 
   test("error text in the report is one clean line with no key in it", async () => {
@@ -508,6 +529,37 @@ describe("logout --all (serial)", { concurrency: 1 }, () => {
     const captured = await runAll({});
     assert.match(cliStdout(captured), /did not exist/);
     assert.ok(!readFileSync(opencodePath(), "utf8").includes("sk-x"));
+  });
+
+  test("reports Pi as unfinished when the config lock is held", { timeout: 20_000 }, async (t) => {
+    await seedMachine();
+    await piAdapter.enable(
+      enableInput({
+        apiKey: "sk-work-minted",
+        catalog: [catalogModel("zai-org/glm-5.3")],
+        baseUrl: "https://api.aiand.com",
+      }),
+    );
+    const ready = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    t.after(() => release.resolve());
+    const held = withFileLock(join(cfg, "locks", "agent-pi"), async () => {
+      ready.resolve();
+      await release.promise;
+    });
+    await ready.promise;
+    try {
+      const captured = await runAll({ json: true });
+      const report = JSON.parse(cliStdout(captured));
+      assert.equal(report.complete, false);
+      assert.match(
+        report.agents.find((agent) => agent.agent === "pi")?.error ?? "",
+        /another aiand run is still changing/i,
+      );
+    } finally {
+      release.resolve();
+      await held;
+    }
   });
 
   test("strips Jouzu like Pi: each agent dir loses ai&'s key and keeps the user's", async () => {
@@ -967,14 +1019,79 @@ describe("logout --all only wipes a directory that proves it is aiand's (serial)
     await config.saveConfig({ profile: "default", profiles: { default: {} } });
     mkdirSync(join(cfg, "locks"), { recursive: true });
     writeFileSync(join(cfg, "locks", "refresh-default"), "123");
+    writeFileSync(join(cfg, "locks", "agent-pi"), `${DEAD_PID} 0123456789abcdef`);
+    const expiredGuard = join(cfg, "locks", "agent-pi.steal");
+    writeFileSync(expiredGuard, "stale");
+    const expiredAt = new Date(Date.now() - 60_000);
+    utimesSync(expiredGuard, expiredAt, expiredAt);
+    writeFileSync(join(cfg, "locks", "agent-jouzu"), `${DEAD_PID} 0123456789abcdef`);
+    writeFileSync(join(cfg, "locks", "agent-copilot-app"), `${DEAD_PID} 0123456789abcdef`);
+    const foreignAgentLike = join(cfg, "locks", "agent-userdata");
+    writeFileSync(foreignAgentLike, `${DEAD_PID} 0123456789abcdef`);
+    utimesSync(foreignAgentLike, expiredAt, expiredAt);
+    writeFileSync(join(cfg, "locks", "agent-notes"), "keep\n");
     writeFileSync(join(cfg, "locks", "important"), "keep\n");
     const captured = await runAll({ json: true });
     const report = JSON.parse(cliStdout(captured));
     assert.equal(readFileSync(join(cfg, "locks", "important"), "utf8"), "keep\n");
+    assert.equal(readFileSync(join(cfg, "locks", "agent-notes"), "utf8"), "keep\n");
+    assert.equal(readFileSync(foreignAgentLike, "utf8"), `${DEAD_PID} 0123456789abcdef`);
     assert.equal(existsSync(join(cfg, "locks", "refresh-default")), false);
+    assert.equal(existsSync(join(cfg, "locks", "agent-pi")), false);
+    assert.equal(existsSync(join(cfg, "locks", "agent-pi.steal")), false);
+    assert.equal(existsSync(join(cfg, "locks", "agent-jouzu")), false);
+    assert.equal(existsSync(join(cfg, "locks", "agent-copilot-app")), false);
     assert.equal(existsSync(join(cfg, "config.json")), false);
     assert.equal(report.config_dir.removed, false);
-    assert.deepEqual(report.config_dir.left, ["locks/important"]);
+    assert.deepEqual(report.config_dir.left, [
+      "locks/agent-notes",
+      "locks/agent-userdata",
+      "locks/important",
+    ]);
+  });
+
+  test("agent lock cleanup respects a live holder's heartbeat", async () => {
+    await config.saveConfig({ profile: "default", profiles: { default: {} } });
+    mkdirSync(join(cfg, "locks"), { recursive: true });
+    const live = join(cfg, "locks", "agent-pi");
+    const stale = join(cfg, "locks", "agent-jouzu");
+    writeFileSync(live, `${process.pid} 0123456789abcdef`);
+    writeFileSync(stale, `${process.pid} fedcba9876543210`);
+    const old = new Date(Date.now() - 3_600_000);
+    utimesSync(stale, old, old);
+
+    const { wipeConfigDir } = await import("../dist/auth/logout-all.js");
+    const result = await wipeConfigDir(cfg, { keep: new Set(), keepSnapshots: new Set() });
+
+    assert.equal(readFileSync(live, "utf8"), `${process.pid} 0123456789abcdef`);
+    assert.equal(existsSync(stale), false);
+    assert.deepEqual(result.left, ["locks/agent-pi"]);
+  });
+
+  test("agent lock cleanup leaves an active steal guard in place", async () => {
+    await config.saveConfig({ profile: "default", profiles: { default: {} } });
+    const guard = join(cfg, "locks", "agent-pi.steal");
+    mkdirSync(dirname(guard), { recursive: true });
+    writeFileSync(guard, String(process.pid));
+
+    const { wipeConfigDir } = await import("../dist/auth/logout-all.js");
+    const result = await wipeConfigDir(cfg, { keep: new Set(), keepSnapshots: new Set() });
+
+    assert.equal(readFileSync(guard, "utf8"), String(process.pid));
+    assert.deepEqual(result.left, ["locks/agent-pi.steal"]);
+  });
+
+  test("agent lock cleanup keeps a fresh steal guard with unreadable pid until the grace period passes", async () => {
+    await config.saveConfig({ profile: "default", profiles: { default: {} } });
+    const guard = join(cfg, "locks", "agent-pi.steal");
+    mkdirSync(dirname(guard), { recursive: true });
+    writeFileSync(guard, "invalid-pid");
+
+    const { wipeConfigDir } = await import("../dist/auth/logout-all.js");
+    const result = await wipeConfigDir(cfg, { keep: new Set(), keepSnapshots: new Set() });
+
+    assert.equal(readFileSync(guard, "utf8"), "invalid-pid");
+    assert.deepEqual(result.left, ["locks/agent-pi.steal"]);
   });
 
   test("a proven dir's foreign snapshots/ entries survive; only aiand's snapshot dirs go", async () => {
@@ -1428,6 +1545,9 @@ describe("logout --all through the CLI", () => {
     const cfgDir = join(root, ".config", "aiand");
     mkdirSync(cfgDir, { recursive: true });
     writeFileSync(join(cfgDir, "config.json"), '{"profile":"default","profiles":{"default":{}}}\n');
+    mkdirSync(join(cfgDir, "locks"));
+    writeFileSync(join(cfgDir, "locks", "agent-pi"), `${DEAD_PID} 0123456789abcdef`);
+    writeFileSync(join(cfgDir, "locks", "agent-jouzu"), `${DEAD_PID} fedcba9876543210`);
     try {
       const refused = await runCli(["logout", "--all"], {
         env: env({ HOME: root, USERPROFILE: root, AIAND_HOME: root, AIAND_CONFIG_DIR: cfgDir }),
