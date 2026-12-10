@@ -114,26 +114,41 @@ repository can check that they are in place:
 1. GitHub environment `release` (Settings, Environments): required reviewers
    other than whoever pushes the tag, and deployment branches and tags
    limited to the selected tag pattern `v*`, with no branch allowed.
-2. npm trusted publisher for `@aiand/cli` (package Settings, Trusted
+2. GitHub environment `next` (Settings, Environments): no required reviewers,
+   and deployment branches and tags limited to the selected branch `main`,
+   with no tags allowed.
+3. npm trusted publisher for `@aiand/cli` (package Settings, Trusted
    Publisher): repository `aiandlabs/aiand-cli`, workflow filename
-   `publish.yml`, environment name `release`. With the environment named
+   `publish.yml`, environment name `release`, allowing direct publishing with
+   `npm publish` (not only `npm stage publish`). With the environment named
    there, npm only mints a publish credential for a run that went through
    it. Set the package's publishing access to require two-factor
    authentication and disallow tokens, so a token cannot publish around
    the environment. `publish.yml` passes no token.
-3. A tag ruleset on `v*` (Settings, Rules, Rulesets, target: tags): creation,
+4. A second npm trusted publisher for `@aiand/cli`: repository
+   `aiandlabs/aiand-cli`, workflow filename `publish.yml`, environment name
+   `next`, also allowing direct publishing with `npm publish` (not only
+   `npm stage publish`), since `publish-next` runs `npm publish --tag next`.
+5. A tag ruleset on `v*` (Settings, Rules, Rulesets, target: tags): creation,
    update, and deletion restricted to the release maintainers, with force
    pushes blocked. Without it anyone with write access can push a `v*` tag,
    and a moved or deleted tag changes what the environment is asked to
-   approve.
-4. A branch rule on `main` that requires a pull request with an approving
-   review, so a commit reaches the tagged history only through review. (`publish.yml` already requires the
-   tag to be on `main` with a green CI run; that is only as strong as who can
-   push to `main`.)
+   approve. Leave the `next` tag out of every tag ruleset, since
+   `publish.yml` moves it on each `next` publish.
+6. Branch rules on `main` and on `release/*.x` maintenance branches (for
+   example `release/1.x`) that require a pull request with an approving review
+   from someone other than its author and a green CI run, so a commit reaches
+   the tagged history only through review. (`publish.yml` already requires a
+   release tag to be on `main` or the matching `release/<major>.x` branch with
+   a green CI run; that is only as strong as who can push to those branches.
+   Set the rule on `main` before enabling the `next` environment: every commit
+   on `main` is published to `next`, so that pull-request review is the only
+   review a `next` build gets.)
 
-With all four in place, publishing needs a maintainer to create the tag and
-a reviewer to approve the run, and a push, a branch, or a draft release made
-with write access alone publishes nothing.
+With all six in place, publishing a release needs a maintainer to create the
+tag and a reviewer to approve the run, publishing `next` needs a reviewed pull
+request merged to `main`, and a push, an unmerged branch, or a draft release
+made with write access alone publishes nothing.
 
 Until they are in place, the claim in Consequences does not hold. Someone with
 only GitHub write access can push a commit to `main` (the existing rules block
@@ -144,7 +159,7 @@ installs them. They can also edit the assets of a release that already
 exists. Everything the installers check would pass, because both parties are
 the same workflow.
 
-Even with all four, GitHub write access can still replace the bootstrap
+Even with all six, GitHub write access can still replace the bootstrap
 script that a fresh one-liner downloads (below), and whoever administers the
 repository or the npm package can change these settings. Only the second is a
 different party's account. The installers cannot tell that apart from a
@@ -164,7 +179,8 @@ Two things narrow the gap without closing it:
   assets (`releases/latest/download/install.sh` and `install.ps1`), which
   `publish.yml` attaches, instead of `raw.githubusercontent.com/.../main`.
   A push to main no longer changes what new users run; publishing a release
-  does, and that takes a tag on a commit on main with a green CI run. This
+  does, and that takes a tag on a commit on `main` (or the matching
+  `release/<major>.x`) with a green CI run. This
   is still GitHub alone, so it raises the bar rather than adding a second
   party.
 - `install.sh update` (and `install.ps1 update`) run the preserved copy of
@@ -212,8 +228,9 @@ hour ahead of the clock, and nothing is published for it.
   GitHub release. That makes control of only GitHub, or only npm, not enough
   to put new bytes past a correct installer, **provided the settings in
   "What has to be set up outside this repository" are in place**: the
-  protected `release` environment, the npm trusted publisher bound to it, and
-  the tag ruleset. Without them, GitHub write access alone is enough (see
+  protected `release` and `next` environments, the npm trusted publishers
+  bound to them, the `v*` tag ruleset, and the branch rules on `main` and
+  `release/*.x`. Without them, GitHub write access alone is enough (see
   that section for what it can do), because the same workflow speaks for
   both parties. With them, npm versions are immutable, so control of GitHub
   alone can only point a correct installer at an older published version (a

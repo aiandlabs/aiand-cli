@@ -49,7 +49,7 @@ bash ~/.aiand/cli/install.sh update --channel stable
 pwsh -ExecutionPolicy Bypass -File "$env:USERPROFILE\.aiand\cli\install.ps1" update -Channel stable
 ```
 
-Windows PowerShell 5.1 では、`pwsh` の代わりに `powershell` を使ってください。
+Windows PowerShell 5.1 では、`pwsh` の代わりに `powershell` を使ってください。どちらのインストーラーも `stable` の別名として `latest`(`--channel latest`、`-Channel latest`)を受け付けます。
 
 next のビルドは、その前のリリースより新しいバージョンです。そのため、次のリリースが出るまでは戻すことがダウングレードになり、インストーラーは拒否します。リリースを待つか、`AIAND_VERSION=x.y.z` でリリースを指定してください。npm の場合は `npm install -g @aiand/cli@latest` です。
 
@@ -74,3 +74,7 @@ next のバージョンは `<次のパッチ>-next.<コミット時刻>.g<短い
 `main` が新しいメジャーバージョンに進んだあと、前のメジャーバージョンへの修正は `release/<major>.x` ブランチ(例: `release/1.x`)に入り、そこからリリースされます。`latest` がすでに新しいメジャーバージョンの場合、そのリリースは npm で `latest-<major>`(例: `latest-1`)として公開されます。そのため `npm install @aiand/cli` が古いバージョンに戻ることはありません。
 
 `backport-1.x` ラベルの付いた `main` へのプルリクエストは、マージされると `release/1.x` にコピーされます。ボットが変更を cherry-pick したプルリクエストを作成します。変更がそのまま適用できない場合は、手作業で行う手順を元のプルリクエストにコメントします。
+
+## 既知の制限
+
+- 同じ UTC 秒に `main` へマージされた 2 つのコミットは同じタイムスタンプになり、短いコミット ID の文字列順で比較されます。そのため、あとのマージが前のマージより古いと判定され、`publish-next` がスキップすることがあります(次のコミットがマージされると更新されます)。

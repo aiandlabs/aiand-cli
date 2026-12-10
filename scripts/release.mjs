@@ -114,14 +114,17 @@ export function compareVersions(a, b) {
 
 /**
  * The npm dist-tag for a stable release: `latest` unless npm's latest is
- * already newer, as for a fix released from release/1.x after 2.0.0 is out.
- * That one goes out as `latest-1`, so `npm install @aiand/cli` never moves back.
+ * already a newer major, as for a fix released from release/1.x after 2.0.0
+ * is out. That one goes out as `latest-1`, so `npm install @aiand/cli` never
+ * moves back.
  */
 export function stableDistTag(version, npmLatest) {
   const parts = SEMVER.exec(version);
   if (!parts) throw new Error(`a stable release is x.y.z, got ${version}`);
-  if (!npmLatest || compareVersions(version, npmLatest) >= 0) return "latest";
-  return `latest-${parts[1]}`;
+  if (!npmLatest) return "latest";
+  const latest = ANY_VERSION.exec(npmLatest);
+  if (!latest) throw new Error(`${npmLatest} is not a version`);
+  return Number(parts[1]) < Number(latest[1]) ? `latest-${parts[1]}` : "latest";
 }
 
 /**

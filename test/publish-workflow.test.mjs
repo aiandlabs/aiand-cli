@@ -353,6 +353,12 @@ describe("job layout", () => {
     const wait = build.indexOf("- name: Wait for CI on this commit");
     const version = build.indexOf("- name: Set the next version");
     assert.ok(wait > 0 && version > wait && build.indexOf("npm pack") > version);
+    const waitStep = build.slice(wait, version);
+    const ghRunList = waitStep.match(/gh run list[^\n]*/)?.[0] ?? "";
+    assert.ok(ghRunList, "Wait for CI runs gh run list");
+    assert.match(ghRunList, /--workflow CI\b/);
+    assert.match(ghRunList, /--commit "\$GITHUB_SHA"/);
+    assert.match(ghRunList, /--event push\b/);
     assert.match(build, /npm version "\$VERSION" --no-git-tag-version/);
     assert.doesNotMatch(build, /git (commit|push|tag)/);
   });
@@ -375,6 +381,7 @@ describe("job layout", () => {
         "download, check, then publish",
       );
       assert.match(job.slice(check), /SHA256: \$\{\{ needs\.build\.outputs\.sha256 \}\}/);
+      assert.match(job.slice(check), /SHA512: \$\{\{ needs\.build\.outputs\.sha512 \}\}/);
     });
   }
 
@@ -407,18 +414,143 @@ describe("backport.yml", () => {
   });
 });
 
+describe("publish-next step", () => {
+  const PUBLISH_NEXT_STEP =
+    /- name: Publish to npm under next\n {8}id: publish\n {8}run: \|\n([\s\S]*?)\n {8}env:/
+      .exec(workflow)?.[1]
+      .replace(/^ {10}/gm, "");
+
+  /**
+   * Run the `Publish to npm under next` step against a stub `npm`, while using
+   * the real `node scripts/release.mjs is-newer`.
+   */
+  function publishNextStep({
+    version,
+    currentNext = "",
+    currentNextFails = false,
+    alreadyOnNpm = false,
+    repoPrivate = false,
+  }) {
+    assert.ok(PUBLISH_NEXT_STEP, "found the publish-next step in publish.yml");
+    const dir = mkdtempSync(join(tmpdir(), "aiand-publish-next-"));
+    try {
+      const bin = join(dir, "bin");
+      const build = join(dir, "tmp", "build");
+      const log = join(dir, "calls.log");
+      const output = join(dir, "github-output");
+      const tgz = `aiand-cli-${version}.tgz`;
+      mkdirSync(bin);
+      mkdirSync(build, { recursive: true });
+      writeFileSync(join(build, tgz), BUILT);
+      writeFileSync(output, "");
+      const npmStub = [
+        "#!/bin/sh",
+        `echo "npm $*" >> "${log}"`,
+        'if [ "$1" = "view" ] && [ "$2" = "@aiand/cli" ] && [ "$3" = "dist-tags.next" ]; then',
+        currentNextFails ? "  exit 1" : `  printf '%s\\n' "${currentNext}"`,
+        "  exit 0",
+        "fi",
+        `if [ "$1" = "view" ] && [ "$2" = "@aiand/cli@${version}" ] && [ "$3" = "version" ]; then`,
+        alreadyOnNpm ? `  printf '%s\\n' "${version}"` : "  exit 1",
+        "  exit 0",
+        "fi",
+        'if [ "$1" = "publish" ]; then exit 0; fi',
+        "exit 1",
+      ].join("\n");
+      writeFileSync(join(bin, "npm"), `${npmStub}\n`);
+      chmodSync(join(bin, "npm"), 0o755);
+      const run = spawnSync("bash", ["-c", PUBLISH_NEXT_STEP], {
+        cwd: root,
+        encoding: "utf8",
+        env: {
+          PATH: `${bin}:${process.env.PATH}`,
+          HOME: dir,
+          RUNNER_TEMP: join(dir, "tmp"),
+          GITHUB_OUTPUT: output,
+          VERSION: version,
+          TGZ: tgz,
+          REPO_PRIVATE: repoPrivate ? "true" : "false",
+        },
+      });
+      return {
+        status: run.status,
+        output: run.stderr + run.stdout,
+        calls: (existsSync(log) ? readFileSync(log, "utf8") : "")
+          .trim()
+          .split("\n")
+          .filter(Boolean),
+        githubOutput: readFileSync(output, "utf8"),
+      };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  const OLDER = "0.8.1-next.20261128090502.g1a2b3c4";
+  const CURRENT = "0.8.1-next.20261128090503.g0000000";
+  const NEWER = "0.8.1-next.20261128090504.g1a2b3c4";
+
+  test("publishes a build newer than npm's current next", () => {
+    const r = publishNextStep({ version: NEWER, currentNext: CURRENT });
+    assert.equal(r.status, 0, r.output);
+    assert.ok(
+      r.calls.some((c) => c.includes(`npm publish`) && c.includes("--tag next --provenance")),
+      r.calls.join(" | "),
+    );
+    assert.equal(r.githubOutput, "");
+  });
+
+  test("skips a build older than npm's current next without publishing", () => {
+    const r = publishNextStep({ version: OLDER, currentNext: CURRENT });
+    assert.equal(r.status, 0, r.output);
+    assert.ok(!r.calls.some((c) => c.startsWith("npm publish")), r.calls.join(" | "));
+    assert.match(r.githubOutput, /^skip=1$/m);
+    assert.match(r.output, /newer than .* nothing to publish/);
+  });
+
+  test("stops without publishing when looking up npm's current next fails", () => {
+    const r = publishNextStep({ version: OLDER, currentNextFails: true });
+    assert.notEqual(r.status, 0);
+    assert.ok(!r.calls.some((c) => c.startsWith("npm publish")), r.calls.join(" | "));
+    assert.match(r.output, /could not read npm's next version/);
+  });
+
+  test("publishes when the package has no next tag yet", () => {
+    const r = publishNextStep({ version: NEWER, currentNext: "" });
+    assert.equal(r.status, 0, r.output);
+    assert.ok(
+      r.calls.some((c) => c.startsWith("npm publish")),
+      r.calls.join(" | "),
+    );
+    assert.equal(r.githubOutput, "");
+  });
+
+  test("does not re-publish a version already on npm and lets downstream checks run", () => {
+    const r = publishNextStep({ version: CURRENT, currentNext: CURRENT, alreadyOnNpm: true });
+    assert.equal(r.status, 0, r.output);
+    assert.ok(!r.calls.some((c) => c.startsWith("npm publish")), r.calls.join(" | "));
+    assert.equal(r.githubOutput, "");
+  });
+});
+
 describe("check-artifact.sh", () => {
   const SCRIPT = join(root, ".github", "scripts", "check-artifact.sh");
   const digests = (bytes) => ({
     sha256: createHash("sha256").update(bytes).digest("hex"),
     sha512: createHash("sha512").update(bytes).digest("base64"),
   });
-  function check(files, { name = TGZ, of = "honest bytes" } = {}) {
+  function check(files, { name = TGZ, of = "honest bytes", sha256, sha512 } = {}) {
     const dir = mkdtempSync(join(tmpdir(), "aiand-artifact-"));
     try {
       for (const [file, bytes] of Object.entries(files)) writeFileSync(join(dir, file), bytes);
-      const { sha256, sha512 } = digests(of);
-      return spawnSync("bash", [SCRIPT, dir, name, sha256, sha512], { encoding: "utf8" });
+      const expected = digests(of);
+      return spawnSync(
+        "bash",
+        [SCRIPT, dir, name, sha256 ?? expected.sha256, sha512 ?? expected.sha512],
+        {
+          encoding: "utf8",
+        },
+      );
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -429,6 +561,16 @@ describe("check-artifact.sh", () => {
   });
   test("stops on other bytes under the same name", () => {
     const r = check({ [TGZ]: "other bytes" });
+    assert.notEqual(r.status, 0);
+    assert.match(r.stdout, /is not the file the build job packed/);
+  });
+  test("stops when sha256 alone disagrees", () => {
+    const r = check({ [TGZ]: "honest bytes" }, { sha256: digests("other bytes").sha256 });
+    assert.notEqual(r.status, 0);
+    assert.match(r.stdout, /is not the file the build job packed/);
+  });
+  test("stops when sha512 alone disagrees", () => {
+    const r = check({ [TGZ]: "honest bytes" }, { sha512: digests("other bytes").sha512 });
     assert.notEqual(r.status, 0);
     assert.match(r.stdout, /is not the file the build job packed/);
   });

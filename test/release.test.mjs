@@ -312,17 +312,22 @@ describe("compareVersions", () => {
 });
 
 describe("stableDistTag", () => {
-  test("is latest for a release at or above npm's latest, or with none yet", () => {
+  test("is latest unless npm's latest is a newer major, or when none is published yet", () => {
     assert.equal(stableDistTag("0.8.1", "0.8.0"), "latest");
     assert.equal(stableDistTag("0.8.1", "0.8.1"), "latest");
+    assert.equal(stableDistTag("1.2.5", "1.3.0"), "latest");
+    assert.equal(stableDistTag("10.0.0", "2.0.0"), "latest");
     assert.equal(stableDistTag("0.8.1", ""), "latest");
     assert.equal(stableDistTag("0.8.1", undefined), "latest");
   });
-  test("is latest-<major> for a fix to an older major, so latest never moves back", () => {
+  test("is latest-<major> only when npm's latest is a newer major, so latest never moves back", () => {
+    assert.equal(stableDistTag("1.2.5", "2.0.0"), "latest-1");
     assert.equal(stableDistTag("1.4.2", "2.0.0"), "latest-1");
+    assert.equal(stableDistTag("2.0.0", "10.0.0"), "latest-2");
   });
-  test("refuses a version that is not x.y.z", () => {
+  test("refuses a non-x.y.z release version or an unparseable npm latest", () => {
     assert.throws(() => stableDistTag("0.8.1-next.1.gabcdef0", "0.8.0"), /x\.y\.z/);
+    assert.throws(() => stableDistTag("1.2.5", "not-a-version"), /is not a version/);
   });
 });
 

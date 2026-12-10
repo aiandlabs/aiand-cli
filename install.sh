@@ -35,8 +35,9 @@
 # dist-tag, checked the same two ways, against npm's sha512 and the SHA256SUMS
 # on the `next` prerelease on GitHub. It needs Node; there are no prebuilt
 # executables for it. An install of a next build stays on next when it is
-# installed over or updated; `--channel stable` goes back to releases (from
-# the first release newer than the installed build, or AIAND_VERSION).
+# installed over or updated; `--channel stable` (or `--channel latest`) goes
+# back to releases (from the first release newer than the installed build, or
+# AIAND_VERSION).
 #
 # `uninstall` turns every aiand-routed agent `off` first (via the installed
 # CLI's `aiand init --off`, aborting before deleting anything when off fails

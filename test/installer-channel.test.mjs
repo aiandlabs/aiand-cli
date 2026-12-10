@@ -152,6 +152,18 @@ for (const [file, kind, skip] of HOSTS) {
       assert.equal(r.version, build, "the install it found is untouched");
     });
 
+    test("latest is accepted as an alias for stable", { skip }, async () => {
+      const major = freshMajor();
+      const build = nextBuild(major);
+      const release = `${major}.0.1`;
+      publishToDouble(double, release, { latest: true });
+      const latest = kind === "sh" ? ["--channel", "latest"] : ["-Channel", "latest"];
+      const r = await run(kind, { installed: build, args: ["update", ...latest] });
+      ok(kind, r);
+      assert.equal(r.version, release, r.stderr);
+      assert.doesNotMatch(r.stderr, /next prerelease/);
+    });
+
     test("a next prerelease that names a release is refused", { skip }, async () => {
       const major = freshMajor();
       const release = `${major}.0.2`;

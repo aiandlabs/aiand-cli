@@ -58,7 +58,9 @@ bash ~/.aiand/cli/install.sh update --channel stable
 pwsh -ExecutionPolicy Bypass -File "$env:USERPROFILE\.aiand\cli\install.ps1" update -Channel stable
 ```
 
-On Windows PowerShell 5.1, use `powershell` in place of `pwsh`.
+On Windows PowerShell 5.1, use `powershell` in place of `pwsh`. Both installers
+also accept `latest` as an alias for `stable` (`--channel latest`,
+`-Channel latest`).
 
 A next build is newer than the release before it. So until the next release
 is out, going back is a downgrade, and the installer refuses it. Either wait
@@ -102,3 +104,9 @@ A pull request into `main` with the `backport-1.x` label is copied to
 `release/1.x` once it merges: a bot opens a pull request with the change
 cherry-picked. If the change does not apply cleanly, the bot comments on the
 original pull request with the steps to do it by hand.
+
+## Known limits
+
+- Two commits merged to `main` in the same UTC second share a timestamp and sort
+  by their short commit sha as text, so a later merge can sort below an earlier
+  one; `publish-next` then skips it as older until the next commit merges.
