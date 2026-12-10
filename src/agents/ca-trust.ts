@@ -97,6 +97,8 @@ async function readUserExtraCa(path: string): Promise<string[] | null> {
 async function writeBundle(path: string, certs: readonly string[]): Promise<boolean> {
   const pem = `${certs.map((cert) => cert.trim()).join("\n")}\n`;
   try {
+    const { gitWorkTreeFor } = await import("./managed-file.js");
+    if ((await gitWorkTreeFor(path).catch(() => null)) !== null) return false;
     const existing = await lstat(path).catch(() => null);
     if (existing?.isFile() && (await readFile(path, "utf8")) === pem) return true;
     const dir = dirname(path);
