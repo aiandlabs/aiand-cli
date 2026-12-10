@@ -5,16 +5,14 @@ import { pathToFileURL } from "node:url";
 import { COPILOT_VERSION } from "../dist/agents/copilot/adapter.js";
 import { JOUZU_VERSION } from "../dist/agents/jouzu/adapter.js";
 import { PI_VERSION } from "../dist/agents/pi/adapter.js";
+import { isExactSemver } from "./release-channels.mjs";
 
 const AGENTS = new Map([
-  ["pi", { packageName: "@earendil-works/pi-coding-agent", stable: PI_VERSION }],
-  ["jouzu", { packageName: "jouzu", stable: JOUZU_VERSION }],
-  ["copilot", { packageName: "@github/copilot", stable: COPILOT_VERSION }],
+  ["pi", { packageName: "@earendil-works/pi-coding-agent", stable: PI_VERSION, nextTag: "next" }],
+  ["jouzu", { packageName: "jouzu", stable: JOUZU_VERSION, nextTag: "next" }],
+  ["copilot", { packageName: "@github/copilot", stable: COPILOT_VERSION, nextTag: "prerelease" }],
 ]);
 const CHANNELS = new Set(["stable", "latest", "next"]);
-// SemVer 2.0.0, including prerelease and build identifiers, with no ranges or prefixes.
-const SEMVER =
-  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 
 function isMissingDistTag(error) {
   if (error?.code === "E404") return true;
@@ -49,15 +47,16 @@ export function resolveAgentRelease(agent, channel, npmView = defaultNpmView) {
     return { agent, packageName, channel, version: selected.stable };
   }
 
-  const output = npmView(packageName, channel);
+  const distTag = channel === "next" ? selected.nextTag : channel;
+  const output = npmView(packageName, distTag);
   if (output === null) {
     if (channel === "next") return null;
     throw new Error(`${packageName}@latest is unavailable`);
   }
   const version = typeof output === "string" ? output.trim() : "";
-  if (!SEMVER.test(version)) {
+  if (!isExactSemver(version)) {
     throw new Error(
-      `${packageName}@${channel} did not return one exact semantic version: ${JSON.stringify(output)}`,
+      `${packageName}@${distTag} did not return one exact semantic version: ${JSON.stringify(output)}`,
     );
   }
   return { agent, packageName, channel, version };

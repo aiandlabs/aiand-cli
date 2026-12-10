@@ -23,7 +23,7 @@ The direct CLI has no separate automatic telemetry reporter or telemetry destina
 
 ## Corporate proxy and CA certificates
 
-`aiand` reads `HTTPS_PROXY`/`HTTP_PROXY` (and the lowercase forms in the table) through the relaunch in `relaunchPlan`. The relaunch sets `NODE_USE_ENV_PROXY=1` and adds Node's `--use-system-ca` flag. Node handles the proxy environment configuration, including `NO_PROXY`: `NO_PROXY` is delegated to Node rather than parsed locally. Use it for origins that must bypass the corporate proxy.
+`aiand` reads `HTTPS_PROXY`/`HTTP_PROXY` (and the lowercase forms in the table) through the relaunch in `relaunchPlan`. The relaunch sets `NODE_USE_ENV_PROXY=1` and, on Windows and macOS, adds Node's `--use-system-ca` flag. Node handles the proxy environment configuration, including `NO_PROXY`: `NO_PROXY` is delegated to Node rather than parsed locally. Use it for origins that must bypass the corporate proxy.
 
 | Configuration or Node.js version | Environment-proxy support |
 | --- | --- |
@@ -32,9 +32,9 @@ The direct CLI has no separate automatic telemetry reporter or telemetry destina
 | `v22.21.0` | Yes |
 | Safe requirement: **Node.js 22.21 or later** |  |
 
-Because this relaunch adds `--use-system-ca`, a company CA installed in the operating system's system certificate store works through this path. If the company CA is not in that store, set `NODE_EXTRA_CA_CERTS` to the path of a PEM file containing that CA before starting `aiand`. Do not work around certificate errors by disabling TLS verification.
+`aiand` trusts the operating system's system certificate store on every launch, with or without a proxy, so a company CA installed there works with no variable set; this relaunch also adds `--use-system-ca` on Windows and macOS (on Linux the CLI loads the distribution's CA bundle itself so `SSL_CERT_FILE` and `SSL_CERT_DIR` are never read). If the company CA is not in that store, set `NODE_EXTRA_CA_CERTS` to the path of a PEM file containing that CA before starting `aiand`. Do not work around certificate errors by disabling TLS verification. The installers and coding agents are covered in the [company root certificate guide](it-admin-certificates.md).
 
-Pre-setting `NODE_USE_ENV_PROXY=1` bypasses `relaunchPlan`, so that path does not automatically add `--use-system-ca`. The CLI sets `NODE_USE_ENV_PROXY` itself when `HTTPS_PROXY` or `HTTP_PROXY` is set, so administrators need not. If administrators set `NODE_USE_ENV_PROXY=1` themselves on Node 22, Node prints an `EnvHttpProxyAgent is experimental` warning. Adding `--disable-warning=UNDICI-EHPA` to `NODE_OPTIONS` silences only that warning. Do not use `NODE_NO_WARNINGS`, which hides every warning. Administrators using explicit Node flags must configure the required CA behavior themselves instead of relying on the relaunch.
+Pre-setting `NODE_USE_ENV_PROXY=1` bypasses `relaunchPlan`, so that path does not automatically add `--use-system-ca`. The CLI sets `NODE_USE_ENV_PROXY` itself when `HTTPS_PROXY` or `HTTP_PROXY` is set, so administrators need not. If administrators set `NODE_USE_ENV_PROXY=1` themselves on Node 22, Node prints an `EnvHttpProxyAgent is experimental` warning. Adding `--disable-warning=UNDICI-EHPA` to `NODE_OPTIONS` silences only that warning. Do not use `NODE_NO_WARNINGS`, which hides every warning. On that path the CLI still adds the operating system's certificate store itself, so no CA flag is needed for a root installed there.
 
 ## Proxy settings from the operating system
 

@@ -210,6 +210,8 @@ pwsh -ExecutionPolicy Bypass -File "$env:USERPROFILE\.aiand\cli\install.ps1" upd
 
 `-ExecutionPolicy Bypass` はその PowerShell プロセスだけに適用されるため、Windows の既定のポリシーを変更せずに実行できます。
 
+**main のビルド。** CI を通過した `main` へのマージは、すべて npm に `@aiand/cli@next` として公開されます。インストールするには、インストーラーに `--channel next`(PowerShell では `-Channel next`)を付けるか、`npm install -g @aiand/cli@next` を実行します。next のビルドをインストールすると、更新しても next のままです。`--channel stable` でリリースに戻ります。[リリースチャネル](docs/release-channels.ja.md)を参照してください。
+
 **アンインストール。** aiand が接続したすべてのエージェントをオフにしてから、CLI を削除します。`~/.config/aiand` 以下のプロファイルとキーは残ります。
 
 ```bash
@@ -238,6 +240,8 @@ pwsh -ExecutionPolicy Bypass -File "$env:USERPROFILE\.aiand\cli\install.ps1" uni
 <summary>インストーラーがインストール内容を検証する方法</summary>
 
 インストーラーは、常に最新のリリースをインストールし、main ブランチはインストールしません。npm から `@aiand/cli` の tarball をダウンロードし、npm の sha512 と GitHub のリリースに添付された `SHA256SUMS` の両方に一致した場合にだけインストールします。`AIAND_VERSION=x.y.z` でリリースを指定できます。現在のバージョンより古いものをインストールできるのは、この方法だけです。指定しない場合、インストーラーは古いバージョンへの変更を拒否します。`SHA256SUMS` 付きで公開された最初のリリースである 0.8.0 より古いものはインストールできません。到達できるリリースがない場合(または GitHub がダウンロードを制限した場合)は、何も変更せずに停止します。
+
+`--channel next` を付けると、インストーラーは npm が `next` と呼ぶビルドをインストールします。GitHub の `next` プレリリースから `SHA256SUMS` を読み、tarball はリリースと同じく、それと npm の sha512 の両方に一致する必要があります。
 
 この検証の対象は tarball であり、スクリプトではありません。ワンライナーは、最新の GitHub リリースからインストーラースクリプトを取得し、何かが検証される前に実行します。そのため、この最初のステップでは GitHub を信頼することになります。スクリプトは main ブランチではなくリリースのアセットから取得されるので、main への push で動作が変わることはありません。この最初のステップで GitHub を信頼したくない場合は、npm だけを信頼する `npm install -g @aiand/cli` を使ってください。ワンライナーが 404 を返す場合は、インストーラーを含むリリースがまだありません。その間は npm のコマンドを使ってください。
 
@@ -903,11 +907,11 @@ aiand config path                                # ファイルの場所
 
 どちらも設定されていない場合、CLI はシステム設定が指定するプロキシを使用します。Windows のプロキシ設定 (グループポリシーで配布された PAC ファイルや、WPAD による自動検出を含む)、macOS のプロキシ設定、Linux では GNOME の設定です。その他の環境では、`AIAND_PROXY_PAC` に PAC の URL (WPAD を使う場合は `auto`) を設定してください。Windows のサインイン (NTLM または Kerberos) を求めるプロキシには、パスワードを入力することなくサインインします。macOS と Linux では Kerberos チケットを使用します。ユーザー名とパスワードを求めるプロキシには、`AIAND_PROXY_USERNAME` と `AIAND_PROXY_PASSWORD` を設定してください。`AIAND_SYSTEM_PROXY=0` を設定すると、この動作は無効になります。このようなネットワークでは、コーディングエージェントを `aiand <agent>` で開くと、その通信も同じ経路を通ります。
 
-CLI は、オペレーティングシステムの証明書ストアにインストールされている証明書を信頼します。そのため、企業の証明書で HTTPS を検査するプロキシも、その証明書が証明書ストアにインストールされていれば利用できます。
+CLI は、プロキシの有無にかかわらず、オペレーティングシステムの証明書ストアにインストールされている証明書を信頼します。そのため、企業の証明書で HTTPS を検査するネットワークでも、その証明書が証明書ストアにインストールされていれば利用できます。
 
 企業の証明書がシステムの証明書ストアにない場合は、その証明書を含む PEM ファイルを `NODE_EXTRA_CA_CERTS` に設定してください。
 
-CLI が起動するコーディングエージェントも、同じ変数をそれぞれ読み取ります。各エージェントがどの種類のプロキシに対応しているかは、[IT 管理者向けガイド](docs/it-admin-network.ja.md)を参照してください。
+CLI が起動するコーディングエージェントも、同じプロキシ変数を読み取り、このストアを引き継ぎます。各エージェントがどの種類のプロキシに対応しているかは[IT 管理者向けガイド](docs/it-admin-network.ja.md)を、直接起動したときにストアを信頼するエージェントとインストーラーに必要なことは[企業のルート証明書ガイド](docs/it-admin-certificates.ja.md)を参照してください。
 
 Node 22.21 以降が必要です。
 

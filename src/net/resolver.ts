@@ -6,6 +6,7 @@ import { get as httpsGet } from "node:https";
 import { isIP } from "node:net";
 import { networkInterfaces } from "node:os";
 import { getCACertificates } from "node:tls";
+import { extractPemCertificates, LINUX_BUNDLES } from "../cli/system-ca.js";
 import {
   normalizeEndpointHost,
   PacError,
@@ -51,11 +52,8 @@ export function displayUrl(url: string): string {
 }
 
 /** Root-owned CA bundles Linux distributions ship (Debian, Fedora/RHEL, SUSE, Alpine, Arch). */
-export const LINUX_CA_BUNDLES = [
-  "/etc/ssl/certs/ca-certificates.crt",
-  "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
-  "/etc/pki/tls/certs/ca-bundle.crt",
-  "/etc/ssl/ca-bundle.pem",
+export const LINUX_CA_BUNDLES: readonly string[] = [
+  ...LINUX_BUNDLES,
   "/etc/ca-certificates/extracted/tls-ca-bundle.pem",
 ];
 
@@ -73,10 +71,8 @@ export function linuxDistributionRoots(
     const bundle = read(path);
     if (bundle === null || !bundle.isFile || bundle.uid !== 0 || (bundle.mode & 0o022) !== 0)
       continue;
-    const certs = bundle.text.match(
-      /-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g,
-    );
-    if (certs && certs.length > 0) return certs.map((cert) => `${cert}\n`);
+    const certs = extractPemCertificates(bundle.text);
+    if (certs.length > 0) return certs;
   }
   return [];
 }

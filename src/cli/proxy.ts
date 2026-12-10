@@ -21,6 +21,7 @@ export function relaunchPlan(opts: {
   execArgv: string[];
   argv: string[];
   version: string;
+  platform?: NodeJS.Platform;
 }): { cmd: string; args: string[]; env: NodeJS.ProcessEnv } | null {
   const { env } = opts;
   if (
@@ -31,18 +32,21 @@ export function relaunchPlan(opts: {
   ) {
     return null;
   }
+  const platform = opts.platform ?? process.platform;
   return {
     cmd: opts.execPath,
-    args: [...startupArgs(opts.execArgv), ...opts.execArgv, ...opts.argv.slice(1)],
+    args: [...startupArgs(opts.execArgv, platform), ...opts.execArgv, ...opts.argv.slice(1)],
     env: { ...env, NODE_USE_ENV_PROXY: "1", [RELAUNCH_MARKER]: "1" },
   };
 }
 
 const QUIET_EHPA = "--disable-warning=UNDICI-EHPA";
 
-function startupArgs(execArgv: string[]): string[] {
+function startupArgs(execArgv: string[], platform: NodeJS.Platform): string[] {
   const args = [];
-  if (!execArgv.includes("--use-system-ca")) args.push("--use-system-ca");
+  // On Linux, --use-system-ca reads SSL_CERT_FILE and SSL_CERT_DIR; the CLI
+  // merges the distribution CA bundle itself in cli/system-ca.ts instead.
+  if (platform !== "linux" && !execArgv.includes("--use-system-ca")) args.push("--use-system-ca");
   if (!execArgv.includes(QUIET_EHPA)) args.push(QUIET_EHPA);
   return args;
 }
