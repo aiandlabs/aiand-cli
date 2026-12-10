@@ -385,14 +385,18 @@ describe("withFileLock", () => {
     skip: process.platform === "win32" && "creating a symlink needs a privilege on Windows",
   }, async () => {
     // A dangling symlink answers the exclusive open with EEXIST and every read
-    // with ENOENT, which is what a lock released mid-check looks like.
+    // with ENOENT, which is what a lock released mid-check looks like. The
+    // waiter removes the link itself, since aiand never makes one, and must
+    // never touch what it named.
     const lock = join(dir, "locks", "vanished");
+    const nowhere = join(dir, "nowhere");
     mkdirSync(join(dir, "locks"), { recursive: true });
-    symlinkSync(join(dir, "nowhere"), lock);
+    symlinkSync(nowhere, lock);
     const pending = withFileLock(lock, async () => "ran");
     await new Promise((resolve) => setTimeout(resolve, 100));
-    rmSync(lock);
+    rmSync(lock, { force: true });
     assert.equal(await pending, "ran");
+    assert.equal(existsSync(nowhere), false);
   });
 
   describe("the steal re-check", () => {

@@ -1,7 +1,8 @@
 import { listModelsWithKey, type Model } from "../api/models.js";
-import { requireSessionKey } from "../auth/session.js";
+import { applyManagedEndpoint, requireSessionKey } from "../auth/session.js";
 import { ApiError, CliError, SYNTHETIC_STATUS } from "../cli/errors.js";
 import { normalizeBaseUrl, redactUrl, resolveProfile } from "../config.js";
+import { type LoadedPolicy, readManagedPolicy } from "../policy.js";
 import {
   getCatalog,
   resolveDefault,
@@ -12,6 +13,7 @@ import {
 } from "./catalog.js";
 import { knownKeys } from "./known-keys.js";
 import { notInstalledError } from "./launch.js";
+import { AGENTS } from "./registry.js";
 import { discardSnapshot, extendSnapshot } from "./snapshot.js";
 import type { AgentAdapter, ModelSlots } from "./types.js";
 import { forgetWired, recordWired } from "./wired.js";
@@ -33,6 +35,7 @@ export type AgentOnOptions = {
 };
 
 export type AgentOnResult = {
+  version: 1;
   agent: string;
   state: "on";
   model: string;
@@ -42,6 +45,7 @@ export type AgentOnResult = {
 };
 
 export type AgentOffResult = {
+  version: 1;
   agent: string;
   state: "off";
   note?: string;
@@ -49,6 +53,7 @@ export type AgentOffResult = {
 };
 
 export type AgentStatusResult = {
+  version: 1;
   agent: string;
   installed: boolean;
   binary: string | null;
@@ -103,16 +108,53 @@ export function assertFastModelFlag(adapter: AgentAdapter): void {
   });
 }
 
+function assertAgentAllowedByPolicy(adapter: AgentAdapter, policy: LoadedPolicy): void {
+  const allowedAgents = policy.settings.allowedAgents;
+  if (allowedAgents === undefined) return;
+
+  const source = policy.sources.allowedAgents;
+  for (const id of allowedAgents) {
+    if (!AGENTS.some((agent) => agent.id === id)) {
+      throw new CliError(
+        `Managed policy "${source}" has an unknown agent "${id}" in "allowedAgents".`,
+      );
+    }
+  }
+  if (!allowedAgents.includes(adapter.id)) {
+    throw new CliError(
+      `Managed policy "${source}" does not allow agent "${adapter.id}" to be set up.`,
+    );
+  }
+}
+
+function assertModelAllowedByPolicy(policy: LoadedPolicy, model: string): void {
+  const allowedModels = policy.settings.allowedModels;
+  if (allowedModels === undefined || allowedModels.includes(model)) return;
+  throw new CliError(
+    `Managed policy "${policy.sources.allowedModels}" does not allow model "${model}" to be written.`,
+  );
+}
+
+function catalogAllowedByPolicy(catalog: Model[], policy: LoadedPolicy): Model[] {
+  const allowedModels = policy.settings.allowedModels;
+  if (allowedModels === undefined) return catalog;
+  return catalog.filter((model) => allowedModels.includes(model.id));
+}
+
 /**
- * Turn an agent on: detect the binary, resolve a session key, resolve the
- * model from the live catalog, snapshot when inactive, then let the
- * adapter write its config. An already-active probe skips the snapshot so
- * a re-`on` keeps the first pre-aiand capture.
+ * Turn an agent on: enforce managed policy, detect the binary, resolve a
+ * session key, resolve the model from the live catalog, snapshot when
+ * inactive, then let the adapter write its config. An already-active probe
+ * skips the snapshot so a re-`on` keeps the first pre-aiand capture.
  */
 export async function agentOn(
   adapter: AgentAdapter,
   opts: AgentOnOptions = {},
+  readPolicy: () => Promise<LoadedPolicy> = readManagedPolicy,
 ): Promise<AgentOnResult> {
+  const policy = await readPolicy();
+  assertAgentAllowedByPolicy(adapter, policy);
+
   // Launcher-only adapters have no persistent wiring to turn on.
   if (adapter.launcherOnly) {
     throw new CliError(`${adapter.label} runs on ai& per session only.`, {
@@ -122,9 +164,15 @@ export async function agentOn(
 
   if (opts.fastModel !== undefined) assertFastModelFlag(adapter);
 
+  if (opts.model !== undefined && opts.model !== "native") {
+    assertModelAllowedByPolicy(policy, opts.model);
+  }
+  if (opts.fastModel !== undefined) assertModelAllowedByPolicy(policy, opts.fastModel);
+
   // Detect before resolving a session: a missing binary exits 127 with an
   // Install hint, never a login ceremony for a binary that isn't there.
   if (!adapter.detect().installed) throw notInstalledError(adapter);
+  applyManagedEndpoint(policy, opts.profile);
   const session = await requireSessionKey(opts.profile);
 
   const probe = await adapter.probe();
@@ -139,7 +187,8 @@ export async function agentOn(
   // Wire only from the catalog returned with this exact key. Only an
   // unreachable gateway falls back to the public cache for offline runs.
   const signedInCatalog = await sessionCatalog(session.key, profile.apiUrl);
-  const catalog = toolCallingCatalog(signedInCatalog ?? (await getCatalog(profile.apiUrl)));
+  const servedCatalog = toolCallingCatalog(signedInCatalog ?? (await getCatalog(profile.apiUrl)));
+  const catalog = catalogAllowedByPolicy(servedCatalog, policy);
 
   let model: string;
   // Explicit means explicit: only undefined falls back to the catalog
@@ -147,23 +196,29 @@ export async function agentOn(
   // of silently resolving.
   const launchModel =
     opts.model === undefined && opts.launchModel !== undefined
-      ? servedModelId(catalog, opts.launchModel)
+      ? servedModelId(servedCatalog, opts.launchModel)
       : undefined;
   const requested =
-    launchModel !== undefined && catalog.some((entry) => entry.id === launchModel)
+    launchModel !== undefined && servedCatalog.some((entry) => entry.id === launchModel)
       ? launchModel
       : opts.model;
   if (requested !== undefined) {
     // The literal "native" leaves the model unpinned so the agent's own
     // default wins; it is not a catalog id, so it skips the membership check
     // and the adapter writes nothing for it.
-    if (requested !== "native") validateAllowedCatalogModel(catalog, requested);
+    if (requested !== "native") validateAllowedCatalogModel(servedCatalog, requested);
     model = requested;
   } else {
+    if (policy.settings.allowedModels !== undefined && catalog.length === 0) {
+      throw new CliError(
+        `Managed policy "${policy.sources.allowedModels}" does not allow any model in the signed-in catalog.`,
+      );
+    }
     model = resolveDefault(catalog, profile.model);
   }
+  if (model !== "native") assertModelAllowedByPolicy(policy, model);
   if (opts.fastModel !== undefined) {
-    validateAllowedCatalogModel(catalog, opts.fastModel, "--fast-model");
+    validateAllowedCatalogModel(servedCatalog, opts.fastModel, "--fast-model");
   }
 
   // A re-`on` while routed skips the snapshot, and an inactive `on` only
@@ -203,6 +258,7 @@ export async function agentOn(
     }
 
     return {
+      version: 1,
       agent: adapter.id,
       state: "on",
       model: written.model,
@@ -249,6 +305,7 @@ export async function agentOff(
   const notes = result.notes?.filter(Boolean) ?? [];
   if (!result.stripped && notes.length === 0) {
     return {
+      version: 1,
       agent: adapter.id,
       state: "off",
       note: "Already your own config — nothing to turn off.",
@@ -259,9 +316,9 @@ export async function agentOff(
     // `note` is one string by contract (agent.ts prints a single dim line, init
     // embeds it as `agent — note`, JSON carries it scalar), so a moved-dir strip
     // per file plus an edited-value note must stay readable: "; " separated.
-    return { agent: adapter.id, state: "off", note: notes.join("; "), ...warnings };
+    return { version: 1, agent: adapter.id, state: "off", note: notes.join("; "), ...warnings };
   }
-  return { agent: adapter.id, state: "off", ...warnings };
+  return { version: 1, agent: adapter.id, state: "off", ...warnings };
 }
 
 /**
@@ -273,6 +330,7 @@ export async function agentStatus(adapter: AgentAdapter): Promise<AgentStatusRes
   const probe = await adapter.probe();
   if (probe.statusError) {
     return {
+      version: 1,
       agent: adapter.id,
       installed: detected.installed,
       binary: detected.path,
@@ -284,6 +342,7 @@ export async function agentStatus(adapter: AgentAdapter): Promise<AgentStatusRes
   }
   const slots = probe.active ? await adapter.modelSlots?.() : undefined;
   return {
+    version: 1,
     agent: adapter.id,
     installed: detected.installed,
     binary: detected.path,
