@@ -1013,6 +1013,29 @@ describe("logout --all only wipes a directory that proves it is aiand's (serial)
     assert.deepEqual(result.left, ["locks/agent-pi.steal"]);
   });
 
+  test("logout --all deletes proxy-discovery.json along with a proven config dir", async () => {
+    await config.saveConfig({ profile: "default", profiles: { default: {} } });
+    const cacheFile = join(cfg, "proxy-discovery.json");
+    writeFileSync(cacheFile, '{"key":"k","at":0,"config":null,"state":null}\n');
+
+    const { wipeConfigDir } = await import("../dist/auth/config-wipe.js");
+    const wipeResult = await wipeConfigDir(cfg, { keep: new Set(), keepSnapshots: new Set() });
+    assert.equal(wipeResult.removed, true);
+    assert.deepEqual(wipeResult.left, []);
+    assert.equal(existsSync(cacheFile), false);
+    assert.equal(existsSync(cfg), false);
+
+    // End-to-end through logout --all on a proven config dir carrying proxy-discovery.json.
+    await config.saveConfig({ profile: "default", profiles: { default: {} } });
+    writeFileSync(cacheFile, '{"key":"k","at":0,"config":null,"state":null}\n');
+    const captured = await runAll({ json: true });
+    const report = JSON.parse(cliStdout(captured));
+    assert.equal(report.config_dir.removed, true);
+    assert.deepEqual(report.config_dir.left, []);
+    assert.equal(existsSync(cacheFile), false);
+    assert.equal(existsSync(cfg), false);
+  });
+
   test("a proven dir's foreign snapshots/ entries survive; only aiand's snapshot dirs go", async () => {
     await config.saveConfig({ profile: "default", profiles: { default: {} } });
     const leaky = join(home, "plain.json");
