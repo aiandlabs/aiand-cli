@@ -10,11 +10,13 @@ import {
   readMarkerId,
   SIGN_IN_STORE_FILES,
   STRAY_TEMP,
+  UNPROVING_CACHE_FILES,
 } from "../config-files.js";
 import {
   holderAlive,
   LOCK_HUNG_MS,
   LOCK_UNREADABLE_GRACE_MS,
+  pidIsLocal,
   STEAL_GUARD_MS,
 } from "../filelock.js";
 
@@ -120,9 +122,9 @@ async function shouldKeepAgentLock(path: string, stealGuard = false): Promise<bo
   const age = Date.now() - info.mtimeMs;
   const maxAge = stealGuard ? STEAL_GUARD_MS : LOCK_HUNG_MS;
   if (text === "") return age < (stealGuard ? STEAL_GUARD_MS : LOCK_UNREADABLE_GRACE_MS);
-  const pid = Number(stealGuard ? text : text.split(" ")[0]);
+  const pid = Number(text.split(" ")[0]);
   if (!Number.isInteger(pid) || pid <= 0) return stealGuard ? age <= STEAL_GUARD_MS : true;
-  return age < maxAge && holderAlive(pid);
+  return age < maxAge && (!pidIsLocal(text) || holderAlive(pid));
 }
 
 /** Remove finished locks for known agents from `real/locks` before the shared wipe runs. */
@@ -168,7 +170,7 @@ export async function wipeConfigDir(real: string, plan: WipePlan): Promise<WipeR
     if (name === CONFIG_MARKER_FILE) continue;
     if (STRAY_TEMP.test(name)) {
       await removeFile(path);
-    } else if (CONFIG_FILES.has(name)) {
+    } else if (CONFIG_FILES.has(name) || UNPROVING_CACHE_FILES.has(name)) {
       if (plan.keep.has(name)) kept.push(name);
       else if (!(await removeFile(path))) left.push(name);
     } else if ((name === "snapshots" || name === "locks") && !(await isDirectory(path))) {

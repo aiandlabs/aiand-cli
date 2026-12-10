@@ -40,7 +40,7 @@ import {
 
 const { logoutAll } = await import("../dist/auth/logout-all.js");
 const { logout } = await import("../dist/auth/logout.js");
-const { withFileLock } = await import("../dist/filelock.js");
+const { lockHost, withFileLock } = await import("../dist/filelock.js");
 const { makeOverlayDir, sweepOverlays } = await import("../dist/agents/overlays.js");
 const config = await import("../dist/config.js");
 const snapshot = await import("../dist/agents/snapshot.js");
@@ -1057,13 +1057,15 @@ describe("logout --all only wipes a directory that proves it is aiand's (serial)
     await config.saveConfig({ profile: "default", profiles: { default: {} } });
     mkdirSync(join(cfg, "locks"), { recursive: true });
     writeFileSync(join(cfg, "locks", "refresh-default"), "123");
-    writeFileSync(join(cfg, "locks", "agent-pi"), `${DEAD_PID} 0123456789abcdef`);
+    const expiredAt = new Date(Date.now() - 60_000);
+    for (const name of ["agent-pi", "agent-jouzu", "agent-copilot-app"]) {
+      const lock = join(cfg, "locks", name);
+      writeFileSync(lock, `${DEAD_PID} 0123456789abcdef ${lockHost()}`);
+      if (!lockHost().startsWith("m:")) utimesSync(lock, expiredAt, expiredAt);
+    }
     const expiredGuard = join(cfg, "locks", "agent-pi.steal");
     writeFileSync(expiredGuard, "stale");
-    const expiredAt = new Date(Date.now() - 60_000);
     utimesSync(expiredGuard, expiredAt, expiredAt);
-    writeFileSync(join(cfg, "locks", "agent-jouzu"), `${DEAD_PID} 0123456789abcdef`);
-    writeFileSync(join(cfg, "locks", "agent-copilot-app"), `${DEAD_PID} 0123456789abcdef`);
     const foreignAgentLike = join(cfg, "locks", "agent-userdata");
     writeFileSync(foreignAgentLike, `${DEAD_PID} 0123456789abcdef`);
     utimesSync(foreignAgentLike, expiredAt, expiredAt);
@@ -1119,6 +1121,22 @@ describe("logout --all only wipes a directory that proves it is aiand's (serial)
     assert.deepEqual(result.left, ["locks/agent-pi.steal"]);
   });
 
+  test("agent lock cleanup leaves another machine's fresh lock and steal guard in place", async () => {
+    await config.saveConfig({ profile: "default", profiles: { default: {} } });
+    const lock = join(cfg, "locks", "agent-pi");
+    const guard = join(cfg, "locks", "agent-jouzu.steal");
+    mkdirSync(dirname(lock), { recursive: true });
+    writeFileSync(lock, `${DEAD_PID} 0123456789abcdef m:0123456789abcdef0123456789abcdef`);
+    writeFileSync(guard, `${DEAD_PID} - m:0123456789abcdef0123456789abcdef`);
+
+    const { wipeConfigDir } = await import("../dist/auth/config-wipe.js");
+    const result = await wipeConfigDir(cfg, { keep: new Set(), keepSnapshots: new Set() });
+
+    assert.equal(existsSync(lock), true);
+    assert.equal(existsSync(guard), true);
+    assert.deepEqual(result.left, ["locks/agent-jouzu.steal", "locks/agent-pi"]);
+  });
+
   test("agent lock cleanup keeps a fresh steal guard with unreadable pid until the grace period passes", async () => {
     await config.saveConfig({ profile: "default", profiles: { default: {} } });
     const guard = join(cfg, "locks", "agent-pi.steal");
@@ -1130,6 +1148,29 @@ describe("logout --all only wipes a directory that proves it is aiand's (serial)
 
     assert.equal(readFileSync(guard, "utf8"), "invalid-pid");
     assert.deepEqual(result.left, ["locks/agent-pi.steal"]);
+  });
+
+  test("logout --all deletes proxy-discovery.json along with a proven config dir", async () => {
+    await config.saveConfig({ profile: "default", profiles: { default: {} } });
+    const cacheFile = join(cfg, "proxy-discovery.json");
+    writeFileSync(cacheFile, '{"key":"k","at":0,"config":null,"state":null}\n');
+
+    const { wipeConfigDir } = await import("../dist/auth/config-wipe.js");
+    const wipeResult = await wipeConfigDir(cfg, { keep: new Set(), keepSnapshots: new Set() });
+    assert.equal(wipeResult.removed, true);
+    assert.deepEqual(wipeResult.left, []);
+    assert.equal(existsSync(cacheFile), false);
+    assert.equal(existsSync(cfg), false);
+
+    // End-to-end through logout --all on a proven config dir carrying proxy-discovery.json.
+    await config.saveConfig({ profile: "default", profiles: { default: {} } });
+    writeFileSync(cacheFile, '{"key":"k","at":0,"config":null,"state":null}\n');
+    const captured = await runAll({ json: true });
+    const report = JSON.parse(cliStdout(captured));
+    assert.equal(report.config_dir.removed, true);
+    assert.deepEqual(report.config_dir.left, []);
+    assert.equal(existsSync(cacheFile), false);
+    assert.equal(existsSync(cfg), false);
   });
 
   test("a proven dir's foreign snapshots/ entries survive; only aiand's snapshot dirs go", async () => {
@@ -1584,8 +1625,16 @@ describe("logout --all through the CLI", () => {
     mkdirSync(cfgDir, { recursive: true });
     writeFileSync(join(cfgDir, "config.json"), '{"profile":"default","profiles":{"default":{}}}\n');
     mkdirSync(join(cfgDir, "locks"));
-    writeFileSync(join(cfgDir, "locks", "agent-pi"), `${DEAD_PID} 0123456789abcdef`);
-    writeFileSync(join(cfgDir, "locks", "agent-jouzu"), `${DEAD_PID} fedcba9876543210`);
+    if (lockHost().startsWith("m:")) {
+      writeFileSync(
+        join(cfgDir, "locks", "agent-pi"),
+        `${DEAD_PID} 0123456789abcdef ${lockHost()}`,
+      );
+      writeFileSync(
+        join(cfgDir, "locks", "agent-jouzu"),
+        `${DEAD_PID} fedcba9876543210 ${lockHost()}`,
+      );
+    }
     try {
       const refused = await runCli(["logout", "--all"], {
         env: env({ HOME: root, USERPROFILE: root, AIAND_HOME: root, AIAND_CONFIG_DIR: cfgDir }),
