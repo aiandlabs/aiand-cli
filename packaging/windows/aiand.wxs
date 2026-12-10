@@ -37,7 +37,26 @@
       DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
-    <Property Id="ADDTOPATH" Value="1" Secure="yes" />
+    <!-- Keep ADDTOPATH across upgrades and repairs: an explicit command-line
+         value wins, then the saved registry value, otherwise default to 1. -->
+    <Property Id="ADDTOPATH" Secure="yes" />
+    <Property Id="SAVED_ADDTOPATH" Secure="yes">
+      <RegistrySearch Id="PreviousAddToPath" Root="HKLM" Key="Software\aiand\cli" Name="AddToPath" Type="raw" Bitness="always64" />
+    </Property>
+    <SetProperty
+      Action="RestoreAddToPath"
+      Id="ADDTOPATH"
+      Value="[SAVED_ADDTOPATH]"
+      After="AppSearch"
+      Sequence="both"
+      Condition="NOT ADDTOPATH AND SAVED_ADDTOPATH" />
+    <SetProperty
+      Action="DefaultAddToPath"
+      Id="ADDTOPATH"
+      Value="1"
+      After="RestoreAddToPath"
+      Sequence="both"
+      Condition="NOT ADDTOPATH" />
     <Property Id="ARPURLINFOABOUT" Value="https://docs.aiand.com/cli/" />
     <Property Id="ARPHELPLINK" Value="https://github.com/aiandlabs/aiand-cli/issues" />
     <Property Id="ARPNOMODIFY" Value="1" />
@@ -67,6 +86,7 @@
           <RegistryValue Name="Version" Type="string" Value="$(var.Version)" KeyPath="yes" />
           <RegistryValue Name="InstallPath" Type="string" Value="[INSTALLFOLDER]" />
           <RegistryValue Name="Package" Type="string" Value="msi" />
+          <RegistryValue Name="AddToPath" Type="string" Value="[ADDTOPATH]" />
         </RegistryKey>
       </Component>
       <Component Id="MachinePath" Bitness="always64" Condition="ADDTOPATH = 1">

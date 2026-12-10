@@ -94,6 +94,7 @@ jobs:
           $reg = Get-ItemProperty 'HKLM:\Software\aiand\cli'
           if ($reg.Version -ne $version) { throw "detection value Version is '$($reg.Version)', expected $version" }
           if ($reg.Package -ne 'msi') { throw "Package is '$($reg.Package)'" }
+          if ($reg.AddToPath -ne '1') { throw "AddToPath is '$($reg.AddToPath)', expected 1" }
           if (-not ((& $machinePath) -contains "$dir\")) { throw "machine PATH lacks $dir\: $(& $machinePath)" }
           node scripts/package-smoke.mjs $exe --package msi
           if ($LASTEXITCODE -ne 0) { throw "package-smoke exited $LASTEXITCODE" }
@@ -107,6 +108,10 @@ jobs:
           Invoke-Msi @('/i', "`"$msi`"", "INSTALLFOLDER=`"$custom`"", 'ADDTOPATH=0') (Join-Path $env:RUNNER_TEMP 'msi-custom.log')
           if (-not (Test-Path (Join-Path $custom 'aiand.exe'))) { throw "INSTALLFOLDER was not honoured" }
           if ((& $machinePath) -contains "$custom\") { throw 'ADDTOPATH=0 still changed PATH' }
+          if ((Get-ItemProperty 'HKLM:\Software\aiand\cli').AddToPath -ne '0') { throw 'AddToPath was not persisted as 0' }
+          # A repair without ADDTOPATH remembers ADDTOPATH=0 from the registry.
+          Invoke-Msi @('/fa', "`"$msi`"") (Join-Path $env:RUNNER_TEMP 'msi-custom-repair.log')
+          if ((& $machinePath) -contains "$custom\") { throw 'repair without ADDTOPATH put the folder back on PATH' }
           Invoke-Msi @('/x', "`"$msi`"") (Join-Path $env:RUNNER_TEMP 'msi-custom-remove.log')
           if (Test-Path (Join-Path $custom 'aiand.exe')) { throw "uninstall left $custom" }
           Write-Output "MSI install, policy, custom folder and removal: ok"

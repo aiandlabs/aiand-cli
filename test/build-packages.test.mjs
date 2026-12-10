@@ -11,6 +11,7 @@ import test from "node:test";
 import {
   PACKAGE_MARKER as CLI_MARKER,
   installPackage,
+  MACOS_PACKAGE_BIN_DIR,
 } from "../dist/housekeeping/package-install.js";
 import {
   artifactName,
@@ -57,12 +58,26 @@ test("templates are filled completely or not at all", () => {
 
 test("the package marker is the one the CLI looks for, and the CLI reads it back", () => {
   assert.equal(PACKAGE_MARKER, CLI_MARKER);
-  for (const kind of ["msi", "msix", "pkg"]) {
+  assert.equal(MACOS_PACKAGE_BIN_DIR, `${MACOS_INSTALL_DIR}/bin`);
+  const regularRoot = () => ({ isFile: () => true, uid: 0 });
+  for (const [kind, platform, execPath] of [
+    ["msi", "win32", "/opt/aiand/aiand.exe"],
+    ["msix", "win32", "/opt/aiand/aiand.exe"],
+    ["pkg", "darwin", `${MACOS_PACKAGE_BIN_DIR}/aiand`],
+  ]) {
     const marker = packageMarker(kind, "1.2.3");
+    const expectedDir = platform === "darwin" ? MACOS_PACKAGE_BIN_DIR : "/opt/aiand";
     assert.equal(
-      installPackage("/opt/aiand/aiand", (path) => {
-        assert.equal(path, join("/opt/aiand", CLI_MARKER));
-        return marker;
+      installPackage({
+        sea: true,
+        platform,
+        execPath,
+        realpath: (path) => path,
+        lstat: regularRoot,
+        readFile: (path) => {
+          assert.equal(path, join(expectedDir, CLI_MARKER));
+          return marker;
+        },
       }),
       kind,
     );
@@ -70,23 +85,42 @@ test("the package marker is the one the CLI looks for, and the CLI reads it back
 });
 
 test("the CLI ignores a missing, unreadable or unknown package marker", () => {
+  const regularRoot = () => ({ isFile: () => true, uid: 0 });
   const missing = () => {
     throw Object.assign(new Error("absent"), { code: "ENOENT" });
   };
-  assert.equal(installPackage("/usr/bin/node", missing), undefined);
   assert.equal(
-    installPackage("/x/aiand", () => "not json"),
+    installPackage({
+      sea: true,
+      platform: "win32",
+      execPath: "/opt/aiand/aiand.exe",
+      realpath: (path) => path,
+      lstat: regularRoot,
+      readFile: missing,
+    }),
     undefined,
   );
+  for (const raw of ["not json", "null", '{"package":"deb"}']) {
+    assert.equal(
+      installPackage({
+        sea: true,
+        platform: "win32",
+        execPath: "/opt/aiand/aiand.exe",
+        realpath: (path) => path,
+        lstat: regularRoot,
+        readFile: () => raw,
+      }),
+      undefined,
+    );
+  }
   assert.equal(
-    installPackage("/x/aiand", () => "null"),
+    installPackage({
+      sea: true,
+      platform: "win32",
+      execPath: join(tmpdir(), "no-such-dir", "aiand.exe"),
+    }),
     undefined,
   );
-  assert.equal(
-    installPackage("/x/aiand", () => '{"package":"deb"}'),
-    undefined,
-  );
-  assert.equal(installPackage(join(tmpdir(), "no-such-dir", "aiand")), undefined);
 });
 
 test("artifact names carry the version, platform and architecture", () => {
@@ -125,6 +159,85 @@ test("the WiX source installs per machine, with a fixed UpgradeCode per architec
   );
   const pathComponent = findAll(pkg, "Component").find((c) => findAll(c, "Environment").length);
   assert.equal(pathComponent.attributes.Condition, "ADDTOPATH = 1");
+});
+
+test("the WiX source persists ADDTOPATH in the registry and restores it across upgrades", () => {
+  const wxs = parseXml(packaging("windows/aiand.wxs"));
+  const pkg = child(wxs, "Package");
+
+  const properties = findAll(pkg, "Property");
+  const addToPath = properties.find((p) => p.attributes.Id === "ADDTOPATH");
+  assert.equal(addToPath.attributes.Secure, "yes");
+  assert.equal(
+    addToPath.attributes.Value,
+    undefined,
+    "ADDTOPATH must not hardcode Value so SetProperty can distinguish CLI override from unset",
+  );
+
+  const saved = properties.find((p) => p.attributes.Id === "SAVED_ADDTOPATH");
+  assert.equal(saved.attributes.Secure, "yes");
+  const search = child(saved, "RegistrySearch");
+  assert.deepEqual(
+    {
+      Root: search.attributes.Root,
+      Key: search.attributes.Key,
+      Name: search.attributes.Name,
+      Type: search.attributes.Type,
+      Bitness: search.attributes.Bitness,
+    },
+    {
+      Root: "HKLM",
+      Key: "Software\\aiand\\cli",
+      Name: "AddToPath",
+      Type: "raw",
+      Bitness: "always64",
+    },
+  );
+
+  const registration = findAll(pkg, "Component").find((c) => c.attributes.Id === "Registration");
+  const persisted = findAll(registration, "RegistryValue").find(
+    (v) => v.attributes.Name === "AddToPath",
+  );
+  assert.deepEqual(
+    { Type: persisted.attributes.Type, Value: persisted.attributes.Value },
+    { Type: "string", Value: "[ADDTOPATH]" },
+  );
+
+  const setProps = findAll(pkg, "SetProperty");
+  const restore = setProps.find((s) => s.attributes.Action === "RestoreAddToPath");
+  const fallback = setProps.find((s) => s.attributes.Action === "DefaultAddToPath");
+  assert.deepEqual(
+    {
+      Id: restore.attributes.Id,
+      Value: restore.attributes.Value,
+      After: restore.attributes.After,
+      Sequence: restore.attributes.Sequence,
+      Condition: restore.attributes.Condition,
+    },
+    {
+      Id: "ADDTOPATH",
+      Value: "[SAVED_ADDTOPATH]",
+      After: "AppSearch",
+      Sequence: "both",
+      Condition: "NOT ADDTOPATH AND SAVED_ADDTOPATH",
+    },
+  );
+  assert.deepEqual(
+    {
+      Id: fallback.attributes.Id,
+      Value: fallback.attributes.Value,
+      After: fallback.attributes.After,
+      Sequence: fallback.attributes.Sequence,
+      Condition: fallback.attributes.Condition,
+    },
+    {
+      Id: "ADDTOPATH",
+      Value: "1",
+      After: "RestoreAddToPath",
+      Sequence: "both",
+      Condition: "NOT ADDTOPATH",
+    },
+  );
 });
 
 test("the MSIX manifest: unsigned publisher by default, console alias, no write virtualization", () => {
@@ -202,12 +315,27 @@ test("the macOS distribution names the architectures, version and component", ()
   assert.equal(MACOS_INSTALL_DIR, "/usr/local/aiand");
 });
 
-test("the macOS scripts parse, and agree on where the CLI lives", () => {
+test("the macOS scripts parse, fail on errors, avoid symlink writes, and agree on where the CLI lives", () => {
   for (const script of ["macos/scripts/postinstall", "macos/uninstall.sh"]) {
     const result = spawnSync("sh", ["-n", join(ROOT, "packaging", script)], { encoding: "utf8" });
     assert.equal(result.status, 0, result.stderr);
-    assert.ok(packaging(script).includes(`${MACOS_INSTALL_DIR}/bin/aiand`), script);
+    const body = packaging(script);
+    assert.ok(body.includes(`${MACOS_INSTALL_DIR}/bin/aiand`), script);
+    assert.match(body, /^set -eu$/m, `${script} must enable set -eu`);
   }
+  const postinstall = packaging("macos/scripts/postinstall");
+  assert.match(postinstall, /\[ -L "\$paths_d" \]/, "postinstall refuses a symlinked paths.d");
+  assert.match(
+    postinstall,
+    /\[ -L "\$paths_file" \]/,
+    "postinstall refuses a symlinked paths.d/aiand",
+  );
+  assert.match(postinstall, /\/usr\/bin\/mktemp/, "postinstall writes paths.d entry via mktemp");
+  assert.doesNotMatch(
+    postinstall.trimEnd(),
+    /\nexit 0$/,
+    "postinstall must not mask ln failures with a trailing exit 0",
+  );
 });
 
 test("winget manifests point at the release's MSIs with their digests", () => {

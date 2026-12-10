@@ -294,9 +294,13 @@ export const lf = (text) => text.replaceAll("\r\n", "\n");
  * written with `input` (if any) and then closed. `stdin: "ignore"` or a file
  * descriptor replaces the pipe.
  */
-export function runCli(args, { env = process.env, input, stdin = "pipe" } = {}) {
+export function runCli(args, { env = process.env, cwd, input, stdin = "pipe" } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [BIN, ...args], { env, stdio: [stdin, "pipe", "pipe"] });
+    const child = spawn(process.execPath, [BIN, ...args], {
+      env,
+      cwd,
+      stdio: [stdin, "pipe", "pipe"],
+    });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (chunk) => (stdout += chunk));

@@ -1,49 +1,69 @@
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { type LoadedPolicy, readManagedPolicy } from "../policy.js";
+import { isSea } from "node:sea";
 
 /** The file the MSI, MSIX and macOS packages put beside the executable. */
 export const PACKAGE_MARKER = "aiand-package.json";
 
+/** Fixed bin directory where the macOS pkg installs the executable and marker. */
+export const MACOS_PACKAGE_BIN_DIR = "/usr/local/aiand/bin";
+
 export type InstallPackage = "msi" | "msix" | "pkg";
+
+export type PackageInstallOptions = {
+  execPath?: string;
+  platform?: NodeJS.Platform;
+  sea?: boolean;
+  realpath?: (path: string) => string;
+  lstat?: (path: string) => { isFile(): boolean; uid: number };
+  readFile?: (path: string) => string;
+};
 
 /**
  * The operating-system package that installed the running executable, or
  * undefined for any other install. IT updates those copies by deploying a new
  * package, so the CLI does not offer an update of its own: the installer
  * scripts' `update` would put a second copy in the user's home.
+ *
+ * Only a prebuilt SEA executable with a regular-file marker beside its own
+ * binary counts (never cwd, config dir, a symlink, or a non-SEA `node`
+ * process). On macOS, the marker must also live in the pkg's fixed root-owned
+ * bin directory.
  */
-export function installPackage(
-  execPath: string = process.execPath,
-  readFile: (path: string) => string = (path) => readFileSync(path, "utf8"),
-): InstallPackage | undefined {
+export function installPackage(options: PackageInstallOptions = {}): InstallPackage | undefined {
+  if (!(options.sea ?? isSea())) return undefined;
+  const platform = options.platform ?? process.platform;
+  if (platform !== "win32" && platform !== "darwin") return undefined;
+
+  const execPath = options.execPath ?? process.execPath;
+  const realpath = options.realpath ?? realpathSync;
+  let execDir: string;
+  try {
+    execDir = dirname(realpath(execPath));
+  } catch {
+    return undefined;
+  }
+  if (platform === "darwin" && execDir !== MACOS_PACKAGE_BIN_DIR) return undefined;
+
+  const markerPath = join(execDir, PACKAGE_MARKER);
+  const lstat = options.lstat ?? lstatSync;
+  let stats: { isFile(): boolean; uid: number };
+  try {
+    stats = lstat(markerPath);
+  } catch {
+    return undefined;
+  }
+  if (!stats.isFile()) return undefined;
+  if (platform === "darwin" && stats.uid !== 0) return undefined;
+
+  const readFile = options.readFile ?? ((path: string) => readFileSync(path, "utf8"));
   let parsed: unknown;
   try {
-    parsed = JSON.parse(readFile(join(dirname(execPath), PACKAGE_MARKER)));
+    parsed = JSON.parse(readFile(markerPath));
   } catch {
     return undefined;
   }
   const kind = (parsed as { package?: unknown } | null)?.package;
-  return kind === "msi" || kind === "msix" || kind === "pkg" ? kind : undefined;
-}
-
-/**
- * Whether this run may show the update notice: never for a package install
- * (above), never when managed policy sets selfUpdate to false, and never when
- * the policy cannot be read, since a run that cannot read it must not reach
- * for the network on its behalf.
- */
-export async function updateNoticeAllowed(
-  options: {
-    installedBy?: () => InstallPackage | undefined;
-    readPolicy?: () => Promise<LoadedPolicy>;
-  } = {},
-): Promise<boolean> {
-  if ((options.installedBy ?? installPackage)() !== undefined) return false;
-  try {
-    const policy = await (options.readPolicy ?? readManagedPolicy)();
-    return policy.settings.selfUpdate !== false;
-  } catch {
-    return false;
-  }
+  if (platform === "darwin") return kind === "pkg" ? "pkg" : undefined;
+  return kind === "msi" || kind === "msix" ? kind : undefined;
 }

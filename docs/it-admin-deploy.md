@@ -73,7 +73,7 @@ Configuration Manager and Group Policy run it as SYSTEM). Public properties:
 | Property | Default | Meaning |
 | --- | --- | --- |
 | `INSTALLFOLDER` | `%ProgramFiles%\aiand\` | Where `aiand.exe` goes. Kept on upgrade. |
-| `ADDTOPATH` | `1` | `1` appends the folder to the machine `PATH`; `0` leaves `PATH` alone. |
+| `ADDTOPATH` | `1` | `1` appends the folder to the machine `PATH`; `0` leaves `PATH` alone. Kept on upgrade. |
 
 ```powershell
 msiexec /i aiand-<version>-win32-x64.msi /qn INSTALLFOLDER="D:\Tools\aiand" ADDTOPATH=0
@@ -218,16 +218,14 @@ allowedAgents  HKLM\Software\Policies\aiand\cli
 | `baseUrl` | `REG_SZ` | string | The ai& API endpoint for sign-in and API calls, for example `https://api.aiand.com`. Use https; leave out `/v1`. |
 | `allowedModels` | `REG_MULTI_SZ` | array of strings | The model ids `aiand <agent> on` may write into a coding agent's configuration. An empty list allows none. |
 | `allowedAgents` | `REG_MULTI_SZ` | array of strings | The coding agents that may be set up (`aiand <agent> on`, `aiand init`, opening an agent): `opencode`, `claude`, `codex`, `pi`, `omp`, `copilot`, `copilot-app`, `hermes`, `jouzu`. An empty list blocks all setup; turning an agent off and `aiand status` stay available. |
-| `telemetry` | `REG_DWORD` `0` or `1` | boolean | `0`/`false` keeps telemetry off. The CLI sends no usage telemetry today; the setting holds it off in later versions too. |
+| `telemetry` | `REG_DWORD` `0` or `1` | boolean | `0`/`false` omits optional `X-Aiand-Metrics` inference request metadata from `aiand run` and `aiand chat` (the CLI has no separate telemetry reporter). |
 | `selfUpdate` | `REG_DWORD` `0` or `1` | boolean | `0`/`false` turns update notices off; IT deploys new versions. |
 
 A setting that is absent is not managed. Every string must be non-empty, with
 no spaces around it.
 
-`aiand status` reports every setting above as locked as soon as it is set. In
-this release the CLI applies `allowedAgents` and `selfUpdate`; it reads,
-checks and reports `baseUrl` and `allowedModels`, and later releases apply
-them. Set them now, and they take effect with the update.
+`aiand status` reports every setting above as locked as soon as it is set, and
+the CLI enforces all five settings.
 
 ### Bad policy stops the CLI
 

@@ -6,4 +6,4 @@
 
 ### Changed
 
-- A CLI installed from one of the packages, or on a machine whose managed policy sets `selfUpdate` to false, shows no update notice.
+- A CLI installed from one of the packages shows no update notice.

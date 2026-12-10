@@ -3,12 +3,31 @@
 # login shells through /etc/paths.d/aiand, written here; the /usr/local/bin link covers
 # shells that skip path_helper. A file there that is not this package's link
 # is left alone.
-set -u
-/bin/mkdir -p /private/etc/paths.d
-echo "/usr/local/aiand/bin" > /private/etc/paths.d/aiand
-/bin/chmod 644 /private/etc/paths.d/aiand
+set -eu
+paths_d="/private/etc/paths.d"
+paths_file="$paths_d/aiand"
+if [ -L "$paths_d" ]; then
+  echo "aiand: $paths_d is a symlink; refusing to write" >&2
+  exit 1
+fi
+/bin/mkdir -p "$paths_d"
+if [ -L "$paths_file" ] || [ -d "$paths_file" ]; then
+  echo "aiand: $paths_file is not a regular file; refusing to overwrite" >&2
+  exit 1
+fi
+tmp_paths="$(/usr/bin/mktemp "$paths_d/.aiand.XXXXXX")"
+trap '/bin/rm -f "$tmp_paths"' EXIT
+printf '%s\n' "/usr/local/aiand/bin" > "$tmp_paths"
+/bin/chmod 644 "$tmp_paths"
+/bin/mv -f "$tmp_paths" "$paths_file"
+trap - EXIT
+
 target="/usr/local/aiand/bin/aiand"
 link="/usr/local/bin/aiand"
+if [ -L /usr/local/bin ]; then
+  echo "aiand: /usr/local/bin is a symlink; leaving $link" >&2
+  exit 0
+fi
 /bin/mkdir -p /usr/local/bin
 if [ -L "$link" ]; then
   if [ "$(/usr/bin/readlink "$link")" = "$target" ]; then exit 0; fi
@@ -20,4 +39,3 @@ if [ -e "$link" ]; then
   exit 0
 fi
 /bin/ln -s "$target" "$link"
-exit 0

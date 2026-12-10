@@ -75,7 +75,7 @@ Configuration Manager、グループポリシーは SYSTEM として実行しま
 | プロパティ | 既定値 | 意味 |
 | --- | --- | --- |
 | `INSTALLFOLDER` | `%ProgramFiles%\aiand\` | `aiand.exe` の配置先。アップグレード時も維持されます。 |
-| `ADDTOPATH` | `1` | `1` はフォルダーをマシンの `PATH` の末尾に追加します。`0` は `PATH` を変更しません。 |
+| `ADDTOPATH` | `1` | `1` はフォルダーをマシンの `PATH` の末尾に追加します。`0` は `PATH` を変更しません。アップグレード時も維持されます。 |
 
 ```powershell
 msiexec /i aiand-<version>-win32-x64.msi /qn INSTALLFOLDER="D:\Tools\aiand" ADDTOPATH=0
@@ -221,15 +221,13 @@ allowedAgents  HKLM\Software\Policies\aiand\cli
 | `baseUrl` | `REG_SZ` | 文字列 | サインインと API 呼び出しに使う ai& API のエンドポイント（例: `https://api.aiand.com`）。https を使い、`/v1` は付けません。 |
 | `allowedModels` | `REG_MULTI_SZ` | 文字列の配列 | `aiand <agent> on` がコーディングエージェントの設定に書き込めるモデル ID。空のリストではどのモデルも選べません。 |
 | `allowedAgents` | `REG_MULTI_SZ` | 文字列の配列 | 設定できるコーディングエージェント（`aiand <agent> on`、`aiand init`、エージェントを開く操作）: `opencode`、`claude`、`codex`、`pi`、`omp`、`copilot`、`copilot-app`、`hermes`、`jouzu`。空のリストではどのエージェントも設定できません。エージェントをオフにする操作と `aiand status` は引き続き使えます。 |
-| `telemetry` | `REG_DWORD` の `0` または `1` | 真偽値 | `0`／`false` でテレメトリをオフのままにします。現在の CLI は利用状況のテレメトリを送信しません。この設定は今後のバージョンでもオフを維持します。 |
+| `telemetry` | `REG_DWORD` の `0` または `1` | 真偽値 | `0`／`false` で、`aiand run` と `aiand chat` からオプションの `X-Aiand-Metrics` 推論リクエストメタデータを省略します（CLI には独立したテレメトリ送信機能はありません）。 |
 | `selfUpdate` | `REG_DWORD` の `0` または `1` | 真偽値 | `0`／`false` で更新の通知をオフにします。新しいバージョンは IT が配布します。 |
 
 値がない設定は管理されません。文字列は空にできず、前後に空白を入れることもできません。
 
-`aiand status` は、上の設定を指定した時点で固定済みとして表示します。このリリースで
-CLI が適用するのは `allowedAgents` と `selfUpdate` です。`baseUrl` と `allowedModels` は
-読み込み、検証し、表示します。適用は今後のリリースで行います。今のうちに設定しておけば、
-更新とともに有効になります。
+`aiand status` は、上の設定を指定した時点で固定済みとして表示し、CLI は 5 つすべての
+設定を適用します。
 
 ### 誤ったポリシーでは CLI は動作しません
 
