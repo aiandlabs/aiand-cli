@@ -16,6 +16,8 @@ type GuideCopy = {
   gatewayUse: string;
   updateUse: string;
   callback: string;
+  telemetryHeading: string;
+  telemetry: string;
   proxyHeading: string;
   proxyBehavior: string;
   configurationHeading: string;
@@ -52,6 +54,9 @@ const copy: Record<ItAdminNetworkLocale, GuideCopy> = {
       "Optional interactive-terminal update notices. `AIAND_UPDATE_CHECK=0`, `NO_UPDATE_CHECK=1`, or a defined `CI` prevents the check.",
     callback:
       "Browser sign-in opens an ephemeral `http://127.0.0.1:<port>` callback listener on loopback to receive the authorization redirect. The operating system selects an available port for that sign-in. This loopback listener is not an additional Internet egress origin or a fixed inbound firewall port.",
+    telemetryHeading: "Telemetry and managed policy",
+    telemetry:
+      "The direct CLI has no separate automatic telemetry reporter or telemetry destination. When managed telemetry is absent or `true`, `aiand run` and `aiand chat` send optional `X-Aiand-Metrics: true` inference request metadata. A managed `telemetry: false` omits only that header, without blocking inference or explicit `aiand usage` reads. It does not govern coding agents' independent traffic.",
     proxyHeading: "Corporate proxy and CA certificates",
     proxyBehavior:
       "`aiand` reads `HTTPS_PROXY`/`HTTP_PROXY` (and the lowercase forms in the table) through the relaunch in `relaunchPlan`. The relaunch sets `NODE_USE_ENV_PROXY=1` and adds Node's `--use-system-ca` flag. Node handles the proxy environment configuration, including `NO_PROXY`: `NO_PROXY` is delegated to Node rather than parsed locally. Use it for origins that must bypass the corporate proxy.",
@@ -67,7 +72,7 @@ const copy: Record<ItAdminNetworkLocale, GuideCopy> = {
       "Pre-setting `NODE_USE_ENV_PROXY=1` bypasses `relaunchPlan`, so that path does not automatically add `--use-system-ca`. The CLI sets `NODE_USE_ENV_PROXY` itself when `HTTPS_PROXY` or `HTTP_PROXY` is set, so administrators need not. If administrators set `NODE_USE_ENV_PROXY=1` themselves on Node 22, Node prints an `EnvHttpProxyAgent is experimental` warning. Adding `--disable-warning=UNDICI-EHPA` to `NODE_OPTIONS` silences only that warning. Do not use `NODE_NO_WARNINGS`, which hides every warning. Administrators using explicit Node flags must configure the required CA behavior themselves instead of relying on the relaunch.",
     agentsHeading: "Coding agents have independent traffic",
     agents:
-      "Coding agents have their own HTTP clients. Variables inherited by an opened agent do not make aiand's proxy relaunch a guarantee about that agent's independent traffic. Review and configure each agent's proxy, CA, and destination requirements separately according to that agent's implementation and documentation.",
+      "Coding agents have their own HTTP clients. Variables inherited by an opened agent do not make aiand's proxy relaunch a guarantee about that agent's independent traffic. Review and configure each agent's proxy, CA, and destination requirements separately according to that agent's implementation and documentation. The unconditional Codex Statsig/OTEL shutdown (`statsig_gates = false` and `metrics_exporter = \"none\"`) and the Copilot launcher's `COPILOT_OFFLINE=true` safeguard remain in force independently of managed `telemetry`.",
   },
   ja: {
     title: "IT 管理者向けネットワーク・プロキシガイド",
@@ -86,6 +91,9 @@ const copy: Record<ItAdminNetworkLocale, GuideCopy> = {
       "対話型ターミナルでのオプションの更新通知。`AIAND_UPDATE_CHECK=0`、`NO_UPDATE_CHECK=1`、または定義済みの `CI` がある場合、この確認は行われません。",
     callback:
       "ブラウザでのサインインでは、認可リダイレクトを受け取るため、ループバック上に一時的な `http://127.0.0.1:<port>` コールバックリスナーを開きます。オペレーティングシステムが、そのサインインで使用できるポートを選択します。このループバックリスナーは、追加のインターネット egress オリジンではなく、固定のインバウンドファイアウォールポートでもありません。",
+    telemetryHeading: "テレメトリと管理ポリシー",
+    telemetry:
+      "直接実行する CLI には、独立した自動テレメトリレポーターやテレメトリ送信先はありません。managed telemetry が未設定または `true` の場合、`aiand run` と `aiand chat` はオプションの `X-Aiand-Metrics: true` 推論リクエストメタデータを送信します。管理ポリシーの `telemetry: false` はこのヘッダーだけを省略し、推論や明示的な `aiand usage` の読み取りをブロックしません。この設定で、コーディングエージェントの独立した通信は制御しません。",
     proxyHeading: "企業プロキシと CA 証明書",
     proxyBehavior:
       "`aiand` は、`relaunchPlan` による再起動を通じて `HTTPS_PROXY`/`HTTP_PROXY`(および表にある小文字形式)を読み取ります。この再起動では `NODE_USE_ENV_PROXY=1` を設定し、Node の `--use-system-ca` フラグを追加します。`NO_PROXY` を含むプロキシ環境設定は Node が処理します。`NO_PROXY` は Node に委譲され、aiand がローカルで解析するものではありません。企業プロキシを経由させないオリジンに使用してください。",
@@ -101,7 +109,7 @@ const copy: Record<ItAdminNetworkLocale, GuideCopy> = {
       "あらかじめ `NODE_USE_ENV_PROXY=1` を設定すると `relaunchPlan` がバイパスされるため、この経路では `--use-system-ca` が自動的に追加されません。CLI は `HTTPS_PROXY` または `HTTP_PROXY` が設定されている場合に `NODE_USE_ENV_PROXY` を自身で設定するため、管理者が設定する必要はありません。管理者が Node 22 で `NODE_USE_ENV_PROXY=1` を自分で設定すると、Node は `EnvHttpProxyAgent is experimental` という警告を出力します。`NODE_OPTIONS` に `--disable-warning=UNDICI-EHPA` を追加すると、その警告だけを抑制できます。すべての警告を隠す `NODE_NO_WARNINGS` は使用しないでください。明示的な Node フラグを使用する管理者は、再起動に頼らず、必要な CA の動作を自分で設定する必要があります。",
     agentsHeading: "コーディングエージェントの独立した通信",
     agents:
-      "コーディングエージェントには、それぞれ独自の HTTP クライアントがあります。開いたエージェントが環境変数を継承しても、aiand のプロキシ再起動が、そのエージェント自身の独立した通信まで保証するわけではありません。各エージェントのプロキシ、CA、通信先の要件は、そのエージェントの実装とドキュメントに従って個別に確認・設定してください。",
+      'コーディングエージェントには、それぞれ独自の HTTP クライアントがあります。開いたエージェントが環境変数を継承しても、aiand のプロキシ再起動が、そのエージェント自身の独立した通信まで保証するわけではありません。各エージェントのプロキシ、CA、通信先の要件は、そのエージェントの実装とドキュメントに従って個別に確認・設定してください。Codex アダプターによる無条件の Statsig/OTEL シャットダウン(`statsig_gates = false` と `metrics_exporter = "none"`)と、Copilot ランチャーの `COPILOT_OFFLINE=true` による保護は、この設定とは独立して引き続き有効です。',
   },
 };
 
@@ -139,6 +147,7 @@ export function renderItAdminNetworkGuide(locale: ItAdminNetworkLocale): string 
     `# ${text.title}\n${GENERATED_COMMENT}\n${text.languageLink}`,
     `## ${text.scopeHeading}\n\n${text.scope}`,
     `## ${text.egressHeading}\n\n${text.egressScope}\n\n${renderEgressTable(locale)}\n\n${text.callback}`,
+    `## ${text.telemetryHeading}\n\n${text.telemetry}`,
     `## ${text.proxyHeading}\n\n${text.proxyBehavior}\n\n${renderProxySupportTable(locale)}\n\n${text.certificates}\n\n${text.explicitFlags}`,
     `## ${text.agentsHeading}\n\n${text.agents}`,
   ].join("\n\n")}\n`;

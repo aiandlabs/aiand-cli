@@ -53,6 +53,7 @@ export async function run(argv: string[]): Promise<void> {
 
   if (bool(parsed, "json")) {
     return json({
+      version: 1,
       profile: profile.name,
       api_url: profile.apiUrl,
       auth_url: profile.authUrl,

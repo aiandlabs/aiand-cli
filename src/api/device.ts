@@ -11,10 +11,84 @@ export type DeviceCodeResponse = {
   device_code: string;
   user_code: string;
   verification_uri: string;
-  verification_uri_complete: string;
+  verification_uri_complete?: string;
   expires_in: number;
   interval: number;
 };
+
+function invalidDeviceCodeResponse(): CliError {
+  return new CliError("The sign-in service returned an invalid device-code response.", {
+    hint: "Run `aiand login` again.",
+  });
+}
+
+function validVerificationReference(value: string): boolean {
+  try {
+    const parsed = /^https?:\/\//i.test(value)
+      ? new URL(value)
+      : new URL(value, "https://device.invalid/");
+    if (parsed.protocol === "https:") return true;
+    // verificationUrl() takes plain http from a loopback gateway, so the response must too.
+    return parsed.protocol === "http:" && isLoopbackHost(parsed.hostname.replace(/^\[|\]$/g, ""));
+  } catch {
+    return false;
+  }
+}
+
+export function validDeviceCodeResponse(body: unknown): DeviceCodeResponse {
+  if (body === null || typeof body !== "object" || Array.isArray(body)) {
+    throw invalidDeviceCodeResponse();
+  }
+  const candidate = body as Record<string, unknown>;
+  const {
+    device_code,
+    user_code,
+    verification_uri,
+    verification_uri_complete,
+    expires_in,
+    interval,
+  } = candidate;
+  if (
+    !Object.hasOwn(candidate, "device_code") ||
+    typeof device_code !== "string" ||
+    device_code.length === 0 ||
+    !Object.hasOwn(candidate, "user_code") ||
+    typeof user_code !== "string" ||
+    user_code.length === 0 ||
+    !Object.hasOwn(candidate, "verification_uri") ||
+    typeof verification_uri !== "string" ||
+    verification_uri.length === 0 ||
+    !validVerificationReference(verification_uri) ||
+    (Object.hasOwn(candidate, "verification_uri_complete") &&
+      (typeof verification_uri_complete !== "string" ||
+        (verification_uri_complete.length > 0 &&
+          !validVerificationReference(verification_uri_complete)))) ||
+    !Object.hasOwn(candidate, "expires_in") ||
+    typeof expires_in !== "number" ||
+    !Number.isFinite(expires_in) ||
+    expires_in <= 0 ||
+    !Object.hasOwn(candidate, "interval") ||
+    typeof interval !== "number" ||
+    !Number.isFinite(interval) ||
+    interval < 0
+  ) {
+    throw invalidDeviceCodeResponse();
+  }
+  const validated: DeviceCodeResponse = {
+    device_code,
+    user_code,
+    verification_uri,
+    expires_in,
+    interval,
+  };
+  if (
+    Object.hasOwn(candidate, "verification_uri_complete") &&
+    typeof verification_uri_complete === "string"
+  ) {
+    validated.verification_uri_complete = verification_uri_complete;
+  }
+  return validated;
+}
 
 export type TokenResponse = {
   access_token: string;
@@ -98,7 +172,7 @@ export async function startDeviceAuthorization(
       hint: `${authUrl} did not accept the request (HTTP ${response.status}).`,
     });
   }
-  return parseJsonResponse<DeviceCodeResponse>(response);
+  return validDeviceCodeResponse(await parseJsonResponse<unknown>(response));
 }
 
 export function verificationUrl(authUrl: string, device: DeviceCodeResponse): string {

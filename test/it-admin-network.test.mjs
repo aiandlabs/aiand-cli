@@ -18,6 +18,16 @@ const guides = [
     languageLink: "[日本語](it-admin-network.ja.md)",
     systemStore: "system certificate store",
     noGlobalWarnings: "Do not use `NODE_NO_WARNINGS`, which hides every warning.",
+    telemetryContract: [
+      "no separate automatic telemetry reporter or telemetry destination",
+      "`aiand run` and `aiand chat`",
+      "optional `X-Aiand-Metrics: true` inference request metadata",
+      "managed `telemetry: false` omits only that header",
+      "without blocking inference or explicit `aiand usage` reads",
+      "does not govern coding agents' independent traffic",
+      "unconditional Codex Statsig/OTEL shutdown",
+      "Copilot launcher's `COPILOT_OFFLINE=true` safeguard remain in force",
+    ],
     yes: "Yes",
     no: "No",
   },
@@ -28,6 +38,16 @@ const guides = [
     languageLink: "[English](it-admin-network.md)",
     systemStore: "オペレーティングシステムの証明書ストア",
     noGlobalWarnings: "すべての警告を隠す `NODE_NO_WARNINGS` は使用しないでください。",
+    telemetryContract: [
+      "直接実行する CLI には、独立した自動テレメトリレポーターやテレメトリ送信先はありません",
+      "`aiand run` と `aiand chat`",
+      "オプションの `X-Aiand-Metrics: true` 推論リクエストメタデータ",
+      "管理ポリシーの `telemetry: false` はこのヘッダーだけを省略し",
+      "推論や明示的な `aiand usage` の読み取りをブロックしません",
+      "コーディングエージェントの独立した通信は制御しません",
+      "Codex アダプターによる無条件の Statsig/OTEL シャットダウン",
+      "Copilot ランチャーの `COPILOT_OFFLINE=true` による保護は、この設定とは独立して引き続き有効です",
+    ],
     yes: "はい",
     no: "いいえ",
   },
@@ -45,6 +65,18 @@ test("IT administrator guides are current and bilingual", () => {
     assert.ok(rendered.includes(guide.languageLink));
     assert.ok(rendered.endsWith("\n"));
     assert.equal(rendered.endsWith("\n\n"), false);
+  }
+});
+
+test("both IT administrator guides document the CLI telemetry contract and managed lock", () => {
+  for (const { locale, file, telemetryContract } of guides) {
+    const guide = readFileSync(file, "utf8");
+    for (const text of telemetryContract) {
+      assert.ok(guide.includes(text), `${locale} guide must document: ${text}`);
+    }
+    for (const name of ["statsig_gates = false", 'metrics_exporter = "none"']) {
+      assert.ok(guide.includes(name), `${locale} guide must preserve the Codex safeguard ${name}`);
+    }
   }
 });
 

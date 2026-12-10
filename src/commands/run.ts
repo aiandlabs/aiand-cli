@@ -16,7 +16,9 @@ import { bool, float, int, parse, str } from "../cli/args.js";
 import { CliError } from "../cli/errors.js";
 import { err, json, out, safeLine, streamWriter, style } from "../cli/output.js";
 import { readStdin } from "../cli/stdin.js";
-import { type ResolvedProfile, resolveProfile } from "../config.js";
+import type { ResolvedProfile } from "../config.js";
+import { resolveProfileWithPolicy } from "../endpoint-policy.js";
+import { type LoadedPolicy, readManagedPolicy } from "../policy.js";
 
 export const help = `${style.bold("aiand run")} -- send one prompt and print the answer
 
@@ -63,7 +65,10 @@ export async function inferenceModel(
   }
 }
 
-export async function run(argv: string[]): Promise<void> {
+export async function run(
+  argv: string[],
+  readPolicy: () => Promise<LoadedPolicy> = readManagedPolicy,
+): Promise<void> {
   const parsed = parse(argv, {
     model: { type: "string", short: "m" },
     system: { type: "string" },
@@ -78,7 +83,7 @@ export async function run(argv: string[]): Promise<void> {
   });
   if (bool(parsed, "help")) return out(help);
 
-  const profile = resolveProfile(str(parsed, "profile"));
+  const profile = await resolveProfileWithPolicy(str(parsed, "profile"), readPolicy);
   const prompt = await buildPrompt(parsed.positionals);
   const session = await openSession(profile);
 
@@ -243,6 +248,7 @@ function withJsonMetrics(raw: unknown, meta: ChatMeta): Record<string, unknown> 
   if (meta.inferenceMs !== undefined && Number.isFinite(meta.inferenceMs)) {
     completion.inference_ms = meta.inferenceMs;
   }
+  completion.version = 1;
   return completion;
 }
 

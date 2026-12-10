@@ -8,6 +8,8 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { join, matchesGlob, resolve } from "node:path";
@@ -41,6 +43,10 @@ const { CliError } = await import("../dist/cli/errors.js");
 beforeEach(() => {
   rmSync(join(process.env.AIAND_HOME, ".pi"), { recursive: true, force: true });
   rmSync(join(process.env.AIAND_CONFIG_DIR, "snapshots", "pi"), {
+    recursive: true,
+    force: true,
+  });
+  rmSync(join(process.env.AIAND_CONFIG_DIR, "locks", "agent-pi"), {
     recursive: true,
     force: true,
   });
@@ -280,6 +286,54 @@ describe("pi adapter", () => {
     assert.equal(record.previousDefaultProvider, "openai");
   });
 
+  test("concurrent on, off and on --model leave one coherent config and AddedState", async () => {
+    seedUserFiles();
+    await piAdapter.enable(enableInput());
+
+    const raced = [
+      { apiKey: "sk-race-normal", baseUrl: "https://normal.race.test" },
+      { apiKey: "sk-race-pinned", baseUrl: "https://pinned.race.test" },
+    ];
+    await Promise.all([
+      piAdapter.enable(enableInput(raced[0])),
+      piAdapter.enable(enableInput({ ...raced[1], model: CATALOG[1].id, pinModel: true })),
+      piAdapter.disable(),
+    ]);
+
+    const models = readJson(modelsPath());
+    const auth = readJson(authPath());
+    const settings = readJson(settingsPath());
+    assert.deepEqual(models.providers.openai, {
+      name: "OpenAI",
+      baseUrl: "https://api.openai.com/v1",
+    });
+    assert.deepEqual(auth.openai, { type: "api_key", key: "sk-user-openai" });
+    assert.equal(settings.theme, "dark");
+
+    if (models.providers.aiand === undefined) {
+      assert.equal(auth.aiand, undefined);
+      assert.equal(settings.defaultProvider, "openai");
+      assert.equal(settings.defaultModel, undefined);
+      assert.equal(existsSync(addedRecord()), false);
+      return;
+    }
+
+    const liveUrl = models.providers.aiand.baseUrl;
+    const winner = raced.find((candidate) => liveUrl === `${candidate.baseUrl}/v1`);
+    assert.ok(winner, `providers.aiand.baseUrl is not from a raced enable: ${liveUrl}`);
+    assert.equal(auth.aiand.key, winner.apiKey);
+    assert.equal(auth.aiand.managedBy, "aiand");
+    assert.equal(settings.defaultProvider, "aiand");
+    assert.ok(CATALOG.some((model) => model.id === settings.defaultModel));
+
+    assert.equal(existsSync(addedRecord()), true);
+    const record = readJson(addedRecord());
+    assert.equal(record.wroteBaseUrl, liveUrl);
+    if (record.wroteDefaultModel !== undefined) {
+      assert.equal(record.wroteDefaultModel, settings.defaultModel);
+    }
+  });
+
   test("auth.json is written 0600", async () => {
     seedUserFiles();
     await piAdapter.enable(enableInput());
@@ -356,6 +410,212 @@ describe("pi adapter", () => {
     // Idempotent: a second off is a no-op.
     const again = await piAdapter.disable();
     assert.equal(again.stripped, false);
+  });
+
+  test("off: refuses, without touching the files, when its lock path is a directory", async () => {
+    seedUserFiles();
+    await piAdapter.enable(enableInput());
+    const before = readFileSync(authPath());
+    const lock = join(process.env.AIAND_CONFIG_DIR, "locks", "agent-pi");
+    mkdirSync(lock, { recursive: true });
+
+    await assert.rejects(piAdapter.disable(), (error) => {
+      assert.equal(error.name, "CliError");
+      assert.match(error.message, /config lock: .*agent-pi is not a file/);
+      return true;
+    });
+
+    assert.equal(readFileSync(authPath()).equals(before), true);
+    assert.equal(existsSync(lock), true);
+  });
+
+  test("off: reclaims a dead agent lock even with zero wait", async () => {
+    seedUserFiles();
+    await piAdapter.enable(enableInput());
+    const lock = join(process.env.AIAND_CONFIG_DIR, "locks", "agent-pi");
+    mkdirSync(join(process.env.AIAND_CONFIG_DIR, "locks"), { recursive: true });
+    writeFileSync(lock, "2147483646 0123456789abcdef");
+
+    const result = await piAdapter.disable({ lockWaitMs: 0 });
+    assert.equal(result.stripped, true);
+    assert.equal(readJson(authPath()).aiand, undefined);
+  });
+
+  test("the agent lock refuses an id that would put its file outside the locks directory", async () => {
+    const { withAgentConfigLock } = await import("../dist/agents/pi/lock.js");
+    const outside = join(resolve(process.env.AIAND_CONFIG_DIR), "..", "escaped-lock");
+    rmSync(outside, { recursive: true, force: true });
+    for (const id of ["x/../../../escaped-lock", "..", "a\\b", "Pi", ""]) {
+      let ran = false;
+      await assert.rejects(
+        withAgentConfigLock({ id, label: "Odd" }, async () => {
+          ran = true;
+        }),
+        (error) => {
+          assert.equal(error.name, "CliError");
+          assert.match(error.message, /its id is not a valid agent id/);
+          return true;
+        },
+      );
+      assert.equal(ran, false, `ran under a lock for ${JSON.stringify(id)}`);
+    }
+    assert.equal(existsSync(outside), false);
+  });
+
+  test("the agent lock refuses a symlinked locks directory and writes nothing through it", async () => {
+    const { withAgentConfigLock } = await import("../dist/agents/pi/lock.js");
+    const locks = join(process.env.AIAND_CONFIG_DIR, "locks");
+    const elsewhere = join(resolve(process.env.AIAND_CONFIG_DIR), "..", "elsewhere-locks");
+    rmSync(locks, { recursive: true, force: true });
+    rmSync(elsewhere, { recursive: true, force: true });
+    mkdirSync(elsewhere);
+    symlinkSync(elsewhere, locks);
+    try {
+      let ran = false;
+      await assert.rejects(
+        withAgentConfigLock({ id: "pi", label: "Pi" }, async () => {
+          ran = true;
+        }),
+        (error) => {
+          assert.equal(error.name, "CliError");
+          assert.match(error.message, /config lock: .*locks is not a directory/);
+          return true;
+        },
+      );
+      assert.equal(ran, false);
+      assert.deepEqual(readdirSync(elsewhere), []);
+    } finally {
+      rmSync(locks, { force: true });
+      rmSync(elsewhere, { recursive: true, force: true });
+    }
+  });
+
+  test("off with no lock wait still takes a free lock and strips the key", async () => {
+    await piAdapter.enable(enableInput());
+    const result = await piAdapter.disable({ lockWaitMs: 0 });
+    assert.equal(result.stripped, true);
+    assert.equal(JSON.parse(readFileSync(authPath(), "utf8")).aiand, undefined);
+  });
+
+  test("off waits for a slow holder of the agent lock instead of running unlocked", async () => {
+    const { withFileLock } = await import("../dist/filelock.js");
+    seedUserFiles();
+    await piAdapter.enable(enableInput());
+    let disabling;
+    let settled = false;
+    await withFileLock(join(process.env.AIAND_CONFIG_DIR, "locks", "agent-pi"), async () => {
+      disabling = piAdapter.disable().finally(() => {
+        settled = true;
+      });
+      await new Promise((r) => setTimeout(r, 600));
+      assert.equal(settled, false, "off ran while another run held the lock");
+      assert.equal(readJson(authPath()).aiand.key, "sk-enable-1");
+    });
+    assert.equal((await disabling).stripped, true);
+    assert.equal(readJson(authPath()).aiand, undefined);
+  });
+
+  test("off with a lock wait gives up clearly and leaves the files alone", async () => {
+    const { withFileLock } = await import("../dist/filelock.js");
+    seedUserFiles();
+    await piAdapter.enable(enableInput());
+    const before = readFileSync(authPath());
+    await withFileLock(join(process.env.AIAND_CONFIG_DIR, "locks", "agent-pi"), async () => {
+      await assert.rejects(piAdapter.disable({ lockWaitMs: 100 }), (error) => {
+        assert.equal(error.name, "CliError");
+        assert.match(error.message, /Another aiand run is still changing the Pi config/);
+        return true;
+      });
+    });
+    assert.equal(readFileSync(authPath()).equals(before), true);
+  });
+
+  /**
+   * Holds the Pi lock as a live run that keeps beating, while plain `off`
+   * waits on it under a fake monotonic clock. `step(ms)` moves that clock to
+   * `ms` after off started waiting and lets off poll a few times.
+   */
+  async function holdPiLockDuringOff(t, body) {
+    const { withFileLock } = await import("../dist/filelock.js");
+    const lock = join(process.env.AIAND_CONFIG_DIR, "locks", "agent-pi");
+    const started = performance.now();
+    let clock = started;
+    t.mock.method(performance, "now", () => clock);
+    let settled = false;
+    let outcome;
+    await withFileLock(lock, async () => {
+      const disabling = piAdapter.disable().then(
+        (result) => ({ result }),
+        (error) => ({ error }),
+      );
+      outcome = disabling.finally(() => {
+        settled = true;
+      });
+      const step = async (ms) => {
+        clock = started + ms;
+        const beat = new Date();
+        utimesSync(lock, beat, beat);
+        await new Promise((r) => setTimeout(r, 300));
+      };
+      await body({ step, isSettled: () => settled, outcome });
+    });
+    return outcome;
+  }
+
+  /** Real-time bound, so a wait that never ends fails the test instead of hanging it. */
+  const settlesWithin = (promise, ms, what) =>
+    Promise.race([
+      promise,
+      new Promise((_, reject) => setTimeout(() => reject(new Error(what)), ms)),
+    ]);
+
+  test("plain off gives up on a live holder after its default wait and leaves the files alone", async (t) => {
+    const { OFF_AGENT_LOCK_WAIT_MS } = await import("../dist/agents/pi/lock.js");
+    seedUserFiles();
+    await piAdapter.enable(enableInput());
+    const files = [modelsPath(), authPath(), settingsPath(), addedRecord()];
+    const before = files.map((file) => readFileSync(file));
+
+    await holdPiLockDuringOff(t, async ({ step, isSettled, outcome }) => {
+      await step(0);
+      assert.equal(isSettled(), false, "off ran while another run held the lock");
+      await step(OFF_AGENT_LOCK_WAIT_MS - 1);
+      assert.equal(isSettled(), false, "off gave up before its default wait");
+      await step(OFF_AGENT_LOCK_WAIT_MS);
+      const { error } = await settlesWithin(
+        outcome,
+        5_000,
+        "plain off was still waiting on the lock after its default wait",
+      );
+      assert.ok(error, "off ran while another run held the lock");
+      assert.equal(error.name, "CliError");
+      assert.notEqual(error.exitCode, 0);
+      assert.match(error.message, /Another aiand run is still changing the Pi config/);
+    });
+
+    files.forEach((file, i) => {
+      assert.equal(readFileSync(file).equals(before[i]), true, `${file} changed`);
+    });
+  });
+
+  test("plain off proceeds when a live holder releases inside its default wait", async (t) => {
+    const { OFF_AGENT_LOCK_WAIT_MS } = await import("../dist/agents/pi/lock.js");
+    const { LOCK_HUNG_MS } = await import("../dist/filelock.js");
+    assert.ok(
+      OFF_AGENT_LOCK_WAIT_MS > LOCK_HUNG_MS,
+      "a hung holder must be reclaimed before plain off gives up",
+    );
+    seedUserFiles();
+    await piAdapter.enable(enableInput());
+
+    const outcome = await holdPiLockDuringOff(t, async ({ step, isSettled }) => {
+      await step(OFF_AGENT_LOCK_WAIT_MS - 1);
+      assert.equal(isSettled(), false, "off ran while another run held the lock");
+    });
+    const { result, error } = await settlesWithin(outcome, 5_000, "off never took the lock");
+    assert.equal(error, undefined);
+    assert.equal(result.stripped, true);
+    assert.equal(readJson(authPath()).aiand, undefined);
   });
 
   test("off: unlinks files it created, keeps ones the user had", async () => {
@@ -614,6 +874,20 @@ describe("pi adapter", () => {
     assert.equal(auth.aiand.key, "sk-new");
     assert.equal(auth.openai.key, "sk-user-openai");
     assert.equal(readFileSync(modelsPath()).equals(modelsBefore), true);
+  });
+
+  test("refreshKey waits for the agent lock", async () => {
+    const { withFileLock } = await import("../dist/filelock.js");
+    seedUserFiles();
+    await piAdapter.enable(enableInput());
+    let refreshing;
+    await withFileLock(join(process.env.AIAND_CONFIG_DIR, "locks", "agent-pi"), async () => {
+      refreshing = piAdapter.refreshKey({ apiKey: "sk-rebaked", previousKey: "sk-enable-1" });
+      await new Promise((r) => setTimeout(r, 200));
+      assert.equal(readJson(authPath()).aiand.key, "sk-enable-1");
+    });
+    assert.equal(await refreshing, true);
+    assert.equal(readJson(authPath()).aiand.key, "sk-rebaked");
   });
 
   test("refreshKey: foreign credential returns false untouched", async () => {

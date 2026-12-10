@@ -71,7 +71,7 @@ export async function run(argv: string[]): Promise<void> {
     limit: Math.max(1, int(parsed, "limit") ?? DEFAULT_LIMIT),
   });
 
-  if (bool(parsed, "json")) return json(entries);
+  if (bool(parsed, "json")) return json({ version: 1, logs: entries });
 
   if (entries.length === 0) {
     out(style.dim(`No ${errorsOnly ? "failed " : ""}requests in the last ${range}.`));
@@ -180,7 +180,7 @@ async function follow(
       if (fresh.length === 0) continue;
 
       for (const entry of fresh) {
-        out(options.asJson ? JSON.stringify(entry) : followRow(entry));
+        out(options.asJson ? JSON.stringify({ ...entry, version: 1 }) : followRow(entry));
       }
     }
   } finally {
