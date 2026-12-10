@@ -133,12 +133,22 @@ export function renderAppxManifest({ version = VERSION, arch, publisher }) {
   });
 }
 
+const SAFE_PKG_VERSION =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const SAFE_COMPONENT_NAME = /^[A-Za-z0-9._-]+$/;
+
 export function renderDistribution({ version = VERSION, arches, component }) {
+  if (!SAFE_PKG_VERSION.test(version)) {
+    throw new Error(`A macOS package needs a semantic version; got ${version}.`);
+  }
+  if (typeof component !== "string" || !SAFE_COMPONENT_NAME.test(component)) {
+    throw new Error(`Invalid macOS component package name: ${component}.`);
+  }
   const template = readFileSync(join(PACKAGING, "macos", "distribution.xml"), "utf8");
   return fillTemplate(template, {
-    VERSION: version,
+    VERSION: xmlAttribute(version),
     ARCHITECTURES: arches.map((arch) => MACOS_ARCHES[arch]).join(","),
-    COMPONENT: component,
+    COMPONENT: xmlAttribute(component),
   });
 }
 

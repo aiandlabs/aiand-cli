@@ -1,5 +1,5 @@
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
-import { dirname, join, win32 } from "node:path";
+import { dirname, join, sep, win32 } from "node:path";
 import { isSea } from "node:sea";
 
 /** The file the MSI, MSIX and macOS packages put beside the executable. */
@@ -24,17 +24,21 @@ function normalizeWindowsDir(path: string): string {
   return path.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
 }
 
+const DRIVE_PROGRAM_FILES_ROOT = /^[a-z]:\/program files(?: \(x86\))?$/;
+const POSIX_TEST_PROGRAM_FILES_ROOT = /^\/.+\/program files(?: \(x86\))?$/;
+
 function isTrustedWindowsPackageDir(execDir: string, env: NodeJS.ProcessEnv): boolean {
   const normalized = normalizeWindowsDir(execDir);
-  const configured = [env.ProgramFiles, env["ProgramFiles(x86)"], env.ProgramW6432].filter(
-    (value): value is string => typeof value === "string" && value.trim().length > 0,
-  );
-  const roots =
-    configured.length > 0 ? configured : ["C:\\Program Files", "C:\\Program Files (x86)"];
-  return roots.some((root) => {
-    const base = normalizeWindowsDir(root);
-    return normalized === base || normalized.startsWith(`${base}/`);
-  });
+  const configured = [env.ProgramFiles, env["ProgramFiles(x86)"], env.ProgramW6432]
+    .filter((value): value is string => typeof value === "string" && value.trim().length > 0)
+    .map(normalizeWindowsDir)
+    .filter(
+      (root) =>
+        DRIVE_PROGRAM_FILES_ROOT.test(root) ||
+        (sep === "/" && POSIX_TEST_PROGRAM_FILES_ROOT.test(root)),
+    );
+  const roots = configured.length > 0 ? configured : ["c:/program files", "c:/program files (x86)"];
+  return roots.some((base) => normalized === base || normalized.startsWith(`${base}/`));
 }
 
 /**
