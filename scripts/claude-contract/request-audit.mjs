@@ -48,20 +48,15 @@ export function auditClaudeRequests(rows, { expectedModel, taskToken, requiredCl
     other_auxiliary: 0,
   };
   const classifiedRequests = [];
-  const nonInferenceAnthropicPaths = [];
 
   for (const [index, row] of rows.entries()) {
     const request = describe(row, index);
     const prompt = typeof row.prompt === "string" ? row.prompt : "";
     const hasModel = row.model !== null && row.model !== undefined && row.model !== "";
     if (row.label !== "aiand") {
-      if (isInference(row) || row.method === "POST" || hasModel || prompt !== "") {
-        throw new Error(
-          `${request}: reached gateway ${JSON.stringify(row.label)} instead of "aiand"; prompt ${JSON.stringify(prompt)}`,
-        );
-      }
-      nonInferenceAnthropicPaths.push(`${row.method ?? "UNKNOWN"} ${row.path ?? "unknown path"}`);
-      continue;
+      throw new Error(
+        `${request}: reached gateway ${JSON.stringify(row.label)} instead of "aiand"; prompt ${JSON.stringify(prompt)}`,
+      );
     }
     if (!isInference(row)) continue;
 
@@ -112,6 +107,5 @@ export function auditClaudeRequests(rows, { expectedModel, taskToken, requiredCl
     inferenceCount,
     trafficClasses,
     requests: classifiedRequests,
-    ...(nonInferenceAnthropicPaths.length > 0 ? { nonInferenceAnthropicPaths } : {}),
   };
 }

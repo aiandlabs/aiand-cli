@@ -187,7 +187,7 @@ test("rejects inference traffic that reaches Anthropic instead of aiand", () => 
   );
 });
 
-test("records non-inference control-plane GETs to Anthropic without failing inference audit", () => {
+test("rejects non-inference GET requests that reach Anthropic instead of aiand", () => {
   const rows = [
     {
       label: "anthropic",
@@ -200,7 +200,8 @@ test("records non-inference control-plane GETs to Anthropic without failing infe
     },
     ...validRows(),
   ];
-  const result = auditClaudeRequests(rows, OPTIONS);
-  assert.deepEqual(result.nonInferenceAnthropicPaths, ["GET /api/claude_code_penguin_mode"]);
-  assert.equal(result.inferenceCount, 5);
+  assert.throws(
+    () => auditClaudeRequests(rows, OPTIONS),
+    /request 1.*GET \/api\/claude_code_penguin_mode.*anthropic/i,
+  );
 });
