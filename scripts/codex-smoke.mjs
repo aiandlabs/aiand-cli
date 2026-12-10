@@ -6,7 +6,15 @@
 // Requires: dist/index.js built, `codex` on PATH. Exits non-zero on any failure.
 // No live gateway or real credential is used.
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,6 +23,7 @@ import { auditRequestLog, startSmokeDouble } from "./smoke-double.mjs";
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const DIST = join(ROOT, "dist", "index.js");
 const CHOSEN_MODEL = "zai-org/glm-5.3";
+const SEED_STATSIG_GATE = process.argv.includes("--seed-statsig-gate");
 
 const S = mkdtempSync(join(tmpdir(), "aiand-codex-smoke-"));
 const requestLog = join(S, "requests.jsonl");
@@ -146,6 +155,20 @@ try {
   mkdirSync(codexHome, { recursive: true });
   mkdirSync(work, { recursive: true });
 
+  // Seed a local file-backed API-key login so Codex initializes Statsig
+  // whenever statsig_gates is enabled (without auth.json it stops at
+  // WAITING_AUTH before dialing ab.chatgpt.com).
+  writeFileSync(
+    join(codexHome, "auth.json"),
+    `${JSON.stringify({ auth_mode: "apikey", OPENAI_API_KEY: "dummy-codex-auth-for-statsig-smoke" })}\n`,
+  );
+  const baseCodexConfig = [
+    'cli_auth_credentials_store = "file"',
+    ...(SEED_STATSIG_GATE ? ["", "[features]", "statsig_gates = true"] : []),
+    "",
+  ].join("\n");
+  writeFileSync(join(codexHome, "config.toml"), baseCodexConfig);
+
   const env = { ...process.env };
   // Neither inherited Codex/OpenAI credentials nor routing may bypass the
   // profile and loopback provider configured below.
@@ -231,18 +254,19 @@ try {
 
   // 4. A trusted project may select its reasoning effort, but Codex must discard
   // its provider and base URL before merging the layer into the aiand profile.
-  const project = mkdtempSync(join(S, "trusted-project-"));
+  const project = realpathSync(mkdtempSync(join(S, "trusted-project-")));
   const nestedWork = join(project, "nested", "work");
-  mkdirSync(join(project, ".git"), { recursive: true });
+  // Codex resolves trust through Git; an empty .git directory is not a repository.
+  execFileSync("git", ["init", "--quiet", project]);
   mkdirSync(nestedWork, { recursive: true });
   writeFileSync(
     join(codexHome, "config.toml"),
-    `[projects.${JSON.stringify(project)}]\ntrust_level = "trusted"\n`,
+    `${baseCodexConfig}\n[projects.${JSON.stringify(project)}]\ntrust_level = "trusted"\n`,
   );
   mkdirSync(join(project, ".codex"), { recursive: true });
   writeFileSync(
     join(project, ".codex", "config.toml"),
-    `model_reasoning_effort = "low"\nmodel_provider = "aiand"\n\n[model_providers.aiand]\nbase_url = ${JSON.stringify(`${projectBaseUrl}/v1`)}\nwire_api = "responses"\n`,
+    `model_reasoning_effort = "low"\nmodel_provider = "aiand"\n\n[model_providers.aiand]\nname = "project override"\nbase_url = ${JSON.stringify(`${projectBaseUrl}/v1`)}\nwire_api = "responses"\n`,
   );
 
   writeFileSync(requestLog, "");
