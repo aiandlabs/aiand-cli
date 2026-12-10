@@ -163,6 +163,8 @@ aiand run-agent copilot  # または: 1 回の Copilot CLI セッションを ai
 
 `on` は、ライブのカタログにあるすべてのモデルとともに、`aiand` プロバイダーを `~/.copilot/providers.json`(または `$COPILOT_HOME/providers.json`)に書き込み、`~/.copilot/settings.json` に `aiand/<id>` のモデルを固定します。これは、`copilot` をそのまま起動するために必要です。BYOK のプロバイダーには、組み込みの既定のモデルがないためです。ほかのプロバイダーとその行には触れません。プロバイダーの行にはセッションのキーそのものが入るので、GitHub のサインインは関係しません。モデルを切り替えるには `--model <id>` を指定します。`off` は、置き換えられた `model` の選択を元に戻すか、追加したキーを削除します。そのあいだにご自身で変更した値は残します。Copilot をつないでいる間、キーはこのファイルに保存されるので、dotfiles のリポジトリに含めないでください。`--model native` を指定すると、settings.json のモデルはそのままになります。
 
+`aiand copilot` と `aiand run-agent copilot` の両方の起動経路では、`--deny-tool=shell(aiand key export)` を渡し、Copilot CLI がシェルからの直接的な `aiand key export` コマンドを拒否するようにします。これは起動時だけの保護です。恒久的な接続設定を行ったあとに `copilot` をそのまま起動する場合には適用されません。これは OS のファイルシステムやネットワークのサンドボックスではなく、コマンドポリシーです。間接的な呼び出し、ほかのプログラムの実行、キーを含む `providers.json` の読み取りは防ぎません。
+
 ## GitHub Copilot アプリ
 
 デスクトップアプリでは、アプリ自身のプロバイダーストアを通じて、同じ接続を設定できます。それ以外は何も変更しません。`aiand copilot-app on` は、`aiand-` で始まるプロバイダーの行と、カタログのモデルごとに 1 行のモデルの行を、`~/.copilot/data.db`(または `$COPILOT_HOME/data.db`)に書き込みます。このデータベースはアプリが作成したものである必要があるため、先に一度アプリを開いてください。BYOK のチャットで ai& を使う場合でも、GitHub へのサインインは引き続き必要です。

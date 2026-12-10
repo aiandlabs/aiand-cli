@@ -12,10 +12,20 @@
  *     and push the tag, which publishes.
  *   node scripts/release.mjs notes <version>
  *     Print that version's CHANGELOG section (publish.yml's release notes).
+ *   node scripts/release.mjs prebuilt-sums <directory>
+ *     Print SHA256SUMS for the validated prebuilt release assets in directory.
  */
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -37,6 +47,95 @@ export function nextVersion(current, target) {
   if (target === "patch") return `${major}.${minor}.${patch + 1}`;
   if (!SEMVER.test(target)) throw new Error(`expected ${BUMPS.join("|")} or x.y.z, got ${target}`);
   return target;
+}
+
+function releaseErrorValue(value) {
+  return String(value)
+    .replace(
+      /[\p{Cf}\u0000-\u001f\u007f-\u009f\u2028\u2029\u{e0000}-\u{e007f}]/gu,
+      (character) => `\\u${character.codePointAt(0).toString(16).padStart(4, "0")}`,
+    )
+    .replaceAll("::", "\\u003a\\u003a")
+    .replaceAll("##[", "\\u0023\\u0023\\u005b");
+}
+
+/** Validate a prebuilt release directory and return its assets and SHA256SUMS body. */
+export function prebuiltReleaseManifest(directory, version) {
+  const match = SEMVER.exec(version);
+  if (!match || match[0] !== version) {
+    throw new Error(`version ${releaseErrorValue(version)} is not x.y.z`);
+  }
+  const inputs = [
+    `aiand-cli-${version}.tgz`,
+    "install.sh",
+    "install.ps1",
+    "aiand-darwin-arm64",
+    "aiand-darwin-x64",
+    "aiand-linux-x64",
+    "aiand-linux-arm64",
+    "aiand-win32-x64.exe",
+  ];
+  const assets = [...inputs, "SHA256SUMS"];
+  const allowed = new Set(assets);
+  const root = resolve(directory);
+  let canonicalRoot;
+  try {
+    canonicalRoot = realpathSync(root);
+  } catch (error) {
+    throw new Error(`cannot read release directory: ${releaseErrorValue(error.code)}`);
+  }
+  if (canonicalRoot !== root) {
+    throw new Error("release staging path must not include symbolic links");
+  }
+  let entries;
+  try {
+    if (lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) entries = readdirSync(root);
+  } catch (error) {
+    throw new Error(`cannot read release directory: ${releaseErrorValue(error.code)}`);
+  }
+  if (!entries) throw new Error("release staging path must be a directory, not a symlink");
+  for (const name of entries.sort()) {
+    if (!allowed.has(name)) throw new Error(`unexpected release asset: ${releaseErrorValue(name)}`);
+  }
+  const previousSums = statReleaseAsset(root, "SHA256SUMS", false);
+  if (previousSums) validateReleaseAsset("SHA256SUMS", previousSums);
+
+  for (const name of inputs) validateReleaseAsset(name, statReleaseAsset(root, name));
+
+  const sha256sums = inputs
+    .map((name) => {
+      let bytes;
+      try {
+        bytes = readFileSync(join(root, name));
+      } catch (error) {
+        throw new Error(`cannot read release asset ${name}: ${releaseErrorValue(error.code)}`);
+      }
+      const digest = createHash("sha256").update(bytes).digest("hex");
+      return `${digest}  ${name}\n`;
+    })
+    .join("");
+  return { assets, sha256sums };
+}
+
+function statReleaseAsset(root, name, required = true) {
+  try {
+    return lstatSync(join(root, name), { bigint: true });
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      if (!required) return undefined;
+      throw new Error(`missing release asset: ${name}`);
+    }
+    throw new Error(`cannot inspect release asset ${name}: ${releaseErrorValue(error.code)}`);
+  }
+}
+
+function validateReleaseAsset(name, stat) {
+  if (!stat.isFile()) throw new Error(`release asset ${name} is not a regular file`);
+  if (stat.nlink !== 1n) {
+    throw new Error(
+      `release asset ${name} has ${stat.nlink} hard links; stage a copy with exactly one`,
+    );
+  }
 }
 
 /** Read and combine per-change release notes, returning the exact files consumed. */
@@ -237,14 +336,23 @@ function notes(version) {
   console.log(body);
 }
 
+// Capture stdout outside the staging directory. Shell redirection opens the
+// destination before this command can validate existing staging entries.
+function prebuiltSums(directory) {
+  if (!directory) fail("usage: release.mjs prebuilt-sums <directory>");
+  const { sha256sums } = prebuiltReleaseManifest(directory, readVersion());
+  process.stdout.write(sha256sums);
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [command, arg] = process.argv.slice(2);
   try {
     if (command === "prepare") prepare(arg);
     else if (command === "tag") tag();
     else if (command === "notes") notes(arg);
-    else fail("usage: release.mjs <prepare <bump>|tag|notes <version>>");
+    else if (command === "prebuilt-sums") prebuiltSums(arg);
+    else fail("usage: release.mjs <prepare <bump>|tag|notes <version>|prebuilt-sums <directory>>");
   } catch (error) {
-    fail(error.message);
+    fail(command === "prebuilt-sums" ? releaseErrorValue(error.message) : error.message);
   }
 }
