@@ -132,7 +132,7 @@ cleanup() {
   # Before anything is deleted: an update stopped between the two moves of the
   # swap (Ctrl-C, a closed terminal, SIGTERM) leaves INSTALL_DIR empty, and
   # `aiand` with it. Put the previous install back.
-  if [[ -n "${SWAP_PREVIOUS}" && -d "${SWAP_PREVIOUS}" && ! -e "${INSTALL_DIR}" ]]; then
+  if [[ -n "${SWAP_PREVIOUS}" && -d "${SWAP_PREVIOUS}" && ! -e "${INSTALL_DIR}" && ! -L "${INSTALL_DIR}" ]]; then
     if mv -- "${SWAP_PREVIOUS}" "${INSTALL_DIR}" 2>/dev/null; then
       SWAP_PREVIOUS=""
     else
@@ -1548,7 +1548,7 @@ activate_staged_install() {
   local staging_dir="$1" previous
   if [[ -e "${INSTALL_DIR}" ]]; then
     previous="${INSTALL_DIR}.prev-$$"
-    if [[ -e "${previous}" ]]; then
+    if [[ -e "${previous}" || -L "${previous}" ]]; then
       previous="${previous}-$(date +%s)-${RANDOM:-0}"
     fi
     SWAP_PREVIOUS="${previous}"
@@ -1603,9 +1603,16 @@ leftover_in_use() {
 # this run goes on to fail.
 recover_interrupted_swap() {
   [[ -e "${INSTALL_DIR}" || -L "${INSTALL_DIR}" ]] && return 0
-  local candidate newest=""
+  local candidate newest="" pid
   for candidate in "${INSTALL_DIR}".prev-*; do
-    [[ -d "${candidate}" && ! -L "${candidate}" ]] || continue
+    [[ -d "${candidate}" ]] || continue
+    # A symlinked INSTALL_DIR moves aside as a symlinked .prev-<pid>. Only
+    # restore a symlink when its name carries a swap pid, so a manual link is
+    # left alone.
+    if [[ -L "${candidate}" ]]; then
+      pid="$(leftover_pid "${candidate##*/}" "${INSTALL_DIR##*/}.prev-")"
+      [[ -n "${pid}" ]] || continue
+    fi
     is_aiand_cli_package "${candidate}/package.json" || continue
     # Another installer is between the two moves of its swap: this is its
     # install, and putting it back would make its second move nest the new one
@@ -1781,6 +1788,7 @@ install_cli_launcher() {
   # INSTALL_DIR, so the launcher must follow its replacement, not its old target.
   source_dir="$(cd "$(dirname "${source_dir}")" && pwd -P)/$(basename "${source_dir}")"
   case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) native_name='aiand.exe' ;; esac
+  local safe_node_re='^/[A-Za-z0-9/_.:@+, ~()-]+$'
   if node_meets_minimum; then
     node_bin="$(command -v node 2>/dev/null || true)"
   elif [[ -f "${launcher_path}" ]]; then
@@ -1790,10 +1798,14 @@ install_cli_launcher() {
       if [[ "${line}" == "${node_prefix}"*"${node_suffix}" ]]; then
         node_bin="${line#"${node_prefix}"}"
         node_bin="${node_bin%"${node_suffix}"}"
-        [[ "${node_bin}" == /* && -x "${node_bin}" ]] || node_bin=''
         break
       fi
     done <"${launcher_path}"
+  fi
+  # Require an absolute executable file path whose characters stay literal
+  # inside double-quoted parameter expansion in the generated launcher.
+  if [[ ! "${node_bin}" =~ ${safe_node_re} || ! -f "${node_bin}" || ! -x "${node_bin}" ]]; then
+    node_bin=''
   fi
   # Publish one complete launcher before the directory swap. It works with
   # either layout, including the previous installation restored by cleanup.
@@ -2492,7 +2504,7 @@ main() {
     final_dir="${source_dir}"
   fi
   log "Installing CLI..."
-  if ((from_clone)) && [[ -e "${final_dir}" ]]; then
+  if ((from_clone)) && [[ -e "${final_dir}" && -n "$(ls -A -- "${final_dir}" 2>/dev/null)" ]]; then
     # An existing installation needs a layout-aware launcher before its swap.
     install_cli_launcher "${final_dir}"
     activate_staged_install "${source_dir}"
