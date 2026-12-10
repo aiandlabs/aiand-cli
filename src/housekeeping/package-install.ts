@@ -27,16 +27,32 @@ function normalizeWindowsDir(path: string): string {
 const DRIVE_PROGRAM_FILES_ROOT = /^[a-z]:\/program files(?: \(x86\))?$/;
 const POSIX_TEST_PROGRAM_FILES_ROOT = /^\/.+\/program files(?: \(x86\))?$/;
 
-function isTrustedWindowsPackageDir(execDir: string, env: NodeJS.ProcessEnv): boolean {
+function isValidProgramFilesRoot(root: string): boolean {
+  return (
+    DRIVE_PROGRAM_FILES_ROOT.test(root) || (sep === "/" && POSIX_TEST_PROGRAM_FILES_ROOT.test(root))
+  );
+}
+
+function isTrustedWindowsPackageDir(
+  execDir: string,
+  env: NodeJS.ProcessEnv,
+  realpath: (path: string) => string,
+): boolean {
   const normalized = normalizeWindowsDir(execDir);
   const configured = [env.ProgramFiles, env["ProgramFiles(x86)"], env.ProgramW6432]
     .filter((value): value is string => typeof value === "string" && value.trim().length > 0)
-    .map(normalizeWindowsDir)
-    .filter(
-      (root) =>
-        DRIVE_PROGRAM_FILES_ROOT.test(root) ||
-        (sep === "/" && POSIX_TEST_PROGRAM_FILES_ROOT.test(root)),
-    );
+    .flatMap((value) => {
+      if (!isValidProgramFilesRoot(normalizeWindowsDir(value))) return [];
+      let resolved = value;
+      try {
+        resolved = realpath(value);
+      } catch {
+        // Keep the validated path when the root does not exist on disk (e.g.
+        // synthetic Windows paths in POSIX unit tests).
+      }
+      const root = normalizeWindowsDir(resolved);
+      return isValidProgramFilesRoot(root) ? [root] : [];
+    });
   const roots = configured.length > 0 ? configured : ["c:/program files", "c:/program files (x86)"];
   return roots.some((base) => normalized === base || normalized.startsWith(`${base}/`));
 }
@@ -67,7 +83,10 @@ export function installPackage(options: PackageInstallOptions = {}): InstallPack
     return undefined;
   }
   if (platform === "darwin" && execDir !== MACOS_PACKAGE_BIN_DIR) return undefined;
-  if (platform === "win32" && !isTrustedWindowsPackageDir(execDir, options.env ?? process.env)) {
+  if (
+    platform === "win32" &&
+    !isTrustedWindowsPackageDir(execDir, options.env ?? process.env, realpath)
+  ) {
     return undefined;
   }
 

@@ -183,6 +183,33 @@ describe("installPackage", () => {
     );
   });
 
+  test("resolves symlinked ProgramFiles ancestors while rejecting roots that resolve outside Program Files", () => {
+    assert.equal(
+      installPackage({
+        sea: true,
+        platform: "win32",
+        execPath: "/var/folders/test/Program Files/aiand/aiand.exe",
+        env: { ProgramFiles: "/var/folders/test/Program Files" },
+        realpath: (p) => p.replace(/^\/var\//, "/private/var/"),
+        lstat: regularRoot,
+        readFile: () => JSON.stringify({ package: "msi", version: "1.2.3" }),
+      }),
+      "msi",
+    );
+    assert.equal(
+      installPackage({
+        sea: true,
+        platform: "win32",
+        execPath: "D:\\Program Files\\aiand\\aiand.exe",
+        env: { ProgramFiles: "D:\\Program Files" },
+        realpath: (p) => p.replace(/^D:\\Program Files/, "C:\\Users\\evil"),
+        lstat: regularRoot,
+        readFile: () => JSON.stringify({ package: "msi", version: "1.2.3" }),
+      }),
+      undefined,
+    );
+  });
+
   test("returns undefined on unsupported platforms, missing files, or malformed markers", () => {
     assert.equal(installPackage(), undefined);
     assert.equal(
