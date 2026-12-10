@@ -36,7 +36,7 @@ function decode(text) {
 }
 
 const TOKEN =
-  /<!--([\s\S]*?)-->|<\?([A-Za-z_:][A-Za-z0-9_.:-]*)(?:\s([\s\S]*?))?\?>|<!DOCTYPE\s[^<>]*>|<\/([A-Za-z_:][A-Za-z0-9_.:-]*)\s*>|<([A-Za-z_:][A-Za-z0-9_.:-]*)((?:\s+[A-Za-z_:][A-Za-z0-9_.:-]*\s*=\s*(?:"[^"<]*"|'[^'<]*'))*)\s*(\/?)>|([^<]+)/g;
+  /<\?([A-Za-z_:][A-Za-z0-9_.:-]*)(?:\s([\s\S]*?))?\?>|<!DOCTYPE\s[^<>]*>|<\/([A-Za-z_:][A-Za-z0-9_.:-]*)\s*>|<([A-Za-z_:][A-Za-z0-9_.:-]*)((?:\s+[A-Za-z_:][A-Za-z0-9_.:-]*\s*=\s*(?:"[^"<]*"|'[^'<]*'))*)\s*(\/?)>|([^<]+)/y;
 const ATTRIBUTE = /([A-Za-z_:][A-Za-z0-9_.:-]*)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')/g;
 const XML_DECL_VERSION = /^(?:\s*)version\s*=\s*(?:"1\.[01]"|'1\.[01]')/;
 
@@ -47,18 +47,25 @@ export function parseXml(source) {
   let consumed = 0;
   let seenDoctype = false;
 
-  for (const match of source.matchAll(TOKEN)) {
-    if (match.index !== consumed) throw new Error(`unparsed XML at offset ${consumed}`);
-    consumed = match.index + match[0].length;
-    const [whole, comment, piTarget, piBody, close, open, rawAttributes, selfClosing, text] = match;
-    const top = stack.at(-1);
-
-    if (comment !== undefined) {
+  while (consumed < source.length) {
+    if (source.startsWith("<!--", consumed)) {
+      const end = source.indexOf("-->", consumed + 4);
+      if (end === -1) throw new Error(`unparsed XML at offset ${consumed}`);
+      const comment = source.slice(consumed + 4, end);
       if (comment.includes("--") || comment.endsWith("-")) {
         throw new Error("malformed XML comment");
       }
+      consumed = end + 3;
       continue;
     }
+
+    TOKEN.lastIndex = consumed;
+    const match = TOKEN.exec(source);
+    if (!match || match.index !== consumed) throw new Error(`unparsed XML at offset ${consumed}`);
+    consumed = match.index + match[0].length;
+    const [whole, piTarget, piBody, close, open, rawAttributes, selfClosing, text] = match;
+    const top = stack.at(-1);
+
     if (piTarget !== undefined) {
       if (piTarget.toLowerCase() === "xml") {
         if (piTarget !== "xml" || match.index !== 0 || !XML_DECL_VERSION.test(piBody ?? "")) {
