@@ -14,8 +14,9 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { after, before, test } from "node:test";
+import { readLinuxPolicy } from "../dist/policy.js";
 import { buildOfflineBundles } from "../scripts/offline-bundle.mjs";
 import { CLOSED_URL } from "./helpers.mjs";
 import {
@@ -361,26 +362,82 @@ for (const [file, kind, skip] of HOSTS) {
     }
   });
 
-  test(`${file} gives npm no AIAND_ variable, so no registry sees a key`, { skip }, async () => {
+  test(`${file} refuses a tarball from the npm config's registry when the registry lists no dist.integrity`, {
+    skip,
+  }, async () => {
+    const c = caseDir();
+    try {
+      const old = nextVersion();
+      const version = nextVersion();
+      publishToDouble(double, version, { manifest: { dist: { integrity: undefined } } });
+      const home = join(c.dir, "home");
+      seedInstall(installDir(home), old);
+      const run = await runInstaller(kind, c.dir, {
+        env: {
+          AIAND_INSTALL_RELEASES_URL: `${double.base}/rel`,
+          NPM_CONFIG_REGISTRY: `${double.base}/npm/`,
+          npm_config_fetch_retries: "0",
+          AIAND_VERSION: version,
+        },
+      });
+      assert.notEqual(run.status, 0);
+      assert.match(
+        run.stderr,
+        new RegExp(
+          `npm lists no sha512 integrity for @aiand/cli@${version.replaceAll(".", "\\.")}`,
+        ),
+      );
+      assert.equal(installedVersion(home), old);
+      assert.deepEqual(leftovers(home), []);
+    } finally {
+      c.cleanup();
+    }
+  });
+
+  test(`${file} gives npm no AIAND_ variable, so no registry sees a key`, { skip }, async (t) => {
     const c = caseDir();
     try {
       const version = nextVersion();
       publishToDouble(double, version);
       // A Node whose npm records the AIAND_ names it was given, and answers as
-      // a company registry would.
-      const bin = join(c.dir, "node-with-recording-npm");
+      // a company registry would. Symlinking the sibling lib/ directory lets
+      // dynamically linked builds (such as Homebrew's node) load libnode.dylib.
+      const prefix = join(c.dir, "node-with-recording-npm");
+      const bin = join(prefix, "bin");
       const npmBin = join(bin, "node_modules", "npm", "bin");
       mkdirSync(npmBin, { recursive: true });
+      const realLib = join(dirname(process.execPath), "..", "lib");
+      if (existsSync(realLib)) {
+        symlinkSync(
+          realLib,
+          join(prefix, "lib"),
+          process.platform === "win32" ? "junction" : "dir",
+        );
+      }
       const node = join(bin, process.platform === "win32" ? "node.exe" : "node");
       copyFileSync(process.execPath, node);
       chmodSync(node, 0o755);
+      const probe = spawnSync(node, ["-e", "process.exit(0)"], { encoding: "utf8" });
+      if (probe.error || probe.status !== 0) {
+        t.skip(`copied node binary cannot run in this environment: ${probe.stderr || probe.error}`);
+        return;
+      }
       const seen = join(c.dir, "npm-saw");
       writeFileSync(
         join(npmBin, "npm-cli.js"),
         [
           'const fs = require("fs");',
+          'const path = require("path");',
           `fs.appendFileSync(${JSON.stringify(seen)}, process.argv[2] + ":" + Object.keys(process.env).filter((k) => /^aiand_/i.test(k)).join(",") + "\\n");`,
           'if (process.argv[2] === "config") { console.log("registry=https://registry.example.com/"); process.exit(0); }',
+          'if (process.argv[2] === "pack") {',
+          '  const destIdx = process.argv.indexOf("--pack-destination");',
+          "  const dest = destIdx >= 0 ? process.argv[destIdx + 1] : process.cwd();",
+          `  const file = "aiand-cli-${version}.tgz";`,
+          '  fs.writeFileSync(path.join(dest, file), "stub");',
+          `  console.log(JSON.stringify([{ name: "@aiand/cli", version: ${JSON.stringify(version)}, filename: file }]));`,
+          "  process.exit(0);",
+          "}",
           "process.exit(1);",
         ].join("\n"),
       );
@@ -393,12 +450,12 @@ for (const [file, kind, skip] of HOSTS) {
         },
         path: `${bin}${delimiter}${process.env.PATH}`,
       });
-      assert.notEqual(run.status, 0, "the recording npm fetches nothing");
+      assert.notEqual(run.status, 0, "the recording npm stops at view");
       const calls = readFileSync(seen, "utf8").trim().split("\n");
       assert.deepEqual(
         calls,
-        ["config:", "pack:"],
-        "npm ran for config get and pack, seeing no AIAND_ name",
+        ["config:", "pack:", "view:"],
+        "npm ran for config get, pack, and view, seeing no AIAND_ name",
       );
     } finally {
       c.cleanup();
@@ -525,6 +582,47 @@ for (const [file, kind, skip] of HOSTS) {
       assert.notEqual(outside.status, 0);
       assert.match(outside.stderr, /AIAND_INSTALL_POLICY_PATH is for the installer tests/);
     } finally {
+      c.cleanup();
+    }
+  });
+
+  test(`${file} fails closed when the managed policy file exists but cannot be read`, {
+    skip:
+      skip ||
+      (process.platform === "win32"
+        ? "chmod 000 does not prevent owner reads on Windows"
+        : process.getuid?.() === 0
+          ? "root ignores file read permissions"
+          : false),
+  }, async () => {
+    const c = caseDir();
+    const policy = join(c.dir, "unreadable-policy.json");
+    try {
+      const version = nextVersion();
+      publishToDouble(double, version);
+      writeFileSync(policy, JSON.stringify({ downloadMirror: `${double.base}/rel` }));
+      chmodSync(policy, 0o000);
+      const before = double.requests.length;
+      const run = await runInstaller(kind, c.dir, {
+        env: {
+          ...watchedEnv(),
+          AIAND_INSTALL_POLICY_PATH: policy,
+          AIAND_VERSION: version,
+        },
+      });
+      assert.notEqual(run.status, 0);
+      assert.match(run.stderr, /could not be read/);
+      assert.deepEqual(
+        double.requests.slice(before),
+        [],
+        "an unreadable policy file must fail closed, never fall back to GitHub",
+      );
+    } finally {
+      try {
+        chmodSync(policy, 0o600);
+      } catch {
+        // Already removed or never created.
+      }
       c.cleanup();
     }
   });
@@ -714,6 +812,238 @@ test("offline bundles refuse a release whose files do not match its SHA256SUMS",
       () => buildOfflineBundles(release, join(c.dir, "out")),
       /exactly one aiand-cli-<version>\.tgz/,
     );
+    // Aligned with scripts/release.mjs's prebuiltReleaseManifest: no prereleases,
+    // no unexpected files, and no symlinked staging path.
+    const prerelease = stageRelease(c.dir, "9.8.6-rc.1");
+    assert.throws(() => buildOfflineBundles(prerelease, join(c.dir, "out-pre")), /x\.y\.z/);
+    const extra = stageRelease(c.dir, "9.8.8");
+    writeFileSync(join(extra, "stray.txt"), "not a release asset\n");
+    assert.throws(
+      () => buildOfflineBundles(extra, join(c.dir, "out-extra")),
+      /unexpected release asset: stray\.txt/,
+    );
+    const linked = stageRelease(c.dir, "9.8.9");
+    symlinkSync(linked, join(c.dir, "linked-release"));
+    assert.throws(
+      () => buildOfflineBundles(join(c.dir, "linked-release"), join(c.dir, "out-link")),
+      /symbolic links/,
+    );
+  } finally {
+    c.cleanup();
+  }
+});
+
+test("policy.ts, install.sh and install.ps1 agree on valid and invalid mirror URLs", () => {
+  const sh = readFileSync(join(INSTALLER_DIR, "install.sh"), "utf8");
+  const ps1 = readFileSync(join(INSTALLER_DIR, "install.ps1"), "utf8");
+
+  const extractJsValidator = (source, label) => {
+    const start = source.indexOf("const DEFAULT_RELEASES =");
+    const end = source.indexOf("if (!fromDir && !allowedDownloadBase(releases))");
+    assert.ok(start >= 0 && end > start, `found allowedDownloadBase in ${label}`);
+    // Extract only the constants and helper functions up to allowedDownloadBase.
+    const snippet = source.slice(start, end);
+    const declStart = snippet.indexOf("const LOOPBACK =");
+    const fnStart = snippet.indexOf("function allowedDownloadBase(");
+    const decl = snippet.slice(
+      0,
+      snippet.indexOf("\n", snippet.indexOf("const DEFAULT_RELEASES =")) + 1,
+    );
+    const helpers = snippet.slice(declStart, snippet.indexOf("\n}\n", declStart) + 3);
+    const fnEnd = snippet.indexOf("\n}\n", fnStart) + 3;
+    const fn = snippet.slice(fnStart, fnEnd);
+    return new Function(`${decl}\n${helpers}\n${fn}\nreturn allowedDownloadBase;`)();
+  };
+
+  const shJsAllowed = extractJsValidator(sh, "install.sh");
+  const ps1JsAllowed = extractJsValidator(ps1, "install.ps1");
+
+  const policyAllowed = (value) => {
+    try {
+      readLinuxPolicy({
+        path: "/etc/aiand/policy.json",
+        fileSystem: {
+          lstat: () => ({ isFile: () => true, uid: 0 }),
+          readFile: () => JSON.stringify({ downloadMirror: value }),
+        },
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  // Extract bash functions from install.sh so we test them directly.
+  const extractBashFn = (name) => {
+    const start = sh.indexOf(`${name}() {`);
+    const end = sh.indexOf("\n}\n", start);
+    assert.ok(start >= 0 && end > start, `found ${name} in install.sh`);
+    return sh.slice(start, end + 2);
+  };
+  const bashHarness = [
+    "DEFAULT_RELEASES_URL='https://github.com/aiandlabs/aiand-cli/releases'",
+    extractBashFn("allowed_loopback_url"),
+    extractBashFn("allowed_download_base"),
+    'allowed_download_base "$1"',
+  ].join("\n");
+  const shBashAllowed = (value) => {
+    const run = spawnSync("/bin/bash", ["-c", bashHarness, "_", value], {
+      encoding: "utf8",
+      env: { ...process.env, LC_ALL: "en_US.UTF-8", LANG: "en_US.UTF-8" },
+    });
+    return run.status === 0;
+  };
+
+  let ps1Allowed = null;
+  if (PWSH) {
+    const psStart = ps1.indexOf("function Test-LoopbackUrl {");
+    const psEnd = ps1.indexOf("\nfunction Compare-PrebuiltNumeric {", psStart);
+    assert.ok(psStart >= 0 && psEnd > psStart, "found Test-DownloadBase in install.ps1");
+    const psSnippet = `$DefaultReleasesUrl = 'https://github.com/aiandlabs/aiand-cli/releases'\n${ps1.slice(psStart, psEnd)}`;
+    ps1Allowed = (value) => {
+      const run = spawnSync(
+        PWSH,
+        [
+          "-NoProfile",
+          "-Command",
+          `${psSnippet}\n$u = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:TEST_URL_B64))\nif (Test-DownloadBase -Url $u) { exit 0 } else { exit 1 }`,
+        ],
+        {
+          encoding: "utf8",
+          env: { ...process.env, TEST_URL_B64: Buffer.from(value, "utf8").toString("base64") },
+        },
+      );
+      return run.status === 0;
+    };
+  } else {
+    // Even without pwsh on macOS/Linux, verify Test-DownloadBase carries the exact same HTTPS regex.
+    const expectedRegex =
+      "^https://(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\\.?|\\[[0-9A-Fa-f:]+\\])(?::([1-9][0-9]{0,4}))?(?:/.*)?\\z";
+    assert.ok(
+      ps1.includes(expectedRegex),
+      "install.ps1 Test-DownloadBase uses the canonical HTTPS mirror regex",
+    );
+  }
+
+  const cases = [
+    ["https://mirror.example", true],
+    ["https://mirror.example/aiand-cli/releases", true],
+    ["https://mirror.example:8443/artifactory/releases@v1", true],
+    ["https://127.0.0.1:8443/rel", true],
+    ["https://[::1]:8443/rel", true],
+    ["https://mirror.example.", true],
+    ["https://mirror.example:65535/rel", true],
+    ["https://m.example/a b", false],
+    ["https://m.example/a\tb", false],
+    ["https://m.example/a\nb", false],
+    ["https://m.example/a\x1bb", false],
+    ["https://m.example/a\\b", false],
+    [" https://m.example/rel", false],
+    ["https://m.example/rel ", false],
+    ["http://m.example/rel", false],
+    ["HTTPS://m.example/rel", false],
+    ["https://user@m.example/rel", false],
+    ["https://user:pass@m.example/rel", false],
+    ["https://m.example/rel?token=1", false],
+    ["https://m.example/rel#frag", false],
+    ["https://:443/rel", false],
+    ["https://m.example:0/rel", false],
+    ["https://m.example:65536/rel", false],
+    ["https://m.example:abc/rel", false],
+    ["https://-bad.example/rel", false],
+    ["https://a..b/rel", false],
+    ["https://m.example/日本語", false],
+  ];
+
+  for (const [url, expected] of cases) {
+    assert.equal(policyAllowed(url), expected, `policy.ts on ${JSON.stringify(url)}`);
+    assert.equal(shJsAllowed(url), expected, `install.sh JS on ${JSON.stringify(url)}`);
+    assert.equal(ps1JsAllowed(url), expected, `install.ps1 JS on ${JSON.stringify(url)}`);
+    if (HAS_BASH) {
+      assert.equal(shBashAllowed(url), expected, `install.sh bash on ${JSON.stringify(url)}`);
+    }
+    if (ps1Allowed) {
+      assert.equal(ps1Allowed(url), expected, `install.ps1 PS on ${JSON.stringify(url)}`);
+    }
+  }
+});
+
+test("install.sh Windows policy_download_mirror fails closed on reg.exe errors and invalid types", {
+  skip: HAS_BASH ? false : "no bash on PATH",
+}, () => {
+  const c = caseDir();
+  try {
+    const sh = readFileSync(join(INSTALLER_DIR, "install.sh"), "utf8");
+    const extractBashFn = (name) => {
+      const start = sh.indexOf(`${name}() {`);
+      const end = sh.indexOf("\n}\n", start);
+      assert.ok(start >= 0 && end > start, `found ${name} in install.sh`);
+      return sh.slice(start, end + 2);
+    };
+    const harness = [
+      'prebuilt_error() { printf "error: %s\\n" "$1" >&2; }',
+      'uname() { echo "MINGW64_NT-10.0"; }',
+      "POLICY_SOURCE=''",
+      "POLICY_MIRROR=''",
+      extractBashFn("allowed_loopback_url"),
+      extractBashFn("policy_download_mirror"),
+      'policy_download_mirror && printf "MIRROR=%s|SOURCE=%s\\n" "$POLICY_MIRROR" "$POLICY_SOURCE"',
+    ].join("\n");
+
+    const sysRoot = join(c.dir, "win");
+    const sys32 = join(sysRoot, "System32");
+    const regExe = join(sys32, "reg.exe");
+
+    const runWithReg = (scriptBody) => {
+      rmSync(sysRoot, { recursive: true, force: true });
+      if (scriptBody !== null) {
+        mkdirSync(sys32, { recursive: true });
+        writeFileSync(regExe, `#!/bin/sh\n${scriptBody}\n`);
+        chmodSync(regExe, 0o755);
+      }
+      return spawnSync("/bin/bash", ["-c", harness], {
+        encoding: "utf8",
+        env: { PATH: process.env.PATH, SYSTEMROOT: sysRoot },
+      });
+    };
+
+    // Missing reg.exe fails closed.
+    const missing = runWithReg(null);
+    assert.notEqual(missing.status, 0);
+    assert.match(missing.stderr, /was not found/);
+
+    // reg.exe error (exit 2) fails closed instead of treating policy as empty.
+    const errored = runWithReg("echo 'access denied' >&2; exit 2");
+    assert.notEqual(errored.status, 0);
+    assert.match(errored.stderr, /could not be read with reg\.exe/);
+
+    // Key/value absent (exit 1, empty stdout) succeeds with no policy.
+    const absent = runWithReg("exit 1");
+    assert.equal(absent.status, 0, absent.stderr);
+    assert.equal(absent.stdout.trim(), "MIRROR=|SOURCE=");
+
+    // Wrong registry type (REG_DWORD) fails closed.
+    const wrongType = runWithReg(
+      'printf "\\n%s\\n    downloadMirror    REG_DWORD    0x1\\n" "$2"; exit 0',
+    );
+    assert.notEqual(wrongType.status, 0);
+    assert.match(wrongType.stderr, /must be a REG_SZ/);
+
+    // Machine policy (HKLM) wins over user policy (HKCU).
+    const both = runWithReg(
+      [
+        'if [ "$2" = "HKCU\\Software\\Policies\\aiand\\cli" ]; then',
+        '  printf "\\nHKCU\\\\Software\\\\Policies\\\\aiand\\\\cli\\n    downloadMirror    REG_SZ    https://user.example/r\\n"',
+        "else",
+        '  printf "\\nHKLM\\\\Software\\\\Policies\\\\aiand\\\\cli\\n    downloadMirror    REG_SZ    https://machine.example/r\\n"',
+        "fi",
+      ].join("\n"),
+    );
+    assert.equal(both.status, 0, both.stderr);
+    assert.equal(
+      both.stdout.trim(),
+      "MIRROR=https://machine.example/r|SOURCE=HKLM\\Software\\Policies\\aiand\\cli",
+    );
   } finally {
     c.cleanup();
   }
@@ -750,10 +1080,7 @@ for (const bash of BASHES) {
             assert.equal(text.includes(control), false, JSON.stringify(text.slice(0, 400)));
           }
         }
-        assert.match(
-          mirror.stderr,
-          /Downloading release files from https:\/\/mirror\.example\.com\//,
-        );
+        assert.match(mirror.stderr, /the download base https:\/\/mirror\.example\.com\//);
         if (locale !== "C") {
           // Valid UTF-8 around the controls is kept, so a Japanese path reads as written.
           assert.match(from.stderr, /共有\/バンドル- +\[2J +\.tar\.gz/);

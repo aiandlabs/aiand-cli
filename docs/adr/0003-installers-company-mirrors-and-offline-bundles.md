@@ -26,8 +26,9 @@ The installers keep both checks and let IT choose where the files come from.
   fetches the exact version with `npm pack @aiand/cli@<version>
   --ignore-scripts`, so npm's own handling of that registry's credentials,
   proxy and CA applies, and npm checks the tarball against the registry's
-  integrity. The helper then compares the bytes with the sha512 npm reports
-  and with the sha256 in `SHA256SUMS`. The public registry keeps the original
+  integrity when listed. The helper then reads `dist.integrity` with `npm view`,
+  compares the bytes with that sha512 and with the sha256 in `SHA256SUMS`. The
+  public registry keeps the original
   fetch path. A failure stops the install; nothing falls back to the public
   registry.
 - **Download mirror.** `--mirror` replaces

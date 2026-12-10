@@ -15,6 +15,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -327,7 +328,7 @@ export function publishToDouble(
 
 /** A throwaway directory; `cleanup` removes it. */
 export function caseDir() {
-  const dir = mkdtempSync(join(tmpdir(), "aiand-installer-test-"));
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "aiand-installer-test-")));
   return { dir, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
 }
 

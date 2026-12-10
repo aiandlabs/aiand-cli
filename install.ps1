@@ -497,7 +497,14 @@ const DEFAULT_REGISTRY = "https://registry.npmjs.org";
 const NPM_CONFIG = "npm-config";
 // A registry override passed in directly exists for the installer tests'
 // loopback double; a company registry is read from the npm config instead.
-const LOOPBACK = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/;
+const LOOPBACK = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::([1-9][0-9]{0,4}))?(?:\/.*)?$/;
+const HTTPS_MIRROR =
+  /^https:\/\/(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\.?|\[[0-9A-Fa-f:]+\])(?::([1-9][0-9]{0,4}))?(?:\/.*)?$/;
+function isAllowedLoopback(value) {
+  if (!/^[\x21-\x7e]+$/.test(value) || /[?#\\]/.test(value)) return false;
+  const match = LOOPBACK.exec(value);
+  return match !== null && (match[1] === undefined || Number(match[1]) <= 65535);
+}
 const VERSION = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
 // Size limits, checked while the body streams so an oversized one is stopped at
 // the limit instead of after it has all been downloaded. A release tarball is
@@ -532,17 +539,13 @@ for (const arg of rest) {
 const fromDir = sourceArg.startsWith("--from=") ? sourceArg.slice("--from=".length) : "";
 const releases = fromDir ? "" : sourceArg.replace(/\/+$/, "");
 // SHA256SUMS is what every install is checked against, so its source must be
-// GitHub, https, or the tests' loopback double; credentials in the URL would
-// end up in every error message.
+// GitHub, https (same rule as src/policy.ts), or the tests' loopback double;
+// credentials in the URL would end up in every error message.
 function allowedDownloadBase(value) {
-  if (value === DEFAULT_RELEASES || LOOPBACK.test(value)) return true;
-  if (/[?#]/.test(value)) return false;
-  try {
-    const url = new URL(value);
-    return url.protocol === "https:" && !url.username && !url.password;
-  } catch {
-    return false;
-  }
+  if (value === DEFAULT_RELEASES || isAllowedLoopback(value)) return true;
+  if (!/^[\x21-\x7e]+$/.test(value) || /[?#\\]/.test(value)) return false;
+  const match = HTTPS_MIRROR.exec(value);
+  return match !== null && (match[1] === undefined || Number(match[1]) <= 65535);
 }
 if (!fromDir && !allowedDownloadBase(releases)) {
   fail(`the download base ${releases} is not allowed; use an https:// URL with no user name, password, query or fragment`);
@@ -622,7 +625,7 @@ if (!fromDir) {
     }
   } else {
     registry = registryArg.replace(/\/+$/, "");
-    if (registry !== DEFAULT_REGISTRY && !LOOPBACK.test(registry)) {
+    if (registry !== DEFAULT_REGISTRY && !isAllowedLoopback(registry)) {
       fail(`the npm registry ${registry} is not allowed; set a company registry in the npm config (npm config set registry <url>) instead`);
     }
   }
@@ -814,9 +817,9 @@ function readBundleFile(name, limit) {
   return { status: 200, body: fs.readFileSync(file) };
 }
 
-// `npm pack` fetches the exact version through the npm config, and npm checks
-// it against the registry's own integrity before writing it; the sha512 it
-// reports is compared with the bytes again here.
+// `npm pack` fetches the exact version through the npm config, and `npm view`
+// reads the registry's `dist.integrity` so the downloaded bytes are checked
+// against what the registry lists before SHA256SUMS is checked below.
 function packWithNpm(version) {
   const destination = fs.mkdtempSync(path.join(os.tmpdir(), "aiand-npm-pack-"));
   try {
@@ -838,13 +841,25 @@ function packWithNpm(version) {
     if (report?.name !== "@aiand/cli" || report?.version !== version) {
       fail(`npm fetched ${report?.name}@${report?.version} from ${registry}, not ${spec}`);
     }
-    const integrity = /^sha512-([A-Za-z0-9+/]{86}==)$/.exec(String(report.integrity ?? ""));
-    if (!integrity) fail(`npm reports no sha512 integrity for ${spec} from ${registry}`);
     const file = path.join(destination, path.basename(String(report.filename ?? "")));
     const stat = fs.lstatSync(file, { throwIfNoEntry: false });
     if (!stat?.isFile()) fail(`npm pack ${spec} wrote no tarball`);
     if (stat.size > MAX_TARBALL_BYTES) tooLarge(file, MAX_TARBALL_BYTES);
     const body = fs.readFileSync(file);
+    const viewed = runNpm(["view", spec, "dist.integrity", "--json"], destination);
+    if (viewed === null || viewed.error || viewed.status !== 0) {
+      const detail = String(viewed?.stderr || viewed?.error?.message || "").trim().split(/\r?\n/).slice(-6).join("\n");
+      fail(`npm could not read dist.integrity for ${spec} from ${registry} (npm view exited with ${viewed?.status ?? viewed?.error?.code}).\n${detail}`);
+    }
+    let listedIntegrity = "";
+    try {
+      const raw = String(viewed.stdout ?? "").trim();
+      listedIntegrity = raw ? JSON.parse(raw) : "";
+    } catch {
+      fail(`npm view ${spec} dist.integrity did not report JSON`);
+    }
+    const integrity = /^sha512-([A-Za-z0-9+/]{86}==)$/.exec(typeof listedIntegrity === "string" ? listedIntegrity : "");
+    if (!integrity) fail(`npm lists no sha512 integrity for ${spec} from ${registry}`);
     if (crypto.createHash("sha512").update(body).digest("base64") !== integrity[1]) {
       fail(`integrity check failed: the tarball does not match the sha512 ${registry} lists for ${spec}`);
     }
@@ -871,7 +886,7 @@ function packWithNpm(version) {
   }
   if (sums.status === 403 || sums.status === 429) {
     fail(
-      releases === DEFAULT_RELEASES || LOOPBACK.test(releases)
+      releases === DEFAULT_RELEASES || isAllowedLoopback(releases)
         ? `GitHub refused ${sumsUrl} (HTTP ${sums.status}, likely a rate limit). Wait a few minutes and run the installer again.`
         : `the download mirror refused ${sumsUrl} (HTTP ${sums.status}). Check that it allows reading the ai& CLI releases without signing in.`,
     );
@@ -1151,13 +1166,23 @@ function Get-ReleaseFile {
     if ($script:FromDir -ne '') { return (Copy-BundleFile -Name $Name -Destination $Destination -MaxBytes $MaxBytes) }
     return (Receive-PrebuiltFile -Url $Url -Destination $Destination -MaxBytes $MaxBytes)
 }
-# The release helper's allowedDownloadBase: GitHub, an https URL with no user
-# name, password, query or fragment, or the tests' loopback double.
+function Test-LoopbackUrl {
+    param([Parameter(Mandatory = $true)][string]$Url)
+    if ($Url -cnotmatch '^[\x21-\x7e]+\z' -or $Url -cmatch '[?#\\]') { return $false }
+    if (-not ($Url -cmatch '^http://(?:127\.0\.0\.1|localhost|\[::1\])(?::([1-9][0-9]{0,4}))?(?:/.*)?\z')) { return $false }
+    if ($Matches[1] -and [int]$Matches[1] -gt 65535) { return $false }
+    return $true
+}
+# The release helper's allowedDownloadBase and src/policy.ts's downloadMirror
+# rule: GitHub, an https URL with no user name, password, query, fragment,
+# whitespace, backslash or control characters, or the tests' loopback double.
 function Test-DownloadBase {
     param([Parameter(Mandatory = $true)][string]$Url)
-    if ($Url -eq $DefaultReleasesUrl) { return $true }
-    if ($Url -match '^http://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(/|$)') { return $true }
-    if ($Url -notmatch '^https://[^/?#@]+(/[^?#]*)?$') { return $false }
+    if ($Url -ceq $DefaultReleasesUrl) { return $true }
+    if (Test-LoopbackUrl -Url $Url) { return $true }
+    if ($Url -cnotmatch '^[\x21-\x7e]+\z' -or $Url -cmatch '[?#\\]') { return $false }
+    if (-not ($Url -cmatch '^https://(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\.?|\[[0-9A-Fa-f:]+\])(?::([1-9][0-9]{0,4}))?(?:/.*)?\z')) { return $false }
+    if ($Matches[1] -and [int]$Matches[1] -gt 65535) { return $false }
     return $true
 }
 
@@ -2091,10 +2116,26 @@ function Get-PolicyDownloadMirror {
         $found = $none
         foreach ($hive in @('HKCU', 'HKLM')) {
             $key = "Registry::$(if ($hive -eq 'HKLM') { 'HKEY_LOCAL_MACHINE' } else { 'HKEY_CURRENT_USER' })\Software\Policies\aiand\cli"
-            $item = Get-ItemProperty -LiteralPath $key -Name downloadMirror -ErrorAction SilentlyContinue
+            $exists = $false
+            try {
+                $exists = Test-Path -LiteralPath $key -ErrorAction Stop
+            } catch {
+                throw (Format-PrebuiltText "error: managed policy $hive\Software\Policies\aiand\cli could not be read")
+            }
+            if (-not $exists) { continue }
+            $item = $null
+            try {
+                $item = Get-ItemProperty -LiteralPath $key -Name downloadMirror -ErrorAction Stop
+            } catch {
+                $cat = $_.CategoryInfo.Category
+                if ($cat -eq 'ObjectNotFound' -or $cat -eq 'InvalidArgument' -or $_.FullyQualifiedErrorId -like '*PSArgumentException*') {
+                    continue
+                }
+                throw (Format-PrebuiltText "error: managed policy $hive\Software\Policies\aiand\cli could not be read")
+            }
             if ($null -eq $item) { continue }
             $value = $item.downloadMirror
-            if (-not ($value -is [string])) { throw (Format-PrebuiltText "error: managed policy $hive\Software\Policies\aiand\cli has an invalid ""downloadMirror"" setting (it must be a REG_SZ)") }
+            if (-not ($value -is [string]) -or $value -eq '') { throw (Format-PrebuiltText "error: managed policy $hive\Software\Policies\aiand\cli has an invalid ""downloadMirror"" setting (it must be a REG_SZ)") }
             $found = @{ Mirror = $value; Source = "$hive\Software\Policies\aiand\cli" }
         }
         return $found
@@ -2103,7 +2144,13 @@ function Get-PolicyDownloadMirror {
     } else {
         $file = '/etc/aiand/policy.json'
     }
-    $item = Get-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+    $item = $null
+    try {
+        $item = Get-Item -LiteralPath $file -Force -ErrorAction Stop
+    } catch {
+        if ($_.CategoryInfo.Category -eq 'ObjectNotFound') { return $none }
+        throw (Format-PrebuiltText "error: managed policy $file could not be inspected")
+    }
     if (-not $item) { return $none }
     $ownedByRoot = 'must be a regular file owned by root'
     if ($item.PSIsContainer -or (Test-ReparseItem $item)) { throw (Format-PrebuiltText "error: managed policy $file $ownedByRoot") }
@@ -2119,13 +2166,17 @@ function Get-PolicyDownloadMirror {
         $json = (& /usr/bin/plutil -convert json -o - $file 2>$null) -join "`n"
         if ($LASTEXITCODE -ne 0) { throw (Format-PrebuiltText "error: managed policy $file could not be read with plutil") }
     } else {
-        $json = Get-Content -LiteralPath $file -Raw
+        try {
+            $json = Get-Content -LiteralPath $file -Raw -ErrorAction Stop
+        } catch {
+            throw (Format-PrebuiltText "error: managed policy $file could not be read")
+        }
     }
     $value = ''
-    $match = [regex]::Match([string]$json, '"downloadMirror"\s*:\s*"([^"\\]*)"')
+    $match = [regex]::Match([string]$json, '"downloadMirror"\s*:\s*"([^"\\]+)"')
     if ($match.Success) { $value = $match.Groups[1].Value }
     elseif (([string]$json).Contains('"downloadMirror"')) { throw (Format-PrebuiltText "error: managed policy $file has an invalid ""downloadMirror"" setting") }
-    if ($override -and $value -ne '' -and $value -notmatch '^http://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(/|$)') {
+    if ($override -and $value -ne '' -and -not (Test-LoopbackUrl -Url $value)) {
         throw "error: AIAND_INSTALL_POLICY_PATH is for the installer tests' loopback double; its downloadMirror must be a loopback URL"
     }
     return @{ Mirror = $value; Source = $file }
@@ -2158,11 +2209,11 @@ function Invoke-Main {
         if ([string]::IsNullOrWhiteSpace($value)) { Stop-Installer $usage }
         switch ($arg) {
             '--from' { $script:FromPath = $value.Trim() }
-            '--mirror' { $mirror = $value.Trim(); $mirrorFlag = $true }
+            '--mirror' { $mirror = $value; $mirrorFlag = $true }
             '--sums-sha256' { $script:SumsPin = $value.Trim() }
         }
     }
-    if ($env:AIAND_INSTALL_RELEASES_URL -and $env:AIAND_INSTALL_RELEASES_URL -notmatch '^http://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(/|$)') {
+    if ($env:AIAND_INSTALL_RELEASES_URL -and -not (Test-LoopbackUrl -Url $env:AIAND_INSTALL_RELEASES_URL)) {
         Stop-Installer (Format-PrebuiltText "error: the release URL $($env:AIAND_INSTALL_RELEASES_URL) is not allowed in AIAND_INSTALL_RELEASES_URL, which is for the installer tests' loopback double; name a company mirror with --mirror")
     }
     if ($script:FromPath -ne '' -and $mirror -ne '') { Stop-Installer 'error: --from installs an offline bundle with no network, and --mirror downloads from a mirror; use one of them' }

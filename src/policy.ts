@@ -87,6 +87,20 @@ function isAllowlist(value: unknown): value is string[] {
   return Array.isArray(value) && value.every(isPolicyText);
 }
 
+// Keep in sync with install.sh (allowedDownloadBase, allowed_download_base)
+// and install.ps1 (allowedDownloadBase, Test-DownloadBase).
+const DOWNLOAD_MIRROR_PATTERN =
+  /^https:\/\/(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\.?|\[[0-9A-Fa-f:]+\])(?::([1-9][0-9]{0,4}))?(?:\/.*)?$/;
+
+function isAllowedDownloadMirror(value: unknown): value is string {
+  if (!isPolicyText(value)) return false;
+  if (!/^[\x21-\x7e]+$/.test(value) || /[?#\\]/.test(value)) return false;
+  const match = DOWNLOAD_MIRROR_PATTERN.exec(value);
+  if (match === null) return false;
+  const port = match[1];
+  return port === undefined || Number(port) <= 65535;
+}
+
 function validatePolicySettings(source: string, entries: [string, unknown][]): LoadedPolicy {
   const settings: ManagedPolicy = {};
   const sources: Partial<Record<PolicySetting, string>> = {};
@@ -113,7 +127,7 @@ function validatePolicySettings(source: string, entries: [string, unknown][]): L
         settings.selfUpdate = value;
         break;
       case "downloadMirror":
-        if (!isPolicyText(value) || !/^https:\/\/[^\s/?#@]+(\/[^\s?#]*)?$/.test(value)) {
+        if (!isAllowedDownloadMirror(value)) {
           throw invalidSetting(source, key);
         }
         settings.downloadMirror = value;
