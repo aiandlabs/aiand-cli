@@ -9,6 +9,8 @@ function childEnv(dir) {
   const env = { ...process.env };
   delete env.AIAND_API_KEY;
   delete env.AIAND_PROFILE;
+  delete env.AIAND_BASE_URL;
+  delete env.AIAND_AUTH_URL;
   env.AIAND_HOME = join(dir, "home");
   env.AIAND_CONFIG_DIR = join(dir, "cfg");
   env.NO_UPDATE_CHECK = "1";
@@ -73,6 +75,60 @@ describe("config set/use --json", () => {
       assert.equal(storedConfig(dir).profiles.default.model, "picked-model");
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("set --json emits pure JSON and persists api-url and auth-url", async () => {
+    for (const { key, property, value } of [
+      { key: "api-url", property: "apiUrl", value: "https://api.example.com" },
+      { key: "auth-url", property: "authUrl", value: "https://auth.example.com" },
+    ]) {
+      const dir = mkdtempSync(join(tmpdir(), "aiand-config-set-url-json-"));
+      try {
+        const r = await runCli(["config", "set", key, value, "--json"], {
+          env: childEnv(dir),
+        });
+        assert.equal(r.code, 0, `exit ${r.code}: ${r.stderr}`);
+        assert.deepEqual(JSON.parse(r.stdout), {
+          version: 1,
+          profile: "default",
+          key,
+          value,
+        });
+        assert.equal(storedConfig(dir).profiles.default[property], value);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  test("set api-url and auth-url --json reject /v1 URLs before writing", async () => {
+    for (const key of ["api-url", "auth-url"]) {
+      const dir = mkdtempSync(join(tmpdir(), "aiand-config-set-url-json-invalid-"));
+      try {
+        const before = {
+          profile: "default",
+          profiles: {
+            default: {
+              apiUrl: "https://api.before.example",
+              authUrl: "https://auth.before.example",
+            },
+          },
+        };
+        mkdirSync(join(dir, "cfg"), { recursive: true });
+        writeFileSync(join(dir, "cfg", "config.json"), `${JSON.stringify(before)}\n`);
+
+        const r = await runCli(["config", "set", key, "http://127.0.0.1:9/v1", "--json"], {
+          env: childEnv(dir),
+        });
+        assert.equal(r.code, 1, `exit ${r.code}: ${r.stderr}`);
+        assert.match(r.stderr, /Base URL must not end in "\/v1"/);
+        assert.match(r.stderr, /Pass the origin instead/);
+        assert.equal(r.stdout, "");
+        assert.deepEqual(storedConfig(dir), before);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
     }
   });
 

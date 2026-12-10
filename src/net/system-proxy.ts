@@ -2,12 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { windowsSystemTool } from "../cli/win-spawn.js";
 import { runTool } from "../fsutil.js";
-import {
-  type LoadedPolicy,
-  readLinuxPolicy,
-  readMacOSPolicy,
-  readWindowsPolicy,
-} from "../policy.js";
+import { type LoadedPolicy, readManagedPolicy, readWindowsPolicy } from "../policy.js";
 import { parseEndpoint } from "./pac.js";
 import type { ProxyConfig } from "./proxy-config.js";
 import { splitBypass } from "./proxy-config.js";
@@ -71,11 +66,11 @@ export function defaultDiscoveryDeps(
     },
     exists: existsSync,
     addresses: localIpv4Addresses,
-    policy: () => {
-      if (platform === "win32") return readWindowsPolicy({ env });
-      if (platform === "darwin") return readMacOSPolicy();
-      return Promise.resolve(readLinuxPolicy());
-    },
+    policy: () =>
+      readManagedPolicy({
+        ...(platform === process.platform ? {} : { platform }),
+        readWindows: () => readWindowsPolicy({ env }),
+      }),
   };
 }
 
@@ -95,8 +90,8 @@ function pacSetting(value: string, source: string): ProxyConfig | null {
  */
 export async function discoverProxyConfig(deps: DiscoveryDeps): Promise<ProxyConfig | null> {
   if (deps.env[SYSTEM_PROXY_SWITCH] === "0") return null;
-  const policy = await deps.policy().catch(() => null);
-  const policyPac = policy?.settings.proxyPac;
+  const policy = await deps.policy();
+  const policyPac = policy.settings.proxyPac;
   let config =
     (policyPac !== undefined ? pacSetting(policyPac, "managed policy proxyPac") : null) ??
     pacSetting(deps.env[PAC_SETTING] ?? "", PAC_SETTING);

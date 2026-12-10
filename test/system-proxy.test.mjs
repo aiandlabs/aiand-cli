@@ -538,7 +538,7 @@ test("AIAND_PROXY_PAC=auto on Linux looks for WPAD under resolv.conf's domains",
   });
 });
 
-test("an unreadable managed policy does not stop the OS settings being read", async () => {
+test("an unreadable managed policy surfaces its error without reading OS settings", async () => {
   const fake = deps({
     platform: "darwin",
     policy: async () => {
@@ -549,9 +549,8 @@ test("an unreadable managed policy does not stop the OS settings being read", as
       return { code: 0, stdout: SCUTIL_PROXY };
     },
   });
-  const config = await discoverProxyConfig(fake);
-  assert.equal(config?.pacUrl, "http://pac.corp.example/proxy.pac");
-  assert.deepEqual(fake.calls, ["/usr/sbin/scutil --proxy"]);
+  await assert.rejects(discoverProxyConfig(fake), /bad policy/);
+  assert.deepEqual(fake.calls, []);
 });
 
 test("macOS auto discovery also reads the DNS search domains", async () => {

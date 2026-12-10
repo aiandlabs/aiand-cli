@@ -38,6 +38,7 @@ export async function logout(opts: LogoutOptions = {}): Promise<void> {
       out(
         JSON.stringify(
           {
+            version: 1,
             profile: profile.name,
             revoked: false,
             signed_in: false,
@@ -195,6 +196,7 @@ export async function logout(opts: LogoutOptions = {}): Promise<void> {
     return out(
       JSON.stringify(
         {
+          version: 1,
           profile: profile.name,
           revoked,
           source: classifySource(credential),

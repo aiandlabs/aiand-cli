@@ -1,3 +1,4 @@
+import { CliError } from "../cli/errors.js";
 import { DiscoveryCache, discoveryKey } from "./discovery-cache.js";
 import { type Bridge, startBridge } from "./forwarder.js";
 import type { ProxyCredentials } from "./proxy-auth.js";
@@ -51,6 +52,7 @@ export async function bridgeOrWarn(
   try {
     return await relaunch();
   } catch (error) {
+    if (error instanceof CliError) throw error;
     const reason = error instanceof Error ? error.message : String(error);
     warn(
       `aiand could not use the proxy from your system settings (${reason}); continuing without it.`,
@@ -110,7 +112,7 @@ export async function startSystemBridge(options: {
   } else {
     config = await discoverProxyConfig(
       options.discovery ?? defaultDiscoveryDeps(options.env, options.platform),
-    ).catch(() => null);
+    );
     if (config !== null && !hasProxySettings(config)) config = null;
     if (config !== null) {
       resolver = new ProxyResolver(config, options.resolverDeps);

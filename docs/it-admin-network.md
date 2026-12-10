@@ -17,6 +17,10 @@ Use this table only for the direct CLI process's gateway and update traffic. It 
 
 Browser sign-in opens an ephemeral `http://127.0.0.1:<port>` callback listener on loopback to receive the authorization redirect. The operating system selects an available port for that sign-in. This loopback listener is not an additional Internet egress origin or a fixed inbound firewall port.
 
+## Telemetry and managed policy
+
+The direct CLI has no separate automatic telemetry reporter or telemetry destination. When managed telemetry is absent or `true`, `aiand run` and `aiand chat` send optional `X-Aiand-Metrics: true` inference request metadata. A managed `telemetry: false` omits only that header, without blocking inference or explicit `aiand usage` reads. It does not govern coding agents' independent traffic.
+
 ## Corporate proxy and CA certificates
 
 `aiand` reads `HTTPS_PROXY`/`HTTP_PROXY` (and the lowercase forms in the table) through the relaunch in `relaunchPlan`. The relaunch sets `NODE_USE_ENV_PROXY=1` and adds Node's `--use-system-ca` flag. Node handles the proxy environment configuration, including `NO_PROXY`: `NO_PROXY` is delegated to Node rather than parsed locally. Use it for origins that must bypass the corporate proxy.
@@ -84,4 +88,4 @@ Node.js cannot call SSPI or GSS-API, so `aiand` has the operating system's own c
 
 ## Coding agents have independent traffic
 
-Coding agents have their own HTTP clients. Variables inherited by an opened agent do not make aiand's proxy relaunch a guarantee about that agent's independent traffic. Review and configure each agent's proxy, CA, and destination requirements separately according to that agent's implementation and documentation.
+Coding agents have their own HTTP clients. Variables inherited by an opened agent do not make aiand's proxy relaunch a guarantee about that agent's independent traffic. Review and configure each agent's proxy, CA, and destination requirements separately according to that agent's implementation and documentation. The unconditional Codex Statsig/OTEL shutdown (`statsig_gates = false` and `metrics_exporter = "none"`) and the Copilot launcher's `COPILOT_OFFLINE=true` safeguard remain in force independently of managed `telemetry`.
