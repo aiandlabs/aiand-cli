@@ -15,6 +15,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -546,6 +547,48 @@ function createSandbox({ agentId, baseUrl, apiKey, liveBinaries, egressUrl }) {
     mkdirSync(d, { recursive: true });
   }
 
+  // Real Hermes keeps its installed runtime tools under $HERMES_HOME/{installs,tools};
+  // symlink those into the sandboxed HERMES_HOME (never hermes-agent itself, which
+  // Hermes mutates on bootstrap) so wired and launcher runs reuse the installed Python
+  // runtime without mutating host config or triggering a GitHub download.
+  if (liveBinaries && agentId === "hermes") {
+    const realHermesHome = process.env.HERMES_HOME || join(process.env.HOME ?? "", ".hermes");
+    mkdirSync(hermesHome, { recursive: true });
+    for (const runtimeEntry of ["installs", "tools"]) {
+      const src = join(realHermesHome, runtimeEntry);
+      if (existsSync(src)) {
+        symlinkSync(src, join(hermesHome, runtimeEntry));
+      }
+    }
+    // Seed a fresh models.dev disk cache (as a real installed ~/.hermes holds)
+    // so Hermes does not dial models.dev on a fresh temp sandbox.
+    writeFileSync(
+      join(hermesHome, "models_dev_cache.json"),
+      JSON.stringify({ aiand: { id: "aiand", name: "ai&", models: {} } }),
+    );
+  }
+
+  const ompNoDiscoveryConfig = join(dir, "omp-no-discovery.yml");
+  if (liveBinaries && agentId === "omp") {
+    // Wired `omp` keeps the user's own config.yml untouched, so pass an extra
+    // overlay to disable OMP's 6 unauthenticated third-party discovery probes
+    // (run-agent omp gets no extra overlay, proving ompSessionLaunch sets them).
+    writeFileSync(
+      ompNoDiscoveryConfig,
+      [
+        "startup:",
+        "  checkUpdate: false",
+        "disabledProviders:",
+        "  - alibaba-coding-plan",
+        "  - charm-hyper",
+        "  - commandcode",
+        "  - kilo",
+        "  - venice",
+        "  - zenmux",
+        "",
+      ].join("\n"),
+    );
+  }
   // Always plant `aiand` shim so Codex's `aiand key export` uses this checkout.
   writeExecutable(bin, "aiand", DIST_BIN);
   for (const tool of ["security", "secret-tool", "pgrep"]) writeExitStub(bin, tool, 1);
@@ -600,6 +643,9 @@ function createSandbox({ agentId, baseUrl, apiKey, liveBinaries, egressUrl }) {
     CODEX_HOME: codexHome,
     COPILOT_HOME: copilotHome,
     HERMES_HOME: hermesHome,
+    ...(liveBinaries && agentId === "hermes"
+      ? { HERMES_DISABLE_LAZY_INSTALLS: "1", HERMES_SKIP_UPDATE_CHECK: "1" }
+      : {}),
     JOUZU_HOME: jouzuHome,
     JOUZU_NO_UPDATE: "1",
     JOUZU_NO_PI_IMPORT: "1",
@@ -637,6 +683,7 @@ function createSandbox({ agentId, baseUrl, apiKey, liveBinaries, egressUrl }) {
     codexHome,
     piDir,
     ompDir,
+    ompNoDiscoveryConfig,
     copilotHome,
     hermesHome,
     jouzuHome,
@@ -708,7 +755,11 @@ function inferenceCount(records) {
 }
 
 async function driveWiredAndSession(spec, sb, { model, liveBinaries }) {
-  const wiredArgs = liveBinaries ? spec.liveWiredArgs(model) : spec.stubArgs();
+  const wiredArgs = liveBinaries
+    ? spec.id === "omp"
+      ? ["--config", sb.ompNoDiscoveryConfig, ...spec.liveWiredArgs(model)]
+      : spec.liveWiredArgs(model)
+    : spec.stubArgs();
   const wiredEnv =
     spec.id === "copilot" && liveBinaries
       ? { ...sb.agentRunEnv, COPILOT_OFFLINE: "true" }
@@ -816,6 +867,7 @@ async function runPhase1(spec, { liveBinaries }) {
     const wireAudit = auditPolicyCompliance(gateway.getRecords(), {
       allowedModels: [DEFAULT_ALLOWED_MODEL],
       expectedAuth: TEST_API_KEY,
+      knownBlockedCatalogHosts: liveBinaries && spec.id === "omp" ? ["catalog.stencil.so"] : [],
       egressAttempts: egress.getAttempts(),
     });
     if (!wireAudit.ok) {
@@ -965,6 +1017,7 @@ async function runPhase2(spec, { liveBinaries }) {
     const wireAudit = auditPolicyCompliance(gateway.getRecords(), {
       allowedModels: [DEFAULT_ALLOWED_MODEL],
       expectedAuth: TEST_API_KEY,
+      knownBlockedCatalogHosts: liveBinaries && spec.id === "omp" ? ["catalog.stencil.so"] : [],
       egressAttempts: egress.getAttempts(),
     });
     if (!wireAudit.ok) {

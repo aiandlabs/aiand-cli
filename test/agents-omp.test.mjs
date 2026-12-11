@@ -922,6 +922,15 @@ describe("omp adapter", () => {
       });
       assert.deepEqual(readYamlMapping(readText(join(overlay, "config.yml"))), {
         modelRoles: { default: "aiand/zai-org/glm-5.3" },
+        startup: { checkUpdate: false },
+        disabledProviders: [
+          "alibaba-coding-plan",
+          "charm-hyper",
+          "commandcode",
+          "kilo",
+          "venice",
+          "zenmux",
+        ],
         bash: { patterns: [keyExportDeny()] },
       });
       if (process.platform !== "win32") {
@@ -1000,6 +1009,15 @@ describe("omp adapter", () => {
       // …config.yml carries only the approval rule, so omp's own default
       // resolution picks the model.
       assert.deepEqual(readYamlMapping(readText(join(overlay, "config.yml"))), {
+        startup: { checkUpdate: false },
+        disabledProviders: [
+          "alibaba-coding-plan",
+          "charm-hyper",
+          "commandcode",
+          "kilo",
+          "venice",
+          "zenmux",
+        ],
         bash: { patterns: [keyExportDeny()] },
       });
       assert.ok(!launch.args.includes("--model"));
