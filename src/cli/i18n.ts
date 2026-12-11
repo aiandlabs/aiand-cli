@@ -63,8 +63,12 @@ export function resolveLocale(input: ResolveLocaleInput = {}): Locale {
   if (input.policyLanguage && isLocale(input.policyLanguage)) return input.policyLanguage;
   if (input.profileLanguage && isLocale(input.profileLanguage)) return input.profileLanguage;
   for (const key of ["LC_ALL", "LC_MESSAGES", "LANG"] as const) {
-    const candidate = normalizeLocale(env[key]);
-    if (candidate) return candidate;
+    const raw = env[key];
+    if (typeof raw === "string" && raw.trim().length > 0) {
+      // POSIX precedence: a non-empty LC_ALL (including "C" / "POSIX") overrides
+      // LC_MESSAGES and LANG rather than falling through to them.
+      return normalizeLocale(raw) ?? "en";
+    }
   }
   const system = input.systemLocale ?? Intl.DateTimeFormat().resolvedOptions().locale;
   return normalizeLocale(system) ?? "en";

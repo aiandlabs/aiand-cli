@@ -222,6 +222,7 @@ export const POLICY_SETTINGS = [
   {
     name: "verbosity",
     kind: "text",
+    enum: ["quiet", "normal", "verbose"],
     example: "verbose",
     en: {
       title: "Policy and drift notice verbosity",
@@ -247,6 +248,7 @@ export const POLICY_SETTINGS = [
   {
     name: "language",
     kind: "text",
+    enum: ["en", "ja"],
     example: "ja",
     en: {
       title: "CLI display language",
@@ -518,7 +520,12 @@ export function renderPreferencePlist() {
 function jsonSchemaType(setting) {
   if (setting.kind === "boolean") return { type: "boolean" };
   if (setting.kind === "text") {
-    return { type: "string", minLength: 1, pattern: "^\\S(.*\\S)?$" };
+    return {
+      type: "string",
+      minLength: 1,
+      pattern: "^\\S(.*\\S)?$",
+      ...(setting.enum ? { enum: setting.enum } : {}),
+    };
   }
   return { type: "array", items: { type: "string", minLength: 1, pattern: "^\\S(.*\\S)?$" } };
 }

@@ -115,13 +115,21 @@ describe("cli localization (en + ja)", () => {
       }),
       "ja",
     );
-    // 5. OS env (LC_ALL / LC_MESSAGES / LANG) beats Intl system locale
+    // 5. OS env (LC_ALL / LC_MESSAGES / LANG) beats Intl system locale,
+    // and a non-empty neutral LC_ALL=C overrides LANG per POSIX.
     assert.equal(
       resolveLocale({
         env: { LC_ALL: "ja_JP.UTF-8" },
         systemLocale: "en-US",
       }),
       "ja",
+    );
+    assert.equal(
+      resolveLocale({
+        env: { LC_ALL: "C", LANG: "ja_JP.UTF-8" },
+        systemLocale: "ja-JP",
+      }),
+      "en",
     );
     // 6. Intl fallback and default en
     assert.equal(resolveLocale({ env: {}, systemLocale: "ja-JP" }), "ja");
@@ -182,10 +190,17 @@ describe("cli localization (en + ja)", () => {
     assert.equal(claudeHelp.code, 0, claudeHelp.stderr);
     assert.match(claudeHelp.stdout, /Claude Code を ai& で使用する/);
 
-    // Invalid --lang exits 1 with Japanese hint
+    // Invalid --lang exits 1 with Japanese hint; missing --lang operand exits 1;
+    // leading --lang is consumed cleanly by run-agent.
     const badLang = await runCli(["--lang", "fr", "config"], { env });
     assert.equal(badLang.code, 1);
     assert.match(badLang.stderr, /無効/);
+
+    const missingLang = await runCli(["help", "--lang"], { env });
+    assert.equal(missingLang.code, 1);
+
+    const runAgentLang = await runCli(["--lang", "ja", "run-agent", "claude", "--help"], { env });
+    assert.equal(runAgentLang.code, 0, runAgentLang.stderr);
 
     // config set language persists and is respected when AIAND_LANG is unset
     const setJa = await runCli(["config", "set", "language", "ja"], {

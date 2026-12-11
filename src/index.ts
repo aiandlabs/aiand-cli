@@ -241,18 +241,34 @@ function isMain(): boolean {
   }
 }
 
-/** Extract a leading or trailing flag value before `--` without strict parsing. */
-function findFlagValue(args: readonly string[], flag: string): string | undefined {
+/** Extract a flag value before `--` without strict parsing; optionally fail on missing operand. */
+function findFlagValue(
+  args: readonly string[],
+  flag: string,
+  requireOperand = false,
+): string | undefined {
   let found: string | undefined;
   const prefix = `${flag}=`;
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i]!;
     if (arg === "--") break;
     if (arg === flag) {
-      if (args[i + 1] !== undefined) {
-        found = args[i + 1];
-        i += 1;
+      if (args[i + 1] === undefined) {
+        if (requireOperand) {
+          throw new CliError(
+            msg(`Missing value for ${flag}.`, `${flag} の値が指定されていません。`),
+            {
+              hint: msg(
+                `Usage: aiand ${flag} <value> <command>`,
+                `使い方: aiand ${flag} <value> <command>`,
+              ),
+            },
+          );
+        }
+        break;
       }
+      found = args[i + 1];
+      i += 1;
     } else if (arg.startsWith(prefix)) {
       found = arg.slice(prefix.length);
     }
@@ -260,8 +276,10 @@ function findFlagValue(args: readonly string[], flag: string): string | undefine
   return found;
 }
 
-async function initLocale(argv: readonly string[]): Promise<void> {
-  const flagLang = findFlagValue(argv, "--lang");
+async function initLocale(globalArgs: readonly string[], rest: readonly string[]): Promise<void> {
+  // Match dispatch order (`[...rest, ...globalArgs]`): leading globals re-append after rest.
+  const effectiveArgs = [...rest, ...globalArgs];
+  const flagLang = findFlagValue(effectiveArgs, "--lang", true);
   if (flagLang !== undefined) {
     const parsed = parseStrictLocale(flagLang);
     if (!parsed) {
@@ -278,7 +296,7 @@ async function initLocale(argv: readonly string[]): Promise<void> {
     setLocale(envLang);
     return;
   }
-  const profileFlag = findFlagValue(argv, "--profile");
+  const profileFlag = findFlagValue(effectiveArgs, "--profile");
   let profileLanguage: ReturnType<typeof loadConfig>["profiles"][string]["language"];
   try {
     const name = activeProfileName(profileFlag);
@@ -301,8 +319,8 @@ async function initLocale(argv: readonly string[]): Promise<void> {
 async function main(): Promise<number> {
   protectProcessEnv();
   const argv = process.argv.slice(2);
-  await initLocale(argv);
   const { globalArgs, rest } = splitLeadingGlobals(argv);
+  await initLocale(globalArgs, rest);
   const first = rest[0];
   const restArgs = rest.slice(1);
 
