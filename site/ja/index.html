@@ -27,6 +27,13 @@
       (() => {
         if (location.protocol !== "http:" && location.protocol !== "https:") return;
         const pageLang = "ja";
+        const paramLang = new URLSearchParams(location.search).get("lang");
+        if (paramLang === "en" || paramLang === "ja") {
+          try {
+            localStorage.setItem("aiand_site_lang", paramLang);
+          } catch {}
+          return;
+        }
         let saved = null;
         try {
           saved = localStorage.getItem("aiand_site_lang");
@@ -666,6 +673,17 @@
         border-color: var(--red);
       }
 
+      .cmd[hidden],
+      .step-note[hidden] {
+        display: none;
+      }
+
+      .step-note {
+        margin: 8px 0 0;
+        font-size: 13px;
+        color: var(--muted);
+      }
+
       .install-note {
         margin: 12px 0 0;
         font-size: 14px;
@@ -770,9 +788,9 @@
         transition: opacity 0.15s;
       }
 
-      .hint-wrap:hover .hint-tip,
-      .hint-wrap:focus-within .hint-tip,
-      .hint-wrap[data-open="true"] .hint-tip {
+      .hint-wrap[data-open="true"] .hint-tip,
+      .hint-wrap:not([data-dismissed="true"]):hover .hint-tip,
+      .hint-wrap:not([data-dismissed="true"]):focus-within .hint-tip {
         opacity: 1;
         visibility: visible;
       }
@@ -982,7 +1000,7 @@
 
         <div class="header-actions">
           <nav class="lang-switch" aria-label="表示言語">
-            <a class="lang-item lang-link" href="/" hreflang="en" data-lang-switch="en">EN</a>
+            <a class="lang-item lang-link" href="/?lang=en" hreflang="en" data-lang-switch="en">EN</a>
             <span class="lang-item lang-current" aria-current="page">日本語</span>
           </nav>
           <nav class="nav" aria-label="メインナビゲーション">
@@ -1143,7 +1161,7 @@
                 <button type="button" class="copy" data-target="cmd-agent-copilot">コピー</button>
               </div>
               <div class="agent-meta">
-                <p class="agent-writes inline-code"><strong><code>on</code> が書き込む内容:</strong> ~/.copilot/providers.json にプロバイダーを追加し、~/.copilot/settings.json にモデルを設定します。</p>
+                <p class="agent-writes inline-code"><strong><code>on</code> が書き込む内容:</strong> ~/.copilot/providers.json にプロバイダーを追加し、モデル指定時は ~/.copilot/settings.json に既定モデルを設定します（--model native の場合は既存設定を維持）。</p>
               </div>
               <div class="agent-links">
                 <a href="https://github.com/aiandlabs/aiand-cli/blob/main/docs/agents.ja.md#github-copilot-cli">エージェントガイド &rarr;</a>
@@ -1215,7 +1233,7 @@
 
         <section id="install" aria-labelledby="install-heading">
           <h2 id="install-heading">インストールとクイックスタート</h2>
-          <p class="lead">ビルド済みインストーラーは Node.js も管理者権限も不要です。すべてのダウンロードは SHA256SUMS で検証されます。</p>
+          <p class="lead">ビルド済みインストーラーは Node.js も管理者権限も不要です。リリースインストーラーは取得したリリース成果物を SHA256SUMS で検証してから導入します（ブートストラップスクリプトは GitHub Releases、npm 導入は npm から取得）。</p>
 
           <div class="tablist" role="tablist" aria-label="インストール方法" data-tablist="install">
             <button type="button" class="tab" role="tab" id="tab-install-unix" aria-selected="true" aria-controls="panel-install-unix" tabindex="0" data-install-key="unix" data-install-cmd="curl -fsSL https://github.com/aiandlabs/aiand-cli/releases/latest/download/install.sh | bash">macOS / Linux</button>
@@ -1230,7 +1248,7 @@
                 <div class="cmd-text"><span class="prompt" aria-hidden="true">$</span><code id="cmd-install-unix">curl -fsSL https://github.com/aiandlabs/aiand-cli/releases/latest/download/install.sh | bash</code></div>
                 <button type="button" class="copy" data-target="cmd-install-unix">コピー</button>
               </div>
-              <p class="install-note">管理者権限なしで ~/.aiand/cli にインストールします。Node.js 22.21 以降がない場合はビルド済みバイナリを使います。</p>
+              <p class="install-note">管理者権限なしで ~/.aiand/cli にインストールします。Node.js 22.21 以降がない場合はビルド済みバイナリを使います。直後に aiand が見つからない場合は新しいターミナルを開くか PATH を再読み込みしてください。</p>
             </div>
             <div id="panel-install-windows" class="panel-card install-panel" role="tabpanel" aria-labelledby="tab-install-windows" hidden>
               <div class="cmd">
@@ -1289,10 +1307,14 @@
 
               <li>
                 <div class="step-label"><span class="num">3</span> CLI をインストール</div>
-                <div class="cmd">
+                <div id="step3-cmd" class="cmd">
                   <div class="cmd-text"><span class="prompt" aria-hidden="true">$</span><code id="c-install">curl -fsSL https://github.com/aiandlabs/aiand-cli/releases/latest/download/install.sh | bash</code></div>
                   <button type="button" class="copy" data-target="c-install">コピー</button>
                 </div>
+                <a id="step3-enterprise" class="cmd" href="https://github.com/aiandlabs/aiand-cli/blob/main/docs/it-admin-deploy.ja.md" hidden>
+                  <span class="cmd-text">IT 導入・管理設定ガイドを確認（MSI / MSIX / .pkg / winget）</span>
+                  <span class="go">導入ガイド</span>
+                </a>
               </li>
 
               <li>
@@ -1301,6 +1323,7 @@
                   <div class="cmd-text"><span class="prompt" aria-hidden="true">$</span><code id="c-login">aiand login</code></div>
                   <button type="button" class="copy" data-target="c-login">コピー</button>
                 </div>
+                <p id="step4-unix-note" class="step-note">macOS / Linux で導入直後に aiand が見つからない場合は、先に新しいターミナルを開いてください。</p>
               </li>
 
               <li>
@@ -1442,7 +1465,7 @@ policy     <span class="ok">verified</span>
             <article class="card">
               <div>
                 <h3>システム CA とプロキシ PAC</h3>
-                <p>OS の証明書ストアに登録された社内ルート CA を自動で信頼し、システムプロキシ・PAC スクリプト・WPAD 自動検出に対応します。</p>
+                <p>OS の証明書ストアに登録された社内ルート CA を自動で信頼し、Windows・macOS・Linux（GNOME）でシステムプロキシ・PAC・WPAD を自動検出します（その他の Linux デスクトップでは proxyPac または AIAND_PROXY_PAC を指定）。</p>
               </div>
               <a class="card-link" href="https://github.com/aiandlabs/aiand-cli/blob/main/docs/it-admin-network.ja.md">ネットワーク・証明書ガイド &rarr;</a>
             </article>
@@ -1495,7 +1518,7 @@ policy     <span class="ok">verified</span>
     </div>
 
     <div id="copy-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
-    <script id="site-config" type="application/json">{"lang":"ja","ui":{"copy":"コピー","copied":"コピー済み","copyFailed":"コピー失敗"},"a11y":{"copySuccess":"クリップボードにコピーしました","copyError":"コピーに失敗しました。コマンドを選択して手動でコピーしてください。"},"agents":{"opencode":{"command":"aiand opencode","quickstartTitle":"OpenCode を起動"},"claude":{"command":"aiand claude","quickstartTitle":"Claude Code を起動"},"codex":{"command":"aiand codex","quickstartTitle":"Codex を起動"},"pi":{"command":"aiand pi","quickstartTitle":"Pi を起動"},"omp":{"command":"aiand omp","quickstartTitle":"Oh My Pi を起動"},"copilot":{"command":"aiand copilot","quickstartTitle":"GitHub Copilot を起動"},"copilot-app":{"command":"aiand copilot-app","quickstartTitle":"GitHub Copilot アプリを設定"},"hermes":{"command":"aiand hermes","quickstartTitle":"Hermes Agent を起動"},"jouzu":{"command":"aiand jouzu","quickstartTitle":"Jouzu を起動"}},"agentAliases":{"opencode":"opencode","code":"opencode","claude":"claude","claude-code":"claude","codex":"codex","pi":"pi","omp":"omp","oh-my-pi":"omp","copilot":"copilot","copilot-app":"copilot-app","hermes":"hermes","hermes-agent":"hermes","jouzu":"jouzu","jz":"jouzu"}}</script>
+    <script id="site-config" type="application/json">{"lang":"ja","ui":{"copy":"コピー","copied":"コピー済み","copyFailed":"コピー失敗"},"a11y":{"copySuccess":"クリップボードにコピーしました","copyError":"コピーに失敗しました。コマンドを選択して手動でコピーしてください。","copyRetry":"コピーに失敗しました。表示中のコマンドを選択してもう一度お試しください。"},"agents":{"opencode":{"command":"aiand opencode","quickstartTitle":"OpenCode を起動"},"claude":{"command":"aiand claude","quickstartTitle":"Claude Code を起動"},"codex":{"command":"aiand codex","quickstartTitle":"Codex を起動"},"pi":{"command":"aiand pi","quickstartTitle":"Pi を起動"},"omp":{"command":"aiand omp","quickstartTitle":"Oh My Pi を起動"},"copilot":{"command":"aiand copilot","quickstartTitle":"GitHub Copilot を起動"},"copilot-app":{"command":"aiand copilot-app","quickstartTitle":"GitHub Copilot アプリを設定"},"hermes":{"command":"aiand hermes","quickstartTitle":"Hermes Agent を起動"},"jouzu":{"command":"aiand jouzu","quickstartTitle":"Jouzu を起動"}},"agentAliases":{"opencode":"opencode","code":"opencode","claude":"claude","claude-code":"claude","codex":"codex","pi":"pi","omp":"omp","oh-my-pi":"omp","copilot":"copilot","copilot-app":"copilot-app","hermes":"hermes","hermes-agent":"hermes","jouzu":"jouzu","jz":"jouzu"}}</script>
     <script>
       (() => {
         const config = JSON.parse(document.getElementById("site-config").textContent);
@@ -1547,8 +1570,12 @@ policy     <span class="ok">verified</span>
             } catch {
               btn.textContent = config.ui.copyFailed;
               btn.classList.add("copy-failed");
-              selectNodeText(target);
-              announceCopy(config.a11y.copyError);
+              if ((target.textContent || "") === text) {
+                selectNodeText(target);
+                announceCopy(config.a11y.copyError);
+              } else {
+                announceCopy(config.a11y.copyRetry);
+              }
             }
             resetTimer = window.setTimeout(() => {
               btn.textContent = config.ui.copy;
@@ -1561,19 +1588,28 @@ policy     <span class="ok">verified</span>
         document.querySelectorAll(".hint-wrap").forEach((wrap) => {
           const btn = wrap.querySelector(".hint");
           if (!btn) return;
-          const close = () => {
+          const close = (dismiss = false) => {
             wrap.dataset.open = "false";
+            if (dismiss) wrap.dataset.dismissed = "true";
             btn.setAttribute("aria-expanded", "false");
           };
+          const clearDismissed = () => {
+            delete wrap.dataset.dismissed;
+          };
           btn.addEventListener("click", () => {
+            clearDismissed();
             const next = wrap.dataset.open !== "true";
             wrap.dataset.open = next ? "true" : "false";
             btn.setAttribute("aria-expanded", next ? "true" : "false");
           });
           btn.addEventListener("keydown", (event) => {
-            if (event.key === "Escape") close();
+            if (event.key === "Escape") close(true);
           });
-          btn.addEventListener("blur", close);
+          btn.addEventListener("blur", () => {
+            clearDismissed();
+            close(false);
+          });
+          wrap.addEventListener("mouseleave", clearDismissed);
         });
 
         // Reusable WAI-ARIA tablist controller (Left/Right/Home/End).
@@ -1648,7 +1684,15 @@ policy     <span class="ok">verified</span>
 
         // Install OS-detected tabs.
         const installCode = document.getElementById("c-install");
+        const step3Cmd = document.getElementById("step3-cmd");
+        const step3Enterprise = document.getElementById("step3-enterprise");
+        const step4UnixNote = document.getElementById("step4-unix-note");
         const installController = wireTablist('[data-tablist="install"]', (tab) => {
+          const key = tab.dataset.installKey;
+          const isEnterprise = key === "enterprise";
+          if (step3Cmd) step3Cmd.hidden = isEnterprise;
+          if (step3Enterprise) step3Enterprise.hidden = !isEnterprise;
+          if (step4UnixNote) step4UnixNote.hidden = key !== "unix";
           const cmd = tab.dataset.installCmd;
           if (cmd && installCode) installCode.textContent = cmd;
         });

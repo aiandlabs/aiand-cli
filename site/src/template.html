@@ -27,6 +27,13 @@
       (() => {
         if (location.protocol !== "http:" && location.protocol !== "https:") return;
         const pageLang = "{{lang}}";
+        const paramLang = new URLSearchParams(location.search).get("lang");
+        if (paramLang === "en" || paramLang === "ja") {
+          try {
+            localStorage.setItem("aiand_site_lang", paramLang);
+          } catch {}
+          return;
+        }
         let saved = null;
         try {
           saved = localStorage.getItem("aiand_site_lang");
@@ -666,6 +673,17 @@
         border-color: var(--red);
       }
 
+      .cmd[hidden],
+      .step-note[hidden] {
+        display: none;
+      }
+
+      .step-note {
+        margin: 8px 0 0;
+        font-size: 13px;
+        color: var(--muted);
+      }
+
       .install-note {
         margin: 12px 0 0;
         font-size: 14px;
@@ -770,9 +788,9 @@
         transition: opacity 0.15s;
       }
 
-      .hint-wrap:hover .hint-tip,
-      .hint-wrap:focus-within .hint-tip,
-      .hint-wrap[data-open="true"] .hint-tip {
+      .hint-wrap[data-open="true"] .hint-tip,
+      .hint-wrap:not([data-dismissed="true"]):hover .hint-tip,
+      .hint-wrap:not([data-dismissed="true"]):focus-within .hint-tip {
         opacity: 1;
         visibility: visible;
       }
@@ -1073,10 +1091,14 @@
 
               <li>
                 <div class="step-label"><span class="num">3</span> {{step3Label}}</div>
-                <div class="cmd">
+                <div id="step3-cmd" class="cmd">
                   <div class="cmd-text"><span class="prompt" aria-hidden="true">$</span><code id="c-install">{{defaultInstallCommand}}</code></div>
                   <button type="button" class="copy" data-target="c-install">{{uiCopy}}</button>
                 </div>
+                <a id="step3-enterprise" class="cmd" href="{{deployAdminDocHref}}" hidden>
+                  <span class="cmd-text">{{step3EnterpriseText}}</span>
+                  <span class="go">{{step3EnterpriseCta}}</span>
+                </a>
               </li>
 
               <li>
@@ -1085,6 +1107,7 @@
                   <div class="cmd-text"><span class="prompt" aria-hidden="true">$</span><code id="c-login">aiand login</code></div>
                   <button type="button" class="copy" data-target="c-login">{{uiCopy}}</button>
                 </div>
+                <p id="step4-unix-note" class="step-note">{{step4UnixNote}}</p>
               </li>
 
               <li>
@@ -1255,8 +1278,12 @@
             } catch {
               btn.textContent = config.ui.copyFailed;
               btn.classList.add("copy-failed");
-              selectNodeText(target);
-              announceCopy(config.a11y.copyError);
+              if ((target.textContent || "") === text) {
+                selectNodeText(target);
+                announceCopy(config.a11y.copyError);
+              } else {
+                announceCopy(config.a11y.copyRetry);
+              }
             }
             resetTimer = window.setTimeout(() => {
               btn.textContent = config.ui.copy;
@@ -1269,19 +1296,28 @@
         document.querySelectorAll(".hint-wrap").forEach((wrap) => {
           const btn = wrap.querySelector(".hint");
           if (!btn) return;
-          const close = () => {
+          const close = (dismiss = false) => {
             wrap.dataset.open = "false";
+            if (dismiss) wrap.dataset.dismissed = "true";
             btn.setAttribute("aria-expanded", "false");
           };
+          const clearDismissed = () => {
+            delete wrap.dataset.dismissed;
+          };
           btn.addEventListener("click", () => {
+            clearDismissed();
             const next = wrap.dataset.open !== "true";
             wrap.dataset.open = next ? "true" : "false";
             btn.setAttribute("aria-expanded", next ? "true" : "false");
           });
           btn.addEventListener("keydown", (event) => {
-            if (event.key === "Escape") close();
+            if (event.key === "Escape") close(true);
           });
-          btn.addEventListener("blur", close);
+          btn.addEventListener("blur", () => {
+            clearDismissed();
+            close(false);
+          });
+          wrap.addEventListener("mouseleave", clearDismissed);
         });
 
         // Reusable WAI-ARIA tablist controller (Left/Right/Home/End).
@@ -1356,7 +1392,15 @@
 
         // Install OS-detected tabs.
         const installCode = document.getElementById("c-install");
+        const step3Cmd = document.getElementById("step3-cmd");
+        const step3Enterprise = document.getElementById("step3-enterprise");
+        const step4UnixNote = document.getElementById("step4-unix-note");
         const installController = wireTablist('[data-tablist="install"]', (tab) => {
+          const key = tab.dataset.installKey;
+          const isEnterprise = key === "enterprise";
+          if (step3Cmd) step3Cmd.hidden = isEnterprise;
+          if (step3Enterprise) step3Enterprise.hidden = !isEnterprise;
+          if (step4UnixNote) step4UnixNote.hidden = key !== "unix";
           const cmd = tab.dataset.installCmd;
           if (cmd && installCode) installCode.textContent = cmd;
         });

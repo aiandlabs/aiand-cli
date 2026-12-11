@@ -3,8 +3,8 @@
 // from site/src/template.html, site/src/i18n/{en,ja}.json, and the compiled
 // agent registry (dist/agents/registry.js).
 //
-//   node scripts/build-site.mjs          write site/index.html & site/ja/index.html
-//   node scripts/build-site.mjs --check  fail when committed HTML is stale
+//   npm run build && node scripts/build-site.mjs          write site/index.html & site/ja/index.html
+//   npm run build && node scripts/build-site.mjs --check  fail when committed HTML is stale
 //
 // test/site.test.mjs imports renderSite() to enforce freshness and registry
 // coverage without mutating files.
@@ -12,14 +12,71 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { AGENTS } from "../dist/agents/registry.js";
+import { sanitizeForTerminal } from "../dist/cli/output.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 export const SITE_DIR = join(ROOT, "site");
 export const SITE_SRC_DIR = join(SITE_DIR, "src");
 export const LOCALES = ["en", "ja"];
 
+export const CANONICAL_INSTALL_COMMANDS = Object.freeze({
+  unix: "curl -fsSL https://github.com/aiandlabs/aiand-cli/releases/latest/download/install.sh | bash",
+  windows: "irm https://github.com/aiandlabs/aiand-cli/releases/latest/download/install.ps1 | iex",
+  npm: "npm install -g @aiand/cli",
+});
+
+const ALLOWED_HTTPS_HOSTS = new Set([
+  "code.aiand.com",
+  "docs.aiand.com",
+  "console.aiand.com",
+  "api.aiand.com",
+  "aiand.com",
+  "github.com",
+]);
+
+const SAFE_RELATIVE_HREF = /^(?:\/(?!\/)|\.\.?\/|[a-zA-Z0-9._-]+(?:\/|$)|#)/;
+
+function cleanText(value) {
+  return sanitizeForTerminal(String(value));
+}
+
+function sanitizeStringsDeep(value) {
+  if (typeof value === "string") return cleanText(value);
+  if (Array.isArray(value)) return value.map(sanitizeStringsDeep);
+  if (value !== null && typeof value === "object") {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = sanitizeStringsDeep(v);
+    }
+    return out;
+  }
+  return value;
+}
+
+export function safeInstallCommand(key, command) {
+  const canonical = CANONICAL_INSTALL_COMMANDS[key];
+  if (!canonical) return "";
+  const clean = cleanText(command ?? "").trim();
+  return clean === canonical ? clean : canonical;
+}
+
+export function safeHref(value, fallback = "#") {
+  const clean = cleanText(value ?? "").trim();
+  if (!clean) return fallback;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(clean)) {
+    try {
+      const parsed = new URL(clean);
+      if (parsed.protocol === "https:" && ALLOWED_HTTPS_HOSTS.has(parsed.hostname)) {
+        return clean;
+      }
+    } catch {}
+    return fallback;
+  }
+  return SAFE_RELATIVE_HREF.test(clean) ? clean : fallback;
+}
+
 function escapeHtml(value) {
-  return String(value)
+  return cleanText(value)
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
@@ -32,7 +89,9 @@ function renderInlineCode(text) {
 }
 
 function safeJsonScript(value) {
-  return JSON.stringify(value).replace(/</g, "\\u003c").replace(/>/g, "\\u003e");
+  return JSON.stringify(sanitizeStringsDeep(value))
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e");
 }
 
 /** Collect every leaf and branch key path of a JSON object in sorted order. */
@@ -51,6 +110,9 @@ export function collectKeys(obj, prefix = "") {
 }
 
 export function readLocale(locale) {
+  if (typeof locale !== "string" || !LOCALES.includes(locale)) {
+    throw new Error(`Unsupported locale: ${String(locale)}`);
+  }
   const path = join(SITE_SRC_DIR, "i18n", `${locale}.json`);
   return JSON.parse(readFileSync(path, "utf8"));
 }
@@ -71,14 +133,15 @@ function validateLocaleData(locale, data) {
 }
 
 function renderLangSwitcher(data) {
+  const altHref = safeHref(data.altHref, "/");
   if (data.lang === "en") {
     return [
       `<span class="lang-item lang-current" aria-current="page">${escapeHtml(data.nav.enLabel)}</span>`,
-      `<a class="lang-item lang-link" href="${escapeHtml(data.altHref)}" hreflang="ja" data-lang-switch="ja">${escapeHtml(data.nav.jaLabel)}</a>`,
+      `<a class="lang-item lang-link" href="${escapeHtml(altHref)}" hreflang="ja" data-lang-switch="ja">${escapeHtml(data.nav.jaLabel)}</a>`,
     ].join("\n            ");
   }
   return [
-    `<a class="lang-item lang-link" href="${escapeHtml(data.altHref)}" hreflang="en" data-lang-switch="en">${escapeHtml(data.nav.enLabel)}</a>`,
+    `<a class="lang-item lang-link" href="${escapeHtml(altHref)}" hreflang="en" data-lang-switch="en">${escapeHtml(data.nav.enLabel)}</a>`,
     `<span class="lang-item lang-current" aria-current="page">${escapeHtml(data.nav.jaLabel)}</span>`,
   ].join("\n            ");
 }
@@ -116,7 +179,10 @@ function renderAgentPanels(data) {
     const desktopNoteHtml = agent.configOnly
       ? `\n                <p class="agent-desktop-note">${escapeHtml(data.agentsSection.desktopNote)}</p>`
       : "";
-    const guideUrl = `${data.agentsDocBase}#${encodeURIComponent(entry.docSlug)}`;
+    const guideUrl = safeHref(
+      `${safeHref(data.agentsDocBase)}#${encodeURIComponent(entry.docSlug)}`,
+    );
+    const docsAgentsHref = safeHref(data.docsAgentsHref);
     const cmdId = `cmd-agent-${agent.id}`;
 
     return [
@@ -137,7 +203,7 @@ function renderAgentPanels(data) {
       `  </div>`,
       `  <div class="agent-links">`,
       `    <a href="${escapeHtml(guideUrl)}">${escapeHtml(data.agentsSection.guideLink)} &rarr;</a>`,
-      `    <a href="${escapeHtml(data.docsAgentsHref)}">${escapeHtml(data.agentsSection.cliDocsLink)} &rarr;</a>`,
+      `    <a href="${escapeHtml(docsAgentsHref)}">${escapeHtml(data.agentsSection.cliDocsLink)} &rarr;</a>`,
       `  </div>`,
       `</div>`,
     ]
@@ -152,7 +218,8 @@ function renderInstallTabs(data) {
     .map((key, index) => {
       const tab = data.install.tabs[key];
       const selected = index === 0;
-      const cmdAttr = tab.command ? ` data-install-cmd="${escapeHtml(tab.command)}"` : "";
+      const safeCmd = key in CANONICAL_INSTALL_COMMANDS ? safeInstallCommand(key, tab.command) : "";
+      const cmdAttr = safeCmd ? ` data-install-cmd="${escapeHtml(safeCmd)}"` : "";
       return [
         `<button type="button" class="tab" role="tab"`,
         ` id="tab-install-${key}"`,
@@ -170,12 +237,13 @@ function renderInstallTabs(data) {
 function renderInstallPanels(data) {
   const commandTabs = ["unix", "windows", "npm"].map((key, index) => {
     const tab = data.install.tabs[key];
+    const safeCmd = safeInstallCommand(key, tab.command);
     const hiddenAttr = index === 0 ? "" : " hidden";
     const cmdId = `cmd-install-${key}`;
     return [
       `<div id="panel-install-${key}" class="panel-card install-panel" role="tabpanel" aria-labelledby="tab-install-${key}"${hiddenAttr}>`,
       `  <div class="cmd">`,
-      `    <div class="cmd-text"><span class="prompt" aria-hidden="true">$</span><code id="${cmdId}">${escapeHtml(tab.command)}</code></div>`,
+      `    <div class="cmd-text"><span class="prompt" aria-hidden="true">$</span><code id="${cmdId}">${escapeHtml(safeCmd)}</code></div>`,
       `    <button type="button" class="copy" data-target="${cmdId}">${escapeHtml(data.ui.copy)}</button>`,
       `  </div>`,
       `  <p class="install-note">${escapeHtml(tab.note)}</p>`,
@@ -188,9 +256,9 @@ function renderInstallPanels(data) {
     `<div id="panel-install-enterprise" class="panel-card install-panel" role="tabpanel" aria-labelledby="tab-install-enterprise" hidden>`,
     `  <p class="install-note" style="margin-top: 0; color: var(--fg);">${escapeHtml(ent.summary)}</p>`,
     `  <div class="enterprise-links">`,
-    `    <a href="${escapeHtml(data.installAdminDocHref)}">${escapeHtml(ent.installGuideLink)} &rarr;</a>`,
-    `    <a href="${escapeHtml(data.deployAdminDocHref)}">${escapeHtml(ent.deployGuideLink)} &rarr;</a>`,
-    `    <a href="${escapeHtml(data.releasesHref)}">${escapeHtml(ent.releasesLink)} &rarr;</a>`,
+    `    <a href="${escapeHtml(safeHref(data.installAdminDocHref))}">${escapeHtml(ent.installGuideLink)} &rarr;</a>`,
+    `    <a href="${escapeHtml(safeHref(data.deployAdminDocHref))}">${escapeHtml(ent.deployGuideLink)} &rarr;</a>`,
+    `    <a href="${escapeHtml(safeHref(data.releasesHref))}">${escapeHtml(ent.releasesLink)} &rarr;</a>`,
     `  </div>`,
     `</div>`,
   ].join("\n            ");
@@ -260,12 +328,12 @@ function colorizeStatusLines(command, linesText) {
 
 function renderEnterpriseCards(data) {
   const cards = [
-    { key: "packages", href: data.deployAdminDocHref },
-    { key: "mdm", href: data.policyTemplatesHref },
-    { key: "egress", href: data.egressJsonHref },
-    { key: "proxy", href: data.networkAdminDocHref },
-    { key: "offline", href: data.installAdminDocHref },
-    { key: "metaharness", href: data.policyDocHref },
+    { key: "packages", href: safeHref(data.deployAdminDocHref) },
+    { key: "mdm", href: safeHref(data.policyTemplatesHref) },
+    { key: "egress", href: safeHref(data.egressJsonHref) },
+    { key: "proxy", href: safeHref(data.networkAdminDocHref) },
+    { key: "offline", href: safeHref(data.installAdminDocHref) },
+    { key: "metaharness", href: safeHref(data.policyDocHref) },
   ];
   return cards
     .map(({ key, href }) => {
@@ -303,6 +371,7 @@ function buildSiteConfig(data) {
     a11y: {
       copySuccess: data.a11y.copySuccess,
       copyError: data.a11y.copyError,
+      copyRetry: data.a11y.copyRetry,
     },
     agents,
     agentAliases,
@@ -316,22 +385,24 @@ export function renderLocale(locale) {
 
   const firstAgent = AGENTS[0];
   const firstAgentEntry = data.agents[firstAgent.id];
+  const canonicalFallback =
+    locale === "ja" ? "https://code.aiand.com/ja/" : "https://code.aiand.com/";
 
   const textVars = {
     lang: data.lang,
     metaTitle: data.meta.title,
     metaDescription: data.meta.description,
-    canonicalUrl: data.canonicalUrl,
+    canonicalUrl: safeHref(data.canonicalUrl, canonicalFallback),
     ogLocale: data.ogLocale,
     ogLocaleAlternate: data.ogLocaleAlternate,
     ogTitle: data.meta.ogTitle,
     ogDescription: data.meta.ogDescription,
-    faviconHref: data.faviconHref,
+    faviconHref: safeHref(data.faviconHref, locale === "ja" ? "../favicon.png" : "favicon.png"),
     skipToContent: data.a11y.skipToContent,
-    homeHref: data.homeHref,
+    homeHref: safeHref(data.homeHref, locale === "ja" ? "/ja/" : "/"),
     primaryNavLabel: data.a11y.primaryNav,
     languageSwitcherLabel: data.a11y.languageSwitcher,
-    docsHref: data.docsHref,
+    docsHref: safeHref(data.docsHref),
     navDocs: data.nav.docs,
     navGithub: data.nav.github,
     heroEyebrow: data.hero.eyebrow,
@@ -353,8 +424,12 @@ export function renderLocale(locale) {
     step2Tip: data.install.step2Tip,
     step2Cta: data.install.step2Cta,
     step3Label: data.install.step3Label,
+    step3EnterpriseText: data.install.step3EnterpriseText,
+    step3EnterpriseCta: data.install.step3EnterpriseCta,
+    deployAdminDocHref: safeHref(data.deployAdminDocHref),
     step4Label: data.install.step4Label,
-    defaultInstallCommand: data.install.tabs.unix.command,
+    step4UnixNote: data.install.step4UnixNote,
+    defaultInstallCommand: safeInstallCommand("unix", data.install.tabs.unix.command),
     step5InitialLabel: firstAgentEntry.quickstartTitle,
     step5InitialCommand: firstAgentEntry.command,
     uiCopy: data.ui.copy,
@@ -364,12 +439,12 @@ export function renderLocale(locale) {
     policyDriftTitle: data.policy.driftTitle,
     policyDetailsSummary: data.policy.detailsSummary,
     policyDetailsBody: data.policy.detailsBody,
-    policyDocHref: data.policyDocHref,
+    policyDocHref: safeHref(data.policyDocHref),
     policyDocLink: data.policy.docLink,
     japaneseHeading: data.japanese.heading,
     japaneseEnTitle: data.japanese.enTitle,
     japaneseJaTitle: data.japanese.jaTitle,
-    languageDocHref: data.languageDocHref,
+    languageDocHref: safeHref(data.languageDocHref),
     japaneseDocLink: data.japanese.docLink,
     enterpriseHeading: data.enterprise.heading,
     enterpriseLead: data.enterprise.lead,
@@ -377,13 +452,13 @@ export function renderLocale(locale) {
     trustLead: data.trust.lead,
     trustOpenSourceBadge: data.trust.openSourceBadge,
     trustZeroDepsBadge: data.trust.zeroDepsBadge,
-    securityDocHref: data.securityDocHref,
+    securityDocHref: safeHref(data.securityDocHref),
     trustSecurityLink: data.trust.securityLink,
-    supportDocHref: data.supportDocHref,
+    supportDocHref: safeHref(data.supportDocHref),
     trustSupportLink: data.trust.supportLink,
-    governanceDocHref: data.governanceDocHref,
+    governanceDocHref: safeHref(data.governanceDocHref),
     trustGovernanceLink: data.trust.governanceLink,
-    licenseHref: data.licenseHref,
+    licenseHref: safeHref(data.licenseHref),
     trustLicenseLink: data.trust.licenseLink,
     footerConsole: data.footer.console,
     footerDocs: data.footer.docs,
@@ -391,6 +466,14 @@ export function renderLocale(locale) {
     footerHome: data.footer.home,
     footerCopyright: data.footer.copyright,
   };
+
+  for (const [key, val] of Object.entries(textVars)) {
+    if (typeof val !== "string") {
+      throw new Error(
+        `Missing or non-string text template value for "${key}" in locale "${locale}"`,
+      );
+    }
+  }
 
   const rawVars = {
     langSwitcherHtml: renderLangSwitcher(data),
@@ -409,21 +492,22 @@ export function renderLocale(locale) {
     enterpriseCardsHtml: renderEnterpriseCards(data),
   };
 
-  let html = template
+  return template
     .replace('<html lang="en">', `<html lang="${escapeHtml(data.lang)}">`)
-    .replace('{"__site_config__": true}', () => safeJsonScript(buildSiteConfig(data)));
-
-  html = html.replace(/\{\{\{([a-zA-Z0-9_]+)\}\}\}/g, (_, key) => {
-    if (!(key in rawVars)) throw new Error(`Unknown raw template slot: {{{${key}}}}`);
-    return rawVars[key];
-  });
-
-  html = html.replace(/\{\{([a-zA-Z0-9_]+)\}\}/g, (_, key) => {
-    if (!(key in textVars)) throw new Error(`Unknown text template slot: {{${key}}}`);
-    return escapeHtml(textVars[key]);
-  });
-
-  return html;
+    .replace(
+      /\{"__site_config__": true\}|\{\{\{([a-zA-Z0-9_]+)\}\}\}|\{\{([a-zA-Z0-9_]+)\}\}/g,
+      (match, rawKey, textKey) => {
+        if (match === '{"__site_config__": true}') {
+          return safeJsonScript(buildSiteConfig(data));
+        }
+        if (rawKey !== undefined) {
+          if (!(rawKey in rawVars)) throw new Error(`Unknown raw template slot: {{{${rawKey}}}}`);
+          return rawVars[rawKey];
+        }
+        if (!(textKey in textVars)) throw new Error(`Unknown text template slot: {{${textKey}}}`);
+        return escapeHtml(textVars[textKey]);
+      },
+    );
 }
 
 /** Render every generated site file, relative to site/, with its contents. */

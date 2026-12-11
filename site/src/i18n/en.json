@@ -36,7 +36,8 @@
     "agentTablist": "Supported coding agents",
     "installTablist": "Installation methods",
     "copySuccess": "Copied to clipboard",
-    "copyError": "Copy failed. Select the command and copy manually."
+    "copyError": "Copy failed. Select the command and copy manually.",
+    "copyRetry": "Copy failed. Select the current command and try again."
   },
   "nav": {
     "docs": "Docs",
@@ -110,7 +111,7 @@
       "badge": "CLI agent",
       "command": "aiand copilot",
       "quickstartTitle": "Start GitHub Copilot",
-      "writes": "Adds a provider entry to ~/.copilot/providers.json and sets the default model in ~/.copilot/settings.json.",
+      "writes": "Adds a provider entry to ~/.copilot/providers.json and sets the default model in ~/.copilot/settings.json when pinning a model (preserving your existing selection under --model native).",
       "docSlug": "github-copilot-cli"
     },
     "copilot-app": {
@@ -137,12 +138,12 @@
   },
   "install": {
     "heading": "Install and quickstart",
-    "lead": "Prebuilt installers need no Node.js and no administrator rights. Every download is verified against SHA256SUMS.",
+    "lead": "Prebuilt installers need no Node.js and no administrator rights. Release installers verify downloaded release artifacts against SHA256SUMS before installing (the bootstrap script is fetched from GitHub Releases; npm installs come from npm).",
     "tabs": {
       "unix": {
         "label": "macOS / Linux",
         "command": "curl -fsSL https://github.com/aiandlabs/aiand-cli/releases/latest/download/install.sh | bash",
-        "note": "Installs into ~/.aiand/cli with no admin rights. Uses a prebuilt binary if Node.js 22.21+ is not installed."
+        "note": "Installs into ~/.aiand/cli with no admin rights. Uses a prebuilt binary if Node.js 22.21+ is not installed. Open a new terminal (or reload PATH) if aiand is not found right away."
       },
       "windows": {
         "label": "Windows",
@@ -169,7 +170,10 @@
     "step2Tip": "Promo codes are provided during ai& events. Skip this step if you already have credits.",
     "step2Cta": "Redeem",
     "step3Label": "Install the CLI",
+    "step3EnterpriseText": "Follow the IT deployment & MDM guide (MSI / MSIX / .pkg / winget)",
+    "step3EnterpriseCta": "Deploy guide",
     "step4Label": "Sign in through your browser",
+    "step4UnixNote": "If aiand is not found after installing on macOS/Linux, open a new terminal first.",
     "step5FallbackLabel": "Start OpenCode"
   },
   "policy": {
@@ -235,7 +239,7 @@
       },
       "proxy": {
         "title": "System CA & proxy PAC",
-        "body": "Automatically trusts corporate root CAs from the OS certificate store and resolves system proxies, PAC scripts, and WPAD discovery.",
+        "body": "Automatically trusts corporate root CAs from the OS certificate store and discovers system proxies, PAC scripts, and WPAD automatically on Windows, macOS, and GNOME on Linux (set proxyPac or AIAND_PROXY_PAC on other Linux desktops).",
         "linkText": "Network & CA guides"
       },
       "offline": {

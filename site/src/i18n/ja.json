@@ -6,7 +6,7 @@
   "faviconHref": "../favicon.png",
   "homeHref": "/ja/",
   "altLang": "en",
-  "altHref": "/",
+  "altHref": "/?lang=en",
   "docsHref": "https://docs.aiand.com/ja/cli/",
   "docsAgentsHref": "https://docs.aiand.com/ja/cli/#コーディングエージェント",
   "agentsDocBase": "https://github.com/aiandlabs/aiand-cli/blob/main/docs/agents.ja.md",
@@ -36,7 +36,8 @@
     "agentTablist": "対応コーディングエージェント",
     "installTablist": "インストール方法",
     "copySuccess": "クリップボードにコピーしました",
-    "copyError": "コピーに失敗しました。コマンドを選択して手動でコピーしてください。"
+    "copyError": "コピーに失敗しました。コマンドを選択して手動でコピーしてください。",
+    "copyRetry": "コピーに失敗しました。表示中のコマンドを選択してもう一度お試しください。"
   },
   "nav": {
     "docs": "ドキュメント",
@@ -110,7 +111,7 @@
       "badge": "CLI エージェント",
       "command": "aiand copilot",
       "quickstartTitle": "GitHub Copilot を起動",
-      "writes": "~/.copilot/providers.json にプロバイダーを追加し、~/.copilot/settings.json にモデルを設定します。",
+      "writes": "~/.copilot/providers.json にプロバイダーを追加し、モデル指定時は ~/.copilot/settings.json に既定モデルを設定します（--model native の場合は既存設定を維持）。",
       "docSlug": "github-copilot-cli"
     },
     "copilot-app": {
@@ -137,12 +138,12 @@
   },
   "install": {
     "heading": "インストールとクイックスタート",
-    "lead": "ビルド済みインストーラーは Node.js も管理者権限も不要です。すべてのダウンロードは SHA256SUMS で検証されます。",
+    "lead": "ビルド済みインストーラーは Node.js も管理者権限も不要です。リリースインストーラーは取得したリリース成果物を SHA256SUMS で検証してから導入します（ブートストラップスクリプトは GitHub Releases、npm 導入は npm から取得）。",
     "tabs": {
       "unix": {
         "label": "macOS / Linux",
         "command": "curl -fsSL https://github.com/aiandlabs/aiand-cli/releases/latest/download/install.sh | bash",
-        "note": "管理者権限なしで ~/.aiand/cli にインストールします。Node.js 22.21 以降がない場合はビルド済みバイナリを使います。"
+        "note": "管理者権限なしで ~/.aiand/cli にインストールします。Node.js 22.21 以降がない場合はビルド済みバイナリを使います。直後に aiand が見つからない場合は新しいターミナルを開くか PATH を再読み込みしてください。"
       },
       "windows": {
         "label": "Windows",
@@ -169,7 +170,10 @@
     "step2Tip": "プロモコードは ai& のイベント等で配布されます。すでにクレジットがある場合はスキップできます。",
     "step2Cta": "引き換える",
     "step3Label": "CLI をインストール",
+    "step3EnterpriseText": "IT 導入・管理設定ガイドを確認（MSI / MSIX / .pkg / winget）",
+    "step3EnterpriseCta": "導入ガイド",
     "step4Label": "ブラウザでサインイン",
+    "step4UnixNote": "macOS / Linux で導入直後に aiand が見つからない場合は、先に新しいターミナルを開いてください。",
     "step5FallbackLabel": "OpenCode を起動"
   },
   "policy": {
@@ -235,7 +239,7 @@
       },
       "proxy": {
         "title": "システム CA とプロキシ PAC",
-        "body": "OS の証明書ストアに登録された社内ルート CA を自動で信頼し、システムプロキシ・PAC スクリプト・WPAD 自動検出に対応します。",
+        "body": "OS の証明書ストアに登録された社内ルート CA を自動で信頼し、Windows・macOS・Linux（GNOME）でシステムプロキシ・PAC・WPAD を自動検出します（その他の Linux デスクトップでは proxyPac または AIAND_PROXY_PAC を指定）。",
         "linkText": "ネットワーク・証明書ガイド"
       },
       "offline": {
