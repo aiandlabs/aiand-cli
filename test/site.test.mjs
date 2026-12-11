@@ -110,19 +110,26 @@ describe("code.aiand.com static site generator", () => {
   test("English and Japanese pages point to their respective localized documentation", () => {
     const enHtml = rendered["index.html"];
     const jaHtml = rendered["ja/index.html"];
+    const hrefsIn = (html) => new Set([...html.matchAll(/href="([^"]+)"/g)].map((m) => m[1]));
+    const enHrefs = hrefsIn(enHtml);
+    const jaHrefs = hrefsIn(jaHtml);
 
     assert.ok(enHtml.includes('lang="en"'));
-    assert.ok(enHtml.includes("https://docs.aiand.com/cli/"));
-    assert.ok(enHtml.includes("/blob/main/SUPPORT.md"));
-    assert.ok(enHtml.includes("/blob/main/GOVERNANCE.md"));
-    assert.ok(enHtml.includes("/blob/main/docs/models-and-policy.md"));
-    assert.ok(enHtml.includes("/blob/main/docs/language.md"));
+    assert.ok(enHrefs.has("https://docs.aiand.com/cli/"));
+    assert.ok(enHrefs.has("https://github.com/aiandlabs/aiand-cli/blob/main/SUPPORT.md"));
+    assert.ok(enHrefs.has("https://github.com/aiandlabs/aiand-cli/blob/main/GOVERNANCE.md"));
+    assert.ok(
+      enHrefs.has("https://github.com/aiandlabs/aiand-cli/blob/main/docs/models-and-policy.md"),
+    );
+    assert.ok(enHrefs.has("https://github.com/aiandlabs/aiand-cli/blob/main/docs/language.md"));
 
     assert.ok(jaHtml.includes('lang="ja"'));
-    assert.ok(jaHtml.includes("https://docs.aiand.com/ja/cli/"));
-    assert.ok(jaHtml.includes("/blob/main/SUPPORT.ja.md"));
-    assert.ok(jaHtml.includes("/blob/main/GOVERNANCE.ja.md"));
-    assert.ok(jaHtml.includes("/blob/main/docs/models-and-policy.ja.md"));
-    assert.ok(jaHtml.includes("/blob/main/docs/language.ja.md"));
+    assert.ok(jaHrefs.has("https://docs.aiand.com/ja/cli/"));
+    assert.ok(jaHrefs.has("https://github.com/aiandlabs/aiand-cli/blob/main/SUPPORT.ja.md"));
+    assert.ok(jaHrefs.has("https://github.com/aiandlabs/aiand-cli/blob/main/GOVERNANCE.ja.md"));
+    assert.ok(
+      jaHrefs.has("https://github.com/aiandlabs/aiand-cli/blob/main/docs/models-and-policy.ja.md"),
+    );
+    assert.ok(jaHrefs.has("https://github.com/aiandlabs/aiand-cli/blob/main/docs/language.ja.md"));
   });
 });
