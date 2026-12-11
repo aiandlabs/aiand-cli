@@ -71,7 +71,7 @@ function readRelease(releaseDir) {
   }
   const tarball = tarballs[0];
   const version = tarball.slice("aiand-cli-".length, -".tgz".length);
-  const manifest = prebuiltReleaseManifest(root, version, { requirePrebuilts: false });
+  const manifest = prebuiltReleaseManifest(root, version, { requirePrebuilts: true });
   const actual = parseSums(manifest.sha256sums);
   for (const [name, digest] of actual) {
     if (!listed.has(name)) throw new Error(`SHA256SUMS does not list ${name}`);
