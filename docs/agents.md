@@ -339,9 +339,11 @@ publish stays hidden. Pi's own default is medium. When medium is not in the
 model's list, Pi moves up to the next level it does publish. On GLM-5.3 that
 level is high.
 
-`on` and `aiand run-agent pi` also set `enableInstallTelemetry: false`, so Pi
-does not report installs and upgrades to pi.dev; a value of your own is left
-as it is, and `off` removes only the `false` it wrote.
+`on` also sets `enableInstallTelemetry: false`, so Pi does not report installs
+and upgrades to pi.dev; a value of your own is left as it is, and `off` removes
+only the `false` it wrote. `aiand run-agent pi` always writes
+`enableInstallTelemetry: false` into its throwaway session overlay without
+reading or modifying `~/.pi/agent/settings.json`.
 
 Pi's config root moves wholesale with `PI_CODING_AGENT_DIR`.
 

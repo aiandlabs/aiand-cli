@@ -21,6 +21,7 @@ type GuideCopy = {
   optional: string;
   notNeeded: string;
   source: string;
+  redirectVia: (host: string) => string;
   versionChecked: string;
   callback: string;
   telemetryHeading: string;
@@ -102,6 +103,7 @@ const copy: Record<ItAdminNetworkLocale, GuideCopy> = {
     optional: "Optional",
     notNeeded: "Cannot be turned off",
     source: "source",
+    redirectVia: (host) => ` (via \`${host}\`)`,
     versionChecked: "Checked at the version aiand installs:",
     callback:
       "Browser sign-in opens an ephemeral `http://127.0.0.1:<port>` callback listener on loopback to receive the authorization redirect. The operating system selects an available port for that sign-in. This loopback listener is not an additional Internet egress origin or a fixed inbound firewall port.",
@@ -123,7 +125,7 @@ const copy: Record<ItAdminNetworkLocale, GuideCopy> = {
       "Pre-setting `NODE_USE_ENV_PROXY=1` bypasses `relaunchPlan`, so that path does not automatically add `--use-system-ca`. The CLI sets `NODE_USE_ENV_PROXY` itself when `HTTPS_PROXY` or `HTTP_PROXY` is set, so administrators need not. If administrators set `NODE_USE_ENV_PROXY=1` themselves on Node 22, Node prints an `EnvHttpProxyAgent is experimental` warning. Adding `--disable-warning=UNDICI-EHPA` to `NODE_OPTIONS` silences only that warning. Do not use `NODE_NO_WARNINGS`, which hides every warning. On that path the CLI still adds the operating system's certificate store itself, so no CA flag is needed for a root installed there.",
     agentsHeading: "Coding agents have independent traffic",
     agents:
-      "Coding agents have their own HTTP clients. Variables inherited by an opened agent do not make aiand's proxy relaunch a guarantee about that agent's independent traffic. Configure each agent's proxy and CA according to that agent's documentation. Beyond the hosts listed for it, an agent also reaches any URL its web-fetch tool or an MCP server you add is pointed at. The unconditional Codex Statsig/OTEL shutdown (`statsig_gates = false` and `metrics_exporter = \"none\"`) and the Copilot launcher's `COPILOT_OFFLINE=true` safeguard remain in force independently of managed `telemetry`.",
+      "Coding agents have their own HTTP clients. Variables inherited by an opened agent do not make aiand's proxy relaunch a guarantee about that agent's independent traffic. Configure each agent's proxy and CA according to that agent's documentation. Beyond the hosts listed for it, an agent also reaches any URL its web-fetch tool or an MCP server you add is pointed at. The unconditional Codex Statsig/OTEL shutdown (`statsig_gates = false`, `metrics_exporter = \"none\"`, and `[analytics] enabled = false`) and the Copilot launcher's `COPILOT_OFFLINE=true` safeguard remain in force independently of managed `telemetry`.",
     installHeading: "Installing without admin rights or the public internet",
     install:
       "The installers install per user and never need admin rights. Where GitHub and `registry.npmjs.org` are out of reach, they install through a company npm registry and a company mirror of the GitHub releases, or from an offline bundle on a file share, with every file still checked against the release's `SHA256SUMS`. See the [IT administrator install guide](it-admin-install.md).",
@@ -150,6 +152,7 @@ const copy: Record<ItAdminNetworkLocale, GuideCopy> = {
     optional: "任意",
     notNeeded: "無効にできません",
     source: "出典",
+    redirectVia: (host) => ` (\`${host}\` 経由)`,
     versionChecked: "確認したバージョン(aiand がインストールするもの):",
     callback:
       "ブラウザでのサインインでは、認可リダイレクトを受け取るため、ループバック上に一時的な `http://127.0.0.1:<port>` コールバックリスナーを開きます。オペレーティングシステムが、そのサインインで使用できるポートを選択します。このループバックリスナーは、追加のインターネット egress オリジンではなく、固定のインバウンドファイアウォールポートでもありません。",
@@ -171,7 +174,7 @@ const copy: Record<ItAdminNetworkLocale, GuideCopy> = {
       "あらかじめ `NODE_USE_ENV_PROXY=1` を設定すると `relaunchPlan` がバイパスされるため、この経路では `--use-system-ca` が自動的に追加されません。CLI は `HTTPS_PROXY` または `HTTP_PROXY` が設定されている場合に `NODE_USE_ENV_PROXY` を自身で設定するため、管理者が設定する必要はありません。管理者が Node 22 で `NODE_USE_ENV_PROXY=1` を自分で設定すると、Node は `EnvHttpProxyAgent is experimental` という警告を出力します。`NODE_OPTIONS` に `--disable-warning=UNDICI-EHPA` を追加すると、その警告だけを抑制できます。すべての警告を隠す `NODE_NO_WARNINGS` は使用しないでください。この経路でも CLI はオペレーティングシステムの証明書ストアを自身で追加するため、そこにインストールされたルート証明書のために CA のフラグを指定する必要はありません。",
     agentsHeading: "コーディングエージェントの独立した通信",
     agents:
-      'コーディングエージェントには、それぞれ独自の HTTP クライアントがあります。開いたエージェントが環境変数を継承しても、aiand のプロキシ再起動が、そのエージェント自身の独立した通信まで保証するわけではありません。各エージェントのプロキシと CA は、そのエージェントのドキュメントに従って設定してください。また、エージェントは一覧のホストに加えて、Web 取得ツールや追加した MCP サーバーが指す任意の URL にも接続します。Codex アダプターによる無条件の Statsig/OTEL シャットダウン(`statsig_gates = false` と `metrics_exporter = "none"`)と、Copilot ランチャーの `COPILOT_OFFLINE=true` による保護は、この設定とは独立して引き続き有効です。',
+      'コーディングエージェントには、それぞれ独自の HTTP クライアントがあります。開いたエージェントが環境変数を継承しても、aiand のプロキシ再起動が、そのエージェント自身の独立した通信まで保証するわけではありません。各エージェントのプロキシと CA は、そのエージェントのドキュメントに従って設定してください。また、エージェントは一覧のホストに加えて、Web 取得ツールや追加した MCP サーバーが指す任意の URL にも接続します。Codex アダプターによる無条件の Statsig/OTEL シャットダウン(`statsig_gates = false`、`metrics_exporter = "none"`、`[analytics] enabled = false`)と、Copilot ランチャーの `COPILOT_OFFLINE=true` による保護は、この設定とは独立して引き続き有効です。',
     installHeading: "管理者権限やインターネット接続なしでのインストール",
     install:
       "インストーラーはユーザーごとにインストールし、管理者権限を必要としません。GitHub や `registry.npmjs.org` に接続できない環境では、社内の npm レジストリと GitHub リリースの社内ミラーを経由して、またはファイル共有に置いたオフラインバンドルからインストールできます。どの場合も、すべてのファイルをリリースの `SHA256SUMS` と照合します。詳しくは [IT 管理者向けインストールガイド](it-admin-install.ja.md)を参照してください。",
@@ -181,9 +184,12 @@ const copy: Record<ItAdminNetworkLocale, GuideCopy> = {
 const cell = (text: string): string => text.replaceAll("|", "\\|").replaceAll("\n", " ");
 
 function hostRow(text: GuideCopy, locale: ItAdminNetworkLocale, entry: EgressHost): string {
-  const purpose = entry.source
-    ? `${entry.purpose[locale]} ([${text.source}](${entry.source}))`
-    : entry.purpose[locale];
+  const via =
+    entry.contact === "redirect" && entry.via && !entry.purpose[locale].includes(`\`${entry.via}\``)
+      ? text.redirectVia(entry.via)
+      : "";
+  const basePurpose = `${entry.purpose[locale]}${via}`;
+  const purpose = entry.source ? `${basePurpose} ([${text.source}](${entry.source}))` : basePurpose;
   const disable = entry.disable?.[locale] ?? text.notNeeded;
   const needed = entry.required ? text.required : text.optional;
   return `| \`${entry.host}\` | ${cell(purpose)} | ${needed} | ${cell(disable)} |`;

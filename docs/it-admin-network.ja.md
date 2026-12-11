@@ -46,10 +46,10 @@ release-assets.githubusercontent.com
 | ホスト | 用途 | 要否 | 無効にする方法 |
 | --- | --- | --- | --- |
 | `api.aiand.com` | CLI が開くサインインページ(`/auth/authorize`、`/auth/device`)。ブラウザをコンソールにリダイレクトします。 | 必須 | 無効にできません |
-| `console.aiand.com` | 利用者がサインインして CLI を承認する ai& コンソール。 | 必須 | 無効にできません |
-| `accounts.google.com` | Google でサインイン。 | 任意 | Google でサインインする利用者にだけ必要です。 |
-| `github.com` | GitHub でサインイン。 | 任意 | GitHub でサインインする利用者にだけ必要です。 |
-| `api.workos.com` | 組織の ID プロバイダーによるシングルサインオン。ブラウザはその後、その ID プロバイダー自身のホストに移動します。 | 任意 | シングルサインオンでサインインする組織にだけ必要です。 |
+| `console.aiand.com` | 利用者がサインインして CLI を承認する ai& コンソール。 (`api.aiand.com` 経由) | 必須 | 無効にできません |
+| `accounts.google.com` | Google でサインイン。 (`api.aiand.com` 経由) | 任意 | Google でサインインする利用者にだけ必要です。 |
+| `github.com` | GitHub でサインイン。 (`api.aiand.com` 経由) | 任意 | GitHub でサインインする利用者にだけ必要です。 |
+| `api.workos.com` | 組織の ID プロバイダーによるシングルサインオン。ブラウザはその後、その ID プロバイダー自身のホストに移動します。 (`api.aiand.com` 経由) | 任意 | シングルサインオンでサインインする組織にだけ必要です。 |
 
 ブラウザでのサインインでは、認可リダイレクトを受け取るため、ループバック上に一時的な `http://127.0.0.1:<port>` コールバックリスナーを開きます。オペレーティングシステムが、そのサインインで使用できるポートを選択します。このループバックリスナーは、追加のインターネット egress オリジンではなく、固定のインバウンドファイアウォールポートでもありません。
 
@@ -85,7 +85,7 @@ release-assets.githubusercontent.com
 | `models.opencode.ai` | models.dev のモデルカタログ。キャッシュがない場合は起動時に、その後は 1 時間ごとに取得します。取得できない場合は同梱のコピーを使います。 ([出典](https://github.com/anomalyco/opencode/blob/v1.18.32/packages/core/src/models-dev.ts)) | 任意 | `OPENCODE_DISABLE_MODELS_FETCH=1`。ミラーを使う場合は `OPENCODE_MODELS_URL`。 |
 | `registry.npmjs.org` | OpenCode の更新確認と自動アップグレード、および設定ディレクトリへのプラグインパッケージのバックグラウンドインストール。 ([出典](https://github.com/anomalyco/opencode/blob/v1.18.32/packages/opencode/src/installation/index.ts)) | 任意 | `opencode.json` の `"autoupdate": false`、または `OPENCODE_DISABLE_AUTOUPDATE=1`。プラグインのインストールを止める方法はありませんが、失敗しても OpenCode は警告を記録するだけです。 |
 | `github.com` | `PATH` に `rg` がない場合に ripgrep をダウンロードします。 ([出典](https://github.com/anomalyco/opencode/blob/v1.18.32/packages/core/src/ripgrep/binary.ts)) | 任意 | 事前に ripgrep をインストールしてください。 |
-| `release-assets.githubusercontent.com` | GitHub が ripgrep のダウンロードを配信するホスト。 | 任意 | 事前に ripgrep をインストールしてください。 |
+| `release-assets.githubusercontent.com` | GitHub が ripgrep のダウンロードを配信するホスト。 (`github.com` 経由) | 任意 | 事前に ripgrep をインストールしてください。 |
 | `raw.githubusercontent.com` | ターミナル UI の構文ハイライト用文法。初回使用時に取得し、キャッシュします。 ([出典](https://github.com/anomalyco/opencode/blob/v1.18.32/packages/tui/src/parsers-config.ts)) | 任意 | 無効にする方法は見つかっていません。取得できない場合、その言語はハイライトなしで表示されます。 |
 | `opncd.ai` | セッションの共有。`/share` を実行した場合だけ使われます。 ([出典](https://github.com/anomalyco/opencode/blob/v1.18.32/packages/opencode/src/share/share-next.ts)) | 任意 | `opencode.json` の `"share": "disabled"`、または `OPENCODE_DISABLE_SHARE=1`。 |
 
@@ -138,7 +138,7 @@ release-assets.githubusercontent.com
 | `pi.dev` | 初回起動時と各アップグレード後に送信するインストールのテレメトリー。 ([出典](https://unpkg.com/@earendil-works/pi-coding-agent@0.87.1/dist/core/telemetry.js)) | 任意 | aiand が書き込む設定で無効になっています(`enableInstallTelemetry: false`)。 |
 | `pi.dev` | 起動時の Pi の更新確認と、組み込みプロバイダー用のモデルカタログの追加情報。 ([出典](https://unpkg.com/@earendil-works/pi-coding-agent@0.87.1/dist/core/remote-catalog-provider.js)) | 任意 | 更新確認は `PI_SKIP_VERSION_CHECK=1`。両方を止めるには `PI_OFFLINE=1`。 |
 | `github.com` | `PATH` に `fd` と `rg` がない場合にダウンロードします。 ([出典](https://unpkg.com/@earendil-works/pi-coding-agent@0.87.1/dist/utils/tools-manager.js)) | 任意 | 事前に `fd` と ripgrep をインストールしてください。 |
-| `release-assets.githubusercontent.com` | GitHub が `fd` と `rg` のダウンロードを配信するホスト。 | 任意 | 事前に `fd` と ripgrep をインストールしてください。 |
+| `release-assets.githubusercontent.com` | GitHub が `fd` と `rg` のダウンロードを配信するホスト。 (`github.com` 経由) | 任意 | 事前に `fd` と ripgrep をインストールしてください。 |
 | `registry.npmjs.org` | 設定の `packages` に記載した Pi パッケージの更新確認。 ([出典](https://unpkg.com/@earendil-works/pi-coding-agent@0.87.1/dist/core/package-manager.js)) | 任意 | `PI_OFFLINE=1`。Pi が自動で行うすべての通信が停止します。 |
 
 ### Oh My Pi
@@ -151,7 +151,7 @@ release-assets.githubusercontent.com
 | --- | --- | --- | --- |
 | `api.aiand.com` | ai& の gateway。`aiand omp on` が Oh My Pi の設定に書き込みます。 | 必須 | 無効にできません |
 | `github.com` | `aiand omp --help` がインストールコマンドを示す、GitHub リリースの Oh My Pi 実行ファイル。 | 任意 | インストール時にだけ必要です。 |
-| `release-assets.githubusercontent.com` | GitHub がそのリリースのダウンロードを配信するホスト。 | 任意 | インストール時にだけ必要です。 |
+| `release-assets.githubusercontent.com` | GitHub がそのリリースのダウンロードを配信するホスト。 (`github.com` 経由) | 任意 | インストール時にだけ必要です。 |
 | `registry.npmjs.org` | 起動時の Oh My Pi の更新確認。 ([出典](https://github.com/can1357/oh-my-pi/blob/v18.4.4/packages/coding-agent/src/main.ts)) | 任意 | `~/.omp/agent/config.yml` の `startup.checkUpdate: false`。 |
 | `catalog.stencil.so` | 共有モデルカタログ。バックグラウンドで更新します。取得できない場合はキャッシュまたは同梱のコピーを使います。 ([出典](https://github.com/can1357/oh-my-pi/blob/v18.4.4/packages/catalog/src/provider-models/openai-compat.ts)) | 任意 | 無効にする方法は見つかっていませんが、ブロックしても問題ありません。 |
 | `qa.omp.sh` | ツールの問題の自動レポート。一度だけ表示される同意の確認の後にだけ送信します。 ([出典](https://github.com/can1357/oh-my-pi/blob/v18.4.4/packages/coding-agent/src/tools/report-tool-issue.ts)) | 任意 | `PI_AUTO_QA=0`、または `config.yml` の `dev.autoqa: false`。 |
@@ -212,7 +212,7 @@ ai& のような BYOK プロバイダーを使っていても、`COPILOT_OFFLINE
 | `registry.npmjs.org` | Hermes のインストーラー: ブラウザツールと Web UI 用の npm パッケージ。 ([出典](https://github.com/NousResearch/hermes-agent/blob/666f313d1d3abd8077291ba464cf0a10f1a6157f/package-lock.json)) | 任意 | Hermes のインストール時にだけ必要です。 |
 | `cdn.playwright.dev` | Hermes のインストーラー: ブラウザツール用の Chromium。 ([出典](https://github.com/NousResearch/hermes-agent/blob/666f313d1d3abd8077291ba464cf0a10f1a6157f/pm/packages.py)) | 任意 | Hermes のインストール時にだけ必要です。 |
 | `ffmpeg.martin-riedl.de` | Hermes のインストーラー: macOS 用の ffmpeg。 ([出典](https://github.com/NousResearch/hermes-agent/blob/666f313d1d3abd8077291ba464cf0a10f1a6157f/pm/packages.py)) | 任意 | Hermes のインストール時にだけ必要です。 |
-| `release-assets.githubusercontent.com` | GitHub がインストーラーのリリースのダウンロードを配信するホスト。 | 任意 | Hermes のインストール時にだけ必要です。 |
+| `release-assets.githubusercontent.com` | GitHub がインストーラーのリリースのダウンロードを配信するホスト。 (`github.com` 経由) | 任意 | Hermes のインストール時にだけ必要です。 |
 | `api.github.com` | 起動時の Hermes の更新確認。 ([出典](https://github.com/NousResearch/hermes-agent/blob/666f313d1d3abd8077291ba464cf0a10f1a6157f/hermes_cli/source_check.py)) | 任意 | `~/.hermes/config.yaml` の `updates: {check: false}`。 |
 | `hermes-agent.nousresearch.com` | `/model` 用の厳選モデル一覧。 ([出典](https://github.com/NousResearch/hermes-agent/blob/666f313d1d3abd8077291ba464cf0a10f1a6157f/hermes_cli/model_catalog.py)) | 任意 | `config.yaml` の `model_catalog: {enabled: false}`。 |
 | `raw.githubusercontent.com` | 同じモデル一覧の代替の取得先。 ([出典](https://github.com/NousResearch/hermes-agent/blob/666f313d1d3abd8077291ba464cf0a10f1a6157f/hermes_cli/model_catalog.py)) | 任意 | `config.yaml` の `model_catalog: {enabled: false}`。 |
@@ -234,7 +234,7 @@ Jouzu は Pi をベースにしており、Pi のホストを引き継ぎます�
 | `pi.dev` | Pi から引き継いだインストールのテレメトリー。 ([出典](https://unpkg.com/jouzu@0.2.5/node_modules/@earendil-works/pi-coding-agent/dist/core/telemetry.js)) | 任意 | aiand が書き込む設定で無効になっています(`enableInstallTelemetry: false`)。 |
 | `pi.dev` | Pi の組み込みプロバイダー用のモデルカタログの追加情報。 ([出典](https://unpkg.com/jouzu@0.2.5/node_modules/@earendil-works/pi-coding-agent/dist/core/remote-catalog-provider.js)) | 任意 | `PI_OFFLINE=1`。Pi が自動で行うすべての通信が停止します。 |
 | `github.com` | `PATH` に `fd` と `rg` がない場合にダウンロードします。 ([出典](https://unpkg.com/jouzu@0.2.5/node_modules/@earendil-works/pi-coding-agent/dist/utils/tools-manager.js)) | 任意 | 事前に `fd` と ripgrep をインストールしてください。 |
-| `release-assets.githubusercontent.com` | GitHub が `fd` と `rg` のダウンロードを配信するホスト。 | 任意 | 事前に `fd` と ripgrep をインストールしてください。 |
+| `release-assets.githubusercontent.com` | GitHub が `fd` と `rg` のダウンロードを配信するホスト。 (`github.com` 経由) | 任意 | 事前に `fd` と ripgrep をインストールしてください。 |
 | `api.shisa.ai` | Shisa AI のモデルカタログ。Shisa の API キーまたはサインインがある場合だけ使われます。 ([出典](https://unpkg.com/jouzu@0.2.5/dist/catalog-sources.js)) | 任意 | Shisa にサインインしないか、`/catalogs` でそのソースを無効にしてください。 |
 | `gateway.shisa.ai` | Shisa へのサインイン(`/login shisa`)。 ([出典](https://unpkg.com/jouzu@0.2.5/dist/shisa-link/device-flow.js)) | 任意 | Shisa にサインインした場合だけ使われます。 |
 
@@ -366,7 +366,7 @@ Node.js からは SSPI や GSS-API を呼び出せないため、`aiand` は Neg
 
 ## コーディングエージェントの独立した通信
 
-コーディングエージェントには、それぞれ独自の HTTP クライアントがあります。開いたエージェントが環境変数を継承しても、aiand のプロキシ再起動が、そのエージェント自身の独立した通信まで保証するわけではありません。各エージェントのプロキシと CA は、そのエージェントのドキュメントに従って設定してください。また、エージェントは一覧のホストに加えて、Web 取得ツールや追加した MCP サーバーが指す任意の URL にも接続します。Codex アダプターによる無条件の Statsig/OTEL シャットダウン(`statsig_gates = false` と `metrics_exporter = "none"`)と、Copilot ランチャーの `COPILOT_OFFLINE=true` による保護は、この設定とは独立して引き続き有効です。
+コーディングエージェントには、それぞれ独自の HTTP クライアントがあります。開いたエージェントが環境変数を継承しても、aiand のプロキシ再起動が、そのエージェント自身の独立した通信まで保証するわけではありません。各エージェントのプロキシと CA は、そのエージェントのドキュメントに従って設定してください。また、エージェントは一覧のホストに加えて、Web 取得ツールや追加した MCP サーバーが指す任意の URL にも接続します。Codex アダプターによる無条件の Statsig/OTEL シャットダウン(`statsig_gates = false`、`metrics_exporter = "none"`、`[analytics] enabled = false`)と、Copilot ランチャーの `COPILOT_OFFLINE=true` による保護は、この設定とは独立して引き続き有効です。
 
 ## 管理者権限やインターネット接続なしでのインストール
 
