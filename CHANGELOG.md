@@ -9,56 +9,6 @@ breaking changes while the command surface settles.
 
 ## [1.0.0] - 2026-12-11
 
-### Fixed
-
-- A failed revoke during login now prints the profile name as one safe line,
-  without terminal control sequences or injected newlines.
-- Coding-agent setup and session launches now filter the shared model catalog to
-  tool-calling models and refuse explicit selections without that capability
-  before writing configuration or spawning the agent.
-- `logout` and `logout --all` can remove stored keys when the config directory is inside a git
-  work tree. New key writes there still require `AIAND_ALLOW_GIT_TRACKED=1`.
-- Device sign-in and token refresh now reject incomplete token responses instead of saving
-  unusable or irrevocable credentials.
-- Bare `aiand copilot --model <id>` and `--model=<id>` launches now validate the
-  requested id against the catalog and refuse to spawn when GitHub Copilot is
-  already configured for a different model, instead of overriding that model
-  unchecked. The error points to `aiand copilot on --model <id>`; a matching
-  model still opens with the original arguments.
-- `--model <id>` now puts every model slot of Claude Code on that model:
-  Opus, Sonnet, Fable, subagent, and the fast `haiku` slot that session
-  titles and other background calls use. Before, `aiand claude on --model`
-  left the fast slot on `deepseek-ai/deepseek-v4.1-flash-1017`, and
-  `aiand claude --model <id>` (one session) left every slot but the startup
-  model on `moonshotai/kimi-k3`, so auto mode's safety checks went there.
-  A model set with `aiand config set model` counts as a choice too, and a
-  later `on` follows a new one. `aiand claude` sessions keep a model given
-  to `on --model`. `on` also writes `CLAUDE_CODE_AUTO_MODE_MODEL` (the
-  safety checks' model, Claude Code 2.1.302+) to the chosen model, so one
-  exported in the shell cannot send the checks elsewhere. A re-run of
-  `aiand claude on` moves a fast slot that 0.8.0 left behind.
-- `aiand claude --model <id>` and `aiand run-agent <agent> -- --model <id>`
-  run the session on that model. Before, Copilot, Pi, omp and Hermes dropped
-  a `--model` given after `--` and started on the default model, and Claude
-  Code got the flag while its other slots stayed on the default. A model ai&
-  does not serve is now refused instead of replaced.
-- `aiand <agent> --model <id>` on an agent that is not set up yet sets it up
-  on that model, not on the default, so a later plain launch stays on it.
-- OpenCode: `aiand opencode on` and one-session launches set `small_model`
-  to the chosen model, so titles and summaries stay on it instead of a model
-  OpenCode picks; `off` hands back a `small_model` of your own. A `--model`
-  or `-m` in `aiand opencode`'s arguments is no longer overridden.
-- Claude Code sessions started through aiand get the startup model's full
-  `context_window` from the ai& catalog, including 1M and larger windows,
-  instead of a shared 200K cap, so they no longer compact at 200K on a model
-  that holds more. The budget follows the model the session starts on: the
-  `--model` choice that every slot now uses, a kept `model` setting, or an
-  alias such as `aiand claude --model haiku`. A `--fast-model` does not
-  shrink it. Claude Code keeps one budget per process, so a `/model` switch
-  inside a session keeps the startup model's; start a new session with
-  `aiand claude --model <id>` to change it. `off` puts back a value of your
-  own.
-
 ### Added
 
 - Registered command and agent names and aliases now have a bilingual reference,
@@ -81,43 +31,11 @@ breaking changes while the command surface settles.
 - `aiand claude status` lists every model Claude Code can send requests to
   (each slot and the auto-mode safety checks) and warns about any slot that
   holds a model other than the one you chose.
-
 - Both installers finish with an agent summary: which coding-agent binaries
   are on `PATH`, the install hint for each one that is missing, and a nudge
   to run `aiand init`. The hint is that adapter's own install command for
   this machine (Jouzu included). The Copilot desktop app is left out; it is
   not a PATH binary. The installer still never wires agents itself.
-
-### Changed
-
-- After an upgrade, aiand prints one link to the release notes instead of four full changelog bullets.
-- `/model` rows in Claude Code show each model's published context window
-  (`ai& · 1M context`) instead of the 200K cap.
-- The CLI now sends its requests through `HTTPS_PROXY`/`HTTP_PROXY` and trusts
-  the system certificate store. It requires Node 22.21 or later.
-- Signing in again revokes the key the old sign-in created. `aiand login
-  --force`, or yes to "Sign in again and replace it?", used to leave that key
-  valid with nothing on the machine able to revoke it. The revoke runs after
-  the new sign-in is stored and goes to where the old key was issued, so a
-  failed or cancelled sign-in keeps the old one. `--keep-remote` keeps the old
-  key valid. A pasted key is never revoked.
-- `aiand claude` and `aiand claude on` set `CLAUDE_CODE_AUTO_MODE_SERVER=0`, so
-  Claude Code runs auto-mode safety checks locally rather than asking ai& for
-  server-side checks it cannot provide; this keeps auto mode working when Claude
-  Code removes its fallback for them. `CLAUDE_CODE_AUTO_MODE_MODEL` follows the
-  chosen model by default, or uses `--fast-model <id>` when specified.
-- The README and the npm page link the CLI guide at
-  [docs.aiand.com/cli](https://docs.aiand.com/cli/), not the docs home page.
-- A source-build `npm ci` passes `--prefer-offline`, so a re-run reuses the
-  npm cache and still downloads anything the cache does not have.
-- `install.sh` reads the first `"version"` key in package.json without
-  spawning node, so a later `"version"` on the same line cannot win.
-- `install.ps1` runs the `aiand` launcher, and `aiand.cmd` only when
-  `OS` is `Windows_NT`, so the version check and the login offer work under
-  PowerShell on Linux.
-
-### Added
-
 - Every merge to `main` that passes CI is published to npm as `@aiand/cli@next`, with provenance. Install it with `install.sh --channel next`, `install.ps1 -Channel next`, or `npm install -g @aiand/cli@next`. The installers check a next build against npm's sha512 and the `SHA256SUMS` on the `next` prerelease, as they do a release, and an install of a next build stays on next when it updates.
 - Fixes can be released from a `release/<major>.x` branch, and a `backport-<major>.x` label on a pull request into `main` opens a pull request that cherry-picks it there.
 - An IT administrator guide to company root certificates, in English and Japanese.
@@ -143,7 +61,7 @@ breaking changes while the command surface settles.
 - Run nightly offline release-channel model audits for Claude Code, OpenCode, Codex, Pi, Jouzu, Oh My Pi, Copilot CLI, and Hermes.
 - `aiand sync` audits every wired coding agent against the organization's current allowed model catalog and managed policy, reporting compliant vs drifted agents and updating drifted configs (`--check` for CI exit codes, `--dry-run`, `--yes`, `--model <id>`).
 - `aiand <agent> status` now shows a per-slot policy compliance breakdown (`✓ allowed` / `✗ blocked`) alongside each configured model slot, and `aiand status` summarizes each wired agent as `verified` or `needs sync`.
-- Pre-launch config-drift detection across coding agents with a reassuring 5-case interactive workflow (auto-switchable default, auto-switchable managed policy, single-action update, primary model blocked with interactive allowed-model picker, and non-TTY/offline refusal) plus an expandable `Show full details` view.
+- Pre-launch config-drift detection across coding agents with a reassuring 5-case interactive workflow (verified pass-through, silent picker-only prune, one-keypress confirmation when an auxiliary slot is blocked, allowed-only picker when the primary model is blocked, and fail-closed refusal when zero models are allowed or non-interactive) plus an expandable `Show full details` view.
 - Output verbosity control via `-q` / `--quiet`, `--verbose`, `AIAND_VERBOSITY`, `aiand config set verbosity <quiet|normal|verbose>`, and the `verbosity` managed-policy setting across all MDM templates.
 - `SUPPORT.md`, `SUPPORT.ja.md`, `GOVERNANCE.md`, and `GOVERNANCE.ja.md` documenting support channels, Node.js and release-line windows, and repository governance in English and Japanese.
 - English and Japanese CLI runtime localization (`--lang <en|ja>`, `AIAND_LANG`, `aiand config set language <en|ja>`, and the `language` managed-policy setting across all Windows, macOS, and Linux MDM templates), following POSIX `LC_ALL` → `LC_MESSAGES` → `LANG` fallback when unset while keeping `--json` output stable and unlocalized.
@@ -176,6 +94,31 @@ breaking changes while the command surface settles.
 
 ### Changed
 
+- After an upgrade, aiand prints one link to the release notes instead of four full changelog bullets.
+- `/model` rows in Claude Code show each model's published context window
+  (`ai& · 1M context`) instead of the 200K cap.
+- The CLI now sends its requests through `HTTPS_PROXY`/`HTTP_PROXY` and trusts
+  the system certificate store. It requires Node 22.21 or later.
+- Signing in again revokes the key the old sign-in created. `aiand login
+  --force`, or yes to "Sign in again and replace it?", used to leave that key
+  valid with nothing on the machine able to revoke it. The revoke runs after
+  the new sign-in is stored and goes to where the old key was issued, so a
+  failed or cancelled sign-in keeps the old one. `--keep-remote` keeps the old
+  key valid. A pasted key is never revoked.
+- `aiand claude` and `aiand claude on` set `CLAUDE_CODE_AUTO_MODE_SERVER=0`, so
+  Claude Code runs auto-mode safety checks locally rather than asking ai& for
+  server-side checks it cannot provide; this keeps auto mode working when Claude
+  Code removes its fallback for them. `CLAUDE_CODE_AUTO_MODE_MODEL` follows the
+  chosen model by default, or uses `--fast-model <id>` when specified.
+- The README and the npm page link the CLI guide at
+  [docs.aiand.com/cli](https://docs.aiand.com/cli/), not the docs home page.
+- A source-build `npm ci` passes `--prefer-offline`, so a re-run reuses the
+  npm cache and still downloads anything the cache does not have.
+- `install.sh` reads the first `"version"` key in package.json without
+  spawning node, so a later `"version"` on the same line cannot win.
+- `install.ps1` runs the `aiand` launcher, and `aiand.cmd` only when
+  `OS` is `Windows_NT`, so the version check and the login offer work under
+  PowerShell on Linux.
 - Publishing packs the tarball once in a build job with read access only. The publish job uploads only that tarball, after checking its sha256 and sha512.
 - The installers now take the npm tarball from the registry in the npm config (`npm config get registry`, `NPM_CONFIG_REGISTRY`, `.npmrc`, or an `@aiand` scope registry). A registry other than `registry.npmjs.org` is fetched through `npm pack`, so its credentials, proxy and CA settings apply, and the tarball must still match both that registry's sha512 and the release's `SHA256SUMS`. A failing registry stops the install; nothing falls back to the public one.
 - A failed agent install now says that npm uses the registry in the npm config, and, outside Windows, how to point npm's global installs at a folder the user owns when there are no admin rights.
@@ -233,6 +176,53 @@ breaking changes while the command surface settles.
 
 ### Fixed
 
+- A failed revoke during login now prints the profile name as one safe line,
+  without terminal control sequences or injected newlines.
+- Coding-agent setup and session launches now filter the shared model catalog to
+  tool-calling models and refuse explicit selections without that capability
+  before writing configuration or spawning the agent.
+- `logout` and `logout --all` can remove stored keys when the config directory is inside a git
+  work tree. New key writes there still require `AIAND_ALLOW_GIT_TRACKED=1`.
+- Device sign-in and token refresh now reject incomplete token responses instead of saving
+  unusable or irrevocable credentials.
+- Bare `aiand copilot --model <id>` and `--model=<id>` launches now validate the
+  requested id against the catalog and refuse to spawn when GitHub Copilot is
+  already configured for a different model, instead of overriding that model
+  unchecked. The error points to `aiand copilot on --model <id>`; a matching
+  model still opens with the original arguments.
+- `--model <id>` now puts every model slot of Claude Code on that model:
+  Opus, Sonnet, Fable, subagent, and the fast `haiku` slot that session
+  titles and other background calls use. Before, `aiand claude on --model`
+  left the fast slot on `deepseek-ai/deepseek-v4.1-flash-1017`, and
+  `aiand claude --model <id>` (one session) left every slot but the startup
+  model on `moonshotai/kimi-k3`, so auto mode's safety checks went there.
+  A model set with `aiand config set model` counts as a choice too, and a
+  later `on` follows a new one. `aiand claude` sessions keep a model given
+  to `on --model`. `on` also writes `CLAUDE_CODE_AUTO_MODE_MODEL` (the
+  safety checks' model, Claude Code 2.1.302+) to the chosen model, so one
+  exported in the shell cannot send the checks elsewhere. A re-run of
+  `aiand claude on` moves a fast slot that 0.8.0 left behind.
+- `aiand claude --model <id>` and `aiand run-agent <agent> -- --model <id>`
+  run the session on that model. Before, Copilot, Pi, omp and Hermes dropped
+  a `--model` given after `--` and started on the default model, and Claude
+  Code got the flag while its other slots stayed on the default. A model ai&
+  does not serve is now refused instead of replaced.
+- `aiand <agent> --model <id>` on an agent that is not set up yet sets it up
+  on that model, not on the default, so a later plain launch stays on it.
+- OpenCode: `aiand opencode on` and one-session launches set `small_model`
+  to the chosen model, so titles and summaries stay on it instead of a model
+  OpenCode picks; `off` hands back a `small_model` of your own. A `--model`
+  or `-m` in `aiand opencode`'s arguments is no longer overridden.
+- Claude Code sessions started through aiand get the startup model's full
+  `context_window` from the ai& catalog, including 1M and larger windows,
+  instead of a shared 200K cap, so they no longer compact at 200K on a model
+  that holds more. The budget follows the model the session starts on: the
+  `--model` choice that every slot now uses, a kept `model` setting, or an
+  alias such as `aiand claude --model haiku`. A `--fast-model` does not
+  shrink it. Claude Code keeps one budget per process, so a `/model` switch
+  inside a session keeps the startup model's; start a new session with
+  `aiand claude --model <id>` to change it. `off` puts back a value of your
+  own.
 - On macOS, `install.sh` printed every prebuilt-install error as blank spaces under a UTF-8 locale; it now prints the message, with control characters still replaced.
 - `aiand logout` no longer reports success while the OS keychain still holds the key. When the keychain will not delete it (for example while it is locked), `logout` strips the key from agent configs, keeps the sign-in, says where the key is, and exits 1; `logout --all` lists the profile and keeps its sign-in files for a retry. A keychain that simply has no such item, or that this machine cannot reach at all, is still a no-op.
 - `aiand logout` no longer says a profile "was not signed in" when its stored sign-in exists but cannot be read (a locked keychain). It exits 1 and removes nothing, so the key can still be revoked once the keychain is unlocked; `--keep-remote` forgets a non-keychain entry without revoking.
