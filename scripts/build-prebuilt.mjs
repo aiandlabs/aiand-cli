@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { chmod, copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { builtinModules } from "node:module";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { inject } from "postject";
@@ -11,6 +11,23 @@ import { nodeSupportsEnvProxy } from "../dist/cli/proxy.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 export const MACOS_ENTITLEMENTS = join(ROOT, "packaging", "macos", "entitlements.plist");
+
+function isAbsoluteExternalPath(value, root = ROOT) {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  if (trimmed === "") return false;
+  const isWinAbs = /^[A-Za-z]:[\\/]/.test(trimmed);
+  if (!isWinAbs && !isAbsolute(trimmed)) return false;
+  if (!isWinAbs) {
+    const rel = relative(resolve(root), resolve(trimmed));
+    if (rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))) return false;
+  } else {
+    const normRoot = resolve(root).replaceAll("/", "\\").toLowerCase();
+    const normVal = trimmed.replaceAll("/", "\\").toLowerCase();
+    if (normVal === normRoot || normVal.startsWith(`${normRoot}\\`)) return false;
+  }
+  return true;
+}
 const SEA_SENTINEL = "NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2";
 const NODE_BUILTINS = builtinModules.flatMap((name) =>
   name.startsWith("node:") ? [name] : [name, `node:${name}`],
@@ -54,7 +71,9 @@ export function macOSSigningFromEnv(env) {
     if (entitlements === "") {
       throw new Error("Incomplete macOS signing configuration: empty AIAND_MACOS_ENTITLEMENTS.");
     }
-    return { ...values, entitlements };
+    if (isAbsoluteExternalPath(entitlements)) {
+      return { ...values, entitlements };
+    }
   }
   return values;
 }
@@ -93,6 +112,15 @@ export function windowsSigningFromEnv(env) {
     throw new Error(
       `Incomplete Windows signing configuration: missing or empty ${invalid.join(", ")}.`,
     );
+  }
+  if (hasTrusted) {
+    for (const [field, name] of WINDOWS_SIGNING_TRUSTED_ENV) {
+      if (!isAbsoluteExternalPath(values[field])) {
+        throw new Error(
+          `Invalid Windows signing configuration: ${name} must be an absolute path outside the repository.`,
+        );
+      }
+    }
   }
   return values;
 }
@@ -134,7 +162,8 @@ export function removeWindowsSignature(
   { required = false, env = process.env, platform = process.platform } = {},
 ) {
   const runRemove = (command) => exec(command, ["remove", "/s", artifact], { stdio: "inherit" });
-  const command = env.SIGNTOOL?.trim() || "signtool";
+  const envSigntool = env.SIGNTOOL?.trim();
+  const command = envSigntool && isAbsoluteExternalPath(envSigntool) ? envSigntool : "signtool";
   try {
     runRemove(command);
     return true;

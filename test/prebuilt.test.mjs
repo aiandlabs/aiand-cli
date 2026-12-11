@@ -267,6 +267,16 @@ test("macOSSigningFromEnv accepts complete configuration and rejects partial or 
     () => macOSSigningFromEnv({ ...variables, AIAND_MACOS_ENTITLEMENTS: "   " }),
     /AIAND_MACOS_ENTITLEMENTS/,
   );
+  // Relative or in-repo entitlements overrides are ignored rather than trusted.
+  assert.deepEqual(
+    macOSSigningFromEnv({ ...variables, AIAND_MACOS_ENTITLEMENTS: "./custom.plist" }),
+    {
+      identity: "Developer ID Application: Example (TEAMID)",
+      notaryKeyPath: join(root, "fake-auth-key.p8"),
+      notaryKeyId: "FAKEKEYID",
+      notaryIssuer: "00000000-0000-0000-0000-000000000000",
+    },
+  );
 });
 
 test("packaging/macos/entitlements.plist grants only the V8 hardened-runtime entitlements", () => {
@@ -366,6 +376,15 @@ test("windowsSigningFromEnv accepts Azure Trusted Signing and rejects partial or
       }),
     /not both/,
   );
+  assert.throws(
+    () =>
+      windowsSigningFromEnv({
+        AIAND_WINDOWS_SIGNING_DLIB: "./src/agents/custom.dll",
+        AIAND_WINDOWS_SIGNING_METADATA_FILE: "./metadata.json",
+        AIAND_WINDOWS_SIGNING_TIMESTAMP_URL: "http://timestamp.acs.microsoft.com",
+      }),
+    /absolute path outside the repository/,
+  );
 });
 
 test("removeWindowsSignature invokes signtool remove /s and tolerates missing signtool when optional", () => {
@@ -397,6 +416,17 @@ test("removeWindowsSignature invokes signtool remove /s and tolerates missing si
       removeWindowsSignature(target, failingExec, { required: false, platform: "linux", env: {} }),
     /signtool failed/,
   );
+
+  let ignoredCmd = null;
+  removeWindowsSignature(
+    target,
+    (cmd) => {
+      ignoredCmd = cmd;
+      throw Object.assign(new Error("spawn signtool ENOENT"), { code: "ENOENT" });
+    },
+    { required: false, platform: "linux", env: { SIGNTOOL: "./tools/signtool.exe" } },
+  );
+  assert.equal(ignoredCmd, "signtool");
 });
 
 test("signWindowsPrebuilt signs and verifies with SHA-256 and an RFC 3161 timestamp", () => {
