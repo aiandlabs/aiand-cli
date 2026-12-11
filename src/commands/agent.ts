@@ -194,13 +194,14 @@ async function runOpen(
         : normalizeBaseUrl(bakedBaseUrl.replace(/\/v1\/*$/, ""));
     restoreManagedRoute = bakedOrigin !== normalizeBaseUrl(resolveProfile(profile).apiUrl);
   }
+  let prefetchedSignedIn: Awaited<ReturnType<typeof resolveSignedInCatalog>> = null;
   if (adapter.id === "copilot" && probe?.active && !restoreManagedRoute) {
     const [requestedModel] = takeFlagValues(passthrough, ["--model"]).values.slice(-1);
     if (requestedModel !== undefined) {
       const { key } = await requireSessionKey(profile);
       const { apiUrl } = resolveProfile(profile);
-      const signedIn = await requireSignedInCatalog(key, apiUrl);
-      const catalog = toolCallingCatalog(signedIn.models);
+      prefetchedSignedIn = await requireSignedInCatalog(key, apiUrl);
+      const catalog = toolCallingCatalog(prefetchedSignedIn.models);
       const validateModel: typeof validateCatalogModel = validateAllowedCatalogModel;
       validateModel(catalog, requestedModel);
       if (probe.model !== null && probe.model !== requestedModel) {
@@ -235,9 +236,11 @@ async function runOpen(
   } else {
     const session = await requireSessionKey(profile);
     const resolved = resolveProfile(profile);
-    const signedIn = await resolveSignedInCatalog(session.key, resolved.apiUrl, {
-      timeoutMs: OPEN_CATALOG_TIMEOUT_MS,
-    }).catch(() => null);
+    const signedIn =
+      prefetchedSignedIn ??
+      (await resolveSignedInCatalog(session.key, resolved.apiUrl, {
+        timeoutMs: OPEN_CATALOG_TIMEOUT_MS,
+      }).catch(() => null));
     if (signedIn) {
       const ctx = buildComplianceContext(
         toolCallingCatalog(signedIn.models),

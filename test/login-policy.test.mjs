@@ -1330,7 +1330,9 @@ describe("managed already-routed bare agent baseUrl", { concurrency: 1 }, () => 
           assert.doesNotMatch(opened.stderr, /now using ai&/, `${kind}: no setup message`);
           assert.deepEqual(readFileSync(configPath), before.config, `${kind}: no config rewrite`);
           assert.deepEqual(directorySnapshot(cli.cfg), before.cfg, `${kind}: no wiring rewrite`);
-          assert.deepEqual(requests(managedLog), [], `${kind}: the fresh model map was reused`);
+          // Pre-launch compliance verifies /v1/models against the managed gateway;
+          // the fresh /v1/api.json model map is still reused (no /v1/api.json fetch).
+          assertOnlyCatalogRequest(managedLog, `Bearer ${FAKE_API_KEY}`);
         }
       });
     }

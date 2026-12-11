@@ -25,6 +25,10 @@ const box = withTestEnv("aiand-config-drift-", (dir) => {
   process.env.AIAND_ALLOW_KEY_TO = CLOSED_URL;
   process.env.AIAND_CLAUDE_RELOAD_MS = "0";
   process.env.NO_COLOR = "1";
+  const bin = join(dir, "stub-bin");
+  plantStub(bin, "claude");
+  plantStub(bin, "opencode");
+  process.env.PATH = `${bin}:${process.env.PATH}`;
 });
 
 const { parseVerbosity, resolveVerbosity } = await import("../dist/cli/verbosity.js");

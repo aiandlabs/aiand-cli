@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { listModels, type Model } from "../api/models.js";
 import { CliError, EXIT } from "../cli/errors.js";
 import { safeLine } from "../cli/output.js";
@@ -129,14 +130,26 @@ export async function writeScopedCatalogCache(
   policyRestricted = false,
 ): Promise<void> {
   const safe = withoutUnsafeIds(models);
-  const existing = (await readScopedCacheMap()) ?? {};
+  const existing = await readScopedCacheMap();
+  const key = scopedEntryKey(apiKey, baseUrl);
+  const current = Object.hasOwn(existing, key) ? existing[key] : undefined;
+  // Avoid churning the cache file on disk when a fresh entry already holds the
+  // exact same catalog and policy flag.
+  if (
+    current &&
+    isFresh(current, baseUrl) &&
+    (current.policyRestricted === true) === policyRestricted &&
+    isDeepStrictEqual(current.models, safe)
+  ) {
+    return;
+  }
   const next: Record<string, CatalogCache> = {};
   const now = Date.now();
   // Drop expired entries on write so stale scopes do not accumulate.
   for (const [k, entry] of Object.entries(existing)) {
     if (now - entry.fetchedAt < CATALOG_TTL_MS) next[k] = entry;
   }
-  next[scopedEntryKey(apiKey, baseUrl)] = {
+  next[key] = {
     fetchedAt: now,
     baseUrl,
     models: safe,
