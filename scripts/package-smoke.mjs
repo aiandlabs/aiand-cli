@@ -101,6 +101,7 @@ const machinePolicy = {
 function aiand(executable, home, args) {
   const result = spawnSync(executable, args, {
     encoding: "utf8",
+    timeout: 60_000,
     env: {
       PATH: process.env.PATH,
       SystemRoot: process.env.SystemRoot,
@@ -108,6 +109,7 @@ function aiand(executable, home, args) {
       USERPROFILE: home,
       AIAND_HOME: join(home, ".aiand"),
       AIAND_CONFIG_DIR: join(home, "config"),
+      AIAND_SYSTEM_PROXY: "0",
       NO_COLOR: "1",
       CI: "1",
     },

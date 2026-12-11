@@ -117,6 +117,13 @@ export function loadPac(url: string): Promise<string> {
   const secure = parsed.protocol === "https:";
   const get = secure ? httpsGet : httpGet;
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (fn: () => void): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(hardTimer);
+      fn();
+    };
     const options = {
       timeout: PAC_TIMEOUT_MS,
       agent: false,
@@ -125,7 +132,7 @@ export function loadPac(url: string): Promise<string> {
     const request = get(parsed, options, (response) => {
       if (response.statusCode !== 200) {
         response.resume();
-        reject(new PacError(`the server answered ${response.statusCode}`));
+        finish(() => reject(new PacError(`the server answered ${response.statusCode}`)));
         return;
       }
       const chunks: Buffer[] = [];
@@ -138,11 +145,16 @@ export function loadPac(url: string): Promise<string> {
         }
         chunks.push(chunk);
       });
-      response.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-      response.on("error", reject);
+      response.on("end", () => finish(() => resolve(Buffer.concat(chunks).toString("utf8"))));
+      response.on("error", (error) => finish(() => reject(error)));
     });
+    const hardTimer = setTimeout(() => {
+      const error = new PacError("it did not load within 3 seconds");
+      request.destroy(error);
+      finish(() => reject(error));
+    }, PAC_TIMEOUT_MS).unref();
     request.on("timeout", () => request.destroy(new PacError("it did not load within 3 seconds")));
-    request.on("error", reject);
+    request.on("error", (error) => finish(() => reject(error)));
   });
 }
 

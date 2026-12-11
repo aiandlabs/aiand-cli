@@ -83,7 +83,12 @@ jobs:
           $version = node -p "require('./package.json').version"
           $msi = (Resolve-Path ".scratch/packages/aiand-$version-win32-${{ matrix.arch }}.msi").Path
           function Invoke-Msi([string[]] $arguments, [string] $log) {
-            $p = Start-Process msiexec.exe -ArgumentList ($arguments + @('/qn', '/norestart', '/l*v', "`"$log`"")) -Wait -PassThru
+            $p = Start-Process msiexec.exe -ArgumentList ($arguments + @('/qn', '/norestart', '/l*v', "`"$log`"")) -PassThru
+            if (-not $p.WaitForExit(300000)) {
+              try { $p.Kill() } catch { }
+              if (Test-Path $log) { Get-Content $log -Tail 80 }
+              throw "msiexec $($arguments -join ' ') timed out after 300s"
+            }
             if ($p.ExitCode -ne 0) { Get-Content $log -Tail 80; throw "msiexec $($arguments -join ' ') exited $($p.ExitCode)" }
           }
           $machinePath = { [Environment]::GetEnvironmentVariable('Path', 'Machine') -split ';' }

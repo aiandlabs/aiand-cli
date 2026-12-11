@@ -350,6 +350,7 @@ function mayUseNetwork(argv: string[]): boolean {
     return false;
   }
   if (rest.includes("--help") || rest.includes("-h")) return false;
+  if (first === "status" && rest.includes("--local")) return false;
   const verb = rest[1];
   return !(findAgent(first) !== undefined && (verb === "off" || verb === "status"));
 }
