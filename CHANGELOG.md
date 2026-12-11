@@ -67,11 +67,12 @@ breaking changes while the command surface settles.
   the two languages.
 - English and Japanese IT administrator guides now cover direct CLI network
   egress, browser-sign-in loopback callbacks, and corporate proxy/CA setup.
-- `npm run build:prebuilt` is an unsigned, host-only development builder for one
-  self-contained executable with proxy and system-certificate startup embedded;
-  it is not installer support. Its development-only esbuild postinstall validates
-  and provides the native bundler binary, while esbuild's locked optional platform
-  package keeps CI's `npm ci --ignore-scripts` build working.
+- `npm run build:prebuilt` builds a host-only self-contained executable with
+  proxy and system-certificate startup embedded (the same packaging used by the
+  release prebuilts that `install.sh` and `install.ps1` install). Its
+  development-only esbuild postinstall validates and provides the native bundler
+  binary, while esbuild's locked optional platform package keeps CI's
+  `npm ci --ignore-scripts` build working.
 - `--fast-model <id>` for `aiand claude on`, `aiand claude` and
   `aiand run-agent claude`: a separate model for Claude Code's background
   calls and auto mode's safety checks. Without it, they use `--model`.
@@ -98,13 +99,11 @@ breaking changes while the command surface settles.
   the new sign-in is stored and goes to where the old key was issued, so a
   failed or cancelled sign-in keeps the old one. `--keep-remote` keeps the old
   key valid. A pasted key is never revoked.
-- `aiand claude` and `aiand claude on` point Claude Code's auto-mode safety
-  checks at the fast model (`CLAUDE_CODE_AUTO_MODE_MODEL`) instead of the main
-  one. Each check sends about 30,000 input tokens, and on the main model the
-  checks cost 1.9 to 7 times the coding work in our tests. They also set
-  `CLAUDE_CODE_AUTO_MODE_SERVER=0`, so Claude Code runs the checks itself
-  rather than asking ai& for server-side checks it cannot provide; this keeps
-  auto mode working when Claude Code removes its fallback for them.
+- `aiand claude` and `aiand claude on` set `CLAUDE_CODE_AUTO_MODE_SERVER=0`, so
+  Claude Code runs auto-mode safety checks locally rather than asking ai& for
+  server-side checks it cannot provide; this keeps auto mode working when Claude
+  Code removes its fallback for them. `CLAUDE_CODE_AUTO_MODE_MODEL` follows the
+  chosen model by default, or uses `--fast-model <id>` when specified.
 - The README and the npm page link the CLI guide at
   [docs.aiand.com/cli](https://docs.aiand.com/cli/), not the docs home page.
 - A source-build `npm ci` passes `--prefer-offline`, so a re-run reuses the
