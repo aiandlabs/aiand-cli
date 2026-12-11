@@ -103,23 +103,25 @@ function isSafePosixSeaExecutable(execPath: string): boolean {
   const normalized = resolve(execPath);
   const parentDir = dirname(normalized);
   if (SHARED_TEMP_DIRS.has(parentDir)) return false;
-  try {
-    const fileStat = statSync(normalized);
-    if ((fileStat.mode & 0o022) !== 0) return false;
-  } catch {}
-  let current = parentDir;
-  let isDirectParent = true;
-  for (;;) {
+  if (process.platform !== "win32") {
     try {
-      const info = statSync(current);
-      if ((info.mode & 0o002) !== 0 && (isDirectParent || (info.mode & 0o1000) === 0)) {
-        return false;
-      }
+      const fileStat = statSync(normalized);
+      if ((fileStat.mode & 0o022) !== 0) return false;
     } catch {}
-    const up = dirname(current);
-    if (up === current) break;
-    current = up;
-    isDirectParent = false;
+    let current = parentDir;
+    let isDirectParent = true;
+    for (;;) {
+      try {
+        const info = statSync(current);
+        if ((info.mode & 0o022) !== 0 && (isDirectParent || (info.mode & 0o1000) === 0)) {
+          return false;
+        }
+      } catch {}
+      const up = dirname(current);
+      if (up === current) break;
+      current = up;
+      isDirectParent = false;
+    }
   }
   return true;
 }

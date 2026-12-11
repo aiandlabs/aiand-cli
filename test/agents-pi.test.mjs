@@ -326,6 +326,20 @@ describe("pi adapter", () => {
     });
     assert.equal(fallbackOnDir, PI_KEY_EXPORT_GUARD_PATH);
 
+    // A group-writable config directory falls back without writing pi-guard.mjs.
+    if (process.platform !== "win32") {
+      const groupCfg = join(process.env.AIAND_HOME, "group-writable-cfg");
+      mkdirSync(groupCfg, { recursive: true });
+      chmodSync(groupCfg, 0o775);
+      const fallbackOnGroupDir = await ensurePiKeyExportGuardPath({
+        sea: true,
+        configDir: groupCfg,
+        readAsset,
+      });
+      assert.equal(existsSync(join(groupCfg, "pi-guard.mjs")), false);
+      assert.equal(fallbackOnGroupDir, PI_KEY_EXPORT_GUARD_PATH);
+    }
+
     // wipeConfigDir recognizes and deletes pi-guard.mjs cleanly.
     writeFileSync(join(seaConfigDir, ".aiand-config"), "id: 0123456789abcdef0123456789abcdef\n");
     const wiped = await wipeConfigDir(seaConfigDir, {

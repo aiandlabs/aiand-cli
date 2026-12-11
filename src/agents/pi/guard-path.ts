@@ -65,6 +65,12 @@ export async function ensurePiKeyExportGuardPath(opts: GuardPathOptions = {}): P
   if (await hasSymlinkAncestor(baseDir)) {
     return PI_KEY_EXPORT_GUARD_PATH;
   }
+  if (process.platform !== "win32") {
+    const baseStat = await lstat(baseDir).catch(() => null);
+    if (baseStat !== null && (baseStat.mode & 0o022) !== 0) {
+      return PI_KEY_EXPORT_GUARD_PATH;
+    }
+  }
 
   const target = join(baseDir, PI_GUARD_CONFIG_FILE);
   if ((await gitWorkTreeFor(target)) !== null) {

@@ -706,6 +706,20 @@ args = ["key", "export", "--for", "https://api.aiand.com"]
         }),
         null,
       );
+      const groupWritableDir = join(process.env.AIAND_HOME, "group-writable-bin");
+      mkdirSync(groupWritableDir, { recursive: true });
+      chmodSync(groupWritableDir, 0o775);
+      const execInGroupDir = join(groupWritableDir, "aiand-linux-x64");
+      writeFileSync(execInGroupDir, "");
+      chmodSync(execInGroupDir, 0o755);
+      assert.equal(
+        resolveAuthLauncher("linux", () => null, {
+          execPath: execInGroupDir,
+          entry: "/index.js",
+          sea: true,
+        }),
+        null,
+      );
     }
   });
 
