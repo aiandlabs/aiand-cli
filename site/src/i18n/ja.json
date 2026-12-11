@@ -1,0 +1,274 @@
+{
+  "lang": "ja",
+  "ogLocale": "ja_JP",
+  "ogLocaleAlternate": "en_US",
+  "canonicalUrl": "https://code.aiand.com/ja/",
+  "faviconHref": "../favicon.png",
+  "homeHref": "/ja/",
+  "altLang": "en",
+  "altHref": "/?lang=en",
+  "docsHref": "https://docs.aiand.com/ja/cli/",
+  "docsAgentsHref": "https://docs.aiand.com/ja/cli/#コーディングエージェント",
+  "agentsDocBase": "https://github.com/aiandlabs/aiand-cli/blob/main/docs/agents.ja.md",
+  "policyDocHref": "https://github.com/aiandlabs/aiand-cli/blob/main/docs/models-and-policy.ja.md",
+  "languageDocHref": "https://github.com/aiandlabs/aiand-cli/blob/main/docs/language.ja.md",
+  "installAdminDocHref": "https://github.com/aiandlabs/aiand-cli/blob/main/docs/it-admin-install.ja.md",
+  "deployAdminDocHref": "https://github.com/aiandlabs/aiand-cli/blob/main/docs/it-admin-deploy.ja.md",
+  "networkAdminDocHref": "https://github.com/aiandlabs/aiand-cli/blob/main/docs/it-admin-network.ja.md",
+  "certsAdminDocHref": "https://github.com/aiandlabs/aiand-cli/blob/main/docs/it-admin-certificates.ja.md",
+  "egressJsonHref": "https://github.com/aiandlabs/aiand-cli/blob/main/docs/network-egress.json",
+  "policyTemplatesHref": "https://github.com/aiandlabs/aiand-cli/tree/main/packaging/policy",
+  "securityDocHref": "https://github.com/aiandlabs/aiand-cli/blob/main/SECURITY.md",
+  "supportDocHref": "https://github.com/aiandlabs/aiand-cli/blob/main/SUPPORT.ja.md",
+  "governanceDocHref": "https://github.com/aiandlabs/aiand-cli/blob/main/GOVERNANCE.ja.md",
+  "licenseHref": "https://github.com/aiandlabs/aiand-cli/blob/main/LICENSE",
+  "releasesHref": "https://github.com/aiandlabs/aiand-cli/releases/latest",
+  "meta": {
+    "title": "ai& code — 一度のサインインで、すべてのコーディングエージェントを",
+    "description": "一度のサインイン。すべてのコーディングエージェント。組織のルール通りに。aiand をインストールして Claude Code、OpenCode、Codex などをプロキシ不要・モデルポリシー準拠で ai& へ接続します。",
+    "ogTitle": "ai& code — 一度のサインイン。すべてのエージェント。組織のルール通りに。",
+    "ogDescription": "Claude Code、OpenCode、Codex、Pi、Oh My Pi、GitHub Copilot、Hermes Agent、Jouzu を一度のブラウザサインインと自動ポリシーチェックで ai& に接続します。"
+  },
+  "a11y": {
+    "skipToContent": "本文へスキップ",
+    "primaryNav": "メインナビゲーション",
+    "languageSwitcher": "表示言語",
+    "agentTablist": "対応コーディングエージェント",
+    "installTablist": "インストール方法",
+    "copySuccess": "クリップボードにコピーしました",
+    "copyError": "コピーに失敗しました。コマンドを選択して手動でコピーしてください。",
+    "copyRetry": "コピーに失敗しました。表示中のコマンドを選択してもう一度お試しください。"
+  },
+  "nav": {
+    "docs": "ドキュメント",
+    "github": "GitHub",
+    "enLabel": "EN",
+    "jaLabel": "日本語"
+  },
+  "ui": {
+    "copy": "コピー",
+    "copied": "コピー済み",
+    "copyFailed": "コピー失敗"
+  },
+  "hero": {
+    "eyebrow": "ai& CLI v1.0 · オープンソース · ランタイム依存ゼロ",
+    "title": "一度のサインイン。すべてのエージェント。組織のルール通りに。",
+    "lead": "ai& CLI をインストールしてブラウザでサインインするだけで、お使いのコーディングエージェントを ai& へ直接接続できます。プロキシやデーモン、API キーの手動管理は不要で、組織のモデルポリシーを自動で守ります。",
+    "terminalTitle": "~/your-project",
+    "termInstallNote": "aiand 1.0.0 を ~/.aiand/cli にインストールしました",
+    "termLoginNote": "dev@example.com（Acme Corp）としてサインインしました",
+    "termLaunchNote": "Claude Code の全スロットを meta/muse-spark-open（組織許可済み）で確認しました。"
+  },
+  "agentsSection": {
+    "heading": "すべてのコーディングエージェントを同じ手順で",
+    "lead": "エージェントを選ぶと、起動コマンド、`on` が設定ファイルに書き込む内容、個別ガイドを確認できます。`#agent=<id>` で直接リンクできます。",
+    "commandLabel": "コマンド",
+    "aliasLabel": "別名",
+    "writesLabel": "`on` が書き込む内容",
+    "guideLink": "エージェントガイド",
+    "cliDocsLink": "CLI ドキュメント",
+    "panelSelected": "選択中のエージェント:",
+    "desktopBadge": "デスクトップアプリを設定",
+    "desktopNote": "GitHub Copilot デスクトップアプリの接続設定のみを行います（CLI からは起動しません）。実行後、ご自身でアプリを開いてください。"
+  },
+  "agents": {
+    "opencode": {
+      "badge": "CLI エージェント",
+      "command": "aiand opencode",
+      "quickstartTitle": "OpenCode を起動",
+      "writes": "~/.config/opencode/opencode.json に aiand プロバイダーを追加します。",
+      "docSlug": "opencode"
+    },
+    "claude": {
+      "badge": "セッション単位が既定",
+      "command": "aiand claude",
+      "quickstartTitle": "Claude Code を起動",
+      "writes": "aiand claude は設定を変更せず 1 セッションのみ実行します。aiand claude on は ~/.claude/settings.json に env ブロックを書き込みます。",
+      "docSlug": "claude-code"
+    },
+    "codex": {
+      "badge": "CLI エージェント",
+      "command": "aiand codex",
+      "quickstartTitle": "Codex を起動",
+      "writes": "別プロファイル ~/.codex/aiand.config.toml を作成するため、既存の Codex 設定に影響しません。",
+      "docSlug": "codex"
+    },
+    "pi": {
+      "badge": "CLI エージェント",
+      "command": "aiand pi",
+      "quickstartTitle": "Pi を起動",
+      "writes": "~/.pi/agent/models.json にプロバイダー、auth.json にキー、settings.json に既定モデルを追加します。",
+      "docSlug": "pi"
+    },
+    "omp": {
+      "badge": "CLI エージェント",
+      "command": "aiand omp",
+      "quickstartTitle": "Oh My Pi を起動",
+      "writes": "~/.omp/agent/models.yml と ~/.omp/agent/config.yml に aiand プロバイダーと既定モデルを書き込みます。",
+      "docSlug": "oh-my-pi"
+    },
+    "copilot": {
+      "badge": "CLI エージェント",
+      "command": "aiand copilot",
+      "quickstartTitle": "GitHub Copilot を起動",
+      "writes": "~/.copilot/providers.json にプロバイダーを追加し、モデル指定時は ~/.copilot/settings.json に既定モデルを設定します（--model native の場合は既存設定を維持）。",
+      "docSlug": "github-copilot-cli"
+    },
+    "copilot-app": {
+      "badge": "デスクトップアプリを設定",
+      "command": "aiand copilot-app",
+      "quickstartTitle": "GitHub Copilot アプリを設定",
+      "writes": "~/.copilot/data.db にプロバイダーの行を書き込みます。デスクトップアプリの接続設定のみを行い、起動はご自身で行います。",
+      "docSlug": "github-copilot-アプリ"
+    },
+    "hermes": {
+      "badge": "CLI エージェント",
+      "command": "aiand hermes",
+      "quickstartTitle": "Hermes Agent を起動",
+      "writes": "~/.hermes/plugins/ にプロバイダープラグインを追加し、~/.hermes/config.yaml と .env を更新します。",
+      "docSlug": "hermes-agent"
+    },
+    "jouzu": {
+      "badge": "CLI エージェント",
+      "command": "aiand jouzu",
+      "quickstartTitle": "Jouzu を起動",
+      "writes": "Jouzu の設定ディレクトリ配下の agent/models.json にプロバイダー、auth.json にキー、settings.json に既定モデルを追加します。",
+      "docSlug": "jouzu"
+    }
+  },
+  "install": {
+    "heading": "インストールとクイックスタート",
+    "lead": "ビルド済みインストーラーは Node.js も管理者権限も不要です。リリースインストーラーは取得したリリース成果物を SHA256SUMS で検証してから導入します（ブートストラップスクリプトは GitHub Releases、npm 導入は npm から取得）。",
+    "tabs": {
+      "unix": {
+        "label": "macOS / Linux",
+        "command": "curl -fsSL https://github.com/aiandlabs/aiand-cli/releases/latest/download/install.sh | bash",
+        "note": "管理者権限なしで ~/.aiand/cli にインストールします。Node.js 22.21 以降がない場合はビルド済みバイナリを使います。直後に aiand が見つからない場合は新しいターミナルを開くか PATH を再読み込みしてください。"
+      },
+      "windows": {
+        "label": "Windows",
+        "command": "irm https://github.com/aiandlabs/aiand-cli/releases/latest/download/install.ps1 | iex",
+        "note": "Windows PowerShell 5.1 と PowerShell 7 の両方で動作します。権限昇格なしで %USERPROFILE%\\.aiand\\cli にインストールします。"
+      },
+      "npm": {
+        "label": "npm",
+        "command": "npm install -g @aiand/cli",
+        "note": "macOS、Linux、Windows で利用できます。Node.js 22.21 以降が必要です。"
+      },
+      "enterprise": {
+        "label": "エンタープライズ",
+        "summary": "IT 部門向けの端末全体パッケージとオフライン配布: Windows MSI・MSIX（x64 / arm64）、macOS ユニバーサル .pkg、winget マニフェスト、社内ミラー（--mirror）、ファイル共有上のオフラインバンドル（--from + --sums-sha256）。",
+        "installGuideLink": "IT 管理者向けインストールガイド",
+        "deployGuideLink": "導入・管理設定ガイド",
+        "releasesLink": "GitHub Releases"
+      }
+    },
+    "stepsHeading": "クイックスタート",
+    "step1Label": "ai& アカウントを作成",
+    "step1Cta": "アカウント作成",
+    "step2Label": "プロモコードを適用",
+    "step2Tip": "プロモコードは ai& のイベント等で配布されます。すでにクレジットがある場合はスキップできます。",
+    "step2Cta": "引き換える",
+    "step3Label": "CLI をインストール",
+    "step3EnterpriseText": "IT 導入・管理設定ガイドを確認（MSI / MSIX / .pkg / winget）",
+    "step3EnterpriseCta": "導入ガイド",
+    "step4Label": "ブラウザでサインイン",
+    "step4UnixNote": "macOS / Linux で導入直後に aiand が見つからない場合は、先に新しいターミナルを開いてください。",
+    "step5FallbackLabel": "OpenCode を起動"
+  },
+  "policy": {
+    "heading": "組織のポリシーに準拠し続ける",
+    "lead": "組織が利用可能なモデルを制限している場合、aiand は毎回起動前に全スロットを検証します。有効なキャッシュがないオフライン状態ではフェイルクローズし、アクティブなモデルを暗黙に切り替えることはありません。",
+    "statusTitle": "aiand claude status",
+    "statusCommand": "aiand claude status",
+    "statusRows": {
+      "agent": "エージェント",
+      "installed": "導入済み",
+      "state": "状態",
+      "stateValue": "有効",
+      "model": "モデル",
+      "policy": "ポリシー",
+      "policyValue": "要同期",
+      "allowed": "✓ 許可",
+      "blocked": "✗ ブロック"
+    },
+    "driftTitle": "起動前の構成ドリフト確認",
+    "driftCommand": "aiand claude",
+    "driftWarning": "Claude Code の前回設定後にモデルポリシーが変更されました（組織のモデルポリシーによりブロック（設定 → モデル））。",
+    "driftBlocked": "  ブロック中のスロット (1 件): fast / haiku (moonshotai/kimi-k3)",
+    "driftQuestion": "? Claude Code の設定更新が必要です",
+    "driftOpt1": "❯ Claude Code の全スロットを meta/muse-spark-open に更新して起動 (推奨)",
+    "driftOpt2": "  別の許可済みモデルを選択…",
+    "driftOpt3": "  詳細を表示",
+    "driftOpt4": "  起動せずキャンセル",
+    "detailsSummary": "詳細を表示",
+    "detailsBody": "  設定ファイル: ~/.claude/settings.json\n  ポリシー: 設定 → モデル（組織のモデル制限ポリシー）\n  ブロック中のスロット（このまま実行すると 403 エラーになります）:\n    fast / haiku  ANTHROPIC_DEFAULT_HAIKU_MODEL=moonshotai/kimi-k3\n  ピッカー: 未許可のモデル 2 件を削除します。",
+    "syncNote": "設定済みの全エージェントを一括で監査・同期するには `aiand sync`（CI では `aiand sync --check`）を実行します。",
+    "docLink": "モデル・ポリシーガイドを読む"
+  },
+  "japanese": {
+    "heading": "日本の開発チーム向けに設計",
+    "lead": "外部依存ゼロで英語・日本語の出力に標準対応。コマンド名、フラグ、終了コード、`--json` 出力は英語のまま固定されるため、スクリプトや CI が壊れません。",
+    "enTitle": "英語出力（en）",
+    "jaTitle": "日本語出力（ja）",
+    "enCommand": "aiand --lang en claude status",
+    "jaCommand": "aiand --lang ja claude status",
+    "enLines": "agent      claude\ninstalled  /usr/local/bin/claude\nstate      on\nmodel      meta/muse-spark-open\npolicy     verified\n  primary    meta/muse-spark-open  ✓ allowed\n  fast       meta/muse-spark-open  ✓ allowed",
+    "jaLines": "エージェント  claude\n導入済み      /usr/local/bin/claude\n状態          有効\nモデル        meta/muse-spark-open\nポリシー      確認済み\n  primary    meta/muse-spark-open  ✓ 許可\n  fast       meta/muse-spark-open  ✓ 許可",
+    "mdmNote": "グループポリシー ADMX/ADML（en-US・ja-JP）、Intune、Jamf Pro、macOS MDM、または Linux の `/etc/aiand/policy.json` で管理ポリシーの `language`（`en` または `ja`）を一括指定できます。必要に応じてユーザーは `--lang` や `AIAND_LANG` で一時切替できます。",
+    "docLink": "言語設定・ローカライズガイドを読む"
+  },
+  "enterprise": {
+    "heading": "エンタープライズ端末管理に対応",
+    "lead": "端末全体への配布パッケージ、MDM による設定の一元管理、通信先ホストの事前監査に対応しています。",
+    "cards": {
+      "packages": {
+        "title": "エンタープライズパッケージ",
+        "body": "Windows MSI・MSIX（x64 / arm64）、macOS ユニバーサル .pkg、winget マニフェストを提供。すべてのリリースに SHA256SUMS 検証と社内コード署名証明書向けの署名フックを備えています。",
+        "linkText": "導入・管理設定ガイド"
+      },
+      "mdm": {
+        "title": "9 種類の MDM ポリシーテンプレート",
+        "body": "CLI 本体のポリシーリーダーから生成: ADMX、en-US / ja-JP ADML、Intune カスタムプロファイル、macOS .mobileconfig・.plist、Jamf Pro スキーマ、Linux policy.json と JSON Schema。",
+        "linkText": "ポリシーテンプレートを見る"
+      },
+      "egress": {
+        "title": "送信先許可リスト",
+        "body": "CLI が通信するすべてのホスト・ポート・用途を機械可読な JSON マニフェストとして公開しており、ファイアウォールやプロキシ許可設定を正確に構成できます。",
+        "linkText": "network-egress.json を見る"
+      },
+      "proxy": {
+        "title": "システム CA とプロキシ PAC",
+        "body": "OS の証明書ストアに登録された社内ルート CA を自動で信頼し、Windows・macOS・Linux（GNOME）でシステムプロキシ・PAC・WPAD を自動検出します（その他の Linux デスクトップでは proxyPac または AIAND_PROXY_PAC を指定）。",
+        "linkText": "ネットワーク・証明書ガイド"
+      },
+      "offline": {
+        "title": "オフラインバンドルとミラー",
+        "body": "GitHub や npm が遮断された環境でも、社内 npm レジストリ、HTTPS ダウンロードミラー（--mirror）、または --sums-sha256 で固定したオフラインバンドルから導入できます。",
+        "linkText": "IT 管理者向けインストールガイド"
+      },
+      "metaharness": {
+        "title": "ポリシーメタハーネスで検証済み",
+        "body": "ポリシーメタハーネスにより実際のエージェントバイナリで検証済み。接続設定、モデルスロット、ピッカー整理、ドリフト防止を実バイナリに対して検証しています。",
+        "linkText": "モデル・ポリシーガイド"
+      }
+    }
+  },
+  "trust": {
+    "heading": "オープンで監査可能、最小構成",
+    "lead": "Apache-2.0 のオープンソースとして開発され、ランタイム依存パッケージはゼロ。セキュリティ・サポート・ガバナンス方針を明文化しています。",
+    "openSourceBadge": "Apache-2.0 オープンソース",
+    "zeroDepsBadge": "ランタイム依存ゼロ",
+    "securityLink": "セキュリティポリシー",
+    "supportLink": "サポートポリシー",
+    "governanceLink": "ガバナンス",
+    "licenseLink": "Apache-2.0 ライセンス"
+  },
+  "footer": {
+    "console": "コンソール",
+    "docs": "ドキュメント",
+    "github": "GitHub",
+    "home": "ai&",
+    "copyright": "© 2026 ai&"
+  }
+}
