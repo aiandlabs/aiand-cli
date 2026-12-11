@@ -14,11 +14,13 @@
 //
 // Signing is optional and off by default. With the same variables as
 // build-prebuilt.mjs set, packages are signed too:
-//   Windows: AIAND_WINDOWS_SIGNING_CERTIFICATE_SHA1, AIAND_WINDOWS_SIGNING_TIMESTAMP_URL
+//   Windows: AIAND_WINDOWS_SIGNING_TIMESTAMP_URL with either
+//            AIAND_WINDOWS_SIGNING_CERTIFICATE_SHA1 or
+//            AIAND_WINDOWS_SIGNING_DLIB + AIAND_WINDOWS_SIGNING_METADATA_FILE
 //            (MSI and MSIX; an MSIX also needs AIAND_MSIX_PUBLISHER, the certificate subject)
 //   macOS:   AIAND_MACOS_SIGNING_IDENTITY and the AIAND_MACOS_NOTARY_* variables, plus
 //            AIAND_MACOS_INSTALLER_IDENTITY (a "Developer ID Installer" identity), and
-//            AIAND_MACOS_ENTITLEMENTS (the entitlements plist for the hardened runtime)
+//            optionally AIAND_MACOS_ENTITLEMENTS (defaults to packaging/macos/entitlements.plist)
 // Without them, packages are unsigned: an MSIX then carries the unsigned
 // publisher (Add-AppxPackage -AllowUnsigned), and a pkg is not notarized.
 import { execFileSync } from "node:child_process";
@@ -40,6 +42,7 @@ import { basename, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import {
+  MACOS_ENTITLEMENTS,
   macOSSigningFromEnv,
   signWindowsPrebuilt,
   windowsSigningFromEnv,
@@ -394,8 +397,9 @@ async function buildPkg({ binaries, out, env }) {
         "runtime",
         "--timestamp",
         // The hardened runtime refuses V8's run-time code generation unless
-        // the entitlements plist grants it; the signing setup provides it.
-        ...(env.AIAND_MACOS_ENTITLEMENTS ? ["--entitlements", env.AIAND_MACOS_ENTITLEMENTS] : []),
+        // the entitlements plist grants it.
+        "--entitlements",
+        env.AIAND_MACOS_ENTITLEMENTS?.trim() || MACOS_ENTITLEMENTS,
         executable,
       ]);
     }

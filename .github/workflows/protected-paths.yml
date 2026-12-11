@@ -1,10 +1,13 @@
 name: protected-paths
 
-# Runs from the base branch's copy of this file (pull_request_target), so a PR
-# cannot change the check that judges it. It never checks out or runs PR code.
+# Runs from the default branch's copy of this file (pull_request_target and
+# pull_request_review), so a PR cannot change the check that judges it.
+# It never checks out or runs PR code.
 on:
   pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review, edited]
+  pull_request_review:
+    types: [submitted, dismissed]
 
 permissions:
   contents: read

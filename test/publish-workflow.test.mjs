@@ -561,6 +561,10 @@ describe("job layout", () => {
         assert.match(job, /pattern: packages-\*/);
       } else {
         assert.doesNotMatch(job, /packages-\*/);
+        assert.match(job, /\n {6}contents: read\n/);
+        assert.doesNotMatch(job, /\n {6}contents: write\b/);
+        assert.match(job, /npm install -g --ignore-scripts npm@/);
+        assert.doesNotMatch(job, /gh release\b/);
       }
     });
   }

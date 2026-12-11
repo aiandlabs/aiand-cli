@@ -1,20 +1,31 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import test, { after, before, beforeEach } from "node:test";
 import {
   buildPrebuilt,
+  MACOS_ENTITLEMENTS,
   macOSSigningFromEnv,
+  removeWindowsSignature,
   seaConfiguration,
   signMacOSPrebuilt,
   signWindowsPrebuilt,
   windowsSigningFromEnv,
 } from "../scripts/build-prebuilt.mjs";
 import { cliEnv, FAKE_API_KEY } from "./helpers.mjs";
+import { child, findAll, parseXml } from "./xml.mjs";
 
 const CHILD_TIMEOUT_MS = 30_000;
 const packageJson = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
@@ -240,6 +251,70 @@ test("macOSSigningFromEnv accepts complete configuration and rejects partial or 
     assert.throws(() => macOSSigningFromEnv(partial), new RegExp(name));
     assert.throws(() => macOSSigningFromEnv({ ...variables, [name]: "" }), new RegExp(name));
   }
+
+  const customEntitlements = join(root, "custom.plist");
+  assert.deepEqual(
+    macOSSigningFromEnv({ ...variables, AIAND_MACOS_ENTITLEMENTS: customEntitlements }),
+    {
+      identity: "Developer ID Application: Example (TEAMID)",
+      notaryKeyPath: join(root, "fake-auth-key.p8"),
+      notaryKeyId: "FAKEKEYID",
+      notaryIssuer: "00000000-0000-0000-0000-000000000000",
+      entitlements: customEntitlements,
+    },
+  );
+  assert.throws(
+    () => macOSSigningFromEnv({ ...variables, AIAND_MACOS_ENTITLEMENTS: "   " }),
+    /AIAND_MACOS_ENTITLEMENTS/,
+  );
+});
+
+test("packaging/macos/entitlements.plist grants only the V8 hardened-runtime entitlements", () => {
+  const raw = readFileSync(MACOS_ENTITLEMENTS, "utf8");
+  const plist = parseXml(raw);
+  const dict = child(plist, "dict");
+  const keys = findAll(dict, "key").map((node) => node.text);
+  assert.deepEqual(keys.sort(), [
+    "com.apple.security.cs.allow-jit",
+    "com.apple.security.cs.allow-unsigned-executable-memory",
+  ]);
+  assert.equal(findAll(dict, "true").length, 2);
+  assert.equal(findAll(dict, "false").length, 0);
+  for (const forbidden of [
+    "com.apple.security.get-task-allow",
+    "com.apple.security.cs.allow-dyld-environment-variables",
+    "com.apple.security.cs.disable-library-validation",
+  ]) {
+    assert.equal(raw.includes(forbidden), false, `must not include ${forbidden}`);
+  }
+});
+
+test("macOS hardened-runtime binary signed with entitlements.plist executes cleanly", {
+  skip: process.platform !== "darwin",
+}, () => {
+  const dir = mkdtempSync(join(root, "hardened-"));
+  const hardened = join(dir, basename(artifact));
+  copyFileSync(artifact, hardened);
+  execFileSync("plutil", ["-lint", MACOS_ENTITLEMENTS], { stdio: "pipe" });
+  execFileSync(
+    "codesign",
+    [
+      "--force",
+      "--sign",
+      "-",
+      "--options",
+      "runtime",
+      "--entitlements",
+      MACOS_ENTITLEMENTS,
+      hardened,
+    ],
+    { stdio: "pipe" },
+  );
+  const version = execFileSync(hardened, ["--version"], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
+  assert.equal(version, packageJson.version);
 });
 
 test("windowsSigningFromEnv returns null without release signing configuration", () => {
@@ -262,6 +337,66 @@ test("windowsSigningFromEnv accepts complete configuration and rejects partial o
     assert.throws(() => windowsSigningFromEnv(partial), new RegExp(name));
     assert.throws(() => windowsSigningFromEnv({ ...variables, [name]: "" }), new RegExp(name));
   }
+});
+
+test("windowsSigningFromEnv accepts Azure Trusted Signing and rejects partial or ambiguous configs", () => {
+  const variables = {
+    AIAND_WINDOWS_SIGNING_DLIB: "C:\\Tools\\Azure.CodeSigning.Dlib.dll",
+    AIAND_WINDOWS_SIGNING_METADATA_FILE: "C:\\Tools\\metadata.json",
+    AIAND_WINDOWS_SIGNING_TIMESTAMP_URL: "http://timestamp.acs.microsoft.com",
+  };
+  assert.deepEqual(windowsSigningFromEnv(variables), {
+    dlibPath: "C:\\Tools\\Azure.CodeSigning.Dlib.dll",
+    metadataPath: "C:\\Tools\\metadata.json",
+    timestampUrl: "http://timestamp.acs.microsoft.com",
+  });
+
+  for (const name of Object.keys(variables)) {
+    const partial = { ...variables };
+    delete partial[name];
+    assert.throws(() => windowsSigningFromEnv(partial), new RegExp(name));
+    assert.throws(() => windowsSigningFromEnv({ ...variables, [name]: "  " }), new RegExp(name));
+  }
+
+  assert.throws(
+    () =>
+      windowsSigningFromEnv({
+        ...variables,
+        AIAND_WINDOWS_SIGNING_CERTIFICATE_SHA1: "0123456789ABCDEF0123456789ABCDEF01234567",
+      }),
+    /not both/,
+  );
+});
+
+test("removeWindowsSignature invokes signtool remove /s and tolerates missing signtool when optional", () => {
+  const target = join(root, "aiand-win32-x64.exe");
+  const commands = [];
+  const exec = (command, args, options) => commands.push([command, args, options]);
+
+  assert.equal(removeWindowsSignature(target, exec), true);
+  assert.deepEqual(commands, [["signtool", ["remove", "/s", target], { stdio: "inherit" }]]);
+
+  const missingExec = () => {
+    throw Object.assign(new Error("spawn signtool ENOENT"), { code: "ENOENT" });
+  };
+  assert.equal(
+    removeWindowsSignature(target, missingExec, { required: false, platform: "linux", env: {} }),
+    false,
+  );
+  assert.throws(
+    () =>
+      removeWindowsSignature(target, missingExec, { required: true, platform: "linux", env: {} }),
+    /ENOENT/,
+  );
+
+  const failingExec = () => {
+    throw new Error("signtool failed");
+  };
+  assert.throws(
+    () =>
+      removeWindowsSignature(target, failingExec, { required: false, platform: "linux", env: {} }),
+    /signtool failed/,
+  );
 });
 
 test("signWindowsPrebuilt signs and verifies with SHA-256 and an RFC 3161 timestamp", () => {
@@ -294,6 +429,58 @@ test("signWindowsPrebuilt signs and verifies with SHA-256 and an RFC 3161 timest
   ]);
 });
 
+test("signWindowsPrebuilt supports Azure Trusted Signing with /dlib and /dmdf", () => {
+  const signedArtifact = join(root, "aiand-win32-x64.exe");
+  const dlibPath = "C:\\Tools\\Azure.CodeSigning.Dlib.dll";
+  const metadataPath = "C:\\Tools\\metadata.json";
+  const timestampUrl = "http://timestamp.acs.microsoft.com";
+  const commands = [];
+  const exec = (command, args, options) => commands.push([command, args, options]);
+
+  signWindowsPrebuilt(signedArtifact, { dlibPath, metadataPath, timestampUrl }, exec);
+
+  assert.deepEqual(commands, [
+    [
+      "signtool",
+      [
+        "sign",
+        "/fd",
+        "SHA256",
+        "/dlib",
+        dlibPath,
+        "/dmdf",
+        metadataPath,
+        "/tr",
+        timestampUrl,
+        "/td",
+        "SHA256",
+        signedArtifact,
+      ],
+      { stdio: "inherit" },
+    ],
+    ["signtool", ["verify", "/pa", "/all", "/v", signedArtifact], { stdio: "inherit" }],
+  ]);
+
+  assert.throws(
+    () =>
+      signWindowsPrebuilt(
+        signedArtifact,
+        {
+          certificateSha1: "0123456789ABCDEF0123456789ABCDEF01234567",
+          dlibPath,
+          metadataPath,
+          timestampUrl,
+        },
+        exec,
+      ),
+    /cannot combine/,
+  );
+  assert.throws(
+    () => signWindowsPrebuilt(signedArtifact, { dlibPath, timestampUrl }, exec),
+    /either certificateSha1 or both dlibPath and metadataPath/,
+  );
+});
+
 test("signWindowsPrebuilt stops when signing fails", () => {
   const commands = [];
   const exec = (command, args) => {
@@ -317,7 +504,7 @@ test("signWindowsPrebuilt stops when signing fails", () => {
   assert.equal(commands[0][1][0], "sign");
 });
 
-test("signMacOSPrebuilt signs, notarizes, staples, verifies, and removes its temporary zip", async () => {
+test("signMacOSPrebuilt signs with entitlements, notarizes without stapling bare Mach-O, verifies, and removes its temporary zip", async () => {
   const directory = mkdtempSync(join(root, "signed-"));
   const signedArtifact = join(directory, "aiand-darwin-arm64");
   const zip = `${signedArtifact}.notary.zip`;
@@ -348,6 +535,8 @@ test("signMacOSPrebuilt signs, notarizes, staples, verifies, and removes its tem
         "--options",
         "runtime",
         "--timestamp",
+        "--entitlements",
+        MACOS_ENTITLEMENTS,
         signedArtifact,
       ],
     ],
@@ -367,10 +556,14 @@ test("signMacOSPrebuilt signs, notarizes, staples, verifies, and removes its tem
         "--wait",
       ],
     ],
-    ["xcrun", ["stapler", "staple", signedArtifact]],
     ["codesign", ["--verify", "--strict", signedArtifact]],
     ["spctl", ["--assess", "--type", "execute", signedArtifact]],
   ]);
+  assert.equal(
+    commands.some(([, args]) => args.includes("stapler")),
+    false,
+    "bare Mach-O binaries must not be passed to xcrun stapler",
+  );
   assert.deepEqual(readdirSync(directory), [basename(signedArtifact)]);
 });
 

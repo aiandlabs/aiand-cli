@@ -235,9 +235,9 @@ for CI to pass on that commit, then sets the version to
 `<next patch>-next.<commit time>.g<short sha>` in the copy it packs
 (`node scripts/release.mjs next-version`; nothing is committed). The
 `publish-next` job checks the tarball the same way, publishes it with
-`--tag next` and provenance, waits until npm serves it, and then points the
-rolling `next` prerelease on GitHub at it: one `SHA256SUMS` naming that
-tarball, which `install.sh --channel next` checks against npm. A re-run of an
+`--tag next` and provenance, and waits until npm serves it. It runs with
+`contents: read` (never `contents: write`) so an unapproved `main`-push job
+cannot modify tags or stable GitHub Release assets. A re-run of an
 older commit never moves `next` backwards.
 
 `publish-next` runs in the GitHub environment `next`, which has no required
@@ -290,8 +290,8 @@ with admin rights sets them once:
       allows only `npm stage publish` unless that is chosen, and
       `publish-next` runs `npm publish --tag next`.
 - [ ] GitHub, Settings, Rules: `release/1.x` protected like `main` (add
-      `refs/heads/release/1.x` to the `main` ruleset's branches). Leave the
-      `next` tag out of every tag ruleset: `publish.yml` moves it.
+      `refs/heads/release/*.x` to the `main` ruleset's branches or create a
+      dedicated ruleset for `release/*.x`).
 - [ ] GitHub, Issues, Labels: a `backport-1.x` label.
 - [ ] GitHub, Settings, Rules, Rulesets: a tag ruleset on `v*` that restricts
       creation, update, and deletion to the release maintainers and blocks

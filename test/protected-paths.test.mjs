@@ -1,15 +1,19 @@
 // .github/scripts/protected_paths.py against a stand-in `gh` on PATH, so the
 // check's verdicts are pinned without GitHub: in particular, a PR whose file
-// list GitHub cut short fails instead of reporting that nothing protected
-// changed.
+// or commit list GitHub cut short fails instead of reporting that nothing
+// protected changed, and no owner can self-approve or self-merge protected
+// paths (whether as PR opener, commit author, or head committer).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
 
-const SCRIPT = join(import.meta.dirname, "..", ".github", "scripts", "protected_paths.py");
+const ROOT = join(import.meta.dirname, "..");
+const SCRIPT = join(ROOT, ".github", "scripts", "protected_paths.py");
+const WORKFLOW = readFileSync(join(ROOT, ".github", "workflows", "protected-paths.yml"), "utf8");
+const REAL_CODEOWNERS = readFileSync(join(ROOT, ".github", "CODEOWNERS"), "utf8");
 const PYTHON = spawnSync("python3", ["--version"]).status === 0;
 const skip =
   process.platform === "win32"
@@ -20,7 +24,8 @@ const skip =
 
 const HEAD = "a".repeat(40);
 const OTHER_HEAD = "b".repeat(40);
-const CODEOWNERS = "/install.sh @owner-one\n/.github/ @owner-one\n";
+const PARENT = "d".repeat(40);
+const CODEOWNERS = "/install.sh @owner-one @owner-two\n/.github/ @owner-one\n";
 
 // The stand-in answers `gh api --paginate --slurp <path>` from a JSON map of
 // path (query string dropped) to the pages to print. A value of
@@ -43,12 +48,22 @@ if (answer && answer.sequence) {
 process.stdout.write(JSON.stringify(answer));
 `;
 
-const pr = (changedFiles, head = HEAD) => ({
+const pr = (
+  changedFiles,
+  { head = HEAD, user = { login: "someone", type: "User" }, commits = 1 } = {},
+) => ({
   base: { sha: "c".repeat(40) },
   head: { sha: head },
-  user: { login: "someone", type: "User" },
+  user,
   ...(changedFiles === undefined ? {} : { changed_files: changedFiles }),
+  ...(commits === undefined ? {} : { commits }),
 });
+
+const commit = ({
+  sha = HEAD,
+  author = { login: "someone", type: "User" },
+  committer = { login: "someone", type: "User" },
+} = {}) => ({ sha, author, committer });
 
 const fileRows = (names) => names.map((filename) => ({ filename }));
 
@@ -59,7 +74,13 @@ const pages = (rows) => {
   return out.length ? out : [[]];
 };
 
-function runCheck({ prAnswer, files, reviews = [] }) {
+function runCheck({
+  prAnswer,
+  files,
+  commits = [commit()],
+  reviews = [],
+  codeowners = CODEOWNERS,
+}) {
   const dir = mkdtempSync(join(tmpdir(), "aiand-protected-paths-"));
   try {
     const bin = join(dir, "bin");
@@ -73,9 +94,10 @@ function runCheck({ prAnswer, files, reviews = [] }) {
       JSON.stringify({
         "repos/o/r/pulls/7": prAnswer,
         "repos/o/r/contents/.github/CODEOWNERS": [
-          { content: Buffer.from(CODEOWNERS).toString("base64") },
+          { content: Buffer.from(codeowners).toString("base64") },
         ],
         "repos/o/r/pulls/7/files": pages(files),
+        "repos/o/r/pulls/7/commits": pages(commits),
         "repos/o/r/pulls/7/reviews": [reviews],
       }),
     );
@@ -95,7 +117,7 @@ function runCheck({ prAnswer, files, reviews = [] }) {
 }
 
 test("an unprotected PR whose full list arrived passes", { skip }, () => {
-  const names = Array.from({ length: 250 }, (_, i) => `src/agents/f${i}.ts`);
+  const names = Array.from({ length: 250 }, (_, i) => `docs/f${i}.md`);
   const run = runCheck({ prAnswer: [pr(250)], files: fileRows(names) });
   assert.equal(run.status, 0, run.out);
   assert.match(run.out, /No protected path changed\./);
@@ -107,14 +129,136 @@ test("a protected path without an owner's approval fails", { skip }, () => {
   assert.match(run.out, /::error::install\.sh needs approval/);
 });
 
-test("a protected path approved by an owner at the head passes", { skip }, () => {
+test("a protected path approved by an independent human owner at the head passes", { skip }, () => {
   const run = runCheck({
     prAnswer: [pr(1)],
     files: fileRows(["install.sh"]),
-    reviews: [{ user: { login: "owner-one" }, state: "APPROVED", commit_id: HEAD }],
+    reviews: [{ user: { login: "owner-one", type: "User" }, state: "APPROVED", commit_id: HEAD }],
   });
   assert.equal(run.status, 0, run.out);
   assert.match(run.out, /install\.sh: approved by owner-one/);
+});
+
+test("single-owner self-merge and self-approval are disallowed on protected paths", {
+  skip,
+}, () => {
+  const opener = { login: "owner-one", type: "User" };
+  const withoutReview = runCheck({
+    prAnswer: [pr(1, { user: opener })],
+    files: fileRows(["install.sh"]),
+    commits: [commit({ author: opener, committer: opener })],
+  });
+  assert.equal(withoutReview.status, 1, withoutReview.out);
+  assert.match(withoutReview.out, /::error::install\.sh needs approval/);
+
+  const selfApproved = runCheck({
+    prAnswer: [pr(1, { user: opener })],
+    files: fileRows(["install.sh"]),
+    commits: [commit({ author: opener, committer: opener })],
+    reviews: [{ user: opener, state: "APPROVED", commit_id: HEAD }],
+  });
+  assert.equal(selfApproved.status, 1, selfApproved.out);
+  assert.match(selfApproved.out, /::error::install\.sh needs approval/);
+
+  const peerApproved = runCheck({
+    prAnswer: [pr(1, { user: opener })],
+    files: fileRows(["install.sh"]),
+    commits: [commit({ author: opener, committer: opener })],
+    reviews: [{ user: { login: "owner-two", type: "User" }, state: "APPROVED", commit_id: HEAD }],
+  });
+  assert.equal(peerApproved.status, 0, peerApproved.out);
+  assert.match(peerApproved.out, /install\.sh: approved by owner-two/);
+});
+
+test("an owner who authored or committed a commit in the PR cannot approve it", { skip }, () => {
+  const ownerOne = { login: "owner-one", type: "User" };
+  const ownerTwo = { login: "owner-two", type: "User" };
+
+  // PR opened by someone else, but head commit authored by owner-one.
+  const authoredHead = runCheck({
+    prAnswer: [pr(1)],
+    files: fileRows(["install.sh"]),
+    commits: [
+      commit({ sha: HEAD, author: ownerOne, committer: { login: "web-flow", type: "User" } }),
+    ],
+    reviews: [{ user: ownerOne, state: "APPROVED", commit_id: HEAD }],
+  });
+  assert.equal(authoredHead.status, 1, authoredHead.out);
+  assert.match(authoredHead.out, /::error::install\.sh needs approval/);
+
+  // PR opened by someone else, head commit committed by owner-one (author is someone).
+  const committedHead = runCheck({
+    prAnswer: [pr(1)],
+    files: fileRows(["install.sh"]),
+    commits: [
+      commit({ sha: HEAD, author: { login: "someone", type: "User" }, committer: ownerOne }),
+    ],
+    reviews: [{ user: ownerOne, state: "APPROVED", commit_id: HEAD }],
+  });
+  assert.equal(committedHead.status, 1, committedHead.out);
+  assert.match(committedHead.out, /::error::install\.sh needs approval/);
+
+  // owner-one authored an earlier commit in a multi-commit PR.
+  const authoredEarlier = runCheck({
+    prAnswer: [pr(1, { commits: 2 })],
+    files: fileRows(["install.sh"]),
+    commits: [
+      commit({ sha: PARENT, author: ownerOne, committer: ownerOne }),
+      commit({
+        sha: HEAD,
+        author: { login: "someone", type: "User" },
+        committer: { login: "someone", type: "User" },
+      }),
+    ],
+    reviews: [{ user: ownerOne, state: "APPROVED", commit_id: HEAD }],
+  });
+  assert.equal(authoredEarlier.status, 1, authoredEarlier.out);
+  assert.match(authoredEarlier.out, /::error::install\.sh needs approval/);
+
+  // An independent owner (owner-two) can still approve that PR.
+  const approvedByOther = runCheck({
+    prAnswer: [pr(1, { commits: 2 })],
+    files: fileRows(["install.sh"]),
+    commits: [
+      commit({ sha: PARENT, author: ownerOne, committer: ownerOne }),
+      commit({
+        sha: HEAD,
+        author: { login: "someone", type: "User" },
+        committer: { login: "someone", type: "User" },
+      }),
+    ],
+    reviews: [{ user: ownerTwo, state: "APPROVED", commit_id: HEAD }],
+  });
+  assert.equal(approvedByOther.status, 0, approvedByOther.out);
+  assert.match(approvedByOther.out, /install\.sh: approved by owner-two/);
+});
+
+test("bot, stale, or dismissed approvals do not satisfy protected paths", { skip }, () => {
+  const botReview = runCheck({
+    prAnswer: [pr(1)],
+    files: fileRows(["install.sh"]),
+    reviews: [{ user: { login: "owner-one", type: "Bot" }, state: "APPROVED", commit_id: HEAD }],
+  });
+  assert.equal(botReview.status, 1, botReview.out);
+
+  const staleReview = runCheck({
+    prAnswer: [pr(1)],
+    files: fileRows(["install.sh"]),
+    reviews: [
+      { user: { login: "owner-one", type: "User" }, state: "APPROVED", commit_id: OTHER_HEAD },
+    ],
+  });
+  assert.equal(staleReview.status, 1, staleReview.out);
+
+  const dismissedReview = runCheck({
+    prAnswer: [pr(1)],
+    files: fileRows(["install.sh"]),
+    reviews: [
+      { user: { login: "owner-one", type: "User" }, state: "APPROVED", commit_id: HEAD },
+      { user: { login: "owner-one", type: "User" }, state: "DISMISSED", commit_id: HEAD },
+    ],
+  });
+  assert.equal(dismissedReview.status, 1, dismissedReview.out);
 });
 
 // GitHub stops the list at 3000 files; the protected path is past the cut.
@@ -137,11 +281,43 @@ test("a PR without changed_files fails closed", { skip }, () => {
 
 test("a push while the files were listed fails closed", { skip }, () => {
   const run = runCheck({
-    prAnswer: { sequence: [[pr(1)], [pr(1, OTHER_HEAD)]] },
+    prAnswer: { sequence: [[pr(1)], [pr(1, { head: OTHER_HEAD })]] },
     files: fileRows(["README.md"]),
   });
   assert.equal(run.status, 1, run.out);
   assert.match(run.out, /::error::Could not list every changed file: the PR changed/);
+});
+
+test("a commit list cut short, missing head, or racing with a push fails closed", { skip }, () => {
+  const truncated = runCheck({
+    prAnswer: [pr(1, { commits: 251 })],
+    files: fileRows(["install.sh"]),
+    commits: [commit()],
+    reviews: [{ user: { login: "owner-one", type: "User" }, state: "APPROVED", commit_id: HEAD }],
+  });
+  assert.equal(truncated.status, 1, truncated.out);
+  assert.match(
+    truncated.out,
+    /::error::Could not list every PR commit: GitHub listed 1 of the 251/,
+  );
+
+  const missingHead = runCheck({
+    prAnswer: [pr(1, { commits: 1 })],
+    files: fileRows(["install.sh"]),
+    commits: [commit({ sha: OTHER_HEAD })],
+    reviews: [{ user: { login: "owner-one", type: "User" }, state: "APPROVED", commit_id: HEAD }],
+  });
+  assert.equal(missingHead.status, 1, missingHead.out);
+  assert.match(missingHead.out, /head commit .* was not present in the PR commits list/);
+
+  const pushedWhileListing = runCheck({
+    prAnswer: { sequence: [[pr(1)], [pr(1)], [pr(1, { head: OTHER_HEAD })]] },
+    files: fileRows(["install.sh"]),
+    commits: [commit()],
+    reviews: [{ user: { login: "owner-one", type: "User" }, state: "APPROVED", commit_id: HEAD }],
+  });
+  assert.equal(pushedWhileListing.status, 1, pushedWhileListing.out);
+  assert.match(pushedWhileListing.out, /Could not list every PR commit: the PR changed/);
 });
 
 test("a renamed file counts once and both its names are judged", { skip }, () => {
@@ -151,4 +327,50 @@ test("a renamed file counts once and both its names are judged", { skip }, () =>
   });
   assert.equal(run.status, 1, run.out);
   assert.match(run.out, /::error::install\.sh needs approval/);
+});
+
+test("protected-paths.yml re-evaluates on pull_request_review submitted/dismissed without checking out PR code", () => {
+  assert.match(
+    WORKFLOW,
+    /pull_request_review:\n {4}types: \[submitted, dismissed\]/,
+    "workflow must trigger on pull_request_review submitted and dismissed",
+  );
+  assert.match(WORKFLOW, /ref: \$\{\{ github\.event\.repository\.default_branch \}\}/);
+  assert.doesNotMatch(WORKFLOW, /pull_request\.head|head_ref|head\.sha/);
+});
+
+test("CODEOWNERS protects all security-critical paths", { skip }, () => {
+  const criticalFiles = [
+    "src/auth/login.ts",
+    "src/config.ts",
+    "src/config-files.ts",
+    "src/policy.ts",
+    "src/secrets.ts",
+    "src/secrets-file.ts",
+    "src/net/http.ts",
+    "src/agents/registry.ts",
+    "install.sh",
+    "install.ps1",
+    "package.json",
+    "package-lock.json",
+    "packaging/macos/entitlements.plist",
+    "scripts/release.mjs",
+    "scripts/offline-bundle.mjs",
+    "scripts/build-packages.mjs",
+    "scripts/build-prebuilt.mjs",
+    ".github/workflows/publish.yml",
+  ];
+  const run = runCheck({
+    prAnswer: [pr(criticalFiles.length)],
+    files: fileRows(criticalFiles),
+    codeowners: REAL_CODEOWNERS,
+  });
+  assert.equal(run.status, 1, run.out);
+  for (const file of criticalFiles) {
+    assert.match(
+      run.out,
+      new RegExp(`::error::${file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} needs approval`),
+      `${file} must require owner approval`,
+    );
+  }
 });
