@@ -231,32 +231,60 @@ test("fails closed on unknown settings and invalid setting values", () => {
 });
 
 const macOSPolicyPath = join(temporaryDirectory, "managed preferences.plist");
+const macOSUserPolicyPath = join(temporaryDirectory, "alice", "managed preferences.plist");
+const effectiveMacOSUserPolicyPath = "/Library/Managed Preferences/alice/com.aiand.cli.plist";
+const macOSScopes = [
+  { scope: "user", path: macOSUserPolicyPath, otherPath: macOSPolicyPath },
+  { scope: "device", path: macOSPolicyPath, otherPath: macOSUserPolicyPath },
+];
 
-function fakeMacOSPolicy({
-  uid = 0,
-  isFile = true,
-  lstatError,
-  result = { code: 0, stdout: "{}" },
-} = {}) {
+function macOSPolicyResult(settings) {
+  return { code: 0, stdout: JSON.stringify(settings) };
+}
+
+function fakeMacOSPolicy(files = {}) {
   const calls = [];
+  const lstatCalls = [];
   return {
     calls,
+    lstatCalls,
     fileSystem: {
-      lstat() {
-        if (lstatError) throw lstatError;
-        return { isFile: () => isFile, uid };
+      lstat(path) {
+        lstatCalls.push(path);
+        const file = files[path];
+        if (file === undefined) {
+          throw Object.assign(new Error("not found"), { code: "ENOENT" });
+        }
+        if (file.lstatError) throw file.lstatError;
+        return { isFile: () => file.isFile ?? true, uid: file.uid ?? 0 };
       },
     },
     async run(command, args, options) {
       calls.push({ command, args, options });
+      const file = files[args.at(-1)];
+      assert.ok(file, `plutil must not convert an absent policy: ${args.at(-1)}`);
+      const result = file.result ?? { code: 0, stdout: "{}" };
       if (result instanceof Error) throw result;
       return result;
     },
   };
 }
 
-function readMacOS(fake, path = macOSPolicyPath) {
-  return readMacOSPolicy({ path, fileSystem: fake.fileSystem, run: fake.run });
+function readMacOS(fake, path = macOSPolicyPath, userPath = macOSUserPolicyPath) {
+  return readMacOSPolicy({
+    path,
+    userPath,
+    userInfo: () => ({ username: "alice" }),
+    fileSystem: fake.fileSystem,
+    run: fake.run,
+  });
+}
+
+function macOSFiles(scope, file, validOther = false) {
+  return {
+    [scope.path]: file,
+    ...(validOther ? { [scope.otherPath]: { result: macOSPolicyResult({ language: "en" }) } } : {}),
+  };
 }
 
 async function assertMacOSPolicyError(readPolicy, { path = macOSPolicyPath, key, message } = {}) {
@@ -287,11 +315,15 @@ test("returns an empty lock set when macOS managed preferences are absent", asyn
     return { code: 0, stdout: "{}" };
   };
 
-  assert.deepEqual(await readMacOSPolicy({ fileSystem, run }), {
-    settings: {},
-    sources: {},
-  });
-  assert.deepEqual(lstatCalls, [MACOS_POLICY_PATH]);
+  assert.deepEqual(
+    await readMacOSPolicy({
+      userInfo: () => ({ username: "alice" }),
+      fileSystem,
+      run,
+    }),
+    { settings: {}, sources: {} },
+  );
+  assert.deepEqual(lstatCalls, [effectiveMacOSUserPolicyPath, MACOS_POLICY_PATH]);
   assert.equal(runCalls.length, 0);
 });
 
@@ -304,7 +336,7 @@ test("reads macOS managed preferences with system plutil and their plist path as
     selfUpdate: true,
   };
   const fake = fakeMacOSPolicy({
-    result: { code: 0, stdout: JSON.stringify(settings) },
+    [macOSPolicyPath]: { result: macOSPolicyResult(settings) },
   });
 
   assert.deepEqual(await readMacOS(fake), {
@@ -317,6 +349,7 @@ test("reads macOS managed preferences with system plutil and their plist path as
       selfUpdate: macOSPolicyPath,
     },
   });
+  assert.deepEqual(fake.lstatCalls, [macOSUserPolicyPath, macOSPolicyPath]);
   assert.deepEqual(fake.calls, [
     {
       command: "/usr/bin/plutil",
@@ -326,45 +359,154 @@ test("reads macOS managed preferences with system plutil and their plist path as
   ]);
 });
 
-test("locks only fields present in macOS managed preferences", async () => {
-  const settings = { allowedModels: ["model-a"], telemetry: false };
+test("reads macOS user managed preferences using the effective OS account name and their plist path as lock source", async () => {
+  const settings = {
+    baseUrl: "https://user-managed.example",
+    allowedAgents: ["opencode"],
+    telemetry: false,
+  };
   const fake = fakeMacOSPolicy({
-    result: { code: 0, stdout: JSON.stringify(settings) },
+    [effectiveMacOSUserPolicyPath]: { result: macOSPolicyResult(settings) },
+  });
+
+  assert.deepEqual(
+    await readMacOSPolicy({
+      path: macOSPolicyPath,
+      userInfo: () => ({ username: "alice" }),
+      fileSystem: fake.fileSystem,
+      run: fake.run,
+    }),
+    {
+      settings,
+      sources: {
+        baseUrl: effectiveMacOSUserPolicyPath,
+        allowedAgents: effectiveMacOSUserPolicyPath,
+        telemetry: effectiveMacOSUserPolicyPath,
+      },
+    },
+  );
+  assert.deepEqual(fake.lstatCalls, [effectiveMacOSUserPolicyPath, macOSPolicyPath]);
+  assert.deepEqual(fake.calls, [
+    {
+      command: "/usr/bin/plutil",
+      args: ["-convert", "json", "-o", "-", effectiveMacOSUserPolicyPath],
+      options: { timeoutMs: 10_000 },
+    },
+  ]);
+});
+
+test("macOS device policy overrides user policy setting by setting with accurate sources", async () => {
+  const user = {
+    baseUrl: "https://user-managed.example",
+    allowedAgents: ["opencode"],
+    allowedModels: ["user-model"],
+    telemetry: true,
+    verbosity: "quiet",
+  };
+  const device = {
+    baseUrl: "https://device-managed.example",
+    allowedModels: [],
+    selfUpdate: true,
+    telemetry: false,
+  };
+  const fake = fakeMacOSPolicy({
+    [macOSUserPolicyPath]: { result: macOSPolicyResult(user) },
+    [macOSPolicyPath]: { result: macOSPolicyResult(device) },
   });
 
   const loaded = await readMacOS(fake);
   assert.deepEqual(loaded, {
-    settings,
-    sources: { allowedModels: macOSPolicyPath, telemetry: macOSPolicyPath },
+    settings: {
+      baseUrl: device.baseUrl,
+      allowedAgents: user.allowedAgents,
+      allowedModels: [],
+      selfUpdate: true,
+      telemetry: false,
+      verbosity: user.verbosity,
+    },
+    sources: {
+      baseUrl: macOSPolicyPath,
+      allowedAgents: macOSUserPolicyPath,
+      allowedModels: macOSPolicyPath,
+      selfUpdate: macOSPolicyPath,
+      telemetry: macOSPolicyPath,
+      verbosity: macOSUserPolicyPath,
+    },
   });
-  for (const key of ["baseUrl", "allowedAgents", "selfUpdate"]) {
-    assert.equal(Object.hasOwn(loaded.settings, key), false);
-    assert.equal(Object.hasOwn(loaded.sources, key), false);
+  assert.equal(loaded.settings.telemetry, false);
+  assert.deepEqual(loaded.settings.allowedModels, []);
+  assert.deepEqual(fake.lstatCalls, [macOSUserPolicyPath, macOSPolicyPath]);
+  assert.deepEqual(
+    fake.calls.map((call) => call.args.at(-1)),
+    [macOSUserPolicyPath, macOSPolicyPath],
+  );
+});
+
+test("locks only fields present in macOS managed preferences", async () => {
+  for (const scope of macOSScopes) {
+    const settings = { allowedModels: ["model-a"], telemetry: false };
+    const fake = fakeMacOSPolicy(macOSFiles(scope, { result: macOSPolicyResult(settings) }));
+
+    const loaded = await readMacOS(fake);
+    assert.deepEqual(loaded, {
+      settings,
+      sources: { allowedModels: scope.path, telemetry: scope.path },
+    });
+    for (const key of ["baseUrl", "allowedAgents", "selfUpdate"]) {
+      assert.equal(Object.hasOwn(loaded.settings, key), false, scope.scope);
+      assert.equal(Object.hasOwn(loaded.sources, key), false, scope.scope);
+    }
   }
 });
 
 test("rejects macOS managed preferences that are not root-owned regular files", async () => {
-  for (const inspection of [
-    { uid: 1000, isFile: true },
-    { uid: 0, isFile: false },
-  ]) {
-    const fake = fakeMacOSPolicy(inspection);
-    await assertMacOSPolicyError(() => readMacOS(fake), {
-      message: `Managed policy "${macOSPolicyPath}" must be a regular file owned by root.`,
-    });
-    assert.equal(fake.calls.length, 0);
+  for (const scope of macOSScopes) {
+    for (const inspection of [
+      { uid: 1000, isFile: true },
+      { uid: 0, isFile: false },
+    ]) {
+      for (const validOther of [false, true]) {
+        const fake = fakeMacOSPolicy(macOSFiles(scope, inspection, validOther));
+        await assertMacOSPolicyError(() => readMacOS(fake), {
+          path: scope.path,
+          message: `Managed policy "${scope.path}" must be a regular file owned by root.`,
+        });
+        assert.equal(
+          fake.calls.some((call) => call.args.at(-1) === scope.path),
+          false,
+          scope.scope,
+        );
+        if (!validOther) assert.equal(fake.calls.length, 0, scope.scope);
+      }
+    }
   }
 });
 
 test("fails closed when macOS managed preferences cannot be inspected", async () => {
-  const fake = fakeMacOSPolicy({
-    lstatError: Object.assign(new Error("permission denied"), { code: "EACCES" }),
-  });
+  for (const scope of macOSScopes) {
+    for (const validOther of [false, true]) {
+      const fake = fakeMacOSPolicy(
+        macOSFiles(
+          scope,
+          {
+            lstatError: Object.assign(new Error("permission denied"), { code: "EACCES" }),
+          },
+          validOther,
+        ),
+      );
 
-  await assertMacOSPolicyError(() => readMacOS(fake), {
-    message: `Managed policy "${macOSPolicyPath}" could not be inspected.`,
-  });
-  assert.equal(fake.calls.length, 0);
+      await assertMacOSPolicyError(() => readMacOS(fake), {
+        path: scope.path,
+        message: `Managed policy "${scope.path}" could not be inspected.`,
+      });
+      assert.equal(
+        fake.calls.some((call) => call.args.at(-1) === scope.path),
+        false,
+        scope.scope,
+      );
+      if (!validOther) assert.equal(fake.calls.length, 0, scope.scope);
+    }
+  }
 });
 
 test("fails closed when macOS managed preferences cannot be converted", async () => {
@@ -375,33 +517,64 @@ test("fails closed when macOS managed preferences cannot be converted", async ()
     { code: 2, stdout: "" },
   ];
 
-  for (const result of failures) {
-    const fake = fakeMacOSPolicy({ result });
-    await assertMacOSPolicyError(() => readMacOS(fake), {
-      message: `Managed policy "${macOSPolicyPath}" could not be read with plutil.`,
-    });
-    assert.equal(fake.calls.length, 1);
+  for (const scope of macOSScopes) {
+    for (const result of failures) {
+      for (const validOther of [false, true]) {
+        const fake = fakeMacOSPolicy(macOSFiles(scope, { result }, validOther));
+        await assertMacOSPolicyError(() => readMacOS(fake), {
+          path: scope.path,
+          message: `Managed policy "${scope.path}" could not be read with plutil.`,
+        });
+        assert.equal(
+          fake.calls.filter((call) => call.args.at(-1) === scope.path).length,
+          1,
+          scope.scope,
+        );
+      }
+    }
   }
 });
 
 test("fails closed on malformed macOS plutil output and non-object roots", async () => {
-  for (const stdout of ["", '{"baseUrl":', "null", "[]", '"managed"', "42"]) {
-    const fake = fakeMacOSPolicy({ result: { code: 0, stdout } });
-    const message = ["null", "[]", '"managed"', "42"].includes(stdout)
-      ? `Managed policy "${macOSPolicyPath}" must contain one JSON object.`
-      : `Managed policy "${macOSPolicyPath}" is not valid JSON.`;
-    await assertMacOSPolicyError(() => readMacOS(fake), { message });
+  for (const scope of macOSScopes) {
+    for (const stdout of ["", '{"baseUrl":', "null", "[]", '"managed"', "42"]) {
+      for (const validOther of [false, true]) {
+        const fake = fakeMacOSPolicy(
+          macOSFiles(scope, { result: { code: 0, stdout } }, validOther),
+        );
+        const message = ["null", "[]", '"managed"', "42"].includes(stdout)
+          ? `Managed policy "${scope.path}" must contain one JSON object.`
+          : `Managed policy "${scope.path}" is not valid JSON.`;
+        await assertMacOSPolicyError(() => readMacOS(fake), {
+          path: scope.path,
+          message,
+        });
+      }
+    }
   }
 });
 
 test("fails closed on unknown and invalid macOS managed-preference settings", async () => {
-  const unknown = fakeMacOSPolicy({
-    result: {
-      code: 0,
-      stdout: JSON.stringify({ baseUrl: "https://managed.example", unexpected: true }),
-    },
-  });
-  await assertMacOSPolicyError(() => readMacOS(unknown), { key: "unexpected" });
+  for (const scope of macOSScopes) {
+    for (const validOther of [false, true]) {
+      const unknown = fakeMacOSPolicy(
+        macOSFiles(
+          scope,
+          {
+            result: macOSPolicyResult({
+              baseUrl: "https://managed.example",
+              unexpected: true,
+            }),
+          },
+          validOther,
+        ),
+      );
+      await assertMacOSPolicyError(() => readMacOS(unknown), {
+        path: scope.path,
+        key: "unexpected",
+      });
+    }
+  }
 
   const invalidSettings = [
     ["baseUrl", 42],
@@ -419,19 +592,26 @@ test("fails closed on unknown and invalid macOS managed-preference settings", as
     ["allowedModels", ["valid-model", 42]],
     ["allowedAgents", [null]],
   ];
-  for (const [key, value] of invalidSettings) {
-    const fake = fakeMacOSPolicy({
-      result: {
-        code: 0,
-        stdout: JSON.stringify({
-          baseUrl: "https://managed.example",
-          allowedModels: ["valid-model"],
-          telemetry: false,
-          [key]: value,
-        }),
-      },
-    });
-    await assertMacOSPolicyError(() => readMacOS(fake), { key });
+  for (const scope of macOSScopes) {
+    for (const [key, value] of invalidSettings) {
+      for (const validOther of [false, true]) {
+        const fake = fakeMacOSPolicy(
+          macOSFiles(
+            scope,
+            {
+              result: macOSPolicyResult({
+                baseUrl: "https://managed.example",
+                allowedModels: ["valid-model"],
+                telemetry: false,
+                [key]: value,
+              }),
+            },
+            validOther,
+          ),
+        );
+        await assertMacOSPolicyError(() => readMacOS(fake), { path: scope.path, key });
+      }
+    }
   }
 });
 

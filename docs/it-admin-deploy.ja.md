@@ -251,8 +251,15 @@ CLI が理解できないポリシーを無視することはありません。�
 | OS | 場所 | 優先順位 |
 | --- | --- | --- |
 | Windows | `HKLM\Software\Policies\aiand\cli`、次に `HKCU\Software\Policies\aiand\cli` | 設定ごとに、マシンがユーザーより優先されます。 |
-| macOS | `/Library/Managed Preferences/com.aiand.cli.plist`（ドメイン `com.aiand.cli`）。デバイススコープの構成プロファイルで配布します | root が所有する通常のファイルである必要があります。 |
+| macOS | ユーザー: `/Library/Managed Preferences/<username>/com.aiand.cli.plist`。デバイス: `/Library/Managed Preferences/com.aiand.cli.plist`（ドメイン `com.aiand.cli`） | 設定ごとに、デバイスがユーザーより優先されます。どちらのファイルも root が所有する通常のファイルである必要があります。 |
 | Linux | `/etc/aiand/policy.json` | root が所有する通常のファイルである必要があります。 |
+
+macOS のユーザーパスの `<username>` は、環境変数やホームディレクトリ名ではなく、
+有効な OS アカウントのユーザー名に置き換わります。CLI はユーザー plist、デバイス
+plist の順に読み込みます。同じ設定が両方にある場合は、明示的な `false` や空の
+リストを含めてデバイスの値と出所パスが優先されます。片方のファイルにだけある設定は
+そのファイルのパスを出所として残るため、`aiand status` と `locks` には各ロックの
+元になった正確な plist が表示されます。
 
 ### グループポリシー
 
@@ -322,7 +329,10 @@ reg add HKLM\Software\Policies\aiand\cli /v language /t REG_SZ /d "en" /f
 - **その他の MDM**: `com.aiand.cli` ドメインのカスタムプロファイルまたはカスタム設定の
   ペイロードを、デバイス（コンピューター）レベルで配布します。
 
-ユーザースコープのプロファイルは CLI が読む場所に届かないため、効果がありません。
+ユーザースコープの管理設定を配布する場合も、同じ `com.aiand.cli` ドメインを上記の
+ユーザー plist に書き込みます。同梱の `.mobileconfig` は従来どおり既存のデバイス
+plist を対象とするデバイススコープのプロファイルであり、ユーザースコープの
+mobileconfig は追加されていません。
 
 ### Linux
 
