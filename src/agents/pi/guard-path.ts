@@ -70,11 +70,23 @@ export async function ensurePiKeyExportGuardPath(opts: GuardPathOptions = {}): P
   if ((await gitWorkTreeFor(target)) !== null) {
     return PI_KEY_EXPORT_GUARD_PATH;
   }
-  const assetText = opts.readAsset
-    ? opts.readAsset(PI_GUARD_ASSET_KEY)
-    : getAsset(PI_GUARD_ASSET_KEY, "utf8");
 
   const existing = await lstat(target).catch(() => null);
+  if (existing !== null && !existing.isFile() && !existing.isSymbolicLink()) {
+    return PI_KEY_EXPORT_GUARD_PATH;
+  }
+
+  let assetText: string;
+  if (opts.readAsset) {
+    assetText = opts.readAsset(PI_GUARD_ASSET_KEY);
+  } else {
+    try {
+      assetText = getAsset(PI_GUARD_ASSET_KEY, "utf8");
+    } catch {
+      return PI_KEY_EXPORT_GUARD_PATH;
+    }
+  }
+
   if (existing?.isSymbolicLink()) {
     await unlink(target);
   } else if (existing?.isFile()) {
@@ -86,6 +98,13 @@ export async function ensurePiKeyExportGuardPath(opts: GuardPathOptions = {}): P
     }
   }
 
-  await writeFileAtomic(target, assetText, { mode: PRIVATE_FILE_MODE });
+  try {
+    await writeFileAtomic(target, assetText, { mode: PRIVATE_FILE_MODE });
+  } catch (error) {
+    if (error && typeof error === "object" && "code" in error && error.code === "EISDIR") {
+      return PI_KEY_EXPORT_GUARD_PATH;
+    }
+    throw error;
+  }
   return target;
 }

@@ -1,4 +1,4 @@
-import { realpathSync, statSync } from "node:fs";
+import { lstatSync, realpathSync, statSync } from "node:fs";
 import { userInfo } from "node:os";
 import { dirname, isAbsolute, resolve, win32 } from "node:path";
 import { isSea } from "node:sea";
@@ -192,6 +192,12 @@ function canonicalPath(value: string): string {
 
 function matchesRunningSeaExecutable(command: unknown): boolean {
   if (!isSeaRuntime() || typeof command !== "string" || !isAbsoluteCommand(command)) return false;
+  try {
+    if (lstatSync(command).isSymbolicLink()) return false;
+  } catch {
+    return false;
+  }
+  if (programName(process.execPath) !== programName(command)) return false;
   const a = canonicalPath(command);
   const b = canonicalPath(process.execPath);
   return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;

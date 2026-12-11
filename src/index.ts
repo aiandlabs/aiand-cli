@@ -134,12 +134,18 @@ export function updateInstallHint(opts?: {
   const sea = opts?.sea ?? isSea();
   const launched =
     opts?.launched ?? (sea ? (opts?.execPath ?? process.execPath) : (process.argv[1] ?? ""));
-  const root = installerRoot(launched, opts?.aiandDir ?? process.env.AIAND_DIR, sea, platform);
+  const home = (opts?.home ?? homedir()).replace(/[\\/]+$/, "");
+  const root = installerRoot(
+    launched,
+    opts?.aiandDir ?? process.env.AIAND_DIR,
+    sea,
+    platform,
+    home,
+  );
   if (root === undefined) return "npm install -g @aiand/cli@latest";
   if (platform === "win32") {
     return `powershell -NoProfile -ExecutionPolicy Bypass -File "${root}\\install.ps1" update`;
   }
-  const home = (opts?.home ?? homedir()).replace(/\/+$/, "");
   const script =
     root === `${home}/.aiand/cli` ? "~/.aiand/cli/install.sh" : shellQuote(`${root}/install.sh`);
   return `bash ${script} update`;
@@ -152,6 +158,7 @@ function installerRoot(
   aiandDir: string | undefined,
   sea: boolean,
   platform: NodeJS.Platform,
+  home: string,
 ): string | undefined {
   const normalized = launched.replace(/\\/g, "/");
   const normalizedCheck = platform === "win32" ? normalized.toLowerCase() : normalized;
@@ -164,7 +171,20 @@ function installerRoot(
   if (entry === undefined) return undefined;
   const root = launched.slice(0, launched.length - entry.length);
   const normalizedRoot = normalizedCheck.slice(0, normalizedCheck.length - entry.length);
-  if (normalizedRoot.includes("/.aiand/")) return root;
+  if (sea) {
+    const homeNorm = home.replace(/\\/g, "/");
+    const homeCheck = platform === "win32" ? homeNorm.toLowerCase() : homeNorm;
+    if (normalizedRoot === `${homeCheck}/.aiand/cli`) return root;
+    if (
+      platform === "win32" &&
+      !/^[a-z]:\//.test(homeCheck) &&
+      /^[a-z]:\/users\/[^/]+\/\.aiand\/cli$/.test(normalizedRoot)
+    ) {
+      return root;
+    }
+  } else if (normalizedRoot.includes("/.aiand/")) {
+    return root;
+  }
   const dir = aiandDir?.replace(/\\/g, "/").replace(/\/+$/, "");
   const dirCheck = platform === "win32" ? dir?.toLowerCase() : dir;
   return dirCheck && normalizedRoot === dirCheck ? root : undefined;

@@ -529,6 +529,16 @@ describe("updateInstallHint", () => {
       }),
       "npm install -g @aiand/cli@latest",
     );
+    assert.equal(
+      updateInstallHint({
+        platform: "linux",
+        execPath: "/tmp/.aiand/cli/aiand",
+        aiandDir: "",
+        sea: true,
+        home: "/srv/u",
+      }),
+      "npm install -g @aiand/cli@latest",
+    );
   });
 });
 

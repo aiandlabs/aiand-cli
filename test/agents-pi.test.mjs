@@ -316,6 +316,16 @@ describe("pi adapter", () => {
     assert.equal(existsSync(join(repoCfg, "pi-guard.mjs")), false);
     assert.equal(fallbackInRepo, PI_KEY_EXPORT_GUARD_PATH);
 
+    // A directory at pi-guard.mjs falls back cleanly without throwing.
+    const dirBlockerCfg = join(process.env.AIAND_HOME, "dir-blocker-cfg");
+    mkdirSync(join(dirBlockerCfg, "pi-guard.mjs"), { recursive: true });
+    const fallbackOnDir = await ensurePiKeyExportGuardPath({
+      sea: true,
+      configDir: dirBlockerCfg,
+      readAsset,
+    });
+    assert.equal(fallbackOnDir, PI_KEY_EXPORT_GUARD_PATH);
+
     // wipeConfigDir recognizes and deletes pi-guard.mjs cleanly.
     writeFileSync(join(seaConfigDir, ".aiand-config"), "id: 0123456789abcdef0123456789abcdef\n");
     const wiped = await wipeConfigDir(seaConfigDir, {
