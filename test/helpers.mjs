@@ -13,7 +13,7 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import {
   chmodSync,
@@ -469,11 +469,26 @@ export function seedCatalogCache(
     baseUrl = CLOSED_URL,
     models = [catalogModel("zai-org/glm-5.3"), catalogModel("other/model")],
     opencodeModels = { "zai-org/glm-5.3": { id: "zai-org/glm-5.3", name: "GLM 5.3" } },
+    apiKey = FAKE_API_KEY,
+    policyRestricted = false,
+    skipScoped = false,
   } = {},
 ) {
   mkdirSync(cfg, { recursive: true });
   const fetchedAt = Date.now();
   writeFileSync(join(cfg, "model-catalog.json"), JSON.stringify({ fetchedAt, baseUrl, models }));
+  if (!skipScoped && apiKey) {
+    const scope = `key:${createHash("sha256").update(apiKey).digest("hex").slice(0, 16)}`;
+    const scopedPath = join(cfg, "model-catalog-scoped.json");
+    let existing = {};
+    try {
+      existing = JSON.parse(readFileSync(scopedPath, "utf8"));
+    } catch {
+      existing = {};
+    }
+    existing[`${scope}|${baseUrl}`] = { fetchedAt, baseUrl, models, policyRestricted };
+    writeFileSync(scopedPath, JSON.stringify(existing));
+  }
   writeFileSync(
     join(cfg, "opencode-api.json"),
     JSON.stringify({ fetchedAt, baseUrl, models: opencodeModels }),

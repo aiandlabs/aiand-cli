@@ -298,6 +298,7 @@ pwsh -ExecutionPolicy Bypass -File "$env:USERPROFILE\.aiand\cli\install.ps1" uni
 | command | `init` | - | エージェントを検出して ai& に接続 |
 | command | `restore` | - | aiand 導入前の設定スナップショットを復元 |
 | command | `status` | - | 認証とエージェントの接続状態を表示 |
+| command | `sync` | - | 接続済みエージェントを許可モデルと同期 |
 | command | `run-agent` | - | 1 回のセッションだけ、コーディングエージェントを ai& で実行 |
 | command | `key` | - | 現在有効なセッションキーを表示 |
 | agent | `opencode` | `code` | OpenCode コーディングエージェント |
@@ -381,7 +382,21 @@ pwsh -ExecutionPolicy Bypass -File "$env:USERPROFILE\.aiand\cli\install.ps1" uni
 | command:restore | `--help` | `-h` | no | このヘルプを表示 |
 | command:status | `--json` | - | no | 認証と接続状態を機械可読形式で出力 |
 | command:status | `--local` | - | no | API を呼ばずキャッシュ済みの ID 情報を読み込み |
+| command:status | `--verbose` | - | no | 接続済みエージェントのポリシーとスロットの詳細を表示 |
+| command:status | `--quiet` | `-q` | no | 通知を最小限に抑える |
 | command:status | `--profile` | - | yes | 特定のプロファイルの状態を表示 |
+| command:status | `--help` | `-h` | no | このヘルプを表示 |
+| command:sync | `--model` | - | yes | 同期するエージェントに許可モデルを固定 |
+| command:sync | `--yes` | - | no | 確認を省いて推奨モデルを適用 |
+| command:sync | `--dry-run` | - | no | 書き込まずに予定の変更を表示 |
+| command:sync | `--check` | - | no | ドリフトがある場合に非ゼロで終了（読み取り専用） |
+| command:sync | `--force` | - | no | アプリがメモリ内に設定を保持している場合に終了ガードを回避 |
+| command:sync | `--verbose` | - | no | すべてのスロット・設定パス・削除対象モデルを表示 |
+| command:sync | `--quiet` | `-q` | no | 通知を最小限に抑える |
+| command:sync | `--json` | - | no | 機械可読形式で出力 |
+| command:sync | `--profile` | - | yes | 保存済みプロファイルを使用 |
+| command:sync | `--base-url` | - | yes | 別の API エンドポイントを指定 |
+| command:sync | `--help` | `-h` | no | このヘルプを表示 |
 | command:run-agent | `--model` | - | yes | エージェントが使うすべてのモデルにカタログのモデルを指定 |
 | command:run-agent | `--fast-model` | - | yes | バックグラウンド呼び出し用に別モデルを指定（Claude Code） |
 | command:run-agent | `--profile` | - | yes | 保存済みプロファイルを使用 |
@@ -446,6 +461,24 @@ pwsh -ExecutionPolicy Bypass -File "$env:USERPROFILE\.aiand\cli\install.ps1" uni
 | agent:jouzu | `--profile` | - | yes | 保存済みプロファイルを使用 |
 | agent:jouzu | `--base-url` | - | yes | 別の API エンドポイントを指定 |
 | agent:jouzu | `--help` | `-h` | no | このヘルプを表示 |
+| agent:opencode | `--verbose` | - | no | ポリシーとスロットの詳細を表示 |
+| agent:opencode | `--quiet` | `-q` | no | 通知を最小限に抑える |
+| agent:claude | `--verbose` | - | no | ポリシーとスロットの詳細を表示 |
+| agent:claude | `--quiet` | `-q` | no | 通知を最小限に抑える |
+| agent:codex | `--verbose` | - | no | ポリシーとスロットの詳細を表示 |
+| agent:codex | `--quiet` | `-q` | no | 通知を最小限に抑える |
+| agent:pi | `--verbose` | - | no | ポリシーとスロットの詳細を表示 |
+| agent:pi | `--quiet` | `-q` | no | 通知を最小限に抑える |
+| agent:omp | `--verbose` | - | no | ポリシーとスロットの詳細を表示 |
+| agent:omp | `--quiet` | `-q` | no | 通知を最小限に抑える |
+| agent:copilot | `--verbose` | - | no | ポリシーとスロットの詳細を表示 |
+| agent:copilot | `--quiet` | `-q` | no | 通知を最小限に抑える |
+| agent:copilot-app | `--verbose` | - | no | ポリシーとスロットの詳細を表示 |
+| agent:copilot-app | `--quiet` | `-q` | no | 通知を最小限に抑える |
+| agent:hermes | `--verbose` | - | no | ポリシーとスロットの詳細を表示 |
+| agent:hermes | `--quiet` | `-q` | no | 通知を最小限に抑える |
+| agent:jouzu | `--verbose` | - | no | ポリシーとスロットの詳細を表示 |
+| agent:jouzu | `--quiet` | `-q` | no | 通知を最小限に抑える |
 
 ### プロンプトの実行
 

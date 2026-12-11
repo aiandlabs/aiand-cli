@@ -68,6 +68,14 @@
 無効または未構成: CLI は AIAND_PROXY_PAC、次にオペレーティングシステムのプロキシ設定を読み取ります。
 
 レジストリ値: Software\Policies\aiand\cli の proxyPac（REG_SZ）。</string>
+      <string id="verbosity">ポリシーと構成ドリフト通知の詳細度</string>
+      <string id="verbosity_Explain">モデルポリシー通知、「aiand status」、「aiand sync」 の既定の詳細度です（「quiet」、「normal」、「verbose」）。
+
+有効: 「--verbose」/「--quiet」 フラグや 「AIAND_VERBOSITY」 環境変数が指定されていない場合の既定の詳細度を設定します。
+
+無効または未構成: ユーザー設定の詳細度、または 「normal」 を使います。
+
+レジストリ値: Software\Policies\aiand\cli の verbosity（REG_SZ）。</string>
     </stringTable>
     <presentationTable>
       <presentation id="baseUrl"><textBox refId="baseUrl"><label>エンドポイント URL</label></textBox></presentation>
@@ -75,6 +83,7 @@
       <presentation id="allowedAgents"><multiTextBox refId="allowedAgents">エージェント ID（1 行に 1 つ）</multiTextBox></presentation>
       <presentation id="downloadMirror"><textBox refId="downloadMirror"><label>ミラーのベース URL</label></textBox></presentation>
       <presentation id="proxyPac"><textBox refId="proxyPac"><label>PAC の URL または auto</label></textBox></presentation>
+      <presentation id="verbosity"><textBox refId="verbosity"><label>詳細度（quiet、normal、または verbose）</label></textBox></presentation>
     </presentationTable>
   </resources>
 </policyDefinitionResources>

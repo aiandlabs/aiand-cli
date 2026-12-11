@@ -219,6 +219,31 @@ export const POLICY_SETTINGS = [
       ],
     },
   },
+  {
+    name: "verbosity",
+    kind: "text",
+    example: "verbose",
+    en: {
+      title: "Policy and drift notice verbosity",
+      label: "Verbosity (quiet, normal, or verbose)",
+      explain: [
+        "Default detail level for model-policy notices, `aiand status`, and `aiand sync`: `quiet`, `normal`, or `verbose`.",
+        "Enabled: sets the default verbosity when no `--verbose`/`--quiet` flag or `AIAND_VERBOSITY` environment variable is given.",
+        "Disabled or Not configured: uses the user's configured verbosity or `normal`.",
+        `Registry value: verbosity (REG_SZ) under ${REGISTRY_KEY}.`,
+      ],
+    },
+    ja: {
+      title: "ポリシーと構成ドリフト通知の詳細度",
+      label: "詳細度（quiet、normal、または verbose）",
+      explain: [
+        "モデルポリシー通知、`aiand status`、`aiand sync` の既定の詳細度です（`quiet`、`normal`、`verbose`）。",
+        "有効: `--verbose`/`--quiet` フラグや `AIAND_VERBOSITY` 環境変数が指定されていない場合の既定の詳細度を設定します。",
+        "無効または未構成: ユーザー設定の詳細度、または `normal` を使います。",
+        `レジストリ値: ${REGISTRY_KEY} の verbosity（REG_SZ）。`,
+      ],
+    },
+  },
 ];
 
 const STRINGS = {

@@ -1,9 +1,10 @@
 import {
-  getCatalog,
   toolCallingCatalog,
   validateAllowedCatalogModel,
   type validateCatalogModel,
 } from "../agents/catalog.js";
+import { buildComplianceContext, inspectAgentCompliance } from "../agents/compliance.js";
+import { formatDriftNotice, runPreLaunchComplianceCheck } from "../agents/drift-ui.js";
 import {
   agentBaseEnv,
   installIfMissing,
@@ -12,16 +13,25 @@ import {
 } from "../agents/launch.js";
 import { proxyNoteForOn } from "../agents/proxy-support.js";
 import { AGENTS } from "../agents/registry.js";
-import { agentOff, agentOn, agentStatus, sessionCatalog } from "../agents/setup.js";
+import {
+  agentOff,
+  agentOn,
+  agentStatus,
+  requireSignedInCatalog,
+  resolveSignedInCatalog,
+} from "../agents/setup.js";
 import type { AgentAdapter, Verb } from "../agents/types.js";
 import { applyManagedEndpoint, requireSessionKey } from "../auth/session.js";
 import { bool, type Parsed, parse, str } from "../cli/args.js";
 import { CliError } from "../cli/errors.js";
 import { err, fields, json, out, printNotes, safeLine, style, styled } from "../cli/output.js";
+import { resolveVerbosity } from "../cli/verbosity.js";
 import { agentHome, normalizeBaseUrl, resolveProfile } from "../config.js";
 import { BRIDGE_MARKER } from "../net/system-bridge.js";
-import { readManagedPolicy } from "../policy.js";
+import { type LoadedPolicy, readManagedPolicy } from "../policy.js";
 import { run as runSession } from "./run-agent.js";
+
+const OPEN_CATALOG_TIMEOUT_MS = 3_000;
 
 const VERBS: Verb[] = ["on", "off", "status"];
 
@@ -32,6 +42,8 @@ export function agentHelp(adapter: AgentAdapter): string {
       ? ["      --fast-model <id>   a separate model for background calls (default: --model)"]
       : []),
     "      --force             escape quit-guards when the app holds config in memory",
+    "      --verbose           show full compliance and slot details",
+    "  -q, --quiet             minimal notices",
     "      --json              machine-readable output",
     "      --profile <name>    use a stored profile",
     "      --base-url <url>    point at a different API endpoint",
@@ -88,6 +100,8 @@ export async function runAgentCommand(
     model: { type: "string" },
     "fast-model": { type: "string" },
     force: { type: "boolean", default: false },
+    verbose: { type: "boolean", default: false },
+    quiet: { type: "boolean", short: "q", default: false },
   } as const;
   const parsed = parse([...argv, ...globalArgs], options);
 
@@ -106,7 +120,7 @@ export async function runAgentCommand(
     case "off":
       return runOff(adapter, parsed, jsonOut);
     case "status":
-      return runStatus(adapter, jsonOut);
+      return runStatus(adapter, parsed, jsonOut);
   }
 }
 
@@ -115,18 +129,59 @@ async function runOpen(
   passthrough: string[],
   globalArgs: string[],
 ): Promise<void> {
-  const target = parse(globalArgs);
+  const target = parse(globalArgs, {
+    verbose: { type: "boolean", default: false },
+    quiet: { type: "boolean", short: "q", default: false },
+  });
   const profile = str(target, "profile");
   const retarget = profile !== undefined || str(target, "base-url") !== undefined;
+  const policy = await readManagedPolicy();
+  const verbosity = resolveVerbosity({
+    flagQuiet: bool(target, "quiet"),
+    flagVerbose: bool(target, "verbose"),
+    policyVerbosity: policy.settings.verbosity,
+    profileVerbosity: resolveProfile(profile).verbosity,
+  });
   if (adapter.openLaunchesSession) {
     await installIfMissing(adapter);
+    // If a persistent config is also wired and has blocked slots, reconcile it
+    // cleanly before starting the session so plain launches stay compliant too.
+    const wiredProbe = await adapter.probe().catch(() => undefined);
+    if (wiredProbe?.active && !wiredProbe.statusError) {
+      applyManagedEndpoint(policy, profile);
+      const resolved = resolveProfile(profile);
+      const session = await requireSessionKey(profile).catch(() => null);
+      if (session) {
+        const signedIn = await resolveSignedInCatalog(session.key, resolved.apiUrl, {
+          timeoutMs: OPEN_CATALOG_TIMEOUT_MS,
+        }).catch(() => null);
+        if (signedIn) {
+          const ctx = buildComplianceContext(
+            toolCallingCatalog(signedIn.models),
+            policy,
+            signedIn.policyRestricted,
+          );
+          const compliance = await inspectAgentCompliance(adapter, ctx);
+          if (compliance && compliance.state === "drifted") {
+            const outcome = await runPreLaunchComplianceCheck({
+              adapter,
+              compliance,
+              ctx,
+              verbosity,
+              profile,
+              profileModel: resolved.model,
+            });
+            if (!outcome.proceeded) return;
+          }
+        }
+      }
+    }
     const flags = ["profile", "base-url"].flatMap((flag) => {
       const value = str(target, flag);
       return value === undefined ? [] : [`--${flag}`, value];
     });
     return runSession([adapter.id, ...flags, "--", ...passthrough]);
   }
-  const policy = await readManagedPolicy();
   applyManagedEndpoint(policy, profile);
   await installIfMissing(adapter);
   const probe = retarget ? undefined : await adapter.probe();
@@ -144,8 +199,8 @@ async function runOpen(
     if (requestedModel !== undefined) {
       const { key } = await requireSessionKey(profile);
       const { apiUrl } = resolveProfile(profile);
-      const signedInCatalog = await sessionCatalog(key, apiUrl);
-      const catalog = toolCallingCatalog(signedInCatalog ?? (await getCatalog(apiUrl)));
+      const signedIn = await requireSignedInCatalog(key, apiUrl);
+      const catalog = toolCallingCatalog(signedIn.models);
       const validateModel: typeof validateCatalogModel = validateAllowedCatalogModel;
       validateModel(catalog, requestedModel);
       if (probe.model !== null && probe.model !== requestedModel) {
@@ -178,8 +233,39 @@ async function runOpen(
     err(style.green(`${adapter.label} is now using ai&.`));
     printNotes(result.warnings);
   } else {
-    await requireSessionKey(profile);
-    printNotes((await adapter.refreshModels?.()) ?? []);
+    const session = await requireSessionKey(profile);
+    const resolved = resolveProfile(profile);
+    const signedIn = await resolveSignedInCatalog(session.key, resolved.apiUrl, {
+      timeoutMs: OPEN_CATALOG_TIMEOUT_MS,
+    }).catch(() => null);
+    if (signedIn) {
+      const ctx = buildComplianceContext(
+        toolCallingCatalog(signedIn.models),
+        policy,
+        signedIn.policyRestricted,
+      );
+      const compliance = await inspectAgentCompliance(adapter, ctx);
+      if (compliance) {
+        const outcome = await runPreLaunchComplianceCheck({
+          adapter,
+          compliance,
+          ctx,
+          verbosity,
+          profile,
+          profileModel: resolved.model,
+        });
+        if (!outcome.proceeded) return;
+        // When slots were verified and no picker prune ran inside the drift check,
+        // still let the adapter refresh its live model map (e.g., OpenCode /v1/api.json).
+        if (compliance.state === "verified") {
+          printNotes((await adapter.refreshModels?.({ catalog: ctx.allowedCatalog })) ?? []);
+        }
+      } else {
+        printNotes((await adapter.refreshModels?.({ catalog: ctx.allowedCatalog })) ?? []);
+      }
+    } else {
+      printNotes((await adapter.refreshModels?.()) ?? []);
+    }
   }
   if (adapter.configOnly) {
     if (passthrough.length > 0) {
@@ -238,11 +324,52 @@ async function runOff(adapter: AgentAdapter, parsed: Parsed, jsonOut: boolean): 
   printNotes(result.warnings ?? []);
 }
 
-async function runStatus(adapter: AgentAdapter, jsonOut: boolean): Promise<void> {
+async function runStatus(adapter: AgentAdapter, parsed: Parsed, jsonOut: boolean): Promise<void> {
   const result = await agentStatus(adapter);
+  const policy: LoadedPolicy = await readManagedPolicy().catch(() => ({
+    settings: {},
+    sources: {},
+  }));
+  const profileName = str(parsed, "profile");
+  const profile = resolveProfile(profileName);
+  const verbosity = resolveVerbosity({
+    flagQuiet: bool(parsed, "quiet"),
+    flagVerbose: bool(parsed, "verbose"),
+    policyVerbosity: policy.settings.verbosity,
+    profileVerbosity: profile.verbosity,
+  });
+
+  if (result.state === "on") {
+    try {
+      const session = await requireSessionKey(profileName).catch(() => null);
+      if (session) {
+        const signedIn = await resolveSignedInCatalog(session.key, profile.apiUrl, {
+          timeoutMs: OPEN_CATALOG_TIMEOUT_MS,
+        });
+        if (signedIn) {
+          const ctx = buildComplianceContext(
+            toolCallingCatalog(signedIn.models),
+            policy,
+            signedIn.policyRestricted,
+          );
+          const compliance = await inspectAgentCompliance(adapter, ctx);
+          if (compliance) result.compliance = compliance;
+        }
+      }
+    } catch {
+      // Best-effort: status never fails when offline or when auth cannot be read.
+    }
+  }
+
   if (jsonOut) {
     return json(result);
   }
+
+  const blockedKeys = new Set(result.compliance?.blockedSlots.map((s) => s.slot) ?? []);
+  const slotStatusSuffix = (key: string, model: string | null): string => {
+    if (!result.compliance || !model) return "";
+    return blockedKeys.has(key) ? `  ${style.red("✗ blocked")}` : `  ${style.green("✓ allowed")}`;
+  };
 
   const modelLabel = result.model || styled(style.dim, "—");
   fields([
@@ -253,14 +380,40 @@ async function runStatus(adapter: AgentAdapter, jsonOut: boolean): Promise<void>
     ],
     ["state", stateLabel(result.state)],
     ["model", modelLabel],
+    ...(result.compliance
+      ? ([
+          [
+            "policy",
+            result.compliance.state === "verified"
+              ? style.green("verified")
+              : style.yellow("needs sync"),
+          ],
+        ] as [string, string][])
+      : []),
     ...(result.state === "changed" && result.baseUrl !== undefined
       ? ([["endpoint", result.baseUrl]] as [string, string][])
       : []),
     // Every model the agent can send requests to, so none is a surprise.
     ...(result.slots ?? []).map(
-      ({ label, model }) => [`  ${label}`, model ?? styled(style.dim, "—")] as [string, string],
+      ({ key, label, model }) =>
+        [
+          `  ${label}`,
+          model ? `${model}${slotStatusSuffix(key, model)}` : styled(style.dim, "—"),
+        ] as [string, string],
     ),
   ]);
+  if (result.compliance?.state === "drifted") {
+    if (result.compliance.blockedSlots.length > 0) {
+      for (const line of formatDriftNotice(adapter, result.compliance, verbosity)) err(line);
+    } else if (verbosity === "verbose" && result.compliance.prunedPickerModels.length > 0) {
+      err(
+        style.dim(
+          `Picker has ${result.compliance.prunedPickerModels.length} disallowed model(s): ${result.compliance.prunedPickerModels.map(safeLine).join(", ")}`,
+        ),
+      );
+    }
+    err(style.dim(`Run \`aiand sync ${adapter.id}\` to review and update.`));
+  }
   printNotes([
     ...(result.error ? [result.error] : []),
     ...(result.hint ? [result.hint] : []),

@@ -1,5 +1,4 @@
 import {
-  getCatalog,
   servedModelId,
   toolCallingCatalog,
   validateAllowedCatalogModel,
@@ -17,7 +16,7 @@ import {
   assertFastModelFlag,
   assertModelAllowedByPolicy,
   catalogAllowedByPolicy,
-  sessionCatalog,
+  requireSignedInCatalog,
 } from "../agents/setup.js";
 import type { AgentAdapter } from "../agents/types.js";
 import type { Model } from "../api/models.js";
@@ -243,8 +242,8 @@ export async function run(
 
   const profile = resolveProfile(split.profile);
   const baseUrl = profile.apiUrl;
-  const signedInCatalog = await sessionCatalog(session.key, baseUrl);
-  const servedCatalog = toolCallingCatalog(signedInCatalog ?? (await getCatalog(baseUrl)));
+  const signedIn = await requireSignedInCatalog(session.key, baseUrl);
+  const servedCatalog = toolCallingCatalog(signedIn.models);
   const catalog = catalogAllowedByPolicy(servedCatalog, policy);
   const models = launchModels(adapter, servedCatalog, split);
 

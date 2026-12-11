@@ -222,6 +222,7 @@ allowedAgents  HKLM\Software\Policies\aiand\cli
 | `selfUpdate` | `REG_DWORD` `0` or `1` | boolean | `0`/`false` turns update notices off; IT deploys new versions. |
 | `downloadMirror` | `REG_SZ` | string | The `https://` base URL that `install.sh` and `install.ps1` download release files from (for example `https://artifactory.example.com/artifactory/github-aiand-cli/releases`), with no credentials, query or fragment. |
 | `proxyPac` | `REG_SZ` | string | The PAC file URL every request is routed by (for example `https://proxy.example.com/proxy.pac`), or `auto` for WPAD. Ignored while `HTTPS_PROXY` or `HTTP_PROXY` is set. |
+| `verbosity` | `REG_SZ` | string | Default detail level for model-policy notices, `aiand status`, and `aiand sync`: `quiet`, `normal`, or `verbose`. Overridden by `--verbose`/`--quiet` flags and `AIAND_VERBOSITY`. |
 
 A setting that is absent is not managed. Every string must be non-empty, with
 no spaces around it.

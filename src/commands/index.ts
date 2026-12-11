@@ -13,6 +13,7 @@ import * as restore from "./restore.js";
 import * as run from "./run.js";
 import * as runAgent from "./run-agent.js";
 import * as status from "./status.js";
+import * as sync from "./sync.js";
 import * as usage from "./usage.js";
 import * as whoami from "./whoami.js";
 
@@ -66,6 +67,12 @@ export const COMMANDS: Command[] = [
     run: restore.run,
   },
   { name: "status", summary: "Show auth and agent wiring", help: status.help, run: status.run },
+  {
+    name: "sync",
+    summary: "Reconcile wired agents with allowed models",
+    help: sync.help,
+    run: sync.run,
+  },
   {
     name: "run-agent",
     summary: "Run a coding agent on ai& for one session",

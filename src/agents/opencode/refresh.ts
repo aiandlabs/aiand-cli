@@ -1,9 +1,11 @@
 import { isDeepStrictEqual } from "node:util";
+import type { Model } from "../../api/models.js";
 import { trimSlash } from "../../config.js";
 import { PRIVATE_FILE_MODE } from "../../fsutil.js";
 import { asObject, jsoncSet, parseJsonc, readTextIfExists, writeKeyFile } from "../managed-file.js";
 import { getAddedState, recordAddedState } from "../snapshot.js";
-import { getApiModels, type OpencodeModelEntry } from "./models.js";
+import type { RefreshModelsInput } from "../types.js";
+import { getApiModels, modelsFromCatalog, type OpencodeModelEntry } from "./models.js";
 import {
   aiandProviderField,
   blockIsRecorded,
@@ -65,7 +67,21 @@ function retiredNotes(
  * next open records whichever block is on disk and clears `refreshing`, and
  * `off` strips either.
  */
-export async function refreshModels(): Promise<string[]> {
+function filterToCatalog(
+  apiModels: Record<string, OpencodeModelEntry>,
+  catalog: readonly Model[],
+): Record<string, OpencodeModelEntry> {
+  const allowed = new Set(catalog.map((m) => m.id));
+  const filtered: Record<string, OpencodeModelEntry> = Object.fromEntries(
+    Object.entries(apiModels).filter(([id]) => allowed.has(id)),
+  );
+  if (Object.keys(filtered).length === 0 && catalog.length > 0) {
+    return modelsFromCatalog([...catalog]);
+  }
+  return filtered;
+}
+
+export async function refreshModels(input?: RefreshModelsInput): Promise<string[]> {
   try {
     const path = opencodeConfigPath();
     const raw = await readTextIfExists(path);
@@ -78,10 +94,12 @@ export async function refreshModels(): Promise<string[]> {
     if (!blockIsRecorded(block, added)) return [];
 
     const baseURL = String(providerOptions(current)?.baseURL);
-    const models = await getApiModels(trimSlash(baseURL).replace(/\/v1$/, ""), {
+    const rawModels = await getApiModels(trimSlash(baseURL).replace(/\/v1$/, ""), {
       preferCache: true,
       timeoutMs: REFRESH_TIMEOUT_MS,
-    });
+    }).catch(() => ({}) as Record<string, OpencodeModelEntry>);
+    const models = input?.catalog ? filterToCatalog(rawModels, input.catalog) : rawModels;
+    if (!input?.catalog && Object.keys(models).length === 0) return [];
     const notes = retiredNotes(current, models);
     const next: OpencodeRecord = { ...added };
     delete next.refreshing;
@@ -111,4 +129,55 @@ export async function refreshModels(): Promise<string[]> {
   } catch {
     return [];
   }
+}
+
+export async function opencodeModelSlots(): Promise<
+  { slots: { key: string; label: string; model: string | null }[]; warnings: string[] } | undefined
+> {
+  const path = opencodeConfigPath();
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = asObject(parseJsonc(await readTextIfExists(path))) ?? {};
+  } catch {
+    return undefined;
+  }
+  if (!configIsOurs(parsed)) return undefined;
+  const prefix = `${OPENCODE_PROVIDER_ID}/`;
+  const strip = (value: unknown): string | null =>
+    typeof value === "string" && value.startsWith(prefix) && !value.includes("{")
+      ? value.slice(prefix.length)
+      : null;
+  const primary = strip(parsed.model);
+  const small = strip(parsed.small_model);
+  const slots = [
+    { key: "model", label: "model", model: primary },
+    ...(small !== null ? [{ key: "small_model", label: "small_model", model: small }] : []),
+  ];
+  const warnings =
+    primary && small && small !== primary
+      ? [`OpenCode small_model is ${small}, not ${primary}.`]
+      : [];
+  return { slots, warnings };
+}
+
+export async function inspectOpencodePicker(
+  allowedCatalog: readonly Model[],
+): Promise<{ disallowedModels: string[]; stale: boolean } | undefined> {
+  const path = opencodeConfigPath();
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = asObject(parseJsonc(await readTextIfExists(path))) ?? {};
+  } catch {
+    return undefined;
+  }
+  if (!configIsOurs(parsed)) return undefined;
+  const models = asObject(aiandProviderField(parsed, "models")) ?? {};
+  const allowed = new Set(allowedCatalog.map((m) => m.id));
+  const currentIds = Object.keys(models);
+  const disallowedModels = currentIds.filter((id) => !allowed.has(id));
+  const missingAllowed = allowedCatalog.some((m) => !Object.hasOwn(models, m.id));
+  return {
+    disallowedModels,
+    stale: disallowedModels.length > 0 || missingAllowed,
+  };
 }

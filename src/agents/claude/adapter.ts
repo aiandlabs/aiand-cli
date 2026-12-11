@@ -33,7 +33,13 @@ import type {
   ProbeResult,
   SessionLaunchInput,
 } from "../types.js";
-import { applyModelPicker, buildModelPicker, stripModelPicker } from "./picker.js";
+import {
+  applyModelPicker,
+  buildModelPicker,
+  inspectClaudePicker,
+  refreshClaudePicker,
+  stripModelPicker,
+} from "./picker.js";
 import { launchDefault, putBackUserDefault, type UserDefault } from "./put-back.js";
 import {
   CLAUDE_ID,
@@ -517,6 +523,8 @@ export const claudeAdapter: AgentAdapter = {
   },
   probe,
   modelSlots,
+  inspectPicker: inspectClaudePicker,
+  refreshModels: refreshClaudePicker,
   fastModelFlag: true,
   launchModelFlags: ["--model"],
   // Claude Code's own aliases (opus, sonnet, haiku…) resolve through the slots.

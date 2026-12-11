@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { provesAiandConfigDir } from "./auth/config-wipe.js";
 import { CliError } from "./cli/errors.js";
 import { INVALID_KEY_MESSAGE, isValidKeyShape } from "./cli/redact.js";
+import type { Verbosity } from "./cli/verbosity.js";
 import { isConfigId, newConfigId } from "./config-files.js";
 import { withFileLock } from "./filelock.js";
 import {
@@ -26,6 +27,7 @@ export type Profile = {
   authUrl?: string;
   apiUrl?: string;
   model?: string;
+  verbosity?: Verbosity;
 };
 
 export type Config = {

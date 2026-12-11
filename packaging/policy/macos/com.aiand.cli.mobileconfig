@@ -41,6 +41,8 @@
 			<string>https://artifactory.example.com/artifactory/github-aiand-cli/releases</string>
 			<key>proxyPac</key>
 			<string>https://proxy.example.com/proxy.pac</string>
+			<key>verbosity</key>
+			<string>verbose</string>
 		</dict>
 	</array>
 	<key>PayloadDescription</key>

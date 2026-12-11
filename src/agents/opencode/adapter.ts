@@ -47,7 +47,7 @@ import {
   readOpencodeConfig,
   withoutApiKey,
 } from "./ownership.js";
-import { refreshModels } from "./refresh.js";
+import { inspectOpencodePicker, opencodeModelSlots, refreshModels } from "./refresh.js";
 
 const OPENCODE_BASE_URL = "https://api.aiand.com/v1"; // Where OpenCode dials every ai& model.
 
@@ -270,7 +270,15 @@ async function enable(input: EnableInput): Promise<EnableResult> {
     });
   }
 
-  const models = await getApiModels(input.baseUrl);
+  const rawModels = await getApiModels(input.baseUrl);
+  const allowedIds = new Set(input.catalog.map((m) => m.id));
+  const models: Record<string, OpencodeModelEntry> =
+    allowedIds.size > 0
+      ? Object.fromEntries(Object.entries(rawModels).filter(([id]) => allowedIds.has(id)))
+      : rawModels;
+  if (allowedIds.size > 0 && Object.keys(models).length === 0) {
+    Object.assign(models, modelsFromCatalog(input.catalog));
+  }
   const isNative = input.model === "native";
   const built = buildOpencodeConfig({
     apiKey: input.apiKey,
@@ -400,6 +408,8 @@ export const opencodeAdapter: AgentAdapter = {
     return [opencodeConfigPath()];
   },
   probe,
+  modelSlots: opencodeModelSlots,
+  inspectPicker: inspectOpencodePicker,
   bakedBaseUrl: async () => (await probeDetail()).baseUrl,
   enableGuard,
   enable,

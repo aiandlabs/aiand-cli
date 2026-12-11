@@ -1,7 +1,18 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Model } from "../../api/models.js";
+import { PRIVATE_FILE_MODE } from "../../fsutil.js";
 import { visionLabel } from "../catalog.js";
-import { jsoncDelete, jsoncSet } from "../managed-file.js";
+import {
+  asObject,
+  jsoncDelete,
+  jsoncSet,
+  readTextIfExists,
+  writeKeyFile,
+} from "../managed-file.js";
+import { getAddedState, recordAddedState } from "../snapshot.js";
+import type { RefreshModelsInput } from "../types.js";
+import { CLAUDE_ID, type ClaudeRecord, wiredSettingsPath } from "./record.js";
+import { parseSettings, routedByUs } from "./settings.js";
 
 /**
  * Claude Code's gateway model discovery keeps only ids containing "claude" or
@@ -63,4 +74,52 @@ export function stripModelPicker(
   if (recorded === undefined || current === undefined) return { text };
   if (isDeepStrictEqual(current, recorded)) return { text: jsoncDelete(text, [PICKER_KEY]) };
   return { text, note: "left modelPicker because you edited it" };
+}
+
+export async function inspectClaudePicker(
+  allowedCatalog: readonly Model[],
+): Promise<{ disallowedModels: string[]; stale: boolean } | undefined> {
+  const path = await wiredSettingsPath();
+  let settings: Record<string, unknown>;
+  try {
+    settings = parseSettings(path, await readTextIfExists(path));
+  } catch {
+    return undefined;
+  }
+  const env = asObject(settings.env);
+  if (!routedByUs(env)) return undefined;
+  const picker = asObject(settings.modelPicker);
+  const options = Array.isArray(picker?.options) ? picker.options : [];
+  const allowed = new Set(allowedCatalog.map((m) => m.id));
+  const disallowedModels: string[] = [];
+  for (const row of options) {
+    const id = asObject(row)?.model;
+    if (typeof id === "string" && !allowed.has(id)) disallowedModels.push(id);
+  }
+  const desired = buildModelPicker([...allowedCatalog]);
+  const stale = disallowedModels.length > 0 || !isDeepStrictEqual(settings.modelPicker, desired);
+  return { disallowedModels, stale };
+}
+
+export async function refreshClaudePicker(input?: RefreshModelsInput): Promise<string[]> {
+  if (!input?.catalog) return [];
+  try {
+    const path = await wiredSettingsPath();
+    const raw = await readTextIfExists(path);
+    if (!raw.trim()) return [];
+    const settings = parseSettings(path, raw);
+    const env = asObject(settings.env);
+    if (!routedByUs(env)) return [];
+    const prior = await getAddedState<ClaudeRecord>(CLAUDE_ID);
+    if (!prior) return [];
+    const desired = buildModelPicker(input.catalog);
+    if (isDeepStrictEqual(settings.modelPicker, desired)) return [];
+    const picker = applyModelPicker(raw, settings.modelPicker, prior.modelPicker, desired);
+    if (picker.warning) return [picker.warning];
+    await writeKeyFile(path, picker.text, { mode: PRIVATE_FILE_MODE, agentId: CLAUDE_ID });
+    await recordAddedState(CLAUDE_ID, { ...prior, modelPicker: picker.recorded });
+    return [];
+  } catch {
+    return [];
+  }
 }
