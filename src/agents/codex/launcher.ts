@@ -1,6 +1,6 @@
-import { realpathSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { userInfo } from "node:os";
-import { isAbsolute, resolve, win32 } from "node:path";
+import { dirname, isAbsolute, resolve, win32 } from "node:path";
 import { isSea } from "node:sea";
 import { fileURLToPath } from "node:url";
 import { findOnPath } from "../detect.js";
@@ -96,6 +96,34 @@ function resolveSeaExecutable(
  * PATH so a Node/prebuilt switch keeps working, and falls back to the SEA
  * executable path when running a standalone SEA binary off PATH.
  */
+const SHARED_TEMP_DIRS = new Set(["/tmp", "/var/tmp", "/private/tmp", "/dev/shm"]);
+
+function isSafePosixSeaExecutable(execPath: string): boolean {
+  if (!isAbsolute(execPath)) return false;
+  const normalized = resolve(execPath);
+  const parentDir = dirname(normalized);
+  if (SHARED_TEMP_DIRS.has(parentDir)) return false;
+  try {
+    const fileStat = statSync(normalized);
+    if ((fileStat.mode & 0o002) !== 0) return false;
+  } catch {}
+  let current = parentDir;
+  let isDirectParent = true;
+  for (;;) {
+    try {
+      const info = statSync(current);
+      if ((info.mode & 0o002) !== 0 && (isDirectParent || (info.mode & 0o1000) === 0)) {
+        return false;
+      }
+    } catch {}
+    const up = dirname(current);
+    if (up === current) break;
+    current = up;
+    isDirectParent = false;
+  }
+  return true;
+}
+
 export function resolveAuthLauncher(
   platform: NodeJS.Platform = process.platform,
   find: (bin: string) => string | null = findOnPath,
@@ -113,7 +141,7 @@ export function resolveAuthLauncher(
     return { command: execPath, lead: [node?.entry ?? defaultAiandEntry()] };
   }
   if (find(AUTH_COMMAND) !== null) return { command: AUTH_COMMAND, lead: [] };
-  if (sea) return { command: execPath, lead: [] };
+  if (sea && isSafePosixSeaExecutable(execPath)) return { command: execPath, lead: [] };
   return null;
 }
 

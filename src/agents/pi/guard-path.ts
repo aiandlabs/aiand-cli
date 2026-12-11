@@ -2,6 +2,7 @@ import { lstat, readFile, unlink } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { getAsset, isSea } from "node:sea";
 import { configDir, PRIVATE_FILE_MODE, restrictToOwner, writeFileAtomic } from "../../fsutil.js";
+import { gitWorkTreeFor } from "../managed-file.js";
 import { PI_KEY_EXPORT_GUARD_PATH } from "./guard.js";
 
 /** SEA asset key embedded by scripts/build-prebuilt.mjs. */
@@ -66,6 +67,9 @@ export async function ensurePiKeyExportGuardPath(opts: GuardPathOptions = {}): P
   }
 
   const target = join(baseDir, PI_GUARD_CONFIG_FILE);
+  if ((await gitWorkTreeFor(target)) !== null) {
+    return PI_KEY_EXPORT_GUARD_PATH;
+  }
   const assetText = opts.readAsset
     ? opts.readAsset(PI_GUARD_ASSET_KEY)
     : getAsset(PI_GUARD_ASSET_KEY, "utf8");

@@ -305,6 +305,17 @@ describe("pi adapter", () => {
     });
     assert.deepEqual(JSON.parse(stripped.text), { theme: "dark" });
 
+    // A config directory inside a git work tree is refused without writing pi-guard.mjs.
+    const repoCfg = join(process.env.AIAND_HOME, "tracked-cfg");
+    mkdirSync(join(repoCfg, ".git"), { recursive: true });
+    const fallbackInRepo = await ensurePiKeyExportGuardPath({
+      sea: true,
+      configDir: repoCfg,
+      readAsset,
+    });
+    assert.equal(existsSync(join(repoCfg, "pi-guard.mjs")), false);
+    assert.equal(fallbackInRepo, PI_KEY_EXPORT_GUARD_PATH);
+
     // wipeConfigDir recognizes and deletes pi-guard.mjs cleanly.
     writeFileSync(join(seaConfigDir, ".aiand-config"), "id: 0123456789abcdef0123456789abcdef\n");
     const wiped = await wipeConfigDir(seaConfigDir, {

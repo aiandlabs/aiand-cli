@@ -666,7 +666,7 @@ args = ["key", "export", "--for", "https://api.aiand.com"]
     }
   });
 
-  test("on POSIX SEA, PATH aiand wins and standalone binaries off PATH fall back to execPath", () => {
+  test("on POSIX SEA, PATH aiand wins, safe standalone binaries fall back to execPath, and shared temp paths are refused", () => {
     assert.deepEqual(
       resolveAuthLauncher("darwin", () => "/usr/local/aiand/bin/aiand", {
         execPath: "/usr/local/aiand/bin/aiand",
@@ -677,11 +677,19 @@ args = ["key", "export", "--for", "https://api.aiand.com"]
     );
     assert.deepEqual(
       resolveAuthLauncher("linux", () => null, {
+        execPath: "/opt/aiand/bin/aiand-linux-x64",
+        entry: "/index.js",
+        sea: true,
+      }),
+      { command: "/opt/aiand/bin/aiand-linux-x64", lead: [] },
+    );
+    assert.equal(
+      resolveAuthLauncher("linux", () => null, {
         execPath: "/tmp/aiand-linux-x64",
         entry: "/index.js",
         sea: true,
       }),
-      { command: "/tmp/aiand-linux-x64", lead: [] },
+      null,
     );
   });
 

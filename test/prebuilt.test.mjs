@@ -581,7 +581,7 @@ test("the prebuilt executable wires codex on/status/off and run-agent codex with
   assert.equal(launch.code, 0, launch.stderr || launch.stdout);
   const captured = readFileSync(capturePath, "utf8");
   assert.ok(
-    captured.includes(`command = ${JSON.stringify(artifact)}`),
+    captured.includes(`command = ${JSON.stringify(expectedArtifact)}`),
     `expected SEA artifact path in run-agent overrides:\n${captured}`,
   );
   assert.ok(
