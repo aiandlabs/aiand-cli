@@ -42,8 +42,9 @@ releases. Removing or changing existing behavior requires a new major version.
 
 - **Operating systems:** macOS, Linux, and Windows (including arm64 and x64
   native packages where published).
-- **Node.js:** Node 22 or newer, tracking upstream active LTS and Current
-  releases.
+- **Node.js:** Node 22.21 or newer for npm and source installs (prebuilt
+  installers and enterprise packages bundle their own runtime), tracking
+  upstream active LTS and Current releases.
 - **Coding agents:** versions covered by the repository's automated
   compatibility and contract checks.
 

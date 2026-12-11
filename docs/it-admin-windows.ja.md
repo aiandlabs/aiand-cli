@@ -10,12 +10,12 @@
 
 | 対象 | 場所 | 種類 | AppLocker の既定の規則 |
 | --- | --- | --- | --- |
-| Node.js 22 以降 | `%ProgramFiles%\nodejs\node.exe`(すべてのユーザー向けインストール) | 実行ファイル(OpenJS Foundation の署名付き) | 許可 |
+| Node.js 22.21 以降 | `%ProgramFiles%\nodejs\node.exe`(すべてのユーザー向けインストール) | 実行ファイル(OpenJS Foundation の署名付き) | 許可 |
 | 1 ユーザー向けにインストールした Node.js(nvm-windows、ユーザー単位のインストーラー) | `%APPDATA%\nvm\…`、`%LOCALAPPDATA%\Programs\nodejs\…` | 実行ファイル | ブロック |
 | aiand 本体 | `%USERPROFILE%\.aiand\cli\dist\*.js`(インストーラー)、または `npm prefix -g` 配下の `node_modules\@aiand\cli`(npm) | `node.exe` が読み込む JavaScript | 適用される規則なし |
 | インストーラーのランチャー | `%USERPROFILE%\.local\bin\aiand.cmd` | バッチファイル | ブロック |
 | npm のランチャー | `npm prefix -g`(既定は `%APPDATA%\npm`)の `aiand.cmd` と `aiand.ps1` | バッチファイル、スクリプト | ブロック |
-| ビルド済みの aiand(PC に Node.js 22 以降がない場合のみ) | `%USERPROFILE%\.aiand\cli\aiand.exe`。事前に `%USERPROFILE%\.aiand\.cli-staging-*\aiand.exe` として確認 | 実行ファイル | ブロック |
+| ビルド済みの aiand(PC に Node.js 22.21 以降がない場合のみ) | `%USERPROFILE%\.aiand\cli\aiand.exe`。事前に `%USERPROFILE%\.aiand\.cli-staging-*\aiand.exe` として確認 | 実行ファイル | ブロック |
 | Windows のキー保存 (DPAPI) | `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -Command …` | Windows | 許可 |
 | 所有者のみのアクセス権、サインイン用ブラウザー | `System32` の `icacls.exe`、`whoami.exe`、`rundll32.exe url.dll,FileProtocolHandler`、`cmd.exe` | Windows | 許可 |
 | インストーラー(制約付き言語モードでの PATH 更新) | `%SystemRoot%\System32\reg.exe query HKCU\Environment /v Path` | Windows | 許可 |
@@ -35,8 +35,7 @@ aiand が `%TEMP%` から何かを実行することはありません。イン�
 
 ユーザーが `aiand` と入力して使えるようにするには、次のどちらかを選んでください:
 
-1. **aiand をすべてのユーザー向けにインストールする。** 管理者として(SCCM、Intune の Win32 アプリ、または管理者として開いたコマンドプロンプトで)
-   `npm install -g @aiand/cli@<version> --prefix "%ProgramFiles%\aiand"` を実行し、`%ProgramFiles%\aiand` をマシンの `Path` に追加します。ランチャーが Program Files の下に置かれるため、既定の規則で許可されます。ユーザーは更新できないので、新しいバージョンも同じ方法で配布してください。
+1. **マシン全体の MSI（または MSIX）を配布する。** 管理対象フリートでの推奨方法です。各リリースに含まれる `aiand-<version>-win32-{x64,arm64}.msi` および `.msix` パッケージは Node.js 不要で `%ProgramFiles%\aiand\` にインストールされるため、AppLocker の既定の Program Files 規則で許可されます。サイレントインストール手順、検出規則、署名についての案内は [IT 管理者向け配布・管理設定ガイド](it-admin-deploy.ja.md) を参照してください。代わりに npm による全ユーザー向けインストールを使う場合は、管理者として `npm install -g @aiand/cli@<version> --prefix "%ProgramFiles%\aiand"` を実行し、`%ProgramFiles%\aiand` をマシンの `Path` に追加します。
 2. **インストーラーのランチャーにパスの規則を追加する。** スクリプトの規則で、許可、Everyone、パス `%OSDRIVE%\Users\*\.local\bin\aiand.cmd`。このファイルはユーザーが書き込めるため、その名前で保存した任意のバッチファイルを実行できるようになります。`node.exe` を実行できるユーザーがすでにできること以上のことはバッチファイルにもできませんが、組織のポリシーと照らし合わせて判断してください。
 
 バッチファイルには署名を付けられないため、発行元の規則で `aiand.cmd` を許可することはできません。リリースの `aiand.exe` はまだ署名されていません。検証済みのファイルに対して `Get-AppLockerFileInformation` で作ったハッシュの規則は使えますが、リリースごとに作り直す必要があります。

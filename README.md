@@ -9,11 +9,11 @@ browser, then points your coding agent at ai& (Claude Code, OpenCode, Codex and
 others) without a proxy or a daemon. It also sends prompts, lists models and
 prices, and shows your requests and usage.
 
-Guide: [docs.aiand.com/cli](https://docs.aiand.com/cli/)
+Guide: [docs.aiand.com/cli](https://docs.aiand.com/cli/) · Overview: [code.aiand.com](https://code.aiand.com/)
 
 ## Quick start
 
-1. **Install.** You need Node.js 22 or newer.
+1. **Install.** Prebuilt installers need no Node.js; installing via npm requires Node.js 22.21 or newer.
 
    macOS and Linux:
 
@@ -58,7 +58,7 @@ Open a new terminal if `aiand` is not found after installing.
 
 ## Supported agents
 
-The ai& CLI works with these coding agents:
+The ai& CLI works with 8 coding agents plus the GitHub Copilot desktop app:
 
 | Agent | Command | What the `on` command changes |
 | --- | --- | --- |
@@ -144,6 +144,47 @@ aiand claude off                 # back to Anthropic's models
 The key is stored in `settings.json` while Claude Code is wired. Keep that file
 out of a dotfiles repo. What else `on` changes (context size, `/model` list,
 WebSearch) is in [docs/agents.md](https://github.com/aiandlabs/aiand-cli/blob/main/docs/agents.md#claude-code).
+
+## Staying within your org's model policy
+
+When your organization restricts which models members may use, `aiand` enforces
+that allowlist at setup and before every launch:
+
+- **Compliant defaults:** without `--model`, `aiand` picks from US-hosted,
+  non-Chinese defaults (`meta/muse-spark-open`, `amazon-fmr/ergo`,
+  `google/gemma-4-31b-it`, `openai/gpt-oss-120b`, `motif-technologies/motif-3`)
+  filtered through your org's live catalog, and keeps every Claude Code slot
+  (including fast, subagent, and auto-mode checks) on the chosen model unless
+  `--fast-model` is passed.
+- **Pre-launch drift checks and `aiand sync`:** before launching a wired agent,
+  `aiand` verifies every configured slot against your org's catalog and any
+  managed policy. Picker-only drift is pruned automatically; blocked slots pause
+  with a one-keypress confirmation menu and an expandable **Show full details**
+  view (`aiand` never silently switches your active model). Reconcile all wired
+  agents at once with `aiand sync` (or `aiand sync --check` in CI).
+- **Per-slot compliance status:** `aiand status` shows `verified` or `needs sync`
+  per wired agent; `aiand <agent> status` shows per-slot `✓ allowed` / `✗ blocked`
+  lines.
+
+Full details (default order, key-scoped offline fail-closed cache, all 5 drift
+cases, `aiand sync`, and verbosity levels):
+[docs/models-and-policy.md](docs/models-and-policy.md).
+
+## Language
+
+`aiand` supports English (`en`) and Japanese (`ja`) runtime output with zero
+dependencies:
+
+```bash
+aiand --lang ja status            # one command
+export AIAND_LANG=ja              # current shell
+aiand config set language ja      # active profile
+```
+
+IT administrators can also set a default `language` via managed policy. Commands,
+flags, exit codes, and `--json` output remain English across all locales. Full
+precedence rules (`LC_ALL`, `LC_MESSAGES`, `LANG`):
+[docs/language.md](docs/language.md).
 
 ## Signing in
 
@@ -449,10 +490,11 @@ that size with a message.
 | `aiand login` / `logout` | Start or end this machine's session |
 | `aiand logout --all` | Remove every ai& key and setting from this machine |
 | `aiand whoami` | Identity, organization, and key expiry |
-| `aiand status` | Sign-in state, key storage, and every agent's wiring |
+| `aiand status` | Sign-in state, key storage, and each agent's wiring and compliance (`verified` / `needs sync`) |
+| `aiand sync` | Audit wired coding agents against org/managed policy and reconcile drifted slots |
 | `aiand code` | Open OpenCode on ai&, setting it up first if needed |
 | `aiand <agent>` | Open a coding agent on ai& the same way |
-| `aiand <agent> on\|off\|status` | Wire a coding agent to ai&, or unwire it |
+| `aiand <agent> on\|off\|status` | Wire, unwire, or inspect per-slot compliance (`✓ allowed` / `✗ blocked`) |
 | `aiand init` | Detect installed agents and wire them in one go |
 | `aiand run-agent <agent>` | Run an agent on ai& for one session only |
 | `aiand restore <agent> --force` | Put an agent's config back as it was before aiand |
@@ -732,6 +774,8 @@ Both cover your whole organization, not just this machine.
 ```bash
 aiand config                                     # current settings
 aiand config set model amazon-fmr/ergo
+aiand config set verbosity quiet                 # quiet, normal, or verbose
+aiand config set language ja                     # en or ja
 aiand config profiles                            # list profiles
 aiand config use work                            # switch profile
 aiand config path                                # where the files are
@@ -767,6 +811,9 @@ not stored, so it goes wherever you point it.
 | `AIAND_WIPE_OUTSIDE_HOME=1` | Let `logout --all` delete an `AIAND_CONFIG_DIR` outside your home directory |
 | `AIAND_UPDATE_CHECK=0` or `NO_UPDATE_CHECK=1` | Turn off the update notice (it is also off when `CI` is set) |
 | `AIAND_DEBUG=1` | Show details that are normally hidden, such as why a file could not be restricted to your account |
+| `AIAND_LANG` | Display language override (`en` or `ja`); see [docs/language.md](docs/language.md) |
+| `AIAND_VERBOSITY` | Compliance and drift output verbosity (`quiet`, `normal`, or `verbose`); see [docs/models-and-policy.md](docs/models-and-policy.md) |
+| `AIAND_SYSTEM_CA=0` | Stop the CLI from adding the OS certificate store itself and passing it to launched agents |
 | `NO_COLOR` | Turn off color |
 
 The installers read their own variables (`AIAND_VERSION`, `AIAND_DIR`,

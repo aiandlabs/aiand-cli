@@ -10,7 +10,7 @@
 | --- | --- |
 | `aiand <agent>` | エージェントを ai& で開く。接続が未設定なら、先に設定する |
 | `aiand <agent> on` | エージェントの接続を恒久的に設定し、通常のコマンドでも ai& を使うようにする |
-| `aiand <agent> status` | エージェントが実際に使っている接続先を表示する |
+| `aiand <agent> status` | エージェントが実際に使っている接続先とスロット別の準拠状態（`✓ 許可` / `✗ ブロック`）を表示する |
 | `aiand <agent> off` | aiand が追加した内容だけを削除する |
 | `aiand run-agent <agent>` | 1 回のセッションだけ ai& を使い、エージェントの設定には何も書き込まない |
 | `aiand restore <agent> --force` | エージェントの設定を、aiand が最初に変更する前の状態にバイト単位でそのまま戻す |
@@ -27,6 +27,7 @@
 - エージェント名のあとの引数は、入力したとおりにエージェントへ渡されます(たとえば `aiand claude -p "explain this repo"`)。aiand 自身のフラグはエージェント名の前に置きます(`aiand --profile work codex`)。aiand が動詞(サブコマンド)と解釈してしまう引数の前には `--` を置きます(`aiand opencode -- status`)。
 - `on` には、モデルを選ぶ `--model <id>` と、エージェント自身の既定のモデルをそのままにする `--model native` を指定できます。ただし `--model native` は、Codex と Claude Code 以外のエージェントで使えます。Codex は `native` を受け付けません。プロファイルが、ゲートウェイが提供できない `config.toml` のモデルを引き継いでしまうためです。`aiand claude on --model native` は、Claude Code の接続先をゲートウェイに向けますが、Claude Code 自身のモデルの選択はそのまま残るため、ai& が提供していないモデルへのリクエストが失敗することがあります(aiand は警告を表示します)。Claude Code には `--model <id>` を指定してください。
 - エージェントは、絶対パスのエントリだけを含む `PATH` で起動します。空、`.`、相対パス(`./node_modules/.bin` など)のエントリは除外されます。これらは今いるフォルダーを指すため、クローンしたリポジトリに置かれたプログラムがエージェントから実行される恐れがあるためです。エージェントが使うツールは絶対パスで指定してください。
+- 接続済みエージェントの起動前に、aiand は設定内の全モデルスロットとピッカー一覧を組織の許可カタログおよび管理ポリシーと照合します。ピッカーのみのドリフトは自動で整理され、ブロック中のスロットがある場合は確認メニューで一時停止するため、アクティブモデルが暗黙に切り替わることはありません。全エージェントの一括同期は `aiand sync` を使用します。詳細は [モデル・ポリシー・設定ドリフト](models-and-policy.ja.md) を参照してください。
 - API キーがローテーションされると、aiand が接続済みのエージェントを更新します。そのため、もう一度 `on` を実行しなくても使い続けられます。更新するのは、キーと同じ API エンドポイントに接続されているエージェントのうち、置き換えられたキーをまだ保持しているものだけです。別のエンドポイントに接続されているエージェント(接続先を aiand が判断できないものを含む)は元のキーのままで、aiand はそのエージェントを移すための `aiand --profile <name> <agent> on` コマンドを表示します。
 
 エージェントの CLI は、各ベンダーのものです。インストールコマンドとドキュメントは次のとおりです。[OpenCode](https://opencode.ai)、[Claude Code](https://code.claude.com/docs)、[Codex](https://developers.openai.com/codex/cli)、[Pi](https://pi.dev)、[Oh My Pi](https://omp.sh)、[GitHub Copilot CLI](https://docs.github.com/en/copilot/get-started/cli-quickstart)、[GitHub Copilot アプリ](https://github.com/features/ai/github-app)、[Hermes Agent](https://hermes-agent.nousresearch.com/docs/)(Nous Research)、[Jouzu](https://github.com/shisa-ai/jouzu)(Shisa AI)。
@@ -51,6 +52,8 @@ aiand run-agent opencode # または: 1 回のセッションだけ ai& を使�
 
 また、どちらも `permission.webfetch` を `"ask"` に設定し、OpenCode が URL を取得する前に承認を求めるようにします。既存の `"deny"` は拒否のまま維持され、既存の `"allow"` は `"ask"` に変わります。権限オブジェクトを編集していなければ `off` で元の値に戻り、後から編集した場合は注記を付けてその編集を保持します。
 
+起動したセッション（`aiand opencode` および `aiand run-agent opencode`）では `OPENCODE_DISABLE_MODELS_FETCH=1` も設定されるため、OpenCode は起動時に外部モデル一覧を取得しません。
+
 この承認ルールは、OS による認証情報のサンドボックスやネットワークサンドボックスではありません。OpenCode の Web 取得権限だけを制御するもので、ほかのプログラムやネットワーク経路を制限しません。
 
 `status` は、設定ファイルの `provider.aiand.options.baseURL` と、`on` が記録した URL を比較します。別の URL に編集されている場合、人間向けの出力には状態として `changed outside aiand` と実際の接続先が表示されます。安全に表示するため、接続先の URL から資格情報、クエリ文字列、フラグメントは取り除かれます。`aiand opencode on` を実行すると、aiand が書き込んだ接続先を復元できます。`--json` では、`state: "changed"` と、同じく秘匿化した接続先を示す `baseUrl` が返ります。
@@ -68,7 +71,7 @@ aiand claude status
 aiand claude off         # Anthropic のモデルに戻す
 ```
 
-`on` は、`env` ブロックを `~/.claude/settings.json`(または `$CLAUDE_CONFIG_DIR/settings.json`)に書き込みます。内容は、ゲートウェイの URL、API キー、そしてすべてのスロットに割り当てるカタログのモデルです。Claude Code は複数のスロットからリクエストを送ります。セッションのタイトルなどのバックグラウンドの処理は `haiku` スロットに、自動モードの安全チェックは Sonnet スロットに送られます。モデルを選んだ場合(`--model <id>` または `aiand config set model <id>`)は、`haiku` スロットも含めてすべてのスロットにそのモデルが割り当てられ、Claude Code はほかのモデルにリクエストを送りません。自動モードの安全チェックも同じです。`on` は `CLAUDE_CODE_AUTO_MODE_MODEL` も書き込むため、シェルで設定した値で安全チェックの送り先が変わることはありません。バックグラウンドの処理と安全チェックに別のモデルを使うには `--fast-model <id>` を追加します。もう一度 `on` を実行しても、また `aiand claude` のセッションでも、`--model` で選んだモデルは維持されます。プロファイルのモデルは、変更されればそれに従います。モデルを選ばなかった場合も、aiand の優先順位から選ばれた既定のモデルがすべてのスロットに割り当てられるため、`--fast-model <id>` を指定しない限り、Claude Code が別のモデルにリクエストを送ることはありません。`aiand claude --model <id>`(1 回のセッション)も、そのセッションで同じように動作します。`aiand claude status` は、すべてのスロットのモデルを表示し、選んだモデルと異なるモデル(手で設定したものなど)を持つスロットがあれば警告します。ai& が提供できない `model` 設定は `off` まで退避されます。提供できるものはそのまま残り、Claude Code はそのモデルで起動します。
+`on` は、`env` ブロックを `~/.claude/settings.json`(または `$CLAUDE_CONFIG_DIR/settings.json`)に書き込みます。内容は、ゲートウェイの URL、API キー、そしてすべてのスロットに割り当てるカタログのモデルです。Claude Code は複数のスロットからリクエストを送ります。セッションのタイトルなどのバックグラウンドの処理は `haiku` スロットに、自動モードの安全チェックは Sonnet スロットに送られます。モデルを選んだ場合(`--model <id>` または `aiand config set model <id>`)は、`haiku` スロットも含めてすべてのスロットにそのモデルが割り当てられ、Claude Code はほかのモデルにリクエストを送りません。自動モードの安全チェックも同じです。`on` は `CLAUDE_CODE_AUTO_MODE_MODEL` も書き込むため、シェルで設定した値で安全チェックの送り先が変わることはありません。バックグラウンドの処理と安全チェックに別のモデルを使うには `--fast-model <id>` を追加します。もう一度 `on` を実行しても、また `aiand claude` のセッションでも、`--model` で選んだモデルは維持されます。プロファイルのモデルは、変更されればそれに従います。モデルを選ばなかった場合も、[既定モデルの優先順位](models-and-policy.ja.md#既定モデルの優先順位)から選ばれた既定のモデルがすべてのスロットに割り当てられるため、`--fast-model <id>` を指定しない限り、Claude Code が別のモデルにリクエストを送ることはありません。`aiand claude --model <id>`(1 回のセッション)も、そのセッションで同じように動作します。`aiand claude status` は、すべてのスロットのモデルを表示し、選んだモデルと異なるモデル(手で設定したものなど)を持つスロットがあれば警告します。ai& が提供できない `model` 設定は `off` まで退避されます。提供できるものはそのまま残り、Claude Code はそのモデルで起動します。
 
 Claude Code の `settings.json` を読み取れない場合、または JSON として解析できない場合、`aiand claude status` は `on` または `off` と推測せず、`unknown` と表示します。ファイルを修正するか移動してから、`aiand claude on or off` を実行してください。`status` はファイルを変更しません。
 
@@ -109,7 +112,7 @@ aiand run-agent codex    # Codex を ai& で起動する。何も書き込まな
 - **プロファイルにキーは入りません。** Codex は、現在有効な aiand のプロファイルに対して `aiand key export` を実行します。そのため、キーのローテーションや `aiand config use` のあとも何もする必要はありません(`on --profile <name>` を指定すると、代わりに別のプロファイルに固定されます)。Windows では、`aiand.cmd` のシムではなく、このインストールの Node と `dist\index.js` を直接実行します。シムは、Codex の作業ディレクトリで `node` を探してしまうためです。
 - **認証情報をツール環境から除外。** `on` による恒久的な設定と `aiand run-agent codex` による 1 セッションの起動では、モデルが到達できるシェル / ツールのサブプロセスから `AIAND_API_KEY` と `AIAND_SECRET_STORE_MASTER_KEY` の 2 つだけを除外します。Codex の広範な `*KEY*`、`*SECRET*`、`*TOKEN*` フィルターは有効にしません。これらのフィルターは Codex プロセス自体やその認証コマンドには適用されないため、両変数は引き続き利用でき、`aiand key export` は動作します。これは多層防御の一環であり、ファイルシステムの境界や `aiand key export` の実行を禁止する仕組みではありません。Codex とそのツールは、アクセス可能な認証情報ファイルを読み取れます。
 - **推論とツール。** モデルが公開している推論レベルに固定します。Plan Mode でも同様です。また、ai& が実行しない Codex のホスト型ツール(Web 検索、画像生成など)を無効にします。
-- **OpenAI にメトリクスや分析データを送りません。** プロファイルは `[otel] metrics_exporter = "none"` と `[analytics] enabled = false` を設定します。
+- **OpenAI にメトリクスや分析データを送りません。** プロファイルは `[otel] metrics_exporter = "none"` と `[analytics] enabled = false` を設定します。インストール済みの Codex が `0.174` 以降（`0.177+` を含む）の場合は、Statsig の機能フラグ通信を抑止するために `[features] statsig_gates = false` も書き込みます。このキーを拒否する `0.174` 未満の Codex では自動的に省略されます。
 - **ご自身の変更は残ります。** Codex の `/model` で選んだモデルやレベルは、もう一度 `on` を実行しても維持されます。切り替えるには `--model <id>` を指定します。プロファイル内にあるご自身の設定は、`on` と `off` のあとも残ります。
 - **競合。** `on` は、すでに Codex を別の接続先に向けているプロファイルを拒否します。`--force` を付けると上書きでき、`aiand restore codex --force` で元のプロファイルに戻せます。
 
@@ -153,7 +156,7 @@ aiand run-agent omp      # または: 1 回の Oh My Pi セッションを ai& �
 
 これは `aiand key export*` の直接実行に対する Oh My Pi の bash 承認ポリシーであり、OS によるファイルシステムやネットワークのサンドボックスではありません。`eval`、別のインタープリター経由の実行、キーを含む `models.yml` へのその他の経路までは防ぐものではなく、OS の認証情報境界でもありません。
 
-1 回のセッションだけの起動では、セッション履歴は omp 自身のセッションディレクトリに保存されます。`omp config init-xdg` で omp を移行している場合は、XDG の場所(`$XDG_DATA_HOME/omp/sessions`)です。
+1 回のセッションだけの起動では、セッション履歴は omp 自身のセッションディレクトリに保存されます。`omp config init-xdg` で omp を移行している場合は、XDG の場所(`$XDG_DATA_HOME/omp/sessions`)です。またセッションオーバーレイでは `startup.checkUpdate: false` を設定し、6 つの未認証サードパーティ起動時検出プロバイダーを無効化することで、起動したセッションが ai& 以外の外部エンドポイントへ接続しないようにします。
 
 ## GitHub Copilot CLI
 

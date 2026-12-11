@@ -111,7 +111,7 @@ Checked at the version aiand installs: `2.1.312`
 
 Checked at the version aiand installs: `0.165.0`
 
-The `aiand` profile sets `[otel] metrics_exporter = "none"` and `[analytics] enabled = false`, so Codex sends no metrics or analytics to OpenAI. It uses ai& with no OpenAI sign-in.
+The `aiand` profile sets `[otel] metrics_exporter = "none"` and `[analytics] enabled = false`, so Codex sends no metrics or analytics to OpenAI. On Codex `>= 0.174` (including `0.177+`), aiand also sets `[features] statsig_gates = false` to suppress Statsig feature-flag checks; on older releases (`< 0.174`) that reject the key, aiand omits it automatically. It uses ai& with no OpenAI sign-in.
 
 | Host | What it is for | Needed | How to turn it off |
 | --- | --- | --- | --- |
@@ -145,7 +145,7 @@ Checked at the version aiand installs: `0.87.1`
 
 Checked at the version aiand installs: `18.4.4`
 
-Local tiny-model weights (`huggingface.co`) are downloaded only when you choose a local model role. Title generation uses the ai& model.
+Local tiny-model weights (`huggingface.co`) are downloaded only when you choose a local model role. Title generation uses the ai& model. `aiand omp` and `aiand run-agent omp` session overlays also disable `startup.checkUpdate` and six unauthenticated third-party startup discovery providers so launched sessions do not dial external endpoints outside ai&.
 
 | Host | What it is for | Needed | How to turn it off |
 | --- | --- | --- | --- |

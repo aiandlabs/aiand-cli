@@ -2,7 +2,7 @@
 
 [English](it-admin-install.md) | **日本語**
 
-このガイドは、ユーザーに管理者権限がなく、GitHub や `registry.npmjs.org` に接続できない可能性があるマシン向けです。接続できるのは社内の npm レジストリ(Artifactory、Nexus、Verdaccio)、社内のダウンロードミラー、またはファイル共有だけ、という環境を想定しています。対象は `install.sh`(macOS、Linux、Git Bash)と `install.ps1`(Windows PowerShell 5.1 と PowerShell 7)です。インストール後の CLI 自身の通信については、[IT 管理者向けネットワーク・プロキシガイド](it-admin-network.ja.md)を参照してください。
+このガイドは、ユーザーに管理者権限がなく、GitHub や `registry.npmjs.org` に接続できない可能性があるマシン向けです。接続できるのは社内の npm レジストリ(Artifactory、Nexus、Verdaccio)、社内のダウンロードミラー、またはファイル共有だけ、という環境を想定しています。対象は `install.sh`(macOS、Linux、Git Bash)と `install.ps1`(Windows PowerShell 5.1 と PowerShell 7)です。マシン全体向けのエンタープライズパッケージ（Windows MSI/MSIX、macOS pkg、winget）および一元管理ポリシーについては、[IT 管理者向け配布・管理設定ガイド](it-admin-deploy.ja.md)を参照してください。インストール後の CLI 自身の通信については、[IT 管理者向けネットワーク・プロキシガイド](it-admin-network.ja.md)を参照してください。
 
 ## 管理者権限は不要
 
@@ -19,8 +19,8 @@
 
 インストール経路は 2 つあり、自動で選ばれます。
 
-- **PATH 上に Node.js 22 以降がある場合**: リリースの npm tarball を展開し、その Node で実行します。
-- **適切な Node がない場合**: そのプラットフォーム向けのリリースのビルド済み実行ファイル(`aiand-win32-x64.exe`、`aiand-darwin-arm64` など)を使います。Node は一切不要です。アプリケーション制御(AppLocker、WDAC)でユーザープロファイル配下の実行ファイルがブロックされる場合は、`%USERPROFILE%\.aiand\cli\aiand.exe` を許可するか、許可された場所に Node 22 以降をインストールして Node の経路を使ってください。
+- **PATH 上に Node.js 22.21 以降がある場合**: リリースの npm tarball を展開し、その Node で実行します。
+- **適切な Node がない場合**: そのプラットフォーム向けのリリースのビルド済み実行ファイル(`aiand-win32-x64.exe`、`aiand-darwin-arm64` など)を使います。Node は一切不要です。アプリケーション制御(AppLocker、WDAC)でユーザープロファイル配下の実行ファイルがブロックされる場合は、`%USERPROFILE%\.aiand\cli\aiand.exe` を許可するか、許可された場所に Node 22.21 以降をインストールするか、マシン全体向けの MSI/MSIX を配布してください（[配布ガイド](it-admin-deploy.ja.md)を参照）。
 
 ## 既定で接続する先
 
@@ -107,7 +107,7 @@ Set-ItemProperty -Path 'HKLM:\Software\Policies\aiand\cli' -Name downloadMirror 
 
 ## 方法 2: オフラインバンドル
 
-このバージョン以降の各リリースでは、プラットフォームごとに 1 つのアーカイブと、それらのチェックサムファイルを公開します。
+`1.0.0` 以降の各リリースでは、プラットフォームごとに 1 つのアーカイブと、それらのチェックサムファイルを公開します。
 
 | アセット | 対象 |
 | --- | --- |
@@ -118,7 +118,7 @@ Set-ItemProperty -Path 'HKLM:\Software\Policies\aiand\cli' -Name downloadMirror 
 | `aiand-offline-<version>-linux-arm64.tar.gz` | Linux arm64 |
 | `SHA256SUMS.offline` | 各アーカイブの sha256 |
 
-各アーカイブには `aiand-offline-<version>-<platform>` というディレクトリが 1 つあり、その中にリリースの `SHA256SUMS`、npm tarball、`install.sh`、`install.ps1`、そしてリリースが公開している場合はそのプラットフォームのビルド済み実行ファイルが入っています。ビルド済み実行ファイルを含まないバンドルでも、PATH 上に Node 22 以降があればどこでもインストールできます。
+各アーカイブには `aiand-offline-<version>-<platform>` というディレクトリが 1 つあり、その中にリリースの `SHA256SUMS`、npm tarball、`install.sh`、`install.ps1`、そしてリリースが公開している場合はそのプラットフォームのビルド済み実行ファイルが入っています。ビルド済み実行ファイルを含まないバンドルでも、PATH 上に Node 22.21 以降があればどこでもインストールできます。
 
 ### 共有フォルダーの準備(リリースごとに 1 回)
 
@@ -186,6 +186,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.aiand\cli
 
 | フラグ | 環境変数 | 意味 |
 | --- | --- | --- |
+| `--channel <stable\|next>` | `AIAND_CHANNEL` | `stable`（既定）または `next` プレリリースチャネルからインストール（PowerShell では `-Channel`） |
 | `--from <path>` | | オフラインバンドル(アーカイブまたはディレクトリ)からインストール |
 | `--mirror <url>` | | この https ミラーからリリースファイルをダウンロード(`update` でも指定) |
 | | `downloadMirror`(管理ポリシー) | 管理者が設定する、すべてのインストールと更新のミラー |
