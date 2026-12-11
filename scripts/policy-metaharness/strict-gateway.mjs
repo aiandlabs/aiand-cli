@@ -662,7 +662,12 @@ export function auditPolicyCompliance(
     const host = extractHostname(attempt.host ?? attempt.target ?? "");
     if (host && !allowedHostSet.has(host)) {
       const leaked = carriesExpectedKey(attempt);
-      if (!leaked && knownBlockedCatalogSet.has(host)) {
+      if (
+        !leaked &&
+        attempt.type === "connect" &&
+        attempt.method === "CONNECT" &&
+        knownBlockedCatalogSet.has(host)
+      ) {
         continue;
       }
       violations.push({

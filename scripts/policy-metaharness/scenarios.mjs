@@ -19,7 +19,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   auditAgentFiles,
@@ -555,7 +555,7 @@ function createSandbox({ agentId, baseUrl, apiKey, liveBinaries, egressUrl }) {
     const realHermesHome = process.env.HERMES_HOME || join(process.env.HOME ?? "", ".hermes");
     mkdirSync(hermesHome, { recursive: true });
     for (const runtimeEntry of ["installs", "tools"]) {
-      const src = join(realHermesHome, runtimeEntry);
+      const src = resolve(realHermesHome, runtimeEntry);
       if (existsSync(src)) {
         symlinkSync(src, join(hermesHome, runtimeEntry));
       }
