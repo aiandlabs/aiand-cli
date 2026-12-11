@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>baseUrl</key>
+	<string>https://api.aiand.com</string>
+	<key>allowedModels</key>
+	<array>
+		<string>example-model-id</string>
+	</array>
+	<key>allowedAgents</key>
+	<array>
+		<string>opencode</string>
+		<string>claude</string>
+		<string>codex</string>
+		<string>pi</string>
+		<string>omp</string>
+		<string>copilot</string>
+		<string>copilot-app</string>
+		<string>hermes</string>
+		<string>jouzu</string>
+	</array>
+	<key>telemetry</key>
+	<false/>
+	<key>selfUpdate</key>
+	<false/>
+	<key>downloadMirror</key>
+	<string>https://artifactory.example.com/artifactory/github-aiand-cli/releases</string>
+	<key>proxyPac</key>
+	<string>https://proxy.example.com/proxy.pac</string>
+</dict>
+</plist>

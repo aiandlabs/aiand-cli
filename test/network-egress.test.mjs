@@ -116,8 +116,13 @@ function namedIn(files) {
   return { hosts, fragments };
 }
 
+/** Build-time documentation renderers that never run in the CLI binary. */
+const DOC_RENDERERS = new Set(["src/cli/it-admin-network.ts", "src/cli/it-admin-system-proxy.ts"]);
+
 const SCANNED = namedIn([
-  ...sourceFiles(join(ROOT, "src")),
+  ...sourceFiles(join(ROOT, "src")).filter(
+    (file) => !DOC_RENDERERS.has(relative(ROOT, file).replaceAll("\\", "/")),
+  ),
   join(ROOT, "install.sh"),
   join(ROOT, "install.ps1"),
 ]);

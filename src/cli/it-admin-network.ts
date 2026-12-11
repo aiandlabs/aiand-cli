@@ -1,3 +1,4 @@
+import { renderSystemProxySection } from "./it-admin-system-proxy.js";
 import { nodeSupportsEnvProxy, PROXY_VARS } from "./proxy.js";
 
 export type ItAdminNetworkLocale = "en" | "ja";
@@ -36,6 +37,8 @@ type GuideCopy = {
   explicitFlags: string;
   agentsHeading: string;
   agents: string;
+  installHeading: string;
+  install: string;
 };
 
 /** Text in both languages the guide ships in. */
@@ -83,7 +86,7 @@ const copy: Record<ItAdminNetworkLocale, GuideCopy> = {
     languageLink: "**English** | [日本語](it-admin-network.ja.md)",
     scopeHeading: "Scope",
     scope:
-      "This guide lists every host the `aiand` CLI, its installers, and each coding agent it sets up contact, and covers corporate HTTP(S) proxies and CA certificates. The host tables are generated from [`network-egress.json`](network-egress.json), the machine-readable form of the same list; the test suite fails when the CLI's code or installers name a host that list does not have. The `aiand` CLI connects coding agents to the ai& **gateway**, its inference endpoint; `aiand` does not run a local proxy or daemon.",
+      "This guide lists every host the `aiand` CLI, its installers, and each coding agent it sets up contact, and covers corporate HTTP(S) proxies and CA certificates. The host tables are generated from [`network-egress.json`](network-egress.json), the machine-readable form of the same list; the test suite fails when the CLI's code or installers name a host that list does not have. The `aiand` CLI connects coding agents to the ai& **gateway**, its inference endpoint; `aiand` does not run a daemon. On a network whose proxy comes from system settings, each `aiand` command runs a loopback bridge to that proxy for as long as the command runs.",
     egressHeading: "Hosts to allow",
     egressScope:
       "Hosts are listed without a scheme: every connection is HTTPS on port 443. **Required** means the component does not work without the host. **Optional** hosts serve a feature you can turn off, or a page a person opens in a browser. A host shared by several components is listed under each. The agent tables cover each agent at the version aiand installs, wired to ai&, as its own documentation and published source describe it; a later agent release can add hosts.",
@@ -107,7 +110,7 @@ const copy: Record<ItAdminNetworkLocale, GuideCopy> = {
       "The direct CLI has no separate automatic telemetry reporter or telemetry destination. When managed telemetry is absent or `true`, `aiand run` and `aiand chat` send optional `X-Aiand-Metrics: true` inference request metadata. A managed `telemetry: false` omits only that header, without blocking inference or explicit `aiand usage` reads. It does not govern coding agents' independent traffic.",
     proxyHeading: "Corporate proxy and CA certificates",
     proxyBehavior:
-      "`aiand` reads `HTTPS_PROXY`/`HTTP_PROXY` (and the lowercase forms in the table) through the relaunch in `relaunchPlan`. The relaunch sets `NODE_USE_ENV_PROXY=1` and adds Node's `--use-system-ca` flag. Node handles the proxy environment configuration, including `NO_PROXY`: `NO_PROXY` is delegated to Node rather than parsed locally. Use it for origins that must bypass the corporate proxy.",
+      "`aiand` reads `HTTPS_PROXY`/`HTTP_PROXY` (and the lowercase forms in the table) through the relaunch in `relaunchPlan`. The relaunch sets `NODE_USE_ENV_PROXY=1` and, on Windows and macOS, adds Node's `--use-system-ca` flag. Node handles the proxy environment configuration, including `NO_PROXY`: `NO_PROXY` is delegated to Node rather than parsed locally. Use it for origins that must bypass the corporate proxy.",
     configurationHeading: "Configuration or Node.js version",
     supportHeading: "Environment-proxy support",
     proxyVariables: "Proxy variables read by the CLI",
@@ -115,19 +118,22 @@ const copy: Record<ItAdminNetworkLocale, GuideCopy> = {
     yes: "Yes",
     no: "No",
     certificates:
-      "Because this relaunch adds `--use-system-ca`, a company CA installed in the operating system's system certificate store works through this path. If the company CA is not in that store, set `NODE_EXTRA_CA_CERTS` to the path of a PEM file containing that CA before starting `aiand`. Do not work around certificate errors by disabling TLS verification.",
+      "`aiand` trusts the operating system's system certificate store on every launch, with or without a proxy, so a company CA installed there works with no variable set; this relaunch also adds `--use-system-ca` on Windows and macOS (on Linux the CLI loads the distribution's CA bundle itself so `SSL_CERT_FILE` and `SSL_CERT_DIR` are never read). If the company CA is not in that store, set `NODE_EXTRA_CA_CERTS` to the path of a PEM file containing that CA before starting `aiand`. Do not work around certificate errors by disabling TLS verification. The installers and coding agents are covered in the [company root certificate guide](it-admin-certificates.md).",
     explicitFlags:
-      "Pre-setting `NODE_USE_ENV_PROXY=1` bypasses `relaunchPlan`, so that path does not automatically add `--use-system-ca`. The CLI sets `NODE_USE_ENV_PROXY` itself when `HTTPS_PROXY` or `HTTP_PROXY` is set, so administrators need not. If administrators set `NODE_USE_ENV_PROXY=1` themselves on Node 22, Node prints an `EnvHttpProxyAgent is experimental` warning. Adding `--disable-warning=UNDICI-EHPA` to `NODE_OPTIONS` silences only that warning. Do not use `NODE_NO_WARNINGS`, which hides every warning. Administrators using explicit Node flags must configure the required CA behavior themselves instead of relying on the relaunch.",
+      "Pre-setting `NODE_USE_ENV_PROXY=1` bypasses `relaunchPlan`, so that path does not automatically add `--use-system-ca`. The CLI sets `NODE_USE_ENV_PROXY` itself when `HTTPS_PROXY` or `HTTP_PROXY` is set, so administrators need not. If administrators set `NODE_USE_ENV_PROXY=1` themselves on Node 22, Node prints an `EnvHttpProxyAgent is experimental` warning. Adding `--disable-warning=UNDICI-EHPA` to `NODE_OPTIONS` silences only that warning. Do not use `NODE_NO_WARNINGS`, which hides every warning. On that path the CLI still adds the operating system's certificate store itself, so no CA flag is needed for a root installed there.",
     agentsHeading: "Coding agents have independent traffic",
     agents:
       "Coding agents have their own HTTP clients. Variables inherited by an opened agent do not make aiand's proxy relaunch a guarantee about that agent's independent traffic. Configure each agent's proxy and CA according to that agent's documentation. Beyond the hosts listed for it, an agent also reaches any URL its web-fetch tool or an MCP server you add is pointed at. The unconditional Codex Statsig/OTEL shutdown (`statsig_gates = false` and `metrics_exporter = \"none\"`) and the Copilot launcher's `COPILOT_OFFLINE=true` safeguard remain in force independently of managed `telemetry`.",
+    installHeading: "Installing without admin rights or the public internet",
+    install:
+      "The installers install per user and never need admin rights. Where GitHub and `registry.npmjs.org` are out of reach, they install through a company npm registry and a company mirror of the GitHub releases, or from an offline bundle on a file share, with every file still checked against the release's `SHA256SUMS`. See the [IT administrator install guide](it-admin-install.md).",
   },
   ja: {
     title: "IT 管理者向けネットワーク・プロキシガイド",
     languageLink: "[English](it-admin-network.md) | **日本語**",
     scopeHeading: "対象範囲",
     scope:
-      "このガイドでは、`aiand` CLI、そのインストーラー、および CLI が設定する各コーディングエージェントが接続するすべてのホストを一覧にし、企業の HTTP(S) プロキシと CA 証明書について説明します。ホストの表は、同じ一覧の機械可読版である [`network-egress.json`](network-egress.json) から生成されています。CLI のコードやインストーラーがこの一覧にないホストを含むと、テストが失敗します。`aiand` CLI はコーディングエージェントを ai& の推論エンドポイントである **gateway**(ゲートウェイ)に接続するものであり、ローカルプロキシやデーモンを実行しません。",
+      "このガイドでは、`aiand` CLI、そのインストーラー、および CLI が設定する各コーディングエージェントが接続するすべてのホストを一覧にし、企業の HTTP(S) プロキシと CA 証明書について説明します。ホストの表は、同じ一覧の機械可読版である [`network-egress.json`](network-egress.json) から生成されています。CLI のコードやインストーラーがこの一覧にないホストを含むと、テストが失敗します。`aiand` CLI はコーディングエージェントを ai& の推論エンドポイントである **gateway**(ゲートウェイ)に接続するものであり、デーモンは実行しません。プロキシがシステム設定から決まるネットワークでは、各 `aiand` コマンドが実行中だけ、そのプロキシへのループバックブリッジを動かします。",
     egressHeading: "許可するホスト",
     egressScope:
       "ホストはスキームなしで記載しています。すべての接続はポート 443 の HTTPS です。**必須** は、そのホストがないとコンポーネントが動作しないことを示します。**任意** のホストは、無効にできる機能、または利用者がブラウザで開くページのためのものです。複数のコンポーネントが使うホストは、それぞれの下に記載しています。エージェントの表は、aiand がインストールするバージョンのエージェントを ai& に接続した状態について、そのエージェント自身のドキュメントと公開ソースに基づいて記載しています。エージェントの今後のリリースでホストが増える場合があります。",
@@ -152,7 +158,7 @@ const copy: Record<ItAdminNetworkLocale, GuideCopy> = {
       "直接実行する CLI には、独立した自動テレメトリレポーターやテレメトリ送信先はありません。managed telemetry が未設定または `true` の場合、`aiand run` と `aiand chat` はオプションの `X-Aiand-Metrics: true` 推論リクエストメタデータを送信します。管理ポリシーの `telemetry: false` はこのヘッダーだけを省略し、推論や明示的な `aiand usage` の読み取りをブロックしません。この設定で、コーディングエージェントの独立した通信は制御しません。",
     proxyHeading: "企業プロキシと CA 証明書",
     proxyBehavior:
-      "`aiand` は、`relaunchPlan` による再起動を通じて `HTTPS_PROXY`/`HTTP_PROXY`(および表にある小文字形式)を読み取ります。この再起動では `NODE_USE_ENV_PROXY=1` を設定し、Node の `--use-system-ca` フラグを追加します。`NO_PROXY` を含むプロキシ環境設定は Node が処理します。`NO_PROXY` は Node に委譲され、aiand がローカルで解析するものではありません。企業プロキシを経由させないオリジンに使用してください。",
+      "`aiand` は、`relaunchPlan` による再起動を通じて `HTTPS_PROXY`/`HTTP_PROXY`(および表にある小文字形式)を読み取ります。この再起動では `NODE_USE_ENV_PROXY=1` を設定し、Windows と macOS では Node の `--use-system-ca` フラグを追加します。`NO_PROXY` を含むプロキシ環境設定は Node が処理します。`NO_PROXY` は Node に委譲され、aiand がローカルで解析するものではありません。企業プロキシを経由させないオリジンに使用してください。",
     configurationHeading: "設定または Node.js バージョン",
     supportHeading: "環境変数プロキシのサポート",
     proxyVariables: "CLI が読み取るプロキシ変数",
@@ -160,12 +166,15 @@ const copy: Record<ItAdminNetworkLocale, GuideCopy> = {
     yes: "はい",
     no: "いいえ",
     certificates:
-      "この再起動では `--use-system-ca` が追加されるため、企業の CA がオペレーティングシステムの証明書ストアにインストールされていれば、この経路で利用できます。企業の CA がそのストアにない場合は、`aiand` を起動する前に、その CA を含む PEM ファイルのパスを `NODE_EXTRA_CA_CERTS` に設定してください。TLS 検証を無効にして証明書エラーを回避しないでください。",
+      "`aiand` はプロキシの有無にかかわらず、起動のたびにオペレーティングシステムの証明書ストアを信頼します。そのため、企業の CA がこのストアにインストールされていれば、変数を設定しなくても利用できます。この再起動では、Windows と macOS で `--use-system-ca` も追加されます(Linux では `SSL_CERT_FILE` と `SSL_CERT_DIR` を読まないよう、CLI 自身がディストリビューションの CA バンドルを読み込みます)。企業の CA がそのストアにない場合は、`aiand` を起動する前に、その CA を含む PEM ファイルのパスを `NODE_EXTRA_CA_CERTS` に設定してください。TLS 検証を無効にして証明書エラーを回避しないでください。インストーラーとコーディングエージェントについては、[企業のルート証明書ガイド](it-admin-certificates.ja.md)を参照してください。",
     explicitFlags:
-      "あらかじめ `NODE_USE_ENV_PROXY=1` を設定すると `relaunchPlan` がバイパスされるため、この経路では `--use-system-ca` が自動的に追加されません。CLI は `HTTPS_PROXY` または `HTTP_PROXY` が設定されている場合に `NODE_USE_ENV_PROXY` を自身で設定するため、管理者が設定する必要はありません。管理者が Node 22 で `NODE_USE_ENV_PROXY=1` を自分で設定すると、Node は `EnvHttpProxyAgent is experimental` という警告を出力します。`NODE_OPTIONS` に `--disable-warning=UNDICI-EHPA` を追加すると、その警告だけを抑制できます。すべての警告を隠す `NODE_NO_WARNINGS` は使用しないでください。明示的な Node フラグを使用する管理者は、再起動に頼らず、必要な CA の動作を自分で設定する必要があります。",
+      "あらかじめ `NODE_USE_ENV_PROXY=1` を設定すると `relaunchPlan` がバイパスされるため、この経路では `--use-system-ca` が自動的に追加されません。CLI は `HTTPS_PROXY` または `HTTP_PROXY` が設定されている場合に `NODE_USE_ENV_PROXY` を自身で設定するため、管理者が設定する必要はありません。管理者が Node 22 で `NODE_USE_ENV_PROXY=1` を自分で設定すると、Node は `EnvHttpProxyAgent is experimental` という警告を出力します。`NODE_OPTIONS` に `--disable-warning=UNDICI-EHPA` を追加すると、その警告だけを抑制できます。すべての警告を隠す `NODE_NO_WARNINGS` は使用しないでください。この経路でも CLI はオペレーティングシステムの証明書ストアを自身で追加するため、そこにインストールされたルート証明書のために CA のフラグを指定する必要はありません。",
     agentsHeading: "コーディングエージェントの独立した通信",
     agents:
       'コーディングエージェントには、それぞれ独自の HTTP クライアントがあります。開いたエージェントが環境変数を継承しても、aiand のプロキシ再起動が、そのエージェント自身の独立した通信まで保証するわけではありません。各エージェントのプロキシと CA は、そのエージェントのドキュメントに従って設定してください。また、エージェントは一覧のホストに加えて、Web 取得ツールや追加した MCP サーバーが指す任意の URL にも接続します。Codex アダプターによる無条件の Statsig/OTEL シャットダウン(`statsig_gates = false` と `metrics_exporter = "none"`)と、Copilot ランチャーの `COPILOT_OFFLINE=true` による保護は、この設定とは独立して引き続き有効です。',
+    installHeading: "管理者権限やインターネット接続なしでのインストール",
+    install:
+      "インストーラーはユーザーごとにインストールし、管理者権限を必要としません。GitHub や `registry.npmjs.org` に接続できない環境では、社内の npm レジストリと GitHub リリースの社内ミラーを経由して、またはファイル共有に置いたオフラインバンドルからインストールできます。どの場合も、すべてのファイルをリリースの `SHA256SUMS` と照合します。詳しくは [IT 管理者向けインストールガイド](it-admin-install.ja.md)を参照してください。",
   },
 };
 
@@ -247,6 +256,8 @@ export function renderItAdminNetworkGuide(locale: ItAdminNetworkLocale, list: Eg
     renderEgressSection(locale, list),
     `## ${text.telemetryHeading}\n\n${text.telemetry}`,
     `## ${text.proxyHeading}\n\n${text.proxyBehavior}\n\n${renderProxySupportTable(locale)}\n\n${text.certificates}\n\n${text.explicitFlags}`,
+    renderSystemProxySection(locale),
     `## ${text.agentsHeading}\n\n${text.agents}`,
+    `## ${text.installHeading}\n\n${text.install}`,
   ].join("\n\n")}\n`;
 }

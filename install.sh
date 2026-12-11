@@ -2,7 +2,10 @@
 # aiand one-line installer.
 #
 #   curl -fsSL https://github.com/aiandlabs/aiand-cli/releases/latest/download/install.sh | bash
-#   bash ~/.aiand/cli/install.sh update
+#   curl -fsSL https://github.com/aiandlabs/aiand-cli/releases/latest/download/install.sh | bash -s -- --channel next
+#   bash ~/.aiand/cli/install.sh update [--channel stable|next]
+#   bash install.sh [update] --from aiand-offline-<version>-<platform>.tar.gz
+#   bash install.sh [update] --mirror https://mirror.example.com/aiand-cli/releases
 #   bash install.sh uninstall [--force] [--purge]
 #
 # Installs the latest ai& CLI release into ~/.aiand/cli and drops an `aiand`
@@ -30,6 +33,14 @@
 # checkout or AIAND_SOURCE is set. Run from an install's own copy, it updates
 # that install unless AIAND_DIR names another.
 #
+# `--channel next` installs the latest build of main instead: npm's `next`
+# dist-tag, checked the same two ways, against npm's sha512 and the SHA256SUMS
+# on the `next` prerelease on GitHub. It needs Node; there are no prebuilt
+# executables for it. An install of a next build stays on next when it is
+# installed over or updated; `--channel stable` (or `--channel latest`) goes
+# back to releases (from the first release newer than the installed build, or
+# AIAND_VERSION).
+#
 # `uninstall` turns every aiand-routed agent `off` first (via the installed
 # CLI's `aiand init --off`, aborting before deleting anything when off fails
 # so snapshots stay retryable), then removes the launcher and the
@@ -44,7 +55,39 @@
 # ~/.local/bin/aiand this installer did not write is never overwritten,
 # executed, or removed.
 #
-# Knobs (environment only; no flags):
+# A network that reaches neither GitHub nor registry.npmjs.org has two ways in
+# (docs/it-admin-install.md):
+#   - Company mirrors. The npm tarball comes from the registry in your npm
+#     config (npm config get registry, NPM_CONFIG_REGISTRY, .npmrc), fetched by
+#     npm itself so its credentials, proxy and CA settings apply. The
+#     SHA256SUMS and prebuilt files come from a mirror of the GitHub releases
+#     (--mirror). Both checks still apply, and nothing falls back to the
+#     public registry or GitHub when a mirror fails. `update` needs --mirror
+#     again, unless IT set the downloadMirror managed policy (/etc/aiand/
+#     policy.json, the macOS managed preferences, or the Windows policy
+#     registry key), which needs no flag.
+#   - An offline bundle (--from): the release's SHA256SUMS, npm
+#     tarball, installer scripts and, when the release has one, the prebuilt
+#     for one platform, as an archive or an unpacked directory. It installs
+#     with no network, checked against the bundle's SHA256SUMS.
+# A mirror or bundle supplies its own SHA256SUMS, so only --sums-sha256 ties
+# what it installs to the real release.
+# SHA256SUMS comes only from GitHub, --mirror, --from or the downloadMirror
+# managed policy: no environment variable (set by a directory's .envrc, say)
+# redirects it. The npm registry follows npm's own config, NPM_CONFIG_REGISTRY
+# included, as npm install does; it cannot change what installs, because the
+# tarball must still match the sha256 in that SHA256SUMS.
+# Everything installs per user (~/.aiand/cli, ~/.local/bin, the shell rc
+# files); nothing needs admin rights.
+#
+# Flags:
+#   --channel stable|next  choose releases (default) or builds of main
+#   --from <path>          install from an offline bundle
+#   --mirror <url>         an https mirror of
+#                          https://github.com/aiandlabs/aiand-cli/releases
+#   --sums-sha256 <hex>    the SHA256SUMS read must have this sha256 (also
+#                          AIAND_SUMS_SHA256, which can only refuse an install)
+# Other knobs (environment only):
 #   AIAND_VERSION=x.y.z                  install that release instead of the latest;
 #                                        the only way to go to an older version
 #                                        than the installed one (and nothing
@@ -63,10 +106,16 @@
 set -euo pipefail
 
 SOURCE="${AIAND_SOURCE:-}"
-# Test-only overrides for the installer tests' loopback double; the helper
-# refuses anything else but the defaults.
-RELEASES_URL="${AIAND_INSTALL_RELEASES_URL:-https://github.com/aiandlabs/aiand-cli/releases}"
-NPM_REGISTRY="${AIAND_INSTALL_NPM_REGISTRY:-https://registry.npmjs.org}"
+DEFAULT_RELEASES_URL='https://github.com/aiandlabs/aiand-cli/releases'
+# AIAND_INSTALL_RELEASES_URL and AIAND_INSTALL_NPM_REGISTRY are the installer
+# tests' loopback double; main() puts --mirror, or the managed policy's mirror, first.
+RELEASES_URL="${AIAND_INSTALL_RELEASES_URL:-${DEFAULT_RELEASES_URL}}"
+# `npm-config`: the helper asks npm which registry to use.
+NPM_REGISTRY="${AIAND_INSTALL_NPM_REGISTRY:-npm-config}"
+FROM_PATH=""
+# The unpacked offline bundle: the directory holding its SHA256SUMS.
+FROM_DIR=""
+SUMS_PIN="${AIAND_SUMS_SHA256:-}"
 INSTALL_DIR="${AIAND_DIR:-${HOME}/.aiand/cli}"
 MIN_NODE_MAJOR=22
 MIN_NODE_MINOR=0
@@ -74,6 +123,7 @@ MIN_NODE_VERSION="${MIN_NODE_MAJOR}"
 INSTALL_NOTES=()
 STAGING_DIR=""
 DOWNLOAD_DIR=""
+LAUNCHER_TEMP=""
 # The previous install, from the moment activate_staged_install moves it aside
 # until the new one is in place. Set before the first move, so an interruption
 # at any point after it can put the previous install back.
@@ -92,7 +142,7 @@ cleanup() {
   # Before anything is deleted: an update stopped between the two moves of the
   # swap (Ctrl-C, a closed terminal, SIGTERM) leaves INSTALL_DIR empty, and
   # `aiand` with it. Put the previous install back.
-  if [[ -n "${SWAP_PREVIOUS}" && -d "${SWAP_PREVIOUS}" && ! -e "${INSTALL_DIR}" ]]; then
+  if [[ -n "${SWAP_PREVIOUS}" && -d "${SWAP_PREVIOUS}" && ! -e "${INSTALL_DIR}" && ! -L "${INSTALL_DIR}" ]]; then
     if mv -- "${SWAP_PREVIOUS}" "${INSTALL_DIR}" 2>/dev/null; then
       SWAP_PREVIOUS=""
     else
@@ -105,6 +155,9 @@ cleanup() {
   if [[ -n "${DOWNLOAD_DIR}" && -d "${DOWNLOAD_DIR}" ]]; then
     rm -rf -- "${DOWNLOAD_DIR}"
   fi
+  if [[ -n "${LAUNCHER_TEMP}" ]]; then
+    rm -f -- "${LAUNCHER_TEMP}"
+  fi
 }
 trap cleanup EXIT
 trap 'exit 130' HUP INT TERM
@@ -116,11 +169,15 @@ supports_color() {
 
 # Diagnostic stream: stderr is the only output channel the installer prints
 # progress on, mirroring the CLI's answers-stdout rule.
+# Flag values (a mirror URL, a bundle path) are cleaned like server text,
+# with prebuilt_terminal_text below.
 log() {
+  local message
+  message="$(prebuilt_terminal_text "$*")"
   if supports_color; then
-    printf '\033[1;36m==>\033[0m %s\n' "$*" >&2
+    printf '\033[1;36m==>\033[0m %s\n' "${message}" >&2
   else
-    printf '==> %s\n' "$*" >&2
+    printf '==> %s\n' "${message}" >&2
   fi
 }
 
@@ -498,18 +555,89 @@ write_release_helper() {
   cat >"$1" <<'AIAND_RELEASE_HELPER'
 // aiand release fetch: install.sh and install.ps1 embed this file verbatim.
 // Resolves the release, downloads the npm tarball, checks it against npm's
-// sha512 and the GitHub release's SHA256SUMS, and unpacks it into outDir.
-// Usage: node fetch-release.cjs <releases-url> <npm-registry> <out-dir> [version] [--installed=<version>]
+// sha512 and the release's SHA256SUMS, and unpacks it into outDir.
+// The release files come from GitHub or a company download mirror; the
+// tarball from npm's registry, or through npm itself when the npm config
+// names another registry. --from=<dir> reads both from an offline bundle
+// instead, with no network at all, checked against the bundle's SHA256SUMS.
+// --channel=next resolves the build of main npm calls `next` instead, through
+// the SHA256SUMS on the rolling `next` prerelease; the same two checks apply.
+// Usage: node fetch-release.cjs <releases-url|--from=<dir>> <npm-registry|npm-config> <out-dir> [version] [--installed=<version>] [--channel=stable|next] [--sums-sha256=<hex>]
 "use strict";
+const childProcess = require("child_process");
 const crypto = require("crypto");
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
+const tls = require("tls");
 const zlib = require("zlib");
+
+// A company that inspects HTTPS installs its root in the OS certificate store,
+// which Node reads only when asked. The tls calls below came in Node 22.19;
+// the CLI itself needs 22.21, but this helper also runs on the older Node the
+// installer accepts, which keeps its own roots and NODE_EXTRA_CA_CERTS. On
+// Linux the store is the distribution's bundle, read here directly: Node's
+// own read follows SSL_CERT_FILE and SSL_CERT_DIR, which a project's
+// environment can set (the same rule as the CLI's src/cli/system-ca.ts).
+const LINUX_BUNDLES = [
+  "/etc/ssl/certs/ca-certificates.crt",
+  "/etc/pki/tls/certs/ca-bundle.crt",
+  "/etc/ssl/ca-bundle.pem",
+  "/etc/pki/tls/cacert.pem",
+  "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+  "/etc/ssl/cert.pem",
+];
+function systemCertificates() {
+  if (process.platform !== "linux") return tls.getCACertificates("system");
+  for (const bundle of LINUX_BUNDLES) {
+    let text;
+    try {
+      text = fs.readFileSync(bundle, "utf8");
+    } catch {
+      continue;
+    }
+    return text.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g) ?? [];
+  }
+  return [];
+}
+if (
+  process.env.AIAND_SYSTEM_CA !== "0" &&
+  typeof tls.getCACertificates === "function" &&
+  typeof tls.setDefaultCACertificates === "function"
+) {
+  try {
+    const current = tls.getCACertificates("default");
+    const known = new Set(current.map((pem) => pem.replace(/\s+/g, "")));
+    const added = systemCertificates().filter((pem) => !known.has(pem.replace(/\s+/g, "")));
+    if (added.length > 0) tls.setDefaultCACertificates([...current, ...added]);
+  } catch {
+    // An unreadable store leaves Node's own roots, as before.
+  }
+}
+// Verification codes for a chain that ends at a root this computer does not trust.
+const UNTRUSTED = new Set([
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "UNABLE_TO_GET_ISSUER_CERT",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "CERT_UNTRUSTED",
+]);
 
 const DEFAULT_RELEASES = "https://github.com/aiandlabs/aiand-cli/releases";
 const DEFAULT_REGISTRY = "https://registry.npmjs.org";
-// Overrides exist for the installer tests' loopback double, never a mirror.
-const LOOPBACK = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/;
+// The registry argument that means "whatever the npm config says".
+const NPM_CONFIG = "npm-config";
+// A registry override passed in directly exists for the installer tests'
+// loopback double; a company registry is read from the npm config instead.
+const LOOPBACK = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::([1-9][0-9]{0,4}))?(?:\/.*)?$/;
+const HTTPS_MIRROR =
+  /^https:\/\/(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\.?|\[[0-9A-Fa-f:]+\])(?::([1-9][0-9]{0,4}))?(?:\/.*)?$/;
+function isAllowedLoopback(value) {
+  if (!/^[\x21-\x7e]+$/.test(value) || /[?#\\]/.test(value)) return false;
+  const match = LOOPBACK.exec(value);
+  return match !== null && (match[1] === undefined || Number(match[1]) <= 65535);
+}
 const VERSION = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
 // Size limits, checked while the body streams so an oversized one is stopped at
 // the limit instead of after it has all been downloaded. A release tarball is
@@ -526,33 +654,121 @@ const FIRST_SUMS_RELEASE = "0.8.0";
 // Tar entry names, npm manifest fields and URLs are server text: drop terminal
 // escape sequences and any other control character before they reach a terminal.
 const CONTROL =
-  /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b\[[0-?]*[ -\/]*[@-~]?|\x1b[PX^_][^\x1b]*(?:\x1b\\)?|\x1b.?|[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g;
+  /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b\[[0-?]*[ -\/]*[@-~]?|\x1b[PX^_][^\x1b]*(?:\x1b\\)?|\x1b.?|[\x00-\x1f\x7f-\x9f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb\u{1d173}-\u{1d17a}\u{e0000}-\u{e0fff}]/gu;
 function fail(message) {
   process.stderr.write(`error: ${String(message).replace(CONTROL, " ")}\n`);
   process.exit(1);
 }
 
-const [releasesArg = "", registryArg = "", outDir = "", ...rest] = process.argv.slice(2);
+const [sourceArg = "", registryArg = "", outDir = "", ...rest] = process.argv.slice(2);
 let pinned = "";
 let installed = "";
+let channel = "stable";
+let sumsPin = "";
 for (const arg of rest) {
   if (arg.startsWith("--installed=")) installed = arg.slice("--installed=".length);
+  else if (arg.startsWith("--channel=")) channel = arg.slice("--channel=".length);
+  else if (arg.startsWith("--sums-sha256=")) sumsPin = arg.slice("--sums-sha256=".length).toLowerCase();
   else pinned = arg;
 }
-const releases = releasesArg.replace(/\/+$/, "");
-const registry = registryArg.replace(/\/+$/, "");
-for (const [label, value, fallback] of [
-  ["release URL", releases, DEFAULT_RELEASES],
-  ["npm registry", registry, DEFAULT_REGISTRY],
-]) {
-  if (value !== fallback && !LOOPBACK.test(value)) {
-    fail(`the ${label} ${value} is not allowed; only ${fallback} (or a loopback test double) is`);
-  }
+const next = channel === "next";
+if (channel !== "stable" && !next) fail(`unknown channel ${channel}; use stable or next`);
+if (next && pinned) fail(`AIAND_VERSION=${pinned} picks a release, and --channel next picks the latest build of main; use one of them`);
+const fromDir = sourceArg.startsWith("--from=") ? sourceArg.slice("--from=".length) : "";
+if (next && fromDir) fail("--from installs an offline bundle, and --channel next picks the latest build of main; use one of them");
+const releases = fromDir ? "" : sourceArg.replace(/\/+$/, "");
+// SHA256SUMS is what every install is checked against, so its source must be
+// GitHub, https (same rule as src/policy.ts), or the tests' loopback double;
+// credentials in the URL would end up in every error message.
+function allowedDownloadBase(value) {
+  if (value === DEFAULT_RELEASES || isAllowedLoopback(value)) return true;
+  if (!/^[\x21-\x7e]+$/.test(value) || /[?#\\]/.test(value)) return false;
+  const match = HTTPS_MIRROR.exec(value);
+  return match !== null && (match[1] === undefined || Number(match[1]) <= 65535);
 }
+if (!fromDir && !allowedDownloadBase(releases)) {
+  fail(`the download base ${releases} is not allowed; use an https:// URL with no user name, password, query or fragment`);
+}
+if (sumsPin && !/^[0-9a-f]{64}$/.test(sumsPin)) fail(`AIAND_SUMS_SHA256=${sumsPin} is not a sha256 (64 hex digits)`);
 if (!outDir || !fs.statSync(outDir, { throwIfNoEntry: false })?.isDirectory()) {
   fail(`staging directory ${outDir} does not exist`);
 }
 if (pinned && !VERSION.test(pinned)) fail(`AIAND_VERSION=${pinned} is not a version like 1.2.3`);
+
+// npm's own CLI, next to the Node running this: the official installers,
+// nvm, nvm-windows, Volta, fnm and Homebrew all lay it out one of these two ways.
+function npmCli() {
+  const bin = path.dirname(process.execPath);
+  for (const candidate of [
+    path.join(bin, "node_modules", "npm", "bin", "npm-cli.js"),
+    path.join(bin, "..", "lib", "node_modules", "npm", "bin", "npm-cli.js"),
+  ]) {
+    if (fs.statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate;
+  }
+  return "";
+}
+// npm and whatever it runs never see the ai& session key, the secret
+// store's master key or any other AIAND_ variable: npm needs none of them,
+// and a registry or .npmrc is not the user's to trust with them.
+function npmEnv() {
+  const env = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (!/^aiand_/i.test(key)) env[key] = value;
+  }
+  return env;
+}
+function runNpm(args, cwd) {
+  const cli = npmCli();
+  if (!cli) return null;
+  return childProcess.spawnSync(process.execPath, [cli, ...args], {
+    cwd,
+    encoding: "utf8",
+    maxBuffer: 16 * 1024 * 1024,
+    timeout: 300000,
+    // npm's own update check would be one more request to the registry.
+    env: { ...npmEnv(), npm_config_update_notifier: "false", npm_config_fund: "false" },
+  });
+}
+// The registry npm would install @aiand/cli from: the @aiand scope's
+// registry when the npm config sets one, else its registry. Empty when npm
+// is not there to ask and no npm_config_registry is set either.
+function npmConfigRegistry() {
+  const asked = runNpm(["config", "get", "@aiand:registry", "registry"], os.tmpdir());
+  if (asked === null) {
+    return (process.env.npm_config_registry || process.env.NPM_CONFIG_REGISTRY || "").trim();
+  }
+  if (asked.error || asked.status !== 0) {
+    fail(`could not read the npm registry from the npm config (npm config get registry): ${String(asked.error?.message || asked.stderr || `exit ${asked.status}`).trim()}`);
+  }
+  const values = {};
+  for (const line of String(asked.stdout).split(/\r?\n/)) {
+    const at = line.indexOf("=");
+    if (at > 0) values[line.slice(0, at).trim()] = line.slice(at + 1).trim();
+  }
+  const scoped = values["@aiand:registry"];
+  return scoped && scoped !== "undefined" && scoped !== "null" ? scoped : (values.registry ?? "");
+}
+// Through npm, the tarball comes with everything the npm config holds for that
+// registry: its credentials, proxy and CA settings.
+let registry = "";
+let viaNpm = false;
+if (!fromDir) {
+  if (registryArg === NPM_CONFIG) {
+    const configured = npmConfigRegistry().replace(/\/+$/, "");
+    if (configured && configured !== DEFAULT_REGISTRY) {
+      registry = configured;
+      viaNpm = true;
+      process.stderr.write(`note: using the npm registry ${registry.replace(CONTROL, " ")} from your npm config\n`);
+    } else {
+      registry = DEFAULT_REGISTRY;
+    }
+  } else {
+    registry = registryArg.replace(/\/+$/, "");
+    if (registry !== DEFAULT_REGISTRY && !isAllowedLoopback(registry)) {
+      fail(`the npm registry ${registry} is not allowed; set a company registry in the npm config (npm config set registry <url>) instead`);
+    }
+  }
+}
 
 // Semver precedence for the versions VERSION accepts: numeric core first, a
 // prerelease below its release, prerelease identifiers left to right.
@@ -600,7 +816,10 @@ async function get(url, limit) {
       signal: AbortSignal.timeout(120000),
     });
   } catch (error) {
-    fail(`could not reach ${url}: ${error?.cause?.message ?? error?.message ?? error}`);
+    if (UNTRUSTED.has(error?.cause?.code)) {
+      fail(`could not reach ${url}: its certificate is not trusted on this computer (${error.cause.code}). On a network that inspects HTTPS, the company's root certificate must be in the system certificate store; or set NODE_EXTRA_CA_CERTS to a PEM file holding it. Do not turn certificate checks off.`);
+    }
+    fail(`could not reach ${url}: ${error?.cause?.message ?? error?.message ?? error}${releases === DEFAULT_RELEASES && url.startsWith(`${DEFAULT_RELEASES}/`) ? ". If this network reaches GitHub only through a company mirror, run the installer with --mirror <url>, or ask IT to set the downloadMirror managed policy" : ""}`);
   }
   if (Number(response.headers.get("content-length") ?? 0) > limit) tooLarge(url, limit);
   const chunks = [];
@@ -677,7 +896,7 @@ function unpack(tar, destination) {
 // Best effort and never fatal: only used to explain an install that is behind npm.
 async function latestOnNpm() {
   try {
-    const response = await fetch(`${registry}/@aiand%2fcli/latest`, {
+    const response = await fetch(`${registry}/@aiand%2fcli/${next ? "next" : "latest"}`, {
       headers: { "user-agent": "aiand-installer" },
       signal: AbortSignal.timeout(5000),
     });
@@ -689,40 +908,9 @@ async function latestOnNpm() {
   }
 }
 
-(async () => {
-  const sumsUrl = pinned
-    ? `${releases}/download/v${pinned}/SHA256SUMS`
-    : `${releases}/latest/download/SHA256SUMS`;
-  const sums = await get(sumsUrl, MAX_METADATA_BYTES);
-  if (sums.status === 404) {
-    fail(
-      pinned
-        ? `release v${pinned} was not found, or has no SHA256SUMS (${sumsUrl}). Pick a published release at ${DEFAULT_RELEASES}, or install from npm meanwhile: npm install -g @aiand/cli@${pinned}`
-        : `no published release was found (${sumsUrl} returned 404). The installer installs released versions only, and a release carries a SHA256SUMS only from 0.8.0 on. Until one is out, install from npm instead: npm install -g @aiand/cli`,
-    );
-  }
-  if (sums.status === 403 || sums.status === 429) {
-    fail(`GitHub refused ${sumsUrl} (HTTP ${sums.status}, likely a rate limit). Wait a few minutes and run the installer again.`);
-  }
-  if (sums.status !== 200) fail(`${sumsUrl} returned HTTP ${sums.status}`);
-  const listed = [];
-  for (const line of sums.body.toString("utf8").split(/\r?\n/)) {
-    const match = /^([0-9a-f]{64}) [ *]aiand-cli-(\S+)\.tgz$/.exec(line.trim());
-    if (match) listed.push({ sha256: match[1], version: match[2] });
-  }
-  if (listed.length !== 1) {
-    fail(`${sumsUrl} must list exactly one aiand-cli-<version>.tgz; it lists ${listed.length}`);
-  }
-  const { sha256, version } = listed[0];
-  if (!VERSION.test(version)) fail(`${sumsUrl} names an invalid version ${version}`);
-  if (pinned && version !== pinned) fail(`${sumsUrl} lists aiand-cli-${version}.tgz, not ${pinned}`);
-  refuseBelowFloor(version, sumsUrl);
-  // Installing an older release than the one in place is a downgrade: allowed
-  // only when AIAND_VERSION names it, never because a SHA256SUMS says so.
-  if (!pinned && VERSION.test(installed) && compareVersions(version, installed) < 0) {
-    fail(`the latest release is ${version}, older than the installed ${installed}. Refusing to downgrade; set AIAND_VERSION=${version} to install it on purpose.`);
-  }
-
+// The tarball from npm's public registry (or the tests' double), checked
+// against the sha512 in npm's manifest for that version.
+async function registryTarball(version) {
   const metaUrl = `${registry}/@aiand%2fcli/${version}`;
   const meta = await get(metaUrl, MAX_METADATA_BYTES);
   if (meta.status === 404) fail(`@aiand/cli@${version} is not on the npm registry (${metaUrl})`);
@@ -749,24 +937,170 @@ async function latestOnNpm() {
   if (sha512 !== integrity[1]) {
     fail(`integrity check failed: the tarball does not match npm's sha512 for @aiand/cli@${version}`);
   }
-  const actual256 = crypto.createHash("sha256").update(tarball.body).digest("hex");
+  return tarball.body;
+}
+
+// The tarball in the offline bundle. There is no npm manifest offline, so the
+// bundle's SHA256SUMS is the one check (and AIAND_SUMS_SHA256 pins that file).
+function bundleTarball(version) {
+  const name = `aiand-cli-${version}.tgz`;
+  const file = readBundleFile(name, MAX_TARBALL_BYTES);
+  if (file.status !== 200) fail(`the offline bundle at ${fromDir} has no ${name}, which its SHA256SUMS lists`);
+  return file.body;
+}
+
+// A file of the offline bundle, shaped like a download: a regular file only
+// (a link could point anywhere), 404 when the bundle has none.
+function readBundleFile(name, limit) {
+  const file = path.join(fromDir, name);
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat?.isFile()) return { status: 404, body: Buffer.alloc(0) };
+  if (stat.size > limit) tooLarge(file, limit);
+  return { status: 200, body: fs.readFileSync(file) };
+}
+
+// `npm pack` fetches the exact version through the npm config, and `npm view`
+// reads the registry's `dist.integrity` so the downloaded bytes are checked
+// against what the registry lists before SHA256SUMS is checked below.
+function packWithNpm(version) {
+  const destination = fs.mkdtempSync(path.join(os.tmpdir(), "aiand-npm-pack-"));
+  try {
+    const spec = `@aiand/cli@${version}`;
+    const packed = runNpm(["pack", spec, "--json", "--ignore-scripts", "--pack-destination", destination], destination);
+    if (packed === null) {
+      fail(`your npm config names the registry ${registry}, but npm was not found next to Node (${process.execPath}) to fetch ${spec} from it`);
+    }
+    if (packed.error || packed.status !== 0) {
+      const detail = String(packed.stderr || packed.error?.message || "").trim().split(/\r?\n/).slice(-6).join("\n");
+      fail(`npm could not fetch ${spec} from ${registry} (npm pack exited with ${packed.status ?? packed.error?.code}). Nothing falls back to the public registry. Check that the registry mirrors @aiand/cli, or install from an offline bundle.\n${detail}`);
+    }
+    let report;
+    try {
+      report = JSON.parse(packed.stdout)[0];
+    } catch {
+      fail(`npm pack ${spec} did not report what it fetched`);
+    }
+    if (report?.name !== "@aiand/cli" || report?.version !== version) {
+      fail(`npm fetched ${report?.name}@${report?.version} from ${registry}, not ${spec}`);
+    }
+    const file = path.join(destination, path.basename(String(report.filename ?? "")));
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!stat?.isFile()) fail(`npm pack ${spec} wrote no tarball`);
+    if (stat.size > MAX_TARBALL_BYTES) tooLarge(file, MAX_TARBALL_BYTES);
+    const body = fs.readFileSync(file);
+    const viewed = runNpm(["view", spec, "dist.integrity", "--json"], destination);
+    if (viewed === null || viewed.error || viewed.status !== 0) {
+      const detail = String(viewed?.stderr || viewed?.error?.message || "").trim().split(/\r?\n/).slice(-6).join("\n");
+      fail(`npm could not read dist.integrity for ${spec} from ${registry} (npm view exited with ${viewed?.status ?? viewed?.error?.code}).\n${detail}`);
+    }
+    let listedIntegrity = "";
+    try {
+      const raw = String(viewed.stdout ?? "").trim();
+      listedIntegrity = raw ? JSON.parse(raw) : "";
+    } catch {
+      fail(`npm view ${spec} dist.integrity did not report JSON`);
+    }
+    const integrity = /^sha512-([A-Za-z0-9+/]{86}==)$/.exec(typeof listedIntegrity === "string" ? listedIntegrity : "");
+    if (!integrity) fail(`npm lists no sha512 integrity for ${spec} from ${registry}`);
+    if (crypto.createHash("sha512").update(body).digest("base64") !== integrity[1]) {
+      fail(`integrity check failed: the tarball does not match the sha512 ${registry} lists for ${spec}`);
+    }
+    return body;
+  } finally {
+    fs.rmSync(destination, { recursive: true, force: true });
+  }
+}
+
+(async () => {
+  const sumsUrl = fromDir
+    ? path.join(fromDir, "SHA256SUMS")
+    : pinned
+      ? `${releases}/download/v${pinned}/SHA256SUMS`
+      : next
+        ? `${releases}/download/next/SHA256SUMS`
+        : `${releases}/latest/download/SHA256SUMS`;
+  const sumsName = fromDir
+    ? "the offline bundle's SHA256SUMS"
+    : next
+      ? "the next prerelease's SHA256SUMS"
+      : null;
+  const resolved = next ? "the next build" : "the latest release";
+  const sums = fromDir ? readBundleFile("SHA256SUMS", MAX_METADATA_BYTES) : await get(sumsUrl, MAX_METADATA_BYTES);
+  if (sums.status === 404 && fromDir) fail(`the offline bundle at ${fromDir} has no SHA256SUMS`);
+  if (sums.status === 404 && next) {
+    fail(`no build of main is published yet (${sumsUrl} returned 404). Install the latest release instead: leave out --channel next.`);
+  }
+  if (sums.status === 404) {
+    fail(
+      pinned
+        ? `release v${pinned} was not found, or has no SHA256SUMS (${sumsUrl}). Pick a published release at ${DEFAULT_RELEASES}, or install from npm meanwhile: npm install -g @aiand/cli@${pinned}`
+        : `no published release was found (${sumsUrl} returned 404). The installer installs released versions only, and a release carries a SHA256SUMS only from 0.8.0 on. Until one is out, install from npm instead: npm install -g @aiand/cli`,
+    );
+  }
+  if (sums.status === 403 || sums.status === 429) {
+    fail(
+      releases === DEFAULT_RELEASES || isAllowedLoopback(releases)
+        ? `GitHub refused ${sumsUrl} (HTTP ${sums.status}, likely a rate limit). Wait a few minutes and run the installer again.`
+        : `the download mirror refused ${sumsUrl} (HTTP ${sums.status}). Check that it allows reading the ai& CLI releases without signing in.`,
+    );
+  }
+  if (sums.status !== 200) fail(`${sumsUrl} returned HTTP ${sums.status}`);
+  if (sumsPin) {
+    const actualSums = crypto.createHash("sha256").update(sums.body).digest("hex");
+    if (actualSums !== sumsPin) {
+      fail(`integrity check failed: ${sumsUrl} has sha256 ${actualSums}, not the ${sumsPin} AIAND_SUMS_SHA256 expects`);
+    }
+  }
+  const listed = [];
+  for (const line of sums.body.toString("utf8").split(/\r?\n/)) {
+    const match = /^([0-9a-f]{64}) [ *]aiand-cli-(\S+)\.tgz$/.exec(line.trim());
+    if (match) listed.push({ sha256: match[1], version: match[2] });
+  }
+  if (listed.length !== 1) {
+    fail(`${sumsUrl} must list exactly one aiand-cli-<version>.tgz; it lists ${listed.length}`);
+  }
+  const { sha256, version } = listed[0];
+  if (!VERSION.test(version)) fail(`${sumsUrl} names an invalid version ${version}`);
+  if (pinned && version !== pinned) fail(`${sumsUrl} lists aiand-cli-${version}.tgz, not ${pinned}`);
+  refuseBelowFloor(version, sumsUrl);
+  // The next prerelease names builds of main only, never a release.
+  if (next && !/^\d+\.\d+\.\d+-next\.[0-9A-Za-z.]+$/.test(version)) {
+    fail(`${sumsUrl} names ${version}, which is not a build of main`);
+  }
+  // Installing an older release than the one in place is a downgrade: allowed
+  // only when AIAND_VERSION names it, never because a SHA256SUMS says so.
+  if (!pinned && VERSION.test(installed) && compareVersions(version, installed) < 0) {
+    fail(`${resolved} is ${version}, older than the installed ${installed}. Refusing to downgrade; ${next ? "wait for a newer build of main, or " : ""}set AIAND_VERSION=${next ? "<release>" : version} to install ${next ? "a release" : "it"} on purpose.`);
+  }
+
+  const tarballBody = fromDir
+    ? bundleTarball(version)
+    : viaNpm
+      ? packWithNpm(version)
+      : await registryTarball(version);
+  const actual256 = crypto.createHash("sha256").update(tarballBody).digest("hex");
   if (actual256 !== sha256) {
-    fail(`integrity check failed: the tarball does not match the sha256 in the v${version} release's SHA256SUMS`);
+    fail(`integrity check failed: the tarball does not match the sha256 in ${sumsName ?? `the v${version} release's SHA256SUMS`}`);
   }
   let tar;
   try {
-    tar = zlib.gunzipSync(tarball.body, { maxOutputLength: MAX_UNPACKED_BYTES });
+    tar = zlib.gunzipSync(tarballBody, { maxOutputLength: MAX_UNPACKED_BYTES });
   } catch (error) {
     fail(error?.code === "ERR_BUFFER_TOO_LARGE" ? `the release tarball unpacks to more than ${MAX_UNPACKED_BYTES / MIB} MiB, which no @aiand/cli release does` : "the release tarball is corrupt");
   }
   unpack(tar, outDir);
   // The update notice reads npm's latest dist-tag, this installer the latest
   // GitHub release. While npm is ahead (publish done, release not out yet) an
-  // update would look like a no-op that the notice contradicts; say why.
-  if (!pinned) {
+  // update would look like a no-op that the notice contradicts; say why. The
+  // next channel compares npm's `next` with the next prerelease the same way.
+  if (!pinned && !fromDir && !viaNpm) {
     const npmLatest = await latestOnNpm();
     if (npmLatest && compareVersions(npmLatest, version) > 0) {
-      process.stderr.write(`note: ${installed === version ? `already up to date at ${version}; ` : ""}npm shows @aiand/cli ${npmLatest}, but its GitHub release is not out yet, so this installs ${version}. Run the update again once the release is published.\n`);
+      process.stderr.write(
+        next
+          ? `note: ${installed === version ? `already up to date at ${version}; ` : ""}npm's next is @aiand/cli ${npmLatest}, but the next prerelease on GitHub does not name it yet, so this installs ${version}. Run the update again in a few minutes.\n`
+          : `note: ${installed === version ? `already up to date at ${version}; ` : ""}npm shows @aiand/cli ${npmLatest}, but its GitHub release is not out yet, so this installs ${version}. Run the update again once the release is published.\n`,
+      );
     }
   }
   process.stdout.write(`${version}\n`);
@@ -798,6 +1132,60 @@ installed_version() {
   package_json_version "${pkg}"
 }
 
+# Point FROM_DIR at the offline bundle FROM_PATH names: a directory, or a
+# .tar.gz or .zip unpacked into DOWNLOAD_DIR. Its SHA256SUMS sits at the top
+# or in the one directory the archive holds. Nothing in it is trusted yet:
+# every file used is checked against that SHA256SUMS before it is staged.
+prepare_offline_bundle() {
+  local from="${FROM_PATH}" dir unpacked entries
+  if [[ -d "${from}" ]]; then
+    dir="${from}"
+  elif [[ -f "${from}" ]]; then
+    unpacked="${DOWNLOAD_DIR}/bundle"
+    mkdir -p "${unpacked}"
+    case "${from}" in
+      *.tar.gz | *.tgz)
+        if ! tar -xzf "${from}" -C "${unpacked}"; then
+          prebuilt_error "could not unpack the offline bundle ${from}; the existing installation was left unchanged."
+          exit 1
+        fi
+        ;;
+      *.zip)
+        # Git Bash and Linux have unzip more often than a tar that reads zip;
+        # macOS and Windows tar (bsdtar) read zip too.
+        if command -v unzip >/dev/null 2>&1; then
+          unzip -q "${from}" -d "${unpacked}" || {
+            prebuilt_error "could not unpack the offline bundle ${from}; the existing installation was left unchanged."
+            exit 1
+          }
+        elif ! tar -xf "${from}" -C "${unpacked}"; then
+          prebuilt_error "could not unpack the offline bundle ${from} (it needs unzip, or a tar that reads zip); the existing installation was left unchanged."
+          exit 1
+        fi
+        ;;
+      *)
+        prebuilt_error "${from} is not an offline bundle (.tar.gz or .zip) or a directory; the existing installation was left unchanged."
+        exit 1
+        ;;
+    esac
+    dir="${unpacked}"
+  else
+    prebuilt_error "there is no offline bundle at ${from}; the existing installation was left unchanged."
+    exit 1
+  fi
+  if [[ ! -f "${dir}/SHA256SUMS" ]]; then
+    entries=("${dir}"/*)
+    if [[ ${#entries[@]} -eq 1 && -d "${entries[0]}" && ! -L "${entries[0]}" && -f "${entries[0]}/SHA256SUMS" ]]; then
+      dir="${entries[0]}"
+    else
+      prebuilt_error "the offline bundle ${from} has no SHA256SUMS; the existing installation was left unchanged."
+      exit 1
+    fi
+  fi
+  FROM_DIR="$(cd "${dir}" && pwd -P)"
+  log "Installing from the offline bundle at ${from}; nothing is downloaded"
+}
+
 # Stage 3, release path: resolve the release, then download, verify, and
 # unpack it into a staging sibling. Sets STAGING_DIR and RELEASE_VERSION;
 # any failure exits 1 with the old install untouched.
@@ -809,6 +1197,10 @@ fetch_release_to_staging() {
   DOWNLOAD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/aiand-release-XXXXXX")"
   write_release_helper "${DOWNLOAD_DIR}/fetch-release.cjs"
   local args=("${RELEASES_URL}" "${NPM_REGISTRY}" "${STAGING_DIR}")
+  if [[ -n "${FROM_PATH}" ]]; then
+    prepare_offline_bundle
+    args=("--from=${FROM_DIR}" "${NPM_REGISTRY}" "${STAGING_DIR}")
+  fi
   if [[ -n "${AIAND_VERSION:-}" ]]; then
     args+=("${AIAND_VERSION}")
   fi
@@ -816,6 +1208,12 @@ fetch_release_to_staging() {
   installed="$(installed_version)"
   if [[ -n "${installed}" ]]; then
     args+=("--installed=${installed}")
+  fi
+  if [[ "${CHANNEL}" == next ]]; then
+    args+=("--channel=next")
+  fi
+  if [[ -n "${SUMS_PIN}" ]]; then
+    args+=("--sums-sha256=${SUMS_PIN}")
   fi
   if ! RELEASE_VERSION="$(node "${DOWNLOAD_DIR}/fetch-release.cjs" "${args[@]}")" || [[ -z "${RELEASE_VERSION}" ]]; then
     echo "error: no verified release was installed; the existing installation was left unchanged." >&2
@@ -825,19 +1223,70 @@ fetch_release_to_staging() {
     echo "error: the v${RELEASE_VERSION} tarball is not @aiand/cli; the existing installation was left unchanged." >&2
     exit 1
   fi
-  log "Verified @aiand/cli ${RELEASE_VERSION} against npm's sha512 and the release's SHA256SUMS"
+  if [[ -n "${FROM_DIR}" ]]; then
+    log "Verified @aiand/cli ${RELEASE_VERSION} against the offline bundle's SHA256SUMS"
+  elif [[ "${CHANNEL}" == next ]]; then
+    log "Verified @aiand/cli ${RELEASE_VERSION} against npm's sha512 and the next prerelease's SHA256SUMS"
+  else
+    log "Verified @aiand/cli ${RELEASE_VERSION} against npm's sha512 and the release's SHA256SUMS"
+  fi
   mark_installer_owned "${STAGING_DIR}"
 }
 
 # Release text and environment overrides can contain terminal controls. Keep
 # them out of diagnostics even when this route has no Node runtime available.
+# What goes: C0, DEL, C1, the bidi controls, U+2028/2029, tag characters and
+# the invisible format characters that could hide or reorder text.
 prebuilt_error() {
-  local message="$1" control
-  message="${message//[$'\x01'-$'\x1f'$'\x7f'-$'\x9f']/ }"
-  for control in '‪' '‫' '‬' '‭' '‮' '⁦' '⁧' '⁨' '⁩'; do
-    message="${message//${control}/ }"
+  printf 'error: %s\n' "$(prebuilt_terminal_text "$1")" >&2
+}
+
+# Text that is safe to print in this locale. prebuilt_printable_utf8 checks
+# it byte by byte in every locale (macOS's /bin/bash 3.2 matches a
+# [$'\x7f'-$'\x9f'] range against ordinary letters, and mangles the
+# characters around a malformed byte in pattern replacement), so the
+# invisible characters go however the terminal decodes. Outside UTF-8, every
+# byte from 0x80 to 0x9f can be a C1 control as well, so those go too; that
+# also breaks up the multibyte characters left, into printable bytes.
+prebuilt_terminal_text() {
+  local text probe=$'\xc3\xa9'
+  text="$(prebuilt_printable_utf8 "$1")"
+  if ((${#probe} != 1)); then
+    text="${text//[[:cntrl:]$'\x80'-$'\x9f']/ }"
+  fi
+  printf '%s' "${text}"
+}
+
+# Keeps printable ASCII and well-formed UTF-8 (no overlong forms, surrogates
+# or code points past U+10FFFF) other than the characters prebuilt_error
+# drops; each other byte, or each dropped character, becomes a space. No range
+# starts at 0x01 or ends at 0x7f, which bash 3.2 uses to quote patterns.
+prebuilt_printable_utf8() {
+  local LC_ALL=C rest="$1" out='' match re dropped
+  re=$'^([ -~]+|\xc2[\xa0-\xbf]|[\xc3-\xdf][\x80-\xbf]'
+  re+=$'|\xe0[\xa0-\xbf][\x80-\xbf]|[\xe1-\xec\xee\xef][\x80-\xbf][\x80-\xbf]|\xed[\x80-\x9f][\x80-\xbf]'
+  re+=$'|\xf0[\x90-\xbf][\x80-\xbf][\x80-\xbf]|[\xf1-\xf3][\x80-\xbf][\x80-\xbf][\x80-\xbf]|\xf4[\x80-\x8f][\x80-\xbf][\x80-\xbf])'
+  # U+00AD, U+034F, U+061C, U+115F-U+1160, U+17B4-U+17B5, U+180B-U+180F,
+  # U+200B-U+200F, U+2028-U+202E, U+2060-U+206F, U+3164, U+FE00-U+FE0F,
+  # U+FEFF, U+FFA0, U+FFF9-U+FFFB, U+1D173-U+1D17A, U+E0000-U+E0FFF.
+  dropped=$'^(\xc2\xad|\xcd\x8f|\xd8\x9c|\xe1\x85[\x9f\xa0]|\xe1\x9e[\xb4\xb5]|\xe1\xa0[\x8b-\x8f]'
+  dropped+=$'|\xe2\x80[\x8b-\x8f\xa8-\xae]|\xe2\x81[\xa0-\xaf]|\xe3\x85\xa4|\xef\xb8[\x80-\x8f]'
+  dropped+=$'|\xef\xbb\xbf|\xef\xbe\xa0|\xef\xbf[\xb9-\xbb]|\xf0\x9d\x85[\xb3-\xba]|\xf3\xa0[\x80-\xbf][\x80-\xbf])$'
+  while [[ -n "${rest}" ]]; do
+    if [[ "${rest}" =~ ${re} ]]; then
+      match="${BASH_REMATCH[1]}"
+      rest="${rest:${#match}}"
+      if [[ "${match}" =~ ${dropped} ]]; then
+        out+=' '
+      else
+        out+="${match}"
+      fi
+    else
+      out+=' '
+      rest="${rest:1}"
+    fi
   done
-  printf 'error: %s\n' "${message}" >&2
+  printf '%s' "${out}"
 }
 
 # The executable name established by scripts/build-prebuilt.mjs. Keep Node's
@@ -929,15 +1378,87 @@ download_prebuilt_file() {
     prebuilt_error "${url} is larger than $((MAX_BYTES / 1024 / 1024)) MiB, which no @aiand/cli release asset is; stopped downloading it and installed nothing"
     return 1
   fi
+  if ((curl_status == 60)); then
+    prebuilt_error "could not download ${url}: its certificate is not trusted on this computer. On a network that inspects HTTPS, the company's root certificate must be in the system certificate store. The existing installation was left unchanged."
+    return 1
+  fi
   if ((curl_status != 0)); then
-    prebuilt_error "could not download ${url}; the existing installation was left unchanged."
+    if [[ "${url}" == "${DEFAULT_RELEASES_URL}/"* ]]; then
+      prebuilt_error "could not download ${url}; the existing installation was left unchanged. If this network reaches GitHub only through a company mirror, run the installer with --mirror <url>, or ask IT to set the downloadMirror managed policy."
+    else
+      prebuilt_error "could not download ${url}; the existing installation was left unchanged."
+    fi
     return 1
   fi
   if [[ "${status}" == "403" || "${status}" == "429" ]]; then
-    prebuilt_error "GitHub refused ${url} (HTTP ${status}, likely a rate limit). Wait a few minutes and run the installer again."
+    # The tests' loopback double stands in for GitHub.
+    if [[ "${url}" == "${DEFAULT_RELEASES_URL}/"* || "${url}" =~ ^http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?/ ]]; then
+      prebuilt_error "GitHub refused ${url} (HTTP ${status}, likely a rate limit). Wait a few minutes and run the installer again."
+    else
+      prebuilt_error "the download mirror refused ${url} (HTTP ${status}). Check that it allows reading the ai& CLI releases without signing in."
+    fi
     return 1
   fi
   printf '%s\n' "${status}"
+}
+
+# The offline bundle's counterpart of download_prebuilt_file: copy $1 from the
+# bundle to $2 and print 200, or print 404 when the bundle has no regular file
+# by that name (a link could point anywhere).
+copy_bundle_file() {
+  local source="${FROM_DIR}/$1" destination="$2" MAX_BYTES="$3" size
+  if [[ -L "${source}" || ! -f "${source}" ]]; then
+    printf '%s\n' '404'
+    return 0
+  fi
+  size="$(wc -c <"${source}")" || size=0
+  size="${size//[[:space:]]/}"
+  if ((size > MAX_BYTES)); then
+    prebuilt_error "${source} is larger than $((MAX_BYTES / 1024 / 1024)) MiB, which no @aiand/cli release asset is; installed nothing"
+    return 1
+  fi
+  if ! cp -- "${source}" "${destination}"; then
+    prebuilt_error "could not read ${source}; the existing installation was left unchanged."
+    return 1
+  fi
+  printf '%s\n' '200'
+}
+
+# A release file: downloaded from $4, or copied by name ($1) from the bundle.
+get_prebuilt_file() {
+  if [[ -n "${FROM_DIR}" ]]; then
+    copy_bundle_file "$1" "$2" "$3"
+  else
+    download_prebuilt_file "$4" "$2" "$3"
+  fi
+}
+
+allowed_loopback_url() {
+  local LC_ALL=C
+  local url="$1" port=""
+  local loopback_re='^http://(127\.0\.0\.1|localhost|\[::1\])(:([1-9][0-9]{0,4}))?(/.*)?$'
+  [[ "${url}" =~ ^[!-~]+$ ]] || return 1
+  [[ "${url}" == *[?#\\]* ]] && return 1
+  [[ "${url}" =~ ${loopback_re} ]] || return 1
+  port="${BASH_REMATCH[3]}"
+  [[ -z "${port}" ]] || ((10#${port} <= 65535))
+}
+
+# Bash counterpart of src/policy.ts's downloadMirror rule and the helper's
+# allowedDownloadBase: GitHub, an https URL with no user name, password, query,
+# fragment, whitespace, backslash or control characters, or the tests' loopback double.
+allowed_download_base() {
+  local LC_ALL=C
+  local url="$1" port=""
+  local host_re='([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*\.?|\[[0-9A-Fa-f:]+\])'
+  local https_re="^https://${host_re}(:([1-9][0-9]{0,4}))?(/.*)?$"
+  [[ "${url}" == "${DEFAULT_RELEASES_URL}" ]] && return 0
+  allowed_loopback_url "${url}" && return 0
+  [[ "${url}" =~ ^[!-~]+$ ]] || return 1
+  [[ "${url}" == *[?#\\]* ]] && return 1
+  [[ "${url}" =~ ${https_re} ]] || return 1
+  port="${BASH_REMATCH[6]}"
+  [[ -z "${port}" ]] || ((10#${port} <= 65535))
 }
 
 prebuilt_sha256() {
@@ -973,10 +1494,15 @@ fetch_prebuilt_to_staging() {
   local releases="${RELEASES_URL}" pinned="${AIAND_VERSION:-}" asset sums_url status
   local MAX_PREBUILT_METADATA_BYTES=$((4 * 1024 * 1024)) MAX_PREBUILT_ASSET_BYTES=$((256 * 1024 * 1024))
   local version_re='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
-  local loopback_re='^http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?(/|$)'
   while [[ "${releases}" == */ ]]; do releases="${releases%/}"; done
-  if [[ "${releases}" != "https://github.com/aiandlabs/aiand-cli/releases" && ! "${releases}" =~ ${loopback_re} ]]; then
-    prebuilt_error "the release URL ${releases} is not allowed; only https://github.com/aiandlabs/aiand-cli/releases (or a loopback test double) is"
+  if [[ -n "${FROM_PATH}" ]]; then
+    prepare_offline_bundle
+  elif ! allowed_download_base "${releases}"; then
+    prebuilt_error "the download base ${releases} is not allowed; use an https:// URL with no user name, password, query or fragment"
+    stop_prebuilt_install
+  fi
+  if [[ -n "${SUMS_PIN}" && ! "${SUMS_PIN}" =~ ^[0-9a-fA-F]{64}$ ]]; then
+    prebuilt_error "AIAND_SUMS_SHA256=${SUMS_PIN} is not a sha256 (64 hex digits)"
     stop_prebuilt_install
   fi
   if [[ -n "${pinned}" && ! "${pinned}" =~ ${version_re} ]]; then
@@ -988,16 +1514,20 @@ fetch_prebuilt_to_staging() {
     stop_prebuilt_install
   fi
   if ! asset="$(prebuilt_asset_name)"; then stop_prebuilt_install; fi
-  if [[ -n "${pinned}" ]]; then
+  if [[ -n "${FROM_DIR}" ]]; then
+    sums_url="${FROM_DIR}/SHA256SUMS"
+  elif [[ -n "${pinned}" ]]; then
     sums_url="${releases}/download/v${pinned}/SHA256SUMS"
   else
     sums_url="${releases}/latest/download/SHA256SUMS"
   fi
-  if ! status="$(download_prebuilt_file "${sums_url}" "${DOWNLOAD_DIR}/SHA256SUMS" "${MAX_PREBUILT_METADATA_BYTES}")"; then
+  if ! status="$(get_prebuilt_file SHA256SUMS "${DOWNLOAD_DIR}/SHA256SUMS" "${MAX_PREBUILT_METADATA_BYTES}" "${sums_url}")"; then
     stop_prebuilt_install
   fi
   if [[ "${status}" == "404" ]]; then
-    if [[ -n "${pinned}" ]]; then
+    if [[ -n "${FROM_DIR}" ]]; then
+      prebuilt_error "the offline bundle at ${FROM_DIR} has no SHA256SUMS"
+    elif [[ -n "${pinned}" ]]; then
       prebuilt_error "release v${pinned} was not found, or has no SHA256SUMS (${sums_url}). Pick a published release at https://github.com/aiandlabs/aiand-cli/releases, or install from npm meanwhile: npm install -g @aiand/cli@${pinned}"
     else
       prebuilt_error "no published release was found (${sums_url} returned 404). The installer installs released versions only, and a release carries a SHA256SUMS only from 0.8.0 on. Until one is out, install from npm instead: npm install -g @aiand/cli"
@@ -1007,6 +1537,14 @@ fetch_prebuilt_to_staging() {
   if [[ "${status}" != "200" ]]; then
     prebuilt_error "${sums_url} returned HTTP ${status}"
     stop_prebuilt_install
+  fi
+  if [[ -n "${SUMS_PIN}" ]]; then
+    local sums_actual pin_lower
+    pin_lower="$(printf '%s' "${SUMS_PIN}" | tr 'A-F' 'a-f')"
+    if ! sums_actual="$(prebuilt_sha256 "${DOWNLOAD_DIR}/SHA256SUMS")" || [[ "${sums_actual}" != "${pin_lower}" ]]; then
+      prebuilt_error "integrity check failed: ${sums_url} has sha256 ${sums_actual:-unknown}, not the ${pin_lower} AIAND_SUMS_SHA256 expects"
+      stop_prebuilt_install
+    fi
   fi
 
   local line file hash expected_sh='' expected_ps='' expected_asset='' version=''
@@ -1060,14 +1598,23 @@ fetch_prebuilt_to_staging() {
       fi
     fi
   fi
+  if [[ -n "${FROM_DIR}" ]] && ((asset_count == 0)); then
+    prebuilt_error "the offline bundle at ${FROM_DIR} has no ${asset}, the prebuilt this machine needs without Node ${MIN_NODE_VERSION}. Use the bundle for this platform, or install Node ${MIN_NODE_VERSION} or newer and run this again."
+    stop_prebuilt_install
+  fi
   if ((asset_count != 1 || sh_count != 1 || ps_count != 1)); then
     prebuilt_error "${sums_url} must contain exactly one SHA-256 line each for ${asset}, install.sh, and install.ps1"
     stop_prebuilt_install
   fi
 
-  local base_url="${releases}/download/v${version}"
+  local base_url="${releases}/download/v${version}" sums_name="the v${version} release's SHA256SUMS"
+  [[ -n "${FROM_DIR}" ]] && { base_url="${FROM_DIR}"; sums_name="the offline bundle's SHA256SUMS"; }
   local asset_url="${base_url}/${asset}"
-  if ! status="$(download_prebuilt_file "${asset_url}" "${DOWNLOAD_DIR}/${asset}" "${MAX_PREBUILT_ASSET_BYTES}")"; then
+  if ! status="$(get_prebuilt_file "${asset}" "${DOWNLOAD_DIR}/${asset}" "${MAX_PREBUILT_ASSET_BYTES}" "${asset_url}")"; then
+    stop_prebuilt_install
+  fi
+  if [[ "${status}" == "404" && -n "${FROM_DIR}" ]]; then
+    prebuilt_error "the offline bundle at ${FROM_DIR} lists ${asset} in its SHA256SUMS but does not hold it"
     stop_prebuilt_install
   fi
   if [[ "${status}" != "200" ]]; then
@@ -1075,7 +1622,7 @@ fetch_prebuilt_to_staging() {
     stop_prebuilt_install
   fi
   if ! actual="$(prebuilt_sha256 "${DOWNLOAD_DIR}/${asset}")" || [[ "${actual}" != "${expected_asset}" ]]; then
-    prebuilt_error "integrity check failed: the prebuilt ${asset} does not match the sha256 in the v${version} release's SHA256SUMS"
+    prebuilt_error "integrity check failed: the prebuilt ${asset} does not match the sha256 in ${sums_name}"
     stop_prebuilt_install
   fi
 
@@ -1085,7 +1632,7 @@ fetch_prebuilt_to_staging() {
   chmod +x "${STAGING_DIR}/${native_name}"
   for script in install.sh install.ps1; do
     if [[ "${script}" == "install.sh" ]]; then expected="${expected_sh}"; else expected="${expected_ps}"; fi
-    if ! status="$(download_prebuilt_file "${base_url}/${script}" "${DOWNLOAD_DIR}/${script}" "${MAX_PREBUILT_METADATA_BYTES}")"; then
+    if ! status="$(get_prebuilt_file "${script}" "${DOWNLOAD_DIR}/${script}" "${MAX_PREBUILT_METADATA_BYTES}" "${base_url}/${script}")"; then
       stop_prebuilt_install
     fi
     if [[ "${status}" != "200" ]]; then
@@ -1093,14 +1640,18 @@ fetch_prebuilt_to_staging() {
       stop_prebuilt_install
     fi
     if ! actual="$(prebuilt_sha256 "${DOWNLOAD_DIR}/${script}")" || [[ "${actual}" != "${expected}" ]]; then
-      prebuilt_error "integrity check failed: ${script} does not match the sha256 in the v${version} release's SHA256SUMS"
+      prebuilt_error "integrity check failed: ${script} does not match the sha256 in ${sums_name}"
       stop_prebuilt_install
     fi
     mv -- "${DOWNLOAD_DIR}/${script}" "${STAGING_DIR}/${script}"
   done
   printf '{"name":"@aiand/cli","version":"%s"}\n' "${version}" >"${STAGING_DIR}/package.json"
   RELEASE_VERSION="${version}"
-  log "Verified prebuilt @aiand/cli ${RELEASE_VERSION} against the release's SHA256SUMS"
+  if [[ -n "${FROM_DIR}" ]]; then
+    log "Verified prebuilt @aiand/cli ${RELEASE_VERSION} against the offline bundle's SHA256SUMS"
+  else
+    log "Verified prebuilt @aiand/cli ${RELEASE_VERSION} against the release's SHA256SUMS"
+  fi
   mark_installer_owned "${STAGING_DIR}"
 }
 
@@ -1130,7 +1681,7 @@ activate_staged_install() {
   local staging_dir="$1" previous
   if [[ -e "${INSTALL_DIR}" ]]; then
     previous="${INSTALL_DIR}.prev-$$"
-    if [[ -e "${previous}" ]]; then
+    if [[ -e "${previous}" || -L "${previous}" ]]; then
       previous="${previous}-$(date +%s)-${RANDOM:-0}"
     fi
     SWAP_PREVIOUS="${previous}"
@@ -1185,9 +1736,16 @@ leftover_in_use() {
 # this run goes on to fail.
 recover_interrupted_swap() {
   [[ -e "${INSTALL_DIR}" || -L "${INSTALL_DIR}" ]] && return 0
-  local candidate newest=""
+  local candidate newest="" pid
   for candidate in "${INSTALL_DIR}".prev-*; do
-    [[ -d "${candidate}" && ! -L "${candidate}" ]] || continue
+    [[ -d "${candidate}" ]] || continue
+    # A symlinked INSTALL_DIR moves aside as a symlinked .prev-<pid>. Only
+    # restore a symlink when its name carries a swap pid, so a manual link is
+    # left alone.
+    if [[ -L "${candidate}" ]]; then
+      pid="$(leftover_pid "${candidate##*/}" "${INSTALL_DIR##*/}.prev-")"
+      [[ -n "${pid}" ]] || continue
+    fi
     is_aiand_cli_package "${candidate}/package.json" || continue
     # Another installer is between the two moves of its swap: this is its
     # install, and putting it back would make its second move nest the new one
@@ -1347,10 +1905,11 @@ add_bin_dir_to_path() {
 
 install_cli_launcher() {
   local source_dir="$1"
-  local prebuilt_executable="${2:-}"
   local bin_dir="${HOME}/.local/bin"
   local launcher_path="${bin_dir}/aiand"
   local shadow=""
+  local node_bin='' native_name='aiand' line
+  local node_prefix='NODE_BIN="${AIAND_NODE_BIN:-' node_suffix='}"'
 
   refuse_foreign_launcher "${launcher_path}"
   # Snapshot before add_bin_dir_to_path prepends bin_dir: another aiand
@@ -1358,24 +1917,38 @@ install_cli_launcher() {
   shadow="$(command -v aiand 2>/dev/null || true)"
 
   mkdir -p "${bin_dir}"
-
-  if [[ -n "${prebuilt_executable}" ]]; then
-    cat >"${launcher_path}" <<EOF
-#!/usr/bin/env bash
-# ${LAUNCHER_HEADER}. Executes the verified native aiand directly.
-exec "${prebuilt_executable}" "\$@"
-EOF
-  else
-    # Resolve an absolute Node path at install time and bake it into the launcher,
-    # with a PATH fallback. This keeps the launcher working in non-interactive
-    # shells where `node` is not on PATH — common in sandboxes and CI.
-    local node_bin
+  # Resolve the parent, not the final entry: activation replaces a symlink at
+  # INSTALL_DIR, so the launcher must follow its replacement, not its old target.
+  source_dir="$(cd "$(dirname "${source_dir}")" && pwd -P)/$(basename "${source_dir}")"
+  case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) native_name='aiand.exe' ;; esac
+  local safe_node_re='^/[A-Za-z0-9/_.:@+, ~()-]+$'
+  if node_meets_minimum; then
     node_bin="$(command -v node 2>/dev/null || true)"
-
-    cat >"${launcher_path}" <<EOF
+  elif [[ -f "${launcher_path}" ]]; then
+    # A switch to prebuilt may hide Node from PATH. Retain the old launcher's
+    # literal baked path so restoring the npm install still works. Never eval it.
+    while IFS= read -r line || [[ -n "${line}" ]]; do
+      if [[ "${line}" == "${node_prefix}"*"${node_suffix}" ]]; then
+        node_bin="${line#"${node_prefix}"}"
+        node_bin="${node_bin%"${node_suffix}"}"
+        break
+      fi
+    done <"${launcher_path}"
+  fi
+  # Require an absolute executable file path whose characters stay literal
+  # inside double-quoted parameter expansion in the generated launcher.
+  if [[ ! "${node_bin}" =~ ${safe_node_re} || ! -f "${node_bin}" || ! -x "${node_bin}" ]]; then
+    node_bin=''
+  fi
+  # Publish one complete launcher before the directory swap. It works with
+  # either layout, including the previous installation restored by cleanup.
+  LAUNCHER_TEMP="$(mktemp "${bin_dir}/.aiand-launcher-$$-XXXXXX")"
+  cat >"${LAUNCHER_TEMP}" <<EOF
 #!/usr/bin/env bash
-# ${LAUNCHER_HEADER}. Uses the Node binary discovered at install time, falling
-# back to PATH lookup, so aiand works without \`node\` on PATH.
+# ${LAUNCHER_HEADER}. Selects the installed layout, even after an interrupted update.
+if [ ! -f "${source_dir}/dist/index.js" ] && [ -x "${source_dir}/${native_name}" ]; then
+  exec "${source_dir}/${native_name}" "\$@"
+fi
 NODE_BIN="\${AIAND_NODE_BIN:-${node_bin}}"
 if ! [ -x "\$NODE_BIN" ]; then
   NODE_BIN="\$(command -v node 2>/dev/null)"
@@ -1390,10 +1963,9 @@ fi
 # flag exists since Node 21.3 and this installer requires ${MIN_NODE_MAJOR}+.
 exec "\$NODE_BIN" --disable-warning=ExperimentalWarning "${source_dir}/dist/index.js" "\$@"
 EOF
-  fi
-  chmod +x "${launcher_path}"
-
-  add_bin_dir_to_path
+  chmod 755 "${LAUNCHER_TEMP}"
+  mv -f -- "${LAUNCHER_TEMP}" "${launcher_path}"
+  LAUNCHER_TEMP=""
 
   if [[ -n "${shadow}" && "${shadow}" != "${launcher_path}" ]]; then
     install_note "Another aiand at ${shadow} shadows the new launcher in this shell (open a new terminal if aiand is not found)."
@@ -1660,7 +2232,7 @@ uninstall_cli() {
       --force) force=1 ;;
       --purge) purge=1 ;;
       *)
-        echo "Usage: bash install.sh [update | uninstall [--force] [--purge]]" >&2
+        usage
         exit 1
         ;;
     esac
@@ -1833,17 +2405,203 @@ uninstall_cli() {
 }
 
 
+# The downloadMirror an administrator set in the CLI's managed policy, read
+# only from where users cannot write (src/policy.ts reads the same places):
+#   Linux    /etc/aiand/policy.json, a regular file owned by root
+#   macOS    /Library/Managed Preferences/com.aiand.cli.plist, likewise
+#   Windows  HKLM, then HKCU, \Software\Policies\aiand\cli (Git Bash)
+# Sets POLICY_MIRROR to the URL (empty when no policy sets one) and
+# POLICY_SOURCE to where it was read.
+# AIAND_INSTALL_POLICY_PATH is the installer tests' stand-in for the file: it
+# skips the owner check, so it may only name a loopback mirror.
+POLICY_SOURCE=""
+POLICY_MIRROR=""
+policy_download_mirror() {
+  local file="" dir="" override="${AIAND_INSTALL_POLICY_PATH:-}" owner json="" value="" reg hive line out rc found_value
+  local reg_sz_re='^    downloadMirror    REG_SZ    (.*)$'
+  local reg_other_re='^[[:space:]]+downloadMirror[[:space:]]+'
+  if [[ -n "${override}" ]]; then
+    file="${override}"
+  else
+    case "$(uname -s)" in
+      Linux) file='/etc/aiand/policy.json' ;;
+      Darwin) file='/Library/Managed Preferences/com.aiand.cli.plist' ;;
+      MINGW* | MSYS* | CYGWIN*)
+        reg="${SYSTEMROOT:-${SystemRoot:-C:\\Windows}}/System32/reg.exe"
+        if [[ ! -f "${reg}" ]]; then
+          prebuilt_error "managed policy could not be read: ${reg} was not found"
+          return 1
+        fi
+        # Machine policy wins over user policy, as in src/policy.ts.
+        for hive in 'HKCU\Software\Policies\aiand\cli' 'HKLM\Software\Policies\aiand\cli'; do
+          out=""
+          rc=0
+          out="$(MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "${reg}" query "${hive}" /v downloadMirror 2>/dev/null)" || rc=$?
+          if ((rc == 1)) && [[ -z "${out}" ]]; then
+            continue
+          fi
+          if ((rc != 0)); then
+            prebuilt_error "managed policy ${hive} could not be read with reg.exe"
+            return 1
+          fi
+          found_value=0
+          while IFS= read -r line; do
+            line="${line%$'\r'}"
+            if [[ "${line}" =~ ${reg_sz_re} ]]; then
+              value="${BASH_REMATCH[1]}"
+              POLICY_SOURCE="${hive}"
+              found_value=1
+              if [[ -z "${value}" ]]; then
+                prebuilt_error "managed policy ${hive} has an invalid \"downloadMirror\" setting"
+                return 1
+              fi
+            elif [[ "${line}" =~ ${reg_other_re} ]]; then
+              prebuilt_error "managed policy ${hive} has an invalid \"downloadMirror\" setting (it must be a REG_SZ)"
+              return 1
+            fi
+          done <<< "${out}"
+          if ((found_value == 0)); then
+            prebuilt_error "managed policy ${hive} has invalid reg.exe query output"
+            return 1
+          fi
+        done
+        POLICY_MIRROR="${value}"
+        return 0
+        ;;
+      *) return 0 ;;
+    esac
+  fi
+  dir="$(dirname "${file}")"
+  if [[ -d "${dir}" && ! -x "${dir}" ]]; then
+    prebuilt_error "managed policy ${file} could not be inspected"
+    return 1
+  fi
+  [[ -e "${file}" || -L "${file}" ]] || return 0
+  POLICY_SOURCE="${file}"
+  if [[ -L "${file}" || ! -f "${file}" ]]; then
+    prebuilt_error "managed policy ${file} must be a regular file owned by root"
+    return 1
+  fi
+  if [[ -z "${override}" ]]; then
+    owner="$(command -p stat -c %u "${file}" 2>/dev/null || command -p stat -f %u "${file}" 2>/dev/null)" || owner=''
+    if [[ "${owner}" != 0 ]]; then
+      prebuilt_error "managed policy ${file} must be a regular file owned by root"
+      return 1
+    fi
+  fi
+  if [[ "${file}" == *.plist ]]; then
+    if [[ ! -r "${file}" ]] || ! json="$(/usr/bin/plutil -convert json -o - "${file}" 2>/dev/null)"; then
+      prebuilt_error "managed policy ${file} could not be read with plutil"
+      return 1
+    fi
+  else
+    if [[ ! -r "${file}" ]] || ! json="$(<"${file}")"; then
+      prebuilt_error "managed policy ${file} could not be read"
+      return 1
+    fi
+  fi
+  if [[ "${json}" =~ \"downloadMirror\"[[:space:]]*:[[:space:]]*\"([^\"\\]+)\" ]]; then
+    value="${BASH_REMATCH[1]}"
+  elif [[ "${json}" == *'"downloadMirror"'* ]]; then
+    prebuilt_error "managed policy ${file} has an invalid \"downloadMirror\" setting"
+    return 1
+  fi
+  if [[ -n "${override}" && -n "${value}" ]] && ! allowed_loopback_url "${value}"; then
+    prebuilt_error "AIAND_INSTALL_POLICY_PATH is for the installer tests' loopback double; its downloadMirror must be a loopback URL"
+    return 1
+  fi
+  POLICY_MIRROR="${value}"
+}
+
+usage() {
+  echo "Usage: bash install.sh [update] [--channel stable|next] [--from <bundle>] [--mirror <url>] [--sums-sha256 <hex>] | bash install.sh uninstall [--force] [--purge]" >&2
+  exit 1
+}
+
+# The channel a release install follows: --channel, else the one the install
+# in place came from (a next build stays on next, unless AIAND_VERSION pins a
+# release or --from names an offline bundle), else stable. Sets CHANNEL, and
+# CHANNEL_CHOSEN=1 when the flag picked it. Only the flag switches to next: no
+# environment variable does, so a shell set up by a checkout's .envrc cannot
+# move an install onto next.
+CHANNEL=stable
+CHANNEL_CHOSEN=0
+resolve_channel() {
+  local flag="$1" picked="" installed
+  picked="${flag}"
+  if [[ -n "${picked}" ]]; then
+    CHANNEL_CHOSEN=1
+    case "${picked}" in
+      stable | latest) CHANNEL=stable ;;
+      next) CHANNEL=next ;;
+      *)
+        printf 'error: unknown channel %q; use stable or next\n' "${picked}" >&2
+        usage
+        ;;
+    esac
+  elif [[ -z "${AIAND_VERSION:-}" && -z "${FROM_PATH}" ]]; then
+    # A pinned release or an offline bundle is a choice too: it leaves the next channel.
+    installed="$(installed_version)"
+    if [[ "${installed}" == *-next.* ]]; then
+      CHANNEL=next
+      log "Staying on the next channel (${installed} is a build of main); --channel stable goes back to releases"
+    fi
+  fi
+  if [[ "${CHANNEL}" == next && -n "${AIAND_VERSION:-}" ]]; then
+    echo "error: AIAND_VERSION picks a release, and the next channel the latest build of main; use one of them" >&2
+    exit 1
+  fi
+}
+
 main() {
-  local update=0
+  local update=0 channel_flag="" mirror="" mirror_flag=0 arg value
   if [[ "${1:-}" == "uninstall" ]]; then
     shift
     uninstall_cli "$@"
     return
   fi
-  if [[ "${1:-}" == "update" && $# -eq 1 ]]; then
+  if [[ "${1:-}" == "update" ]]; then
     update=1
-  elif [[ -n "${1:-}" ]]; then
-    echo "Usage: bash install.sh [update | uninstall [--force] [--purge]]" >&2
+    shift
+  fi
+  while [[ $# -gt 0 ]]; do
+    arg="$1"
+    shift
+    case "${arg}" in
+      --channel=* | --from=* | --mirror=* | --sums-sha256=*) value="${arg#*=}"; arg="${arg%%=*}" ;;
+      --channel | --from | --mirror | --sums-sha256)
+        [[ $# -gt 0 ]] || usage
+        value="$1"
+        shift
+        ;;
+      *) usage ;;
+    esac
+    [[ -n "${value}" ]] || usage
+    case "${arg}" in
+      --channel)
+        case "${value}" in
+          stable | latest | next) channel_flag="${value}" ;;
+          *)
+            printf 'error: unknown channel %q; use stable or next\n' "${value}" >&2
+            usage
+            ;;
+        esac
+        ;;
+      --from) FROM_PATH="${value}" ;;
+      --mirror) mirror="${value}"; mirror_flag=1 ;;
+      --sums-sha256) SUMS_PIN="${value}" ;;
+    esac
+  done
+  if [[ -n "${AIAND_INSTALL_RELEASES_URL:-}" ]] && ! allowed_loopback_url "${AIAND_INSTALL_RELEASES_URL}"; then
+    prebuilt_error "the release URL ${AIAND_INSTALL_RELEASES_URL} is not allowed in AIAND_INSTALL_RELEASES_URL, which is for the installer tests' loopback double; name a company mirror with --mirror"
+    exit 1
+  fi
+  if [[ -n "${FROM_PATH}" && -n "${mirror}" ]]; then
+    echo "error: --from installs an offline bundle with no network, and --mirror downloads from a mirror; use one of them" >&2
+    exit 1
+  fi
+  if [[ -n "${FROM_PATH}" && -n "${channel_flag}" ]]; then
+    echo "error: --from installs an offline bundle, and --channel picks a release channel; use one of them" >&2
     exit 1
   fi
   # This script's own install directory is the one to replace when it runs
@@ -1852,6 +2610,40 @@ main() {
     && is_aiand_cli_package "${SCRIPT_DIR}/package.json"; then
     INSTALL_DIR="${SCRIPT_DIR}"
   fi
+  # A bundle downloads nothing. Otherwise an administrator's downloadMirror
+  # policy is the mirror, and --mirror may only repeat it.
+  local policy_mirror="" from_policy=0
+  if [[ -z "${FROM_PATH}" ]]; then
+    policy_download_mirror || exit 1
+    policy_mirror="${POLICY_MIRROR}"
+    while [[ "${policy_mirror}" == */ ]]; do policy_mirror="${policy_mirror%/}"; done
+    while [[ "${mirror}" == */ ]]; do mirror="${mirror%/}"; done
+    if [[ -n "${policy_mirror}" ]]; then
+      if [[ -n "${mirror}" && "${mirror}" != "${policy_mirror}" ]]; then
+        prebuilt_error "managed policy sets downloadMirror to ${policy_mirror}, and --mirror names ${mirror}; leave out --mirror, or ask IT to change the policy"
+        exit 1
+      fi
+      [[ -z "${mirror}" ]] && from_policy=1
+      mirror="${policy_mirror}"
+    fi
+  fi
+  if [[ -n "${mirror}" ]]; then
+    while [[ "${mirror}" == */ ]]; do mirror="${mirror%/}"; done
+    if ! allowed_download_base "${mirror}"; then
+      if ((from_policy)); then
+        prebuilt_error "managed policy ${POLICY_SOURCE} has a downloadMirror ${mirror} that is not allowed; it must be an https:// URL with no user name, password, query or fragment"
+      else
+        prebuilt_error "the download base ${mirror} is not allowed; use an https:// URL with no user name, password, query or fragment"
+      fi
+      exit 1
+    fi
+    RELEASES_URL="${mirror}"
+    if ((from_policy)); then
+      log "Downloading release files from ${mirror}, the downloadMirror managed policy"
+    else
+      log "Downloading release files from ${mirror}"
+    fi
+  fi
   recover_interrupted_swap
   remove_install_leftovers
   refuse_foreign_launcher "${HOME}/.local/bin/aiand"
@@ -1859,16 +2651,25 @@ main() {
   show_intro
   stage 1 'Checking platform and install location'
   stage 2 'Checking runtime and install route'
+  resolve_channel "${channel_flag}"
 
-  local source_dir from_clone=0 from_release=0 from_prebuilt=0 development=0 native_executable=''
+  local source_dir from_clone=0 from_release=0 from_prebuilt=0 development=0
   # A checkout this script sits in installs itself (development), unless it
   # is the installer's own install, whose copy of this script must fetch a
   # release instead of rebuilding what is already there.
-  if ((update == 0)) && [[ -n "${SCRIPT_DIR}" && ! -f "${SCRIPT_DIR}/${OWNERSHIP_MARKER}" ]] \
+  # A bundle or a mirror on the command line says a release is wanted, even
+  # from a checkout.
+  local release_source=0
+  if [[ -n "${FROM_PATH}" ]] || ((mirror_flag)); then release_source=1; fi
+  if ((update == 0 && release_source == 0)) && [[ -n "${SCRIPT_DIR}" && ! -f "${SCRIPT_DIR}/${OWNERSHIP_MARKER}" ]] \
     && is_aiand_cli_package "${SCRIPT_DIR}/package.json"; then
     development=1
-  elif ((update == 0)) && [[ -n "${SOURCE}" ]]; then
+  elif ((update == 0 && release_source == 0)) && [[ -n "${SOURCE}" ]]; then
     development=1
+  fi
+  if ((development && CHANNEL_CHOSEN)); then
+    echo "error: --channel picks a release to download, but this run builds ${SOURCE:-the checkout at ${SCRIPT_DIR}}; run the installer you downloaded, or 'install.sh update --channel ${CHANNEL}' from an install" >&2
+    exit 1
   fi
   if ((development)); then
     ensure_toolchain
@@ -1888,10 +2689,17 @@ main() {
     source_dir="${STAGING_DIR}"
     from_clone=1
   else
-    stage 3 'Downloading the release'
+    if [[ -n "${FROM_PATH}" ]]; then
+      stage 3 'Reading the offline bundle'
+    else
+      stage 3 'Downloading the release'
+    fi
     if node_meets_minimum; then
       fetch_release_to_staging
       from_release=1
+    elif [[ "${CHANNEL}" == next ]]; then
+      echo "error: the next channel installs builds of main from npm, which needs Node ${MIN_NODE_VERSION} or newer; there are no prebuilt executables for it. Install Node, or pass --channel stable to install the latest release. The existing installation was left unchanged." >&2
+      exit 1
     else
       fetch_prebuilt_to_staging
       from_prebuilt=1
@@ -1915,19 +2723,24 @@ main() {
   stage 5 'Activating the verified installation'
   local final_dir
   if ((from_clone)); then
-    activate_staged_install "${source_dir}"
     final_dir="${INSTALL_DIR}"
   else
     final_dir="${source_dir}"
   fi
   log "Installing CLI..."
-  if ((from_prebuilt)); then
-    native_executable="$(cd "${final_dir}" && pwd -P)/aiand"
-    case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) native_executable="$(cd "${final_dir}" && pwd -P)/aiand.exe" ;; esac
-    install_cli_launcher "${final_dir}" "${native_executable}"
+  if ((from_clone)) && [[ -e "${final_dir}" && -n "$(ls -A -- "${final_dir}" 2>/dev/null)" ]]; then
+    # An existing installation needs a layout-aware launcher before its swap.
+    install_cli_launcher "${final_dir}"
+    activate_staged_install "${source_dir}"
   else
+    # A first activation cannot invalidate the old launcher: it may still point
+    # at another checkout. Leave it alone until the new directory is in place.
+    if ((from_clone)); then
+      activate_staged_install "${source_dir}"
+    fi
     install_cli_launcher "${final_dir}"
   fi
+  add_bin_dir_to_path
 
   print_install_notes
   print_agent_summary "${final_dir}"

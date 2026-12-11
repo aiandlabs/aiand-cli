@@ -4,7 +4,7 @@
 
 ## Scope
 
-This guide lists every host the `aiand` CLI, its installers, and each coding agent it sets up contact, and covers corporate HTTP(S) proxies and CA certificates. The host tables are generated from [`network-egress.json`](network-egress.json), the machine-readable form of the same list; the test suite fails when the CLI's code or installers name a host that list does not have. The `aiand` CLI connects coding agents to the ai& **gateway**, its inference endpoint; `aiand` does not run a local proxy or daemon.
+This guide lists every host the `aiand` CLI, its installers, and each coding agent it sets up contact, and covers corporate HTTP(S) proxies and CA certificates. The host tables are generated from [`network-egress.json`](network-egress.json), the machine-readable form of the same list; the test suite fails when the CLI's code or installers name a host that list does not have. The `aiand` CLI connects coding agents to the ai& **gateway**, its inference endpoint; `aiand` does not run a daemon. On a network whose proxy comes from system settings, each `aiand` command runs a loopback bridge to that proxy for as long as the command runs.
 
 ## Hosts to allow
 
@@ -301,7 +301,7 @@ The direct CLI has no separate automatic telemetry reporter or telemetry destina
 
 ## Corporate proxy and CA certificates
 
-`aiand` reads `HTTPS_PROXY`/`HTTP_PROXY` (and the lowercase forms in the table) through the relaunch in `relaunchPlan`. The relaunch sets `NODE_USE_ENV_PROXY=1` and adds Node's `--use-system-ca` flag. Node handles the proxy environment configuration, including `NO_PROXY`: `NO_PROXY` is delegated to Node rather than parsed locally. Use it for origins that must bypass the corporate proxy.
+`aiand` reads `HTTPS_PROXY`/`HTTP_PROXY` (and the lowercase forms in the table) through the relaunch in `relaunchPlan`. The relaunch sets `NODE_USE_ENV_PROXY=1` and, on Windows and macOS, adds Node's `--use-system-ca` flag. Node handles the proxy environment configuration, including `NO_PROXY`: `NO_PROXY` is delegated to Node rather than parsed locally. Use it for origins that must bypass the corporate proxy.
 
 | Configuration or Node.js version | Environment-proxy support |
 | --- | --- |
@@ -310,10 +310,64 @@ The direct CLI has no separate automatic telemetry reporter or telemetry destina
 | `v22.21.0` | Yes |
 | Safe requirement: **Node.js 22.21 or later** |  |
 
-Because this relaunch adds `--use-system-ca`, a company CA installed in the operating system's system certificate store works through this path. If the company CA is not in that store, set `NODE_EXTRA_CA_CERTS` to the path of a PEM file containing that CA before starting `aiand`. Do not work around certificate errors by disabling TLS verification.
+`aiand` trusts the operating system's system certificate store on every launch, with or without a proxy, so a company CA installed there works with no variable set; this relaunch also adds `--use-system-ca` on Windows and macOS (on Linux the CLI loads the distribution's CA bundle itself so `SSL_CERT_FILE` and `SSL_CERT_DIR` are never read). If the company CA is not in that store, set `NODE_EXTRA_CA_CERTS` to the path of a PEM file containing that CA before starting `aiand`. Do not work around certificate errors by disabling TLS verification. The installers and coding agents are covered in the [company root certificate guide](it-admin-certificates.md).
 
-Pre-setting `NODE_USE_ENV_PROXY=1` bypasses `relaunchPlan`, so that path does not automatically add `--use-system-ca`. The CLI sets `NODE_USE_ENV_PROXY` itself when `HTTPS_PROXY` or `HTTP_PROXY` is set, so administrators need not. If administrators set `NODE_USE_ENV_PROXY=1` themselves on Node 22, Node prints an `EnvHttpProxyAgent is experimental` warning. Adding `--disable-warning=UNDICI-EHPA` to `NODE_OPTIONS` silences only that warning. Do not use `NODE_NO_WARNINGS`, which hides every warning. Administrators using explicit Node flags must configure the required CA behavior themselves instead of relying on the relaunch.
+Pre-setting `NODE_USE_ENV_PROXY=1` bypasses `relaunchPlan`, so that path does not automatically add `--use-system-ca`. The CLI sets `NODE_USE_ENV_PROXY` itself when `HTTPS_PROXY` or `HTTP_PROXY` is set, so administrators need not. If administrators set `NODE_USE_ENV_PROXY=1` themselves on Node 22, Node prints an `EnvHttpProxyAgent is experimental` warning. Adding `--disable-warning=UNDICI-EHPA` to `NODE_OPTIONS` silences only that warning. Do not use `NODE_NO_WARNINGS`, which hides every warning. On that path the CLI still adds the operating system's certificate store itself, so no CA flag is needed for a root installed there.
+
+## Proxy settings from the operating system
+
+When none of the proxy variables above is set, `aiand` uses the proxy that the operating system or an administrator configures, taking the first of these that is present:
+
+| Order | Setting | Where aiand reads it |
+| --- | --- | --- |
+| 1 | Managed policy `proxyPac`: a PAC URL, or `auto` for WPAD | `/etc/aiand/policy.json`, `/Library/Managed Preferences/com.aiand.cli.plist`, `HKLM\Software\Policies\aiand\cli` / `HKCU\Software\Policies\aiand\cli` (REG_SZ) |
+| 2 | `AIAND_PROXY_PAC`: a PAC URL, or `auto` for WPAD | The environment |
+| 3 | Windows proxy settings: automatic detection (WPAD), the automatic configuration script, then the proxy server and its exceptions | Group Policy (`Software\Policies\Microsoft\Windows\CurrentVersion\Internet Settings`) over the per-user Internet Settings, or the machine-wide ones when `ProxySettingsPerUser` is 0; then the WinHTTP proxy (`netsh winhttp set proxy`) |
+| 4 | macOS proxy settings: auto proxy discovery, the automatic proxy configuration URL, the HTTP and HTTPS proxies and their exceptions | `scutil --proxy`, the active network service's settings |
+| 5 | Linux desktop proxy settings (GNOME): automatic, a configuration URL, or manual | `gsettings list-recursively org.gnome.system.proxy`, when a desktop session is running. On other desktops, set `proxyPac` or `AIAND_PROXY_PAC` |
+
+Automatic detection (WPAD) tries a PAC URL offered by DHCP (option 252, on Windows), then `http://wpad.<suffix>/wpad.dat` for each suffix of the machine's DNS domain and search list, most specific first. Without a public-suffix list it stays conservative: under a two-letter country domain it stops at three labels (`wpad.example.co.jp`, never `wpad.co.jp`, `wpad.kyoto.jp` or `wpad.example.jp`), and under any other top-level domain at two (`wpad.example.com`). On Windows, a DHCP offer counts only from an adapter that holds that address now, under a lease that has not run out, so an offer cached from an earlier network is ignored.
+
+`aiand` fetches the PAC file directly, never through a proxy, up to 1 MB. It runs the PAC in an isolated worker with a 64 MB memory cap, in a context that holds only the standard PAC functions (including Microsoft's `Ex` functions): no files, network, processes, timers or module loading, no code generation from strings, and one second per call. `PROXY`, `HTTP` and `DIRECT` entries are tried in order; `SOCKS` and `HTTPS` entries are skipped. When the PAC cannot be loaded or fails, the fixed proxy applies, as on Windows. A PAC served over https is checked against the operating system's certificate store as well as Node's (on Linux, only the distribution's root-owned CA bundle, never `SSL_CERT_FILE` or `SSL_CERT_DIR`), redirects are not followed, a `file:` PAC URL is not used, `NO_PROXY` still sends the hosts it lists direct whatever the PAC says, and a configured PAC that cannot be loaded is reported in one line (its URL without any user name, password or query).
+
+When the settings send anything through a proxy, `aiand` starts a bridge on `127.0.0.1` that lives only as long as that `aiand` command, and relaunches itself with `HTTPS_PROXY` and `HTTP_PROXY` pointing at it. The bridge chooses a route for each connection from the PAC (or from the fixed proxy and its exceptions; loopback, such as the sign-in callback, always goes direct whatever the PAC says), opens a CONNECT tunnel through the corporate proxy for https, or sends plain http to it as an ordinary request (only a plain fetch: no body, only basic headers such as `Accept` and `User-Agent`, no query parameter named like a key or token, and no long token-like text in a header value, the path or the query, read both as sent and decoded; anything else needs https, where it stays inside a tunnel), and signs in to it. It does not decrypt TLS, and the relaunch keeps the certificate trust the command started with. Its URL carries a random password, so other users of the same machine cannot use it. Coding agents opened with `aiand <agent>` inherit the same variables, so their requests take the same route. On a network where none of the settings applies, `aiand` reads the settings and does nothing else.
+
+**What each proxy is trusted with.** A proxy named by the managed policy, `AIAND_PROXY_PAC`, the operating system's PAC URL or its fixed proxy gets the user's integrated sign-in and, when they are set, `AIAND_PROXY_USERNAME` and `AIAND_PROXY_PASSWORD`. A proxy named by a PAC file that WPAD found never gets that user name and password; it gets integrated sign-in only when it is a plain host name, a private address, or inside one of the domain suffixes WPAD searched, and otherwise no sign-in at all.
+
+**What it costs.** `--version`, help, `config`, `restore` and `aiand <agent> off` or `status` start without reading the settings. Other commands read them once and keep the outcome (the PAC file WPAD found, a PAC file that could not be loaded, or "direct"; a fixed proxy and a PAC file the settings name are read again each time, and a kept PAC file is only ever given the limited trust of a WPAD answer) for ten minutes in `proxy-discovery.json` in the config folder (once aiand has made that folder, and never when the folder is inside a git work tree or is itself a link; the file is removed with it by `logout --all` and uninstall), keyed by the machine's network addresses and `AIAND_PROXY_PAC`, so joining another network reads them afresh. No credential is kept there. At most four sign-in handshakes run at once, and a proxy that accepted a sign-in gets it at the start of the next connection.
+
+### Proxy sign-in
+
+| Scheme | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| Negotiate (Kerberos) | The signed-in Windows user, through SSPI | A Kerberos ticket (the Kerberos SSO extension or `kinit`), through GSS-API | A Kerberos ticket from `kinit`, through GSS-API |
+| NTLM | The signed-in Windows user, through SSPI | Only with `AIAND_PROXY_USERNAME` / `AIAND_PROXY_PASSWORD` | Only with `AIAND_PROXY_USERNAME` / `AIAND_PROXY_PASSWORD` |
+| Basic | With `AIAND_PROXY_USERNAME` / `AIAND_PROXY_PASSWORD` | With `AIAND_PROXY_USERNAME` / `AIAND_PROXY_PASSWORD` | With `AIAND_PROXY_USERNAME` / `AIAND_PROXY_PASSWORD` |
+
+Node.js cannot call SSPI or GSS-API, so `aiand` has the operating system's own curl compute each Negotiate and NTLM token: `%SystemRoot%\System32\curl.exe`, which ships with Windows 10 1803 and later, or `/usr/bin/curl`. That curl connects only to a listener of `aiand`'s on loopback, and `aiand` relays each token to the proxy on its own connection. Nobody types a password, and no proxy credential is written to disk or printed. Because curl.exe is a Microsoft-signed part of Windows, the default AppLocker rules allow it, and PowerShell's Constrained Language Mode does not affect it. Nothing is installed and no administrator rights are needed. On Linux, curl must be built with GSS-API (`curl -V` lists `GSS-API` and `SPNEGO`).
+
+`AIAND_SYSTEM_PROXY=0` turns all of this off. `AIAND_DEBUG=1` prints where the settings came from and the route chosen for each connection. When a command fails because the proxy could not be reached or refused the sign-in, `aiand` prints the reason, such as the schemes the proxy offered, after the command ends.
+
+## Coding agents behind the proxy
+
+**Opened with aiand** means the agent started by `aiand <agent>` (or the launcher): it inherits `HTTPS_PROXY`, `HTTP_PROXY` and `NODE_USE_ENV_PROXY=1` pointing at the bridge, so PAC, WPAD and sign-in are handled by `aiand`. The other columns describe the agent started on its own after `aiand <agent> on`, which is when the agent's own support matters; on a network that needs PAC, WPAD or sign-in, `aiand <agent> on` says so. They follow each agent's runtime and documentation, and they are not measurements: every cell marked "Unverified: not yet measured" is a guess from documentation. The enterprise test network's journeys will replace this whole table with measured results.
+
+| Agent | Runtime | Opened with aiand | `HTTPS_PROXY` | `user:password@` in the proxy URL | System proxy | PAC / WPAD | NTLM / Kerberos |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| OpenCode (`opencode`) | Bun | Yes | Yes | Yes | No | No | No |
+| Claude Code (`claude`) | Bun | Yes | Yes | Yes | No | No | No |
+| Codex (`codex`) | Rust | Yes | Yes | Yes | Unverified: not yet measured | No | No |
+| Pi (`pi`) | Node.js | Yes | With `NODE_USE_ENV_PROXY=1` | Yes | No | No | No |
+| Oh My Pi (`omp`) | Bun | Yes | Yes | Yes | No | No | No |
+| GitHub Copilot (`copilot`) | Node.js | Yes | Unverified: not yet measured | Unverified: not yet measured | No | No | No |
+| GitHub Copilot app (`copilot-app`) | Desktop app | No | Unverified: not yet measured | Unverified: not yet measured | Unverified: not yet measured | Unverified: not yet measured | Unverified: not yet measured |
+| Hermes Agent (`hermes`) | Python | Yes | Yes | Yes | Unverified: not yet measured | No | No |
+| Jouzu (`jouzu`) | Node.js | Yes | With `NODE_USE_ENV_PROXY=1` | Yes | No | No | No |
 
 ## Coding agents have independent traffic
 
 Coding agents have their own HTTP clients. Variables inherited by an opened agent do not make aiand's proxy relaunch a guarantee about that agent's independent traffic. Configure each agent's proxy and CA according to that agent's documentation. Beyond the hosts listed for it, an agent also reaches any URL its web-fetch tool or an MCP server you add is pointed at. The unconditional Codex Statsig/OTEL shutdown (`statsig_gates = false` and `metrics_exporter = "none"`) and the Copilot launcher's `COPILOT_OFFLINE=true` safeguard remain in force independently of managed `telemetry`.
+
+## Installing without admin rights or the public internet
+
+The installers install per user and never need admin rights. Where GitHub and `registry.npmjs.org` are out of reach, they install through a company npm registry and a company mirror of the GitHub releases, or from an offline bundle on a file share, with every file still checked against the release's `SHA256SUMS`. See the [IT administrator install guide](it-admin-install.md).

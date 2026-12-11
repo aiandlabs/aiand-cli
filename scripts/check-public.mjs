@@ -17,6 +17,7 @@ const ROOTS = [
   "README.md",
   "README.ja.md",
   "docs",
+  "packaging",
   "CHANGELOG.md",
   "AGENTS.md",
   "CONTEXT.md",
@@ -39,6 +40,12 @@ const SCAN_EXT = new Set([
   ".yaml",
   ".sh",
   ".ps1",
+  ".xml",
+  ".wxs",
+  ".admx",
+  ".adml",
+  ".plist",
+  ".mobileconfig",
 ]);
 
 const PUBLIC_HOSTS = new Set(["api.aiand.com", "console.aiand.com", "docs.aiand.com"]);

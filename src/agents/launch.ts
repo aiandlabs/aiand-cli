@@ -1,9 +1,11 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { constants } from "node:os";
 import { CliError, EXIT } from "../cli/errors.js";
+import { safeLine } from "../cli/output.js";
 import { confirm, isInteractive } from "../cli/prompt.js";
 import { agentPathEnv, childEnv, MASTER_KEY_VAR, scrubAgentEnv } from "../cli/spawn-env.js";
 import { resolveWindowsCommand } from "../cli/win-spawn.js";
+import { withStoreTrust } from "./ca-trust.js";
 import { findOnPath } from "./detect.js";
 import type { AgentAdapter } from "./types.js";
 
@@ -48,6 +50,56 @@ export function notInstalledError(adapter: AgentAdapter): CliError {
   });
 }
 
+/**
+ * What to try when `npm install -g` fails on a locked-down machine. npm reads
+ * its registry from the npm config, so a company mirror set there is already
+ * the one used; without admin rights a global install also needs a prefix the
+ * user owns (Windows' default prefix, under %APPDATA%, already is).
+ */
+export function npmInstallHelp(platform: NodeJS.Platform = process.platform): string[] {
+  const help = [
+    "npm installs from the registry in your npm config (npm config get registry). Where only a company npm mirror is reachable, set it first: npm config set registry <mirror-url>",
+  ];
+  if (platform !== "win32") {
+    help.push(
+      'Without admin rights, give npm a folder you own for global installs first: npm config set prefix "$HOME/.local" (agents then land in ~/.local/bin, next to aiand).',
+    );
+  }
+  return help;
+}
+
+/** Where an administrator finds what to allow for aiand and each agent. */
+export const WINDOWS_ADMIN_GUIDE =
+  "https://github.com/aiandlabs/aiand-cli/blob/main/docs/it-admin-windows.md";
+
+/**
+ * The plain error for an agent Windows would not start, or null for any other
+ * failure. Application control (AppLocker, App Control for Business, Software
+ * Restriction Policies) refuses with ERROR_ACCESS_DISABLED_BY_POLICY (1260) or
+ * an App Control violation (4551); libuv has no name for either and Node
+ * reports `UNKNOWN`. EACCES and EPERM are an ACL or a policy refusing the
+ * file. An agent behind an npm `.cmd` shim never gets here: cmd.exe starts,
+ * prints Windows' own refusal, and exits 1.
+ */
+export function startRefusedError(
+  adapter: Pick<AgentAdapter, "label">,
+  error: unknown,
+  platform: NodeJS.Platform = process.platform,
+): CliError | null {
+  if (platform !== "win32") return null;
+  const { code, path } = error as NodeJS.ErrnoException;
+  if (code !== "UNKNOWN" && code !== "EACCES" && code !== "EPERM") return null;
+  // The path is a file name from PATH or a repo, so it may carry escapes.
+  const where = path ? ` (${safeLine(path)})` : "";
+  return new CliError(`Windows would not start ${adapter.label}${where}.`, {
+    hint: [
+      "On a managed PC this is usually application control (AppLocker, App Control for Business,",
+      "or a Software Restriction Policy) refusing programs in that folder. Ask IT to allow it.",
+      `What aiand and each agent need: ${WINDOWS_ADMIN_GUIDE}`,
+    ].join("\n"),
+  });
+}
+
 export async function installIfMissing(adapter: AgentAdapter): Promise<void> {
   if (adapter.detect().installed) return;
   const { command, url } = adapter.install;
@@ -61,10 +113,10 @@ export async function installIfMissing(adapter: AgentAdapter): Promise<void> {
   const failed = (reason: string): CliError =>
     new CliError(`Installing ${adapter.label} failed: ${reason}.`, {
       exitCode: EXIT.NOT_FOUND,
-      hint: `Install it yourself with: ${command}\nSee: ${url}`,
+      hint: [`Install it yourself with: ${command}`, ...npmInstallHelp(), `See: ${url}`].join("\n"),
     });
   // Install scripts run third-party code: never hand them the session key.
-  const env = scrubAgentEnv(process.env);
+  const env = await withStoreTrust(scrubAgentEnv(process.env));
   const npm = await spawnChild(bin, args, { stdio: "inherit", env }).catch((error: Error) => ({
     error,
   }));
@@ -98,6 +150,9 @@ export async function runAgentBinary(
   env: NodeJS.ProcessEnv,
   cleanup?: () => Promise<void>,
 ): Promise<void> {
+  // Ready before the signal handlers go in, so a termination during the
+  // bundle write cannot be recorded as late and then start the agent anyway.
+  const childEnv = await withStoreTrust(env, { agent: adapter.id });
   // Ctrl+C also reaches the agent through the terminal, and agents use it in-session.
   let child: ChildProcess | undefined;
   let lateSignal: NodeJS.Signals | undefined;
@@ -115,7 +170,7 @@ export async function runAgentBinary(
     const { status, signal } = await spawnChild(
       adapter.bin,
       args,
-      { env, stdio: "inherit" },
+      { env: childEnv, stdio: "inherit" },
       (c) => {
         child = c;
       },
@@ -124,7 +179,7 @@ export async function runAgentBinary(
       typeof status === "number" ? status : signal ? 128 + (constants.signals[signal] ?? 0) : 0;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") throw notInstalledError(adapter);
-    throw error;
+    throw startRefusedError(adapter, error) ?? error;
   } finally {
     try {
       await cleanup?.();

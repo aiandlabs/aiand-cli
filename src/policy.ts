@@ -34,10 +34,38 @@ export type ManagedPolicy = {
   telemetry?: boolean;
   /** Explicitly false disables self-update behaviour. */
   selfUpdate?: boolean;
+  /**
+   * An https mirror of the GitHub releases page that install.sh and
+   * install.ps1 download release files from when no --mirror is given. The
+   * installers read it from these same admin-owned locations themselves.
+   */
+  downloadMirror?: string;
+  /**
+   * The PAC file URL every request is routed by, or `auto` for WPAD. Ignored
+   * while HTTPS_PROXY or HTTP_PROXY is set.
+   */
+  proxyPac?: string;
 };
 
 /** @public setting names that can be locked by managed policy */
 export type PolicySetting = keyof ManagedPolicy;
+
+/**
+ * Every setting the readers accept, with its shape: "text" is a string
+ * (REG_SZ), "list" a string array (REG_MULTI_SZ), "boolean" a boolean
+ * (REG_DWORD 0 or 1). The Group Policy, Intune and configuration-profile
+ * templates under packaging/policy are checked against this list in tests,
+ * and `satisfies` keeps it in step with ManagedPolicy.
+ */
+export const MANAGED_POLICY_SETTINGS = {
+  baseUrl: "text",
+  allowedModels: "list",
+  allowedAgents: "list",
+  telemetry: "boolean",
+  selfUpdate: "boolean",
+  downloadMirror: "text",
+  proxyPac: "text",
+} as const satisfies Record<PolicySetting, "text" | "list" | "boolean">;
 
 export type LoadedPolicy = {
   settings: ManagedPolicy;
@@ -81,6 +109,20 @@ function isAllowlist(value: unknown): value is string[] {
   return Array.isArray(value) && value.every(isPolicyText);
 }
 
+// Keep in sync with install.sh (allowedDownloadBase, allowed_download_base)
+// and install.ps1 (allowedDownloadBase, Test-DownloadBase).
+const DOWNLOAD_MIRROR_PATTERN =
+  /^https:\/\/(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\.?|\[[0-9A-Fa-f:]+\])(?::([1-9][0-9]{0,4}))?(?:\/.*)?$/;
+
+function isAllowedDownloadMirror(value: unknown): value is string {
+  if (!isPolicyText(value)) return false;
+  if (!/^[\x21-\x7e]+$/.test(value) || /[?#\\]/.test(value)) return false;
+  const match = DOWNLOAD_MIRROR_PATTERN.exec(value);
+  if (match === null) return false;
+  const port = match[1];
+  return port === undefined || Number(port) <= 65535;
+}
+
 function validatePolicySettings(source: string, entries: [string, unknown][]): LoadedPolicy {
   const settings: ManagedPolicy = {};
   const sources: Partial<Record<PolicySetting, string>> = {};
@@ -105,6 +147,16 @@ function validatePolicySettings(source: string, entries: [string, unknown][]): L
       case "selfUpdate":
         if (typeof value !== "boolean") throw invalidSetting(source, key);
         settings.selfUpdate = value;
+        break;
+      case "downloadMirror":
+        if (!isAllowedDownloadMirror(value)) {
+          throw invalidSetting(source, key);
+        }
+        settings.downloadMirror = value;
+        break;
+      case "proxyPac":
+        if (!isPolicyText(value)) throw invalidSetting(source, key);
+        settings.proxyPac = value;
         break;
       default:
         throw new CliError(`Managed policy "${source}" has an unknown "${key}" setting.`);
@@ -236,6 +288,8 @@ function registryMultiString(data: string): string[] {
 function registrySetting(key: string, name: string, type: string, data: string): unknown {
   switch (name) {
     case "baseUrl":
+    case "downloadMirror":
+    case "proxyPac":
       if (type !== "REG_SZ") throw invalidSetting(key, name);
       return data;
     case "allowedModels":

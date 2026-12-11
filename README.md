@@ -33,6 +33,11 @@ Guide: [docs.aiand.com/cli](https://docs.aiand.com/cli/)
 
    Or on any system: `npm install -g @aiand/cli`.
 
+   No admin rights are needed. Where GitHub and npm are blocked, the
+   installers work through a company npm registry and download mirror, or from
+   an offline bundle on a file share: see the
+   [IT administrator install guide](docs/it-admin-install.md).
+
 2. **Sign in.** The installer offers to do this at the end. To do it later:
 
    ```bash
@@ -164,6 +169,10 @@ aiand login --with-token < key.txt # read it from stdin
 reach ai&, you stay signed in so you can run `logout` again; `--keep-remote`
 forgets the key here without revoking it. A key you pasted in is only removed
 from this machine: revoke it in the [console](https://console.aiand.com/api-keys).
+`logout` removes the key from every place aiand stores one (the OS keychain,
+Windows DPAPI and the key files). If one of them keeps it, for example a locked
+keychain, `logout` exits 1, names where the key is, and keeps the sign-in:
+unlock the keychain, then run `logout` again.
 
 Signing in again (`aiand login --force`, or yes to "Sign in again and replace
 it?") revokes the key the old sign-in created, once the new one is stored. A
@@ -276,6 +285,9 @@ It exits `0` when nothing is left, and `1` after listing whatever was:
   directory stays, so a retry can still revoke the key. Unlock the keychain or
   fix the file, then run `logout --all` again. `uninstall --purge` stops here
   too and deletes nothing;
+- a key the OS keychain or a key file would not give up. That profile keeps its
+  sign-in files and the config directory stays. Unlock the keychain or make the
+  file writable, then run `logout --all` again;
 - an agent config it could not fix (for example one that is no longer valid
   JSON). That agent keeps its `snapshots/<agent>` folder and the config
   directory stays. Fix the config, run `aiand <agent> off`, then `logout --all`
@@ -348,6 +360,12 @@ pwsh -ExecutionPolicy Bypass -File "$env:USERPROFILE\.aiand\cli\install.ps1" upd
 `-ExecutionPolicy Bypass` applies to that one PowerShell process only, so it
 works under Windows' default policy without changing it.
 
+**Builds of main.** Every merge to `main` that passes CI is published to npm
+as `@aiand/cli@next`. To install it, add `--channel next` to the installer
+(`-Channel next` in PowerShell), or run `npm install -g @aiand/cli@next`. An install of a next build stays on next when
+it updates; `--channel stable` goes back to releases. See
+[Release channels](docs/release-channels.md).
+
 **Uninstall.** This turns off every agent aiand wired, then removes the CLI. Your
 profiles and keys under `~/.config/aiand` are kept.
 
@@ -392,6 +410,10 @@ have; without it the installer refuses to go backwards. Nothing older than
 0.8.0, the first release published with a `SHA256SUMS`, can be installed. If no
 release can be reached (or GitHub rate-limits the download), it stops and
 changes nothing.
+
+With `--channel next`, the installer installs the build npm calls `next`
+instead. It reads `SHA256SUMS` from the `next` prerelease on GitHub, and the
+tarball has to match both it and npm's sha512, the same as a release.
 
 Those checks cover the tarball, not the script. The one-liner fetches the
 installer script from the latest GitHub release and runs it before anything is
@@ -1265,25 +1287,53 @@ Only the documents and fields described above are covered by this contract.
 Every unlisted `--json` output, including all other login output, remains
 experimental and outside the 1.0 stability promise.
 
+## Deploying to managed machines
+
+Each release carries an MSI and an MSIX for Windows (x64 and arm64), a macOS
+pkg (Apple silicon and Intel), winget manifests, and templates for settings
+IT fixes centrally: Group Policy ADMX/ADML (English and Japanese), an Intune
+profile, a macOS configuration profile and Jamf Pro schema, and a Linux
+`/etc/aiand/policy.json` schema. `aiand status` shows which settings are
+locked and by what. Silent install commands, detection rules, exit codes and
+every setting are in the
+[IT administrator deployment and managed settings guide](docs/it-admin-deploy.md).
+
 ## Behind a corporate proxy
 
 Every host the CLI, its installers and each coding agent it sets up contact,
 with what each is for and how to turn the optional ones off, is in the
 [IT administrator network and proxy guide](docs/it-admin-network.md), along with
 browser-sign-in loopback callbacks and proxy relaunch behavior. The same list is
-machine-readable in [`docs/network-egress.json`](docs/network-egress.json).
+machine-readable in [`docs/network-egress.json`](docs/network-egress.json). For
+AppLocker, App Control for Business, PowerShell Constrained Language Mode and
+redirected profiles, see the
+[IT administrator guide for managed Windows PCs](docs/it-admin-windows.md).
 
 The CLI sends its requests through `HTTPS_PROXY` or `HTTP_PROXY` when either is
 set. It honours `NO_PROXY`.
 
-It trusts certificates installed in the operating system's certificate store.
-A proxy that inspects HTTPS with a company certificate works when that
-certificate is installed there.
+When neither is set, the CLI uses the proxy your system settings name: the
+Windows proxy settings (including a PAC file from Group Policy, and automatic
+detection through WPAD), the macOS proxy settings, or GNOME's on Linux. Set
+`AIAND_PROXY_PAC` to a PAC URL (or `auto` for WPAD) on any other system. A
+proxy that asks for your Windows sign-in (NTLM or Kerberos) gets it without a
+password prompt; on macOS and Linux a Kerberos ticket is used. For a proxy that
+wants a user name and password, set `AIAND_PROXY_USERNAME` and
+`AIAND_PROXY_PASSWORD`. `AIAND_SYSTEM_PROXY=0` turns this off. Open a coding
+agent with `aiand <agent>` on such a network, so its requests go the same way.
+
+It trusts certificates installed in the operating system's certificate store,
+with or without a proxy. A network that inspects HTTPS with a company
+certificate works when that certificate is installed there.
 
 If the company certificate is not in the system store, set
 `NODE_EXTRA_CA_CERTS` to a PEM file that contains it.
 
-Coding agents the CLI opens read the same variables themselves.
+Coding agents the CLI opens read the same proxy variables and are given the
+store as well. The [IT administrator guide](docs/it-admin-network.md) has each
+agent's support for each kind of proxy; which agents trust the store when
+started directly, and what the installers need, is in the
+[company root certificate guide](docs/it-admin-certificates.md).
 
 Node 22.21 or later is required.
 
@@ -1310,7 +1360,16 @@ file. The one-line `irm … | iex` command is not affected. For a file, such as
 `update` or `uninstall`, use the form shown in
 [Updating and uninstalling](#updating-and-uninstalling):
 `pwsh -ExecutionPolicy Bypass -File … install.ps1 …`. It applies to that
-one process only.
+one process only. If Group Policy sets the execution policy, that form is
+refused too: run the downloaded text as a script block instead, for example
+`iex "& { $(irm https://github.com/aiandlabs/aiand-cli/releases/latest/download/install.ps1) } uninstall"`.
+
+**On a managed Windows PC, the installer says the launcher would not run, or
+aiand says Windows would not start a program.** Application control (AppLocker,
+App Control for Business) refuses programs and scripts in your user profile.
+The installer prints a command that runs aiand without the launcher. What IT
+needs to allow is in the
+[IT administrator guide for managed Windows PCs](docs/it-admin-windows.md).
 
 **On Windows, `aiand status` says PowerShell runs in Constrained Language Mode.**
 Your organization's policy blocks the Windows DPAPI call, so aiand stores the key

@@ -87,6 +87,7 @@ test("returns declared settings with their policy path as lock source", () => {
     allowedAgents: [],
     telemetry: false,
     selfUpdate: false,
+    proxyPac: "http://pac.corp.example/proxy.pac",
   };
   const fake = fakeJson(settings);
 
@@ -98,6 +99,7 @@ test("returns declared settings with their policy path as lock source", () => {
       allowedAgents: policyPath,
       telemetry: policyPath,
       selfUpdate: policyPath,
+      proxyPac: policyPath,
     },
   });
 });
@@ -114,6 +116,40 @@ test("locks only fields present in the policy", () => {
   for (const key of ["baseUrl", "allowedModels", "selfUpdate"]) {
     assert.equal(Object.hasOwn(loaded.settings, key), false);
     assert.equal(Object.hasOwn(loaded.sources, key), false);
+  }
+});
+
+test("downloadMirror is an https URL with no user name, query or fragment", () => {
+  for (const valid of [
+    "https://mirror.example/aiand-cli/releases",
+    "https://mirror.example:8443/releases@v1",
+    "https://[::1]:8443/releases",
+  ]) {
+    assert.deepEqual(read(fakeJson({ downloadMirror: valid })).settings, {
+      downloadMirror: valid,
+    });
+  }
+  for (const value of [
+    "http://mirror.example/releases",
+    "HTTPS://mirror.example/releases",
+    "https://user@mirror.example/releases",
+    "https://mirror.example/releases?x=1",
+    "https://mirror.example/releases#x",
+    "https://m.example/a b",
+    "https://m.example/a\\b",
+    "https://m.example/a\x1bb",
+    "https://:443/releases",
+    "https://m.example:65536/releases",
+    "https://m.example:0/releases",
+    "https://-bad.example/releases",
+    "https://a..b/releases",
+    42,
+  ]) {
+    assert.throws(
+      () => read(fakeJson({ downloadMirror: value })),
+      /invalid "downloadMirror" setting/,
+      String(value),
+    );
   }
 });
 
@@ -171,6 +207,8 @@ test("fails closed on unknown settings and invalid setting values", () => {
     ["allowedAgents", {}],
     ["telemetry", "false"],
     ["selfUpdate", 0],
+    ["proxyPac", true],
+    ["proxyPac", " auto"],
     ["baseUrl", ""],
     ["baseUrl", "   "],
     ["baseUrl", " https://managed.example"],
@@ -501,6 +539,7 @@ test("reads Windows registry settings with their hive as lock source", async () 
         registryValue("allowedAgents", "REG_MULTI_SZ", "\\0"),
         registryValue("telemetry", "REG_DWORD", "0x1"),
         registryValue("selfUpdate", "REG_DWORD", "0x0"),
+        registryValue("proxyPac", "REG_SZ", "auto"),
       ],
       true,
     ),
@@ -514,6 +553,7 @@ test("reads Windows registry settings with their hive as lock source", async () 
       allowedAgents: [],
       telemetry: true,
       selfUpdate: false,
+      proxyPac: "auto",
     },
     sources: {
       baseUrl: WINDOWS_USER_POLICY_KEY,
@@ -521,6 +561,7 @@ test("reads Windows registry settings with their hive as lock source", async () 
       allowedAgents: WINDOWS_USER_POLICY_KEY,
       telemetry: WINDOWS_USER_POLICY_KEY,
       selfUpdate: WINDOWS_USER_POLICY_KEY,
+      proxyPac: WINDOWS_USER_POLICY_KEY,
     },
   });
 });

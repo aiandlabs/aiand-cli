@@ -1,0 +1,282 @@
+name: Packages
+
+# The enterprise packages: an MSI and an MSIX for Windows x64 and arm64, a
+# universal macOS pkg, the managed-policy templates (Group Policy, Intune,
+# macOS profiles, Linux) and winget manifests. Each package is installed on a
+# fresh runner the way IT deploys it (msiexec /qn, Add-AppxPackage,
+# installer -pkg), checked with managed policy applied at the machine
+# location, and removed again.
+#
+# CI calls this for every pull request and push to main; publish.yml calls it
+# for a release and attaches every file it uploads (artifacts named
+# packages-*). Nothing is signed yet: scripts/build-packages.mjs signs when
+# the signing variables are set, and none are set here.
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+          - arch: arm64
+            runner: windows-11-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.23.4
+          architecture: ${{ matrix.arch }}
+          cache: npm
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 8.0.x
+      # WiX 5 (MS-RL). The package is checked against its digest and installed
+      # from a feed that holds nothing else, so nuget.org is never consulted.
+      - name: Install WiX
+        shell: pwsh
+        run: |
+          $feed = Join-Path $env:RUNNER_TEMP 'wix-feed'
+          New-Item -ItemType Directory -Path $feed | Out-Null
+          $nupkg = Join-Path $feed 'wix.5.0.2.nupkg'
+          Invoke-WebRequest -Uri https://api.nuget.org/v3-flatcontainer/wix/5.0.2/wix.5.0.2.nupkg -OutFile $nupkg
+          if ((Get-FileHash $nupkg -Algorithm SHA256).Hash -ne 'F30EF0C74E2A986126539C5780BE93AC24E8136EAF723B1937B26272703AE173') { throw 'wix.5.0.2.nupkg sha256 mismatch' }
+          $config = Join-Path $env:RUNNER_TEMP 'wix-nuget.config'
+          Set-Content -Path $config -Value "<?xml version=`"1.0`" encoding=`"utf-8`"?><configuration><packageSources><clear /><add key=`"wix`" value=`"$feed`" /></packageSources></configuration>"
+          $tools = Join-Path $env:RUNNER_TEMP 'wix-tool'
+          dotnet tool install wix --version 5.0.2 --tool-path $tools --configfile $config
+          if ($LASTEXITCODE -ne 0) { throw "dotnet tool install exited $LASTEXITCODE" }
+          $tools | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+        env:
+          DOTNET_ROLL_FORWARD: Major
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - run: node scripts/build-prebuilt.mjs .scratch/prebuilt
+      - name: Build the MSI and the MSIX
+        shell: pwsh
+        run: |
+          $exe = ".scratch/prebuilt/aiand-win32-${{ matrix.arch }}.exe"
+          node scripts/build-packages.mjs msi --binary $exe --arch ${{ matrix.arch }} --out .scratch/packages
+          if ($LASTEXITCODE -ne 0) { throw "msi build exited $LASTEXITCODE" }
+          node scripts/build-packages.mjs msix --binary $exe --arch ${{ matrix.arch }} --out .scratch/packages
+          if ($LASTEXITCODE -ne 0) { throw "msix build exited $LASTEXITCODE" }
+          Get-ChildItem .scratch/packages
+        env:
+          DOTNET_ROLL_FORWARD: Major
+      # msiexec as Intune, Configuration Manager and Group Policy software
+      # installation run it: per machine, silent, no restart.
+      - name: Install, check and remove the MSI
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = node -p "require('./package.json').version"
+          $msi = (Resolve-Path ".scratch/packages/aiand-$version-win32-${{ matrix.arch }}.msi").Path
+          function Invoke-Msi([string[]] $arguments, [string] $log) {
+            $p = Start-Process msiexec.exe -ArgumentList ($arguments + @('/qn', '/norestart', '/l*v', "`"$log`"")) -PassThru
+            if (-not $p.WaitForExit(300000)) {
+              try { $p.Kill() } catch { }
+              if (Test-Path $log) { Get-Content $log -Tail 80 }
+              throw "msiexec $($arguments -join ' ') timed out after 300s"
+            }
+            if ($p.ExitCode -ne 0) { Get-Content $log -Tail 80; throw "msiexec $($arguments -join ' ') exited $($p.ExitCode)" }
+          }
+          $machinePath = { [Environment]::GetEnvironmentVariable('Path', 'Machine') -split ';' }
+          $dir = Join-Path $env:ProgramFiles 'aiand'
+          Invoke-Msi @('/i', "`"$msi`"") (Join-Path $env:RUNNER_TEMP 'msi-install.log')
+          $exe = Join-Path $dir 'aiand.exe'
+          if (-not (Test-Path $exe)) { throw "missing $exe" }
+          $reg = Get-ItemProperty 'HKLM:\Software\aiand\cli'
+          if ($reg.Version -ne $version) { throw "detection value Version is '$($reg.Version)', expected $version" }
+          if ($reg.Package -ne 'msi') { throw "Package is '$($reg.Package)'" }
+          if ($reg.AddToPath -ne '1') { throw "AddToPath is '$($reg.AddToPath)', expected 1" }
+          if (-not ((& $machinePath) -contains "$dir\")) { throw "machine PATH lacks $dir\: $(& $machinePath)" }
+          node scripts/package-smoke.mjs $exe --package msi
+          if ($LASTEXITCODE -ne 0) { throw "package-smoke exited $LASTEXITCODE" }
+          Invoke-Msi @('/x', "`"$msi`"") (Join-Path $env:RUNNER_TEMP 'msi-remove.log')
+          if (Test-Path $dir) { throw "uninstall left $dir" }
+          if (Test-Path 'HKLM:\Software\aiand\cli') { throw 'uninstall left HKLM\Software\aiand\cli' }
+          if ((& $machinePath) -contains "$dir\") { throw 'uninstall left the PATH entry' }
+
+          # Public properties: another folder, and PATH left alone.
+          $custom = Join-Path $env:RUNNER_TEMP 'aiand custom'
+          Invoke-Msi @('/i', "`"$msi`"", "INSTALLFOLDER=`"$custom`"", 'ADDTOPATH=0') (Join-Path $env:RUNNER_TEMP 'msi-custom.log')
+          if (-not (Test-Path (Join-Path $custom 'aiand.exe'))) { throw "INSTALLFOLDER was not honoured" }
+          if ((& $machinePath) -contains "$custom\") { throw 'ADDTOPATH=0 still changed PATH' }
+          if ((Get-ItemProperty 'HKLM:\Software\aiand\cli').AddToPath -ne '0') { throw 'AddToPath was not persisted as 0' }
+          # A repair without ADDTOPATH remembers ADDTOPATH=0 from the registry.
+          Invoke-Msi @('/fa', "`"$msi`"") (Join-Path $env:RUNNER_TEMP 'msi-custom-repair.log')
+          if ((& $machinePath) -contains "$custom\") { throw 'repair without ADDTOPATH put the folder back on PATH' }
+          Invoke-Msi @('/x', "`"$msi`"") (Join-Path $env:RUNNER_TEMP 'msi-custom-remove.log')
+          if (Test-Path (Join-Path $custom 'aiand.exe')) { throw "uninstall left $custom" }
+          Write-Output "MSI install, policy, custom folder and removal: ok"
+      - name: Install, check and remove the MSIX
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = node -p "require('./package.json').version"
+          $msix = (Resolve-Path ".scratch/packages/aiand-$version-win32-${{ matrix.arch }}.msix").Path
+          Import-Module Appx -UseWindowsPowerShell -WarningAction SilentlyContinue
+          Add-AppxPackage -Path $msix -AllowUnsigned
+          $package = Get-AppxPackage -Name 'aiand.cli'
+          if (-not $package) { throw 'aiand.cli is not installed' }
+          $alias = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\aiand.exe'
+          if (-not (Test-Path $alias)) { throw "missing app execution alias $alias" }
+          node scripts/package-smoke.mjs $alias --package msix --marker-dir $package.InstallLocation
+          if ($LASTEXITCODE -ne 0) { throw "package-smoke exited $LASTEXITCODE" }
+          Remove-AppxPackage -Package $package.PackageFullName
+          if (Get-AppxPackage -Name 'aiand.cli') { throw 'Remove-AppxPackage left aiand.cli' }
+          Write-Output "MSIX install, policy and removal: ok"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages-windows-${{ matrix.arch }}
+          path: |
+            .scratch/packages/*.msi
+            .scratch/packages/*.msix
+          if-no-files-found: error
+
+  macos-binary:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-latest
+          - arch: x64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.23.4
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - run: node scripts/build-prebuilt.mjs .scratch/prebuilt
+      - run: test "$(.scratch/prebuilt/aiand-darwin-${{ matrix.arch }} --version)" = "$(node -p "require('./package.json').version")"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: prebuilt-darwin-${{ matrix.arch }}
+          path: .scratch/prebuilt/aiand-darwin-${{ matrix.arch }}
+          if-no-files-found: error
+
+  macos:
+    needs: macos-binary
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.23.4
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: prebuilt-darwin-*
+          path: .scratch/prebuilt
+          merge-multiple: true
+      - run: |
+          chmod 755 .scratch/prebuilt/aiand-darwin-*
+          node scripts/build-packages.mjs pkg --binary .scratch/prebuilt/aiand-darwin-arm64 --binary .scratch/prebuilt/aiand-darwin-x64 --out .scratch/packages
+      # installer -pkg as Jamf, Intune and other MDMs run it.
+      - name: Install, check and remove the pkg
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          pkg=".scratch/packages/aiand-$version-darwin.pkg"
+          sudo installer -pkg "$pkg" -target /
+          exe=/usr/local/aiand/bin/aiand
+          test "$(pkgutil --pkg-info com.aiand.cli | sed -n 's/^version: //p')" = "$version"
+          lipo -archs "$exe" | grep -qw arm64
+          lipo -archs "$exe" | grep -qw x86_64
+          codesign --verify --strict "$exe"
+          test "$(cat /etc/paths.d/aiand)" = "/usr/local/aiand/bin"
+          test "$(readlink /usr/local/bin/aiand)" = "$exe"
+          if find /usr/local/aiand -name '._*' | grep -q .; then echo "AppleDouble files installed"; exit 1; fi
+          test "$(/usr/bin/stat -f '%Su' "$exe")" = root
+          if arch -x86_64 /usr/bin/true 2> /dev/null; then
+            test "$(HOME="$RUNNER_TEMP" arch -x86_64 "$exe" --version)" = "$version"
+            echo "x86_64 slice runs under Rosetta"
+          else
+            echo "::notice::Rosetta is not installed: the x86_64 slice was checked on the Intel runner only"
+          fi
+          node scripts/package-smoke.mjs "$exe" --package pkg
+          # A second install of the same pkg (an MDM re-push) keeps a working install.
+          sudo installer -pkg "$pkg" -target /
+          test "$(HOME="$RUNNER_TEMP" /usr/local/bin/aiand --version)" = "$version"
+          sudo /usr/local/aiand/uninstall.sh
+          test ! -e /usr/local/aiand
+          test ! -e /usr/local/bin/aiand
+          test ! -e /etc/paths.d/aiand
+          if pkgutil --pkg-info com.aiand.cli > /dev/null 2>&1; then echo "receipt left"; exit 1; fi
+          echo "pkg install, policy, reinstall and removal: ok"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages-macos
+          path: .scratch/packages/*.pkg
+          if-no-files-found: error
+
+  policy-templates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.23.4
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - run: node scripts/policy-templates.mjs --check
+      - run: node scripts/build-packages.mjs policy-zip --out .scratch/packages
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages-policy-templates
+          path: .scratch/packages/*.zip
+          if-no-files-found: error
+
+  winget:
+    needs: windows
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.23.4
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: packages-windows-*
+          path: .scratch/windows
+          merge-multiple: true
+      - run: node scripts/build-packages.mjs winget --msi .scratch/windows/*-win32-x64.msi --msi .scratch/windows/*-win32-arm64.msi --out .scratch/packages
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages-winget
+          path: .scratch/packages/*.zip
+          if-no-files-found: error

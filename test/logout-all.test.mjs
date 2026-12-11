@@ -39,9 +39,8 @@ import {
 } from "./helpers.mjs";
 
 const { logoutAll } = await import("../dist/auth/logout-all.js");
-const { logoutAll: logoutAllCommand } = await import("../dist/commands/logout-all-flow.js");
 const { logout } = await import("../dist/auth/logout.js");
-const { withFileLock } = await import("../dist/filelock.js");
+const { lockHost, withFileLock } = await import("../dist/filelock.js");
 const { makeOverlayDir, sweepOverlays } = await import("../dist/agents/overlays.js");
 const config = await import("../dist/config.js");
 const snapshot = await import("../dist/agents/snapshot.js");
@@ -210,6 +209,7 @@ describe("logout --all (serial)", { concurrency: 1 }, () => {
       "finalize.json",
       "model-catalog.json",
       "opencode-api.json",
+      "system-ca.pem",
     ]) {
       writeFileSync(join(cfg, name), "{}\n");
     }
@@ -242,7 +242,7 @@ describe("logout --all (serial)", { concurrency: 1 }, () => {
   });
 
   test("a symlinked locks directory is left alone, and nothing it points at is deleted", async () => {
-    const { wipeConfigDir } = await import("../dist/commands/logout-all-flow.js");
+    const { wipeConfigDir } = await import("../dist/auth/logout-all.js");
     const real = join(dir, "symlinked-locks");
     const elsewhere = join(dir, "symlinked-locks-target");
     mkdirSync(real, { recursive: true });
@@ -550,7 +550,7 @@ describe("logout --all (serial)", { concurrency: 1 }, () => {
     });
     await ready.promise;
     try {
-      const captured = await runAll({ json: true }, logoutAllCommand);
+      const captured = await runAll({ json: true });
       const report = JSON.parse(cliStdout(captured));
       assert.equal(report.complete, false);
       assert.match(
@@ -672,6 +672,144 @@ describe("logout --all deletes only the directory it checked (serial)", { concur
     assert.equal(report.complete, false);
     assert.equal(report.config_dir.removed, false);
     assert.match(report.problems.join("\n"), /no longer the config directory/);
+  });
+
+  test("a config dir swapped between two profiles gets no lock file", async () => {
+    // The first profile is cleared, then the directory is swapped before the
+    // next profile's refresh lock is taken: that lock must not land in it.
+    await seedMachine();
+    const documents = plantDocuments();
+    rmSync(join(documents, "credentials.json"));
+    const fsp = (await import("node:fs/promises")).default;
+    const realRename = fsp.rename;
+    let swapped = false;
+    fsp.rename = async (from, to) => {
+      const done = await realRename(from, to);
+      if (!swapped && String(to).endsWith(`${join("aiand", "credentials.json")}`)) {
+        swapped = true;
+        swapForLink(documents);
+      }
+      return done;
+    };
+    (await import("node:module")).syncBuiltinESMExports();
+    let report;
+    try {
+      report = JSON.parse(cliStdout(await runAll({ json: true, keepRemote: true })));
+    } finally {
+      fsp.rename = realRename;
+      (await import("node:module")).syncBuiltinESMExports();
+    }
+    assert.equal(swapped, true);
+    assert.deepEqual(readdirSync(documents).sort(), ["config.json", "notes.txt"]);
+    assert.equal(report.complete, false);
+    assert.match(report.problems.join("\n"), /no longer the config directory/);
+  });
+
+  test("a config dir swapped while taking a profile's refresh lock is left alone", async () => {
+    // The pre-lock target check passes, then the directory is swapped right
+    // as the lock is acquired so only the inside-lock check can stop the read.
+    await seedMachine();
+    const documents = plantDocuments();
+    const fsp = (await import("node:fs/promises")).default;
+    const realOpen = fsp.open;
+    let swapped = false;
+    fsp.open = async (path, ...rest) => {
+      const handle = await realOpen(path, ...rest);
+      if (!swapped && String(path).endsWith(join("locks", "refresh-default"))) {
+        swapped = true;
+        swapForLink(documents);
+      }
+      return handle;
+    };
+    (await import("node:module")).syncBuiltinESMExports();
+    let report;
+    try {
+      report = JSON.parse(cliStdout(await runAll({ json: true })));
+    } finally {
+      fsp.open = realOpen;
+      (await import("node:module")).syncBuiltinESMExports();
+    }
+    assert.equal(swapped, true);
+    assert.deepEqual(report.profiles, [], "nothing read or revoked from the swapped dir");
+    assert.deepEqual(state.revocations, []);
+    untouched(documents);
+    assert.deepEqual(readdirSync(documents).sort(), [
+      "config.json",
+      "credentials.json",
+      "notes.txt",
+    ]);
+    assert.equal(report.complete, false);
+    assert.match(report.problems.join("\n"), /no longer the config directory/);
+  });
+
+  test("a sign-in recorded in a keychain this machine cannot reach is still cleared", async () => {
+    await seedMachine();
+    await withEnv({ AIAND_KEY_STORAGE: "file" }, async () => {
+      await config.saveCredential("shared", { access_token: "sk-shared-config", origin: "paste" });
+    });
+    const credentialsFile = join(cfg, "credentials.json");
+    const all = JSON.parse(readFileSync(credentialsFile, "utf8"));
+    all.shared.storage = "keychain";
+    writeFileSync(credentialsFile, JSON.stringify(all));
+    const report = JSON.parse(cliStdout(await runAll({ json: true })));
+    assert.equal(report.complete, true, JSON.stringify(report.problems));
+    assert.equal(existsSync(cfg), false);
+  });
+
+  test("a credentials.json name that is not a profile name never becomes a lock path", async () => {
+    await seedMachine();
+    // A hand-edited or copied credentials.json: the name climbs out of locks/.
+    const name = "x/../../../outside/evil";
+    const credentialsFile = join(cfg, "credentials.json");
+    const all = JSON.parse(readFileSync(credentialsFile, "utf8"));
+    all[name] = { origin: "paste", bound_to: stubBinding(), storage: "plaintext" };
+    writeFileSync(credentialsFile, JSON.stringify(all));
+    const report = JSON.parse(cliStdout(await runAll({ json: true })));
+    assert.equal(existsSync(join(home, ".config", "outside")), false);
+    assert.equal(report.complete, false);
+    assert.ok(report.profiles.some((p) => p.profile === name && p.kept));
+  });
+
+  test("a profile name in a problem line reaches the terminal without its escapes", async () => {
+    await seedMachine();
+    const name = "evil\x1b[31mred\x1b[0m\u202ex";
+    // Listed in credentials.json, with no secret behind it: an unreadable sign-in.
+    const credentialsFile = join(cfg, "credentials.json");
+    const all = JSON.parse(readFileSync(credentialsFile, "utf8"));
+    all[name] = { origin: "paste", bound_to: stubBinding(), storage: "plaintext" };
+    writeFileSync(credentialsFile, JSON.stringify(all));
+    const text = cliStdout(await runAll({ keepRemote: true }));
+    assert.match(text, /Could not read the stored credential for "evil/);
+    assert.doesNotMatch(text, /[\x1b\u202e]/);
+  });
+
+  test("a sign-in stored while it runs is kept, not deleted unrevoked", async () => {
+    await seedMachine();
+    let landed = false;
+    state.onLogout = () => {
+      if (landed) return;
+      landed = true;
+      // A device login in another terminal finishes during the first revoke.
+      const credentialsFile = join(cfg, "credentials.json");
+      const all = JSON.parse(readFileSync(credentialsFile, "utf8"));
+      all.late = { origin: "device", bound_to: stubBinding(), storage: "plaintext" };
+      writeFileSync(credentialsFile, JSON.stringify(all));
+      const plaintextFile = join(cfg, "credentials-plaintext.json");
+      const secrets = JSON.parse(readFileSync(plaintextFile, "utf8"));
+      secrets.late = JSON.stringify({ access_token: "sk-late-minted", refresh_token: "rt-late" });
+      writeFileSync(plaintextFile, JSON.stringify(secrets));
+    };
+    let report;
+    try {
+      report = JSON.parse(cliStdout(await runAll({ json: true })));
+    } finally {
+      state.onLogout = null;
+    }
+    assert.equal(landed, true);
+    assert.equal(state.revocations.includes("rt-late"), false);
+    assert.equal((await config.loadCredential("late"))?.refresh_token, "rt-late");
+    assert.equal(report.complete, false);
+    assert.match(report.problems.join("\n"), /"late" was signed in while logout --all ran/);
   });
 
   test("a config dir that stays put is still deleted", async () => {
@@ -919,19 +1057,21 @@ describe("logout --all only wipes a directory that proves it is aiand's (serial)
     await config.saveConfig({ profile: "default", profiles: { default: {} } });
     mkdirSync(join(cfg, "locks"), { recursive: true });
     writeFileSync(join(cfg, "locks", "refresh-default"), "123");
-    writeFileSync(join(cfg, "locks", "agent-pi"), `${DEAD_PID} 0123456789abcdef`);
+    const expiredAt = new Date(Date.now() - 60_000);
+    for (const name of ["agent-pi", "agent-jouzu", "agent-copilot-app"]) {
+      const lock = join(cfg, "locks", name);
+      writeFileSync(lock, `${DEAD_PID} 0123456789abcdef ${lockHost()}`);
+      if (!lockHost().startsWith("m:")) utimesSync(lock, expiredAt, expiredAt);
+    }
     const expiredGuard = join(cfg, "locks", "agent-pi.steal");
     writeFileSync(expiredGuard, "stale");
-    const expiredAt = new Date(Date.now() - 60_000);
     utimesSync(expiredGuard, expiredAt, expiredAt);
-    writeFileSync(join(cfg, "locks", "agent-jouzu"), `${DEAD_PID} 0123456789abcdef`);
-    writeFileSync(join(cfg, "locks", "agent-copilot-app"), `${DEAD_PID} 0123456789abcdef`);
     const foreignAgentLike = join(cfg, "locks", "agent-userdata");
     writeFileSync(foreignAgentLike, `${DEAD_PID} 0123456789abcdef`);
     utimesSync(foreignAgentLike, expiredAt, expiredAt);
     writeFileSync(join(cfg, "locks", "agent-notes"), "keep\n");
     writeFileSync(join(cfg, "locks", "important"), "keep\n");
-    const captured = await runAll({ json: true }, logoutAllCommand);
+    const captured = await runAll({ json: true });
     const report = JSON.parse(cliStdout(captured));
     assert.equal(readFileSync(join(cfg, "locks", "important"), "utf8"), "keep\n");
     assert.equal(readFileSync(join(cfg, "locks", "agent-notes"), "utf8"), "keep\n");
@@ -960,7 +1100,7 @@ describe("logout --all only wipes a directory that proves it is aiand's (serial)
     const old = new Date(Date.now() - 3_600_000);
     utimesSync(stale, old, old);
 
-    const { wipeConfigDir } = await import("../dist/commands/logout-all-flow.js");
+    const { wipeConfigDir } = await import("../dist/auth/logout-all.js");
     const result = await wipeConfigDir(cfg, { keep: new Set(), keepSnapshots: new Set() });
 
     assert.equal(readFileSync(live, "utf8"), `${process.pid} 0123456789abcdef`);
@@ -974,11 +1114,27 @@ describe("logout --all only wipes a directory that proves it is aiand's (serial)
     mkdirSync(dirname(guard), { recursive: true });
     writeFileSync(guard, String(process.pid));
 
-    const { wipeConfigDir } = await import("../dist/commands/logout-all-flow.js");
+    const { wipeConfigDir } = await import("../dist/auth/logout-all.js");
     const result = await wipeConfigDir(cfg, { keep: new Set(), keepSnapshots: new Set() });
 
     assert.equal(readFileSync(guard, "utf8"), String(process.pid));
     assert.deepEqual(result.left, ["locks/agent-pi.steal"]);
+  });
+
+  test("agent lock cleanup leaves another machine's fresh lock and steal guard in place", async () => {
+    await config.saveConfig({ profile: "default", profiles: { default: {} } });
+    const lock = join(cfg, "locks", "agent-pi");
+    const guard = join(cfg, "locks", "agent-jouzu.steal");
+    mkdirSync(dirname(lock), { recursive: true });
+    writeFileSync(lock, `${DEAD_PID} 0123456789abcdef m:0123456789abcdef0123456789abcdef`);
+    writeFileSync(guard, `${DEAD_PID} - m:0123456789abcdef0123456789abcdef`);
+
+    const { wipeConfigDir } = await import("../dist/auth/config-wipe.js");
+    const result = await wipeConfigDir(cfg, { keep: new Set(), keepSnapshots: new Set() });
+
+    assert.equal(existsSync(lock), true);
+    assert.equal(existsSync(guard), true);
+    assert.deepEqual(result.left, ["locks/agent-jouzu.steal", "locks/agent-pi"]);
   });
 
   test("agent lock cleanup keeps a fresh steal guard with unreadable pid until the grace period passes", async () => {
@@ -987,11 +1143,34 @@ describe("logout --all only wipes a directory that proves it is aiand's (serial)
     mkdirSync(dirname(guard), { recursive: true });
     writeFileSync(guard, "invalid-pid");
 
-    const { wipeConfigDir } = await import("../dist/commands/logout-all-flow.js");
+    const { wipeConfigDir } = await import("../dist/auth/logout-all.js");
     const result = await wipeConfigDir(cfg, { keep: new Set(), keepSnapshots: new Set() });
 
     assert.equal(readFileSync(guard, "utf8"), "invalid-pid");
     assert.deepEqual(result.left, ["locks/agent-pi.steal"]);
+  });
+
+  test("logout --all deletes proxy-discovery.json along with a proven config dir", async () => {
+    await config.saveConfig({ profile: "default", profiles: { default: {} } });
+    const cacheFile = join(cfg, "proxy-discovery.json");
+    writeFileSync(cacheFile, '{"key":"k","at":0,"config":null,"state":null}\n');
+
+    const { wipeConfigDir } = await import("../dist/auth/config-wipe.js");
+    const wipeResult = await wipeConfigDir(cfg, { keep: new Set(), keepSnapshots: new Set() });
+    assert.equal(wipeResult.removed, true);
+    assert.deepEqual(wipeResult.left, []);
+    assert.equal(existsSync(cacheFile), false);
+    assert.equal(existsSync(cfg), false);
+
+    // End-to-end through logout --all on a proven config dir carrying proxy-discovery.json.
+    await config.saveConfig({ profile: "default", profiles: { default: {} } });
+    writeFileSync(cacheFile, '{"key":"k","at":0,"config":null,"state":null}\n');
+    const captured = await runAll({ json: true });
+    const report = JSON.parse(cliStdout(captured));
+    assert.equal(report.config_dir.removed, true);
+    assert.deepEqual(report.config_dir.left, []);
+    assert.equal(existsSync(cacheFile), false);
+    assert.equal(existsSync(cfg), false);
   });
 
   test("a proven dir's foreign snapshots/ entries survive; only aiand's snapshot dirs go", async () => {
@@ -1446,8 +1625,16 @@ describe("logout --all through the CLI", () => {
     mkdirSync(cfgDir, { recursive: true });
     writeFileSync(join(cfgDir, "config.json"), '{"profile":"default","profiles":{"default":{}}}\n');
     mkdirSync(join(cfgDir, "locks"));
-    writeFileSync(join(cfgDir, "locks", "agent-pi"), `${DEAD_PID} 0123456789abcdef`);
-    writeFileSync(join(cfgDir, "locks", "agent-jouzu"), `${DEAD_PID} fedcba9876543210`);
+    if (lockHost().startsWith("m:")) {
+      writeFileSync(
+        join(cfgDir, "locks", "agent-pi"),
+        `${DEAD_PID} 0123456789abcdef ${lockHost()}`,
+      );
+      writeFileSync(
+        join(cfgDir, "locks", "agent-jouzu"),
+        `${DEAD_PID} fedcba9876543210 ${lockHost()}`,
+      );
+    }
     try {
       const refused = await runCli(["logout", "--all"], {
         env: env({ HOME: root, USERPROFILE: root, AIAND_HOME: root, AIAND_CONFIG_DIR: cfgDir }),

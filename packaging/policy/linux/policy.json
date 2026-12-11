@@ -1,0 +1,21 @@
+{
+  "baseUrl": "https://api.aiand.com",
+  "allowedModels": [
+    "example-model-id"
+  ],
+  "allowedAgents": [
+    "opencode",
+    "claude",
+    "codex",
+    "pi",
+    "omp",
+    "copilot",
+    "copilot-app",
+    "hermes",
+    "jouzu"
+  ],
+  "telemetry": false,
+  "selfUpdate": false,
+  "downloadMirror": "https://artifactory.example.com/artifactory/github-aiand-cli/releases",
+  "proxyPac": "https://proxy.example.com/proxy.pac"
+}

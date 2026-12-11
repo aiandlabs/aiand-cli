@@ -39,6 +39,7 @@ const { withPiKeyExportGuard, withoutPiKeyExportGuard } = await import(
 const { buildPiProvider, piModelEntry } = await import("../dist/agents/pi/provider.js");
 const { snapshotFiles, restoreSnapshot } = await import("../dist/agents/snapshot.js");
 const { CliError } = await import("../dist/cli/errors.js");
+const { lockHost } = await import("../dist/filelock.js");
 
 beforeEach(() => {
   rmSync(join(process.env.AIAND_HOME, ".pi"), { recursive: true, force: true });
@@ -429,12 +430,16 @@ describe("pi adapter", () => {
     assert.equal(existsSync(lock), true);
   });
 
-  test("off: reclaims a dead agent lock even with zero wait", async () => {
+  test("off: reclaims a dead agent lock even with zero wait", {
+    skip:
+      !lockHost().startsWith("m:") &&
+      "no readable machine id here: every lock waits out its heartbeat",
+  }, async () => {
     seedUserFiles();
     await piAdapter.enable(enableInput());
     const lock = join(process.env.AIAND_CONFIG_DIR, "locks", "agent-pi");
     mkdirSync(join(process.env.AIAND_CONFIG_DIR, "locks"), { recursive: true });
-    writeFileSync(lock, "2147483646 0123456789abcdef");
+    writeFileSync(lock, `2147483646 0123456789abcdef ${lockHost()}`);
 
     const result = await piAdapter.disable({ lockWaitMs: 0 });
     assert.equal(result.stripped, true);
