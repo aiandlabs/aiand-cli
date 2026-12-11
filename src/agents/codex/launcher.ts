@@ -1,4 +1,5 @@
-import { win32 } from "node:path";
+import { userInfo } from "node:os";
+import { isAbsolute, win32 } from "node:path";
 import { isSea } from "node:sea";
 import { fileURLToPath } from "node:url";
 import { findOnPath } from "../detect.js";
@@ -13,6 +14,9 @@ export type AuthLauncherRuntime = {
   execPath: string;
   entry: string;
   sea?: boolean;
+  /** OS-verified LocalAppData path (never populated from ambient env). */
+  knownLocalAppData?: string;
+  /** Ignored for WindowsApps resolution; accepted for caller compatibility. */
   env?: NodeJS.ProcessEnv;
 };
 
@@ -31,14 +35,7 @@ function defaultAiandEntry(): string {
   return fileURLToPath(new URL("../../index.js", import.meta.url));
 }
 
-/** Read `name` case-insensitively: a copied `process.env` loses Windows' case folding. */
-function windowsEnv(env: NodeJS.ProcessEnv, name: string): string | undefined {
-  if (env[name] !== undefined) return env[name];
-  const upper = name.toUpperCase();
-  const key = Object.keys(env).find((candidate) => candidate.toUpperCase() === upper);
-  return key === undefined ? undefined : env[key];
-}
-
+const WINDOWS_ABS_PATH = /^[a-z]:[\\/]/i;
 const WINDOWS_APPS_PACKAGE_DIR = /(?:^[a-z]:)?\/program files(?: \(x86\))?\/windowsapps\//i;
 
 /** True when `execPath` sits inside a versioned MSIX WindowsApps package directory. */
@@ -48,31 +45,39 @@ function isWindowsAppsPackagePath(execPath: string): boolean {
 }
 
 /**
+ * Resolve the OS-owned Windows user profile directory without consulting
+ * ambient environment variables (`LOCALAPPDATA` / `USERPROFILE`). On Windows,
+ * `os.userInfo().homedir` reads the process token via `GetUserProfileDirectoryW`.
+ */
+function osWindowsLocalAppData(knownLocalAppData?: string): string | null {
+  if (knownLocalAppData && WINDOWS_ABS_PATH.test(knownLocalAppData.trim())) {
+    return knownLocalAppData.trim();
+  }
+  if (process.platform !== "win32") return null;
+  try {
+    const home = userInfo().homedir;
+    if (home && WINDOWS_ABS_PATH.test(home)) {
+      return win32.join(home, "AppData", "Local");
+    }
+  } catch {}
+  return null;
+}
+
+/**
  * The executable path an external process (like `codex.exe`) can spawn for a
  * SEA binary. On MSIX, external processes cannot invoke the versioned binary
  * inside `C:\Program Files\WindowsApps\...` directly, so use the stable
- * App Execution Alias under `%LOCALAPPDATA%\Microsoft\WindowsApps\aiand.exe`.
+ * App Execution Alias under the OS-verified LocalAppData WindowsApps directory.
  */
 function resolveSeaExecutable(
   execPath: string,
   platform: NodeJS.Platform = process.platform,
-  env: NodeJS.ProcessEnv = process.env,
+  knownLocalAppData?: string,
 ): string {
   if (platform === "win32" && isWindowsAppsPackagePath(execPath)) {
-    const localAppData = windowsEnv(env, "LOCALAPPDATA")?.trim();
+    const localAppData = osWindowsLocalAppData(knownLocalAppData);
     if (localAppData) {
       return win32.join(localAppData, "Microsoft", "WindowsApps", `${AUTH_COMMAND}.exe`);
-    }
-    const userProfile = windowsEnv(env, "USERPROFILE")?.trim();
-    if (userProfile) {
-      return win32.join(
-        userProfile,
-        "AppData",
-        "Local",
-        "Microsoft",
-        "WindowsApps",
-        `${AUTH_COMMAND}.exe`,
-      );
     }
   }
   return execPath;
@@ -97,9 +102,13 @@ export function resolveAuthLauncher(
 ): AuthLauncher | null {
   const sea = node?.sea ?? isSeaRuntime();
   const execPath = node?.execPath ?? process.execPath;
-  const env = node?.env ?? process.env;
   if (platform === "win32") {
-    if (sea) return { command: resolveSeaExecutable(execPath, platform, env), lead: [] };
+    if (sea) {
+      return {
+        command: resolveSeaExecutable(execPath, platform, node?.knownLocalAppData),
+        lead: [],
+      };
+    }
     return { command: execPath, lead: [node?.entry ?? defaultAiandEntry()] };
   }
   if (find(AUTH_COMMAND) !== null) return { command: AUTH_COMMAND, lead: [] };
@@ -118,15 +127,20 @@ export function resolveSessionAuthLauncher(
 ): AuthLauncher {
   const sea = runtime?.sea ?? isSeaRuntime();
   const execPath = runtime?.execPath ?? process.execPath;
-  const env = runtime?.env ?? process.env;
   if (sea) {
-    return { command: resolveSeaExecutable(execPath, platform, env), lead: [] };
+    return {
+      command: resolveSeaExecutable(execPath, platform, runtime?.knownLocalAppData),
+      lead: [],
+    };
   }
   return { command: execPath, lead: [runtime?.entry ?? defaultAiandEntry()] };
 }
 
 export const spawnableByCodex = (command: unknown): boolean =>
   process.platform !== "win32" || (typeof command === "string" && /[\\/]/.test(command));
+
+const isAbsoluteCommand = (command: unknown): boolean =>
+  typeof command === "string" && (WINDOWS_ABS_PATH.test(command) || isAbsolute(command));
 
 const programName = (command: unknown): string | null =>
   typeof command === "string"
@@ -137,7 +151,7 @@ const programName = (command: unknown): string | null =>
         .replace(/\.(?:cmd|exe|bat)$/, "")
     : null;
 
-const AIAND_PROGRAM = /^aiand(?:-(?:darwin|linux|win32)-(?:arm64|x64))?$/;
+const STANDALONE_PREBUILT_NAME = /^aiand-(?:darwin|linux|win32)-(?:arm64|x64)$/;
 
 // `node <install>/dist/index.js`: how Windows Node installs reach this aiand with no shim.
 const isNodeEntryLaunch = (command: unknown, args: unknown[]): boolean =>
@@ -150,6 +164,9 @@ export function authArguments(auth: Record<string, unknown> | undefined): unknow
   const args = auth?.args;
   if (!Array.isArray(args)) return undefined;
   const name = programName(auth?.command);
-  if (name !== null && AIAND_PROGRAM.test(name)) return args;
+  if (name === AUTH_COMMAND) return args;
+  if (name !== null && STANDALONE_PREBUILT_NAME.test(name) && isAbsoluteCommand(auth?.command)) {
+    return args;
+  }
   return isNodeEntryLaunch(auth?.command, args) ? args.slice(1) : undefined;
 }

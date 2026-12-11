@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -545,10 +546,11 @@ test("the prebuilt executable wires codex on/status/off and run-agent codex with
 
   const profilePath = join(home, ".codex", "aiand.config.toml");
   const profile = readFileSync(profilePath, "utf8");
+  const expectedArtifact = realpathSync(artifact);
   assert.match(
     profile,
     new RegExp(
-      `^command = ${JSON.stringify(artifact).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`,
+      `^command = ${JSON.stringify(expectedArtifact).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`,
       "m",
     ),
   );

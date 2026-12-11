@@ -616,14 +616,14 @@ describe("codex status and keys", () => {
     );
   });
 
-  test("on Windows MSIX SEA, the baked auth command uses the WindowsApps execution alias", () => {
+  test("on Windows MSIX SEA, the baked auth command uses an OS-verified WindowsApps alias and ignores env", () => {
     const never = () => assert.fail("Windows must not look aiand up on PATH");
     assert.deepEqual(
       resolveAuthLauncher("win32", never, {
         execPath: "C:\\Program Files\\WindowsApps\\aiand.cli_1.0.0.0_x64__abc123\\aiand.exe",
         entry: "C:\\index.js",
         sea: true,
-        env: { LOCALAPPDATA: "C:\\Users\\me\\AppData\\Local" },
+        knownLocalAppData: "C:\\Users\\me\\AppData\\Local",
       }),
       {
         command: "C:\\Users\\me\\AppData\\Local\\Microsoft\\WindowsApps\\aiand.exe",
@@ -635,13 +635,43 @@ describe("codex status and keys", () => {
         execPath: "C:\\Program Files\\WindowsApps\\aiand.cli_1.0.0.0_arm64__abc123\\aiand.exe",
         entry: "C:\\index.js",
         sea: true,
-        env: { USERPROFILE: "C:\\Users\\me" },
+        env: { LOCALAPPDATA: "C:\\untrusted", USERPROFILE: "C:\\untrusted" },
       }),
       {
-        command: "C:\\Users\\me\\AppData\\Local\\Microsoft\\WindowsApps\\aiand.exe",
+        command: "C:\\Program Files\\WindowsApps\\aiand.cli_1.0.0.0_arm64__abc123\\aiand.exe",
         lead: [],
       },
     );
+  });
+
+  test("bare standalone prebuilt names are not claimed as ours, while absolute paths are", async () => {
+    seed(`model = "${GLM}"
+model_provider = "aiand"
+
+[model_providers.aiand]
+name = "ai&"
+base_url = "https://api.aiand.com/v1"
+wire_api = "responses"
+
+[model_providers.aiand.auth]
+command = "aiand-linux-x64"
+args = ["key", "export", "--for", "https://api.aiand.com"]
+`);
+    assert.equal((await codexAdapter.probe()).active, false);
+
+    seed(`model = "${GLM}"
+model_provider = "aiand"
+
+[model_providers.aiand]
+name = "ai&"
+base_url = "https://api.aiand.com/v1"
+wire_api = "responses"
+
+[model_providers.aiand.auth]
+command = "/opt/aiand/aiand-linux-x64"
+args = ["key", "export", "--for", "https://api.aiand.com"]
+`);
+    assert.equal((await codexAdapter.probe()).active, true);
   });
 
   test("on POSIX SEA, PATH aiand wins and standalone binaries off PATH fall back to execPath", () => {
@@ -796,10 +826,23 @@ describe("codex sessionLaunch", () => {
         execPath: "C:\\Program Files\\WindowsApps\\aiand.cli_1.0.0.0_x64__abc123\\aiand.exe",
         entry: "C:\\index.js",
         sea: true,
-        env: { LOCALAPPDATA: "C:\\Users\\me\\AppData\\Local" },
+        knownLocalAppData: "C:\\Users\\me\\AppData\\Local",
       }),
       {
         command: "C:\\Users\\me\\AppData\\Local\\Microsoft\\WindowsApps\\aiand.exe",
+        lead: [],
+      },
+    );
+    // Ambient env vars must never steer the WindowsApps alias path.
+    assert.deepEqual(
+      resolveAuthLauncher("win32", () => null, {
+        execPath: "C:\\Program Files\\WindowsApps\\aiand.cli_1.0.0.0_x64__abc123\\aiand.exe",
+        entry: "C:\\index.js",
+        sea: true,
+        env: { LOCALAPPDATA: "C:\\untrusted", USERPROFILE: "C:\\untrusted2" },
+      }),
+      {
+        command: "C:\\Program Files\\WindowsApps\\aiand.cli_1.0.0.0_x64__abc123\\aiand.exe",
         lead: [],
       },
     );
