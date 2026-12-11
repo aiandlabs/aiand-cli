@@ -581,6 +581,7 @@ export const opencodeAdapter: AgentAdapter = {
     });
     return {
       env: {
+        ...opencodeNoModelsFetchEnv(),
         OPENCODE_CONFIG_CONTENT: JSON.stringify(config),
       },
       cleanup: async () => {
@@ -589,20 +590,44 @@ export const opencodeAdapter: AgentAdapter = {
     };
   },
   async openExtras(input) {
+    const fetchEnv = opencodeNoModelsFetchEnv();
     // A user-named model stands; an ai& one takes titles and summaries too.
     const [named] = takeFlagValues(input.args, ["--model", "-m"]).values.slice(-1);
     if (named !== undefined) {
       if (!named.startsWith(`${OPENCODE_PROVIDER_ID}/`) || process.env.OPENCODE_CONFIG_CONTENT) {
-        return {};
+        return Object.keys(fetchEnv).length > 0 ? { env: fetchEnv } : {};
       }
-      return { env: { OPENCODE_CONFIG_CONTENT: JSON.stringify({ small_model: named }) } };
+      return {
+        env: { ...fetchEnv, OPENCODE_CONFIG_CONTENT: JSON.stringify({ small_model: named }) },
+      };
     }
     const config = await readOpencodeConfig();
     const model = typeof config.model === "string" ? config.model : "";
-    if (!model || model.startsWith(`${OPENCODE_PROVIDER_ID}/`)) return {};
-    if (process.env.OPENCODE_CONFIG_CONTENT) return {};
+    if (!model || model.startsWith(`${OPENCODE_PROVIDER_ID}/`)) {
+      return Object.keys(fetchEnv).length > 0 ? { env: fetchEnv } : {};
+    }
+    if (process.env.OPENCODE_CONFIG_CONTENT) {
+      return Object.keys(fetchEnv).length > 0 ? { env: fetchEnv } : {};
+    }
     const wired = Object.keys(aiandProviderField(config, "models") ?? {}).map((id) => ({ id }));
     const ref = `${OPENCODE_PROVIDER_ID}/${resolveDefault(wired, input.profileModel)}`;
-    return { env: { OPENCODE_CONFIG_CONTENT: JSON.stringify({ model: ref, small_model: ref }) } };
+    return {
+      env: {
+        ...fetchEnv,
+        OPENCODE_CONFIG_CONTENT: JSON.stringify({ model: ref, small_model: ref }),
+      },
+    };
   },
 };
+
+/**
+ * Prevent OpenCode from dialing models.dev / models.opencode.ai when aiand
+ * already supplies the org-filtered model map, unless the user opted into
+ * custom fetch or mirror settings.
+ */
+function opencodeNoModelsFetchEnv(): Record<string, string> {
+  if (process.env.OPENCODE_DISABLE_MODELS_FETCH || process.env.OPENCODE_MODELS_URL) {
+    return {};
+  }
+  return { OPENCODE_DISABLE_MODELS_FETCH: "1" };
+}

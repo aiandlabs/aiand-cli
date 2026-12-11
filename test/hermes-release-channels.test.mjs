@@ -102,6 +102,33 @@ test("latest resolves the main head and its commit-pinned installer", async () =
   assert.deepEqual(requests.map(endpoint), ["/repos/NousResearch/hermes-agent/commits/main"]);
 });
 
+test("latest falls back to git ls-remote when the GitHub API rate-limits (403/429)", async () => {
+  for (const status of [403, 429]) {
+    let gitCalls = 0;
+    const descriptor = await resolveHermesRelease("latest", {
+      apiBaseUrl: `${API}/`,
+      fetchImpl: fixtureFetch({ message: "API rate limit exceeded" }, [], status),
+      gitLsRemote: async () => {
+        gitCalls += 1;
+        return MAIN_COMMIT;
+      },
+    });
+    assert.equal(gitCalls, 1);
+    assert.equal(descriptor.commit, MAIN_COMMIT);
+    assert.equal(descriptor.installerUrl, `${RAW_INSTALLERS}/${MAIN_COMMIT}/scripts/install.sh`);
+    assert.equal(descriptor.installerSha256, null);
+  }
+
+  await assert.rejects(
+    resolveHermesRelease("latest", {
+      apiBaseUrl: `${API}/`,
+      fetchImpl: fixtureFetch({ message: "rate limited" }, [], 403),
+      gitLsRemote: async () => "not-a-sha",
+    }),
+    /40-character sha/i,
+  );
+});
+
 test("release resolution rejects unavailable heads and malformed commits without stable fallback", async () => {
   await assertLatestFailure(fixtureFetch({ sha: MAIN_COMMIT }, [], 503), /503/);
   await assertLatestFailure(async () => {

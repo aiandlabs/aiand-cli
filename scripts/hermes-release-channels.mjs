@@ -1,11 +1,24 @@
 #!/usr/bin/env node
 
+import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { HERMES_COMMIT, HERMES_INSTALL_SHA256 } from "../dist/agents/hermes/install.js";
 
 const CHANNELS = new Set(["stable", "latest"]);
+const DEFAULT_API_BASE_URL = "https://api.github.com/repos/NousResearch/hermes-agent";
+const HERMES_GIT_URL = "https://github.com/NousResearch/hermes-agent.git";
 const RAW_INSTALLERS = "https://raw.githubusercontent.com/NousResearch/hermes-agent";
 const COMMIT_SHA = /^[0-9a-f]{40}$/;
+
+function defaultGitLsRemote() {
+  const stdout = execFileSync("git", ["ls-remote", HERMES_GIT_URL, "refs/heads/main"], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    timeout: 15_000,
+  });
+  const line = stdout.split(/\r?\n/).find((l) => /\trefs\/heads\/main$/.test(l));
+  return line ? line.split("\t")[0] : "";
+}
 
 function releaseDescriptor(channel, commit) {
   return {
@@ -23,14 +36,27 @@ function message(error) {
 /** Resolve a pinned or main-head Hermes installer without channel fallback. */
 export async function resolveHermesRelease(
   channel,
-  { apiBaseUrl = "https://api.github.com/repos/NousResearch/hermes-agent", fetchImpl = fetch } = {},
+  { apiBaseUrl = DEFAULT_API_BASE_URL, fetchImpl = fetch, gitLsRemote } = {},
 ) {
   if (!CHANNELS.has(channel)) throw new Error(`unknown channel: ${channel}`);
   if (channel === "stable") return releaseDescriptor(channel, HERMES_COMMIT);
 
   let response;
   try {
-    response = await fetchImpl(`${apiBaseUrl.replace(/\/+$/, "")}/commits/main`);
+    const base = apiBaseUrl.replace(/\/+$/, "");
+    let isGitHubApi = false;
+    try {
+      isGitHubApi = new URL(base).origin === "https://api.github.com";
+    } catch {
+      isGitHubApi = false;
+    }
+    const token = isGitHubApi ? process.env.GITHUB_TOKEN || process.env.GH_TOKEN : undefined;
+    const headers = {
+      Accept: "application/vnd.github+json",
+      "User-Agent": "aiand-cli",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    };
+    response = await fetchImpl(`${base}/commits/main`, { headers });
   } catch (error) {
     throw new Error(`Hermes ${channel} commit request failed: ${message(error)}`, {
       cause: error,
@@ -40,6 +66,27 @@ export async function resolveHermesRelease(
     throw new Error(`Hermes ${channel} commit request returned no response`);
   }
   if (!response.ok) {
+    const canGitFallback =
+      (response.status === 403 || response.status === 429) &&
+      (gitLsRemote !== undefined || (apiBaseUrl === DEFAULT_API_BASE_URL && fetchImpl === fetch));
+    if (canGitFallback) {
+      const resolveGit = gitLsRemote ?? defaultGitLsRemote;
+      let sha;
+      try {
+        sha = await resolveGit();
+      } catch (error) {
+        throw new Error(
+          `Hermes ${channel} commit request failed with HTTP ${response.status} and git ls-remote fallback failed: ${message(error)}`,
+          { cause: error },
+        );
+      }
+      if (typeof sha === "string" && COMMIT_SHA.exec(sha)?.[0] === sha) {
+        return releaseDescriptor(channel, sha);
+      }
+      throw new Error(
+        `Hermes ${channel} git ls-remote returned no exact lowercase 40-character sha`,
+      );
+    }
     throw new Error(`Hermes ${channel} commit request failed with HTTP ${response.status}`);
   }
 

@@ -78,11 +78,23 @@ const AGENT_SPECS = {
       "--profile",
       "aiand",
       "--strict-config",
+      "-c",
+      "check_for_update_on_startup=false",
+      "-c",
+      "features.plugins=false",
       "exec",
       "--skip-git-repo-check",
       "Say hi",
     ],
-    liveSessionArgs: () => ["exec", "--skip-git-repo-check", "Say hi"],
+    liveSessionArgs: () => [
+      "-c",
+      "check_for_update_on_startup=false",
+      "-c",
+      "features.plugins=false",
+      "exec",
+      "--skip-git-repo-check",
+      "Say hi",
+    ],
     stubArgs: () => ["exec", "policy-check"],
     managedFiles: (sb) => [join(sb.codexHome, "aiand.config.toml")],
   },
@@ -700,7 +712,9 @@ async function driveWiredAndSession(spec, sb, { model, liveBinaries }) {
   const wiredEnv =
     spec.id === "copilot" && liveBinaries
       ? { ...sb.agentRunEnv, COPILOT_OFFLINE: "true" }
-      : sb.agentRunEnv;
+      : spec.id === "opencode" && liveBinaries
+        ? { ...sb.agentRunEnv, OPENCODE_DISABLE_MODELS_FETCH: "1" }
+        : sb.agentRunEnv;
   const wiredRes = await runCommandAsync(spec.bin, wiredArgs, {
     env: wiredEnv,
     cwd: sb.work,

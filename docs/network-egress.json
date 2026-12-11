@@ -488,8 +488,8 @@
       },
       "source": "https://github.com/anomalyco/opencode/blob/v1.18.32/packages/core/src/models-dev.ts",
       "disable": {
-        "en": "`OPENCODE_DISABLE_MODELS_FETCH=1`, or `OPENCODE_MODELS_URL` for a mirror.",
-        "ja": "`OPENCODE_DISABLE_MODELS_FETCH=1`。ミラーを使う場合は `OPENCODE_MODELS_URL`。"
+        "en": "Already off when launched via `aiand opencode` or `aiand run-agent opencode` (`OPENCODE_DISABLE_MODELS_FETCH=1`). When running `opencode` directly, set `OPENCODE_DISABLE_MODELS_FETCH=1`, or `OPENCODE_MODELS_URL` for a mirror.",
+        "ja": "`aiand opencode` や `aiand run-agent opencode` から起動すると自動で無効になります(`OPENCODE_DISABLE_MODELS_FETCH=1`)。`opencode` を直接起動する場合は `OPENCODE_DISABLE_MODELS_FETCH=1`、ミラーを使う場合は `OPENCODE_MODELS_URL` を設定します。"
       }
     },
     {
