@@ -694,6 +694,19 @@ args = ["key", "export", "--for", "https://api.aiand.com"]
       }),
       null,
     );
+    if (process.platform !== "win32") {
+      const groupWritableExec = join(safeBinDir, "aiand-group-writable");
+      writeFileSync(groupWritableExec, "");
+      chmodSync(groupWritableExec, 0o664);
+      assert.equal(
+        resolveAuthLauncher("linux", () => null, {
+          execPath: groupWritableExec,
+          entry: "/index.js",
+          sea: true,
+        }),
+        null,
+      );
+    }
   });
 
   test("SEA executable paths (MSI, MSIX alias, standalone prebuilts) mark the profile as ours", async () => {

@@ -105,7 +105,7 @@ function isSafePosixSeaExecutable(execPath: string): boolean {
   if (SHARED_TEMP_DIRS.has(parentDir)) return false;
   try {
     const fileStat = statSync(normalized);
-    if ((fileStat.mode & 0o002) !== 0) return false;
+    if ((fileStat.mode & 0o022) !== 0) return false;
   } catch {}
   let current = parentDir;
   let isDirectParent = true;
