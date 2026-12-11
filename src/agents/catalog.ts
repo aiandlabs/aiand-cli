@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { scryptSync } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -56,9 +56,16 @@ function scopedCatalogCachePath(): string {
   return join(configDir(), SCOPED_CATALOG_CACHE_FILE);
 }
 
+const SCOPE_SALT = "aiand-catalog-scope-v1";
+const scopeMemo = new Map<string, string>();
+
 /** Non-reversible cache key scope for an API key; never writes the key to disk. */
 function scopeForKey(apiKey: string): string {
-  return `key:${createHash("sha256").update(apiKey).digest("hex").slice(0, 16)}`;
+  const cached = scopeMemo.get(apiKey);
+  if (cached !== undefined) return cached;
+  const scope = `key:${scryptSync(apiKey, SCOPE_SALT, 8).toString("hex")}`;
+  scopeMemo.set(apiKey, scope);
+  return scope;
 }
 
 function scopedEntryKey(apiKey: string, baseUrl: string): string {

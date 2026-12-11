@@ -13,7 +13,7 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes, scryptSync } from "node:crypto";
 import { EventEmitter } from "node:events";
 import {
   chmodSync,
@@ -463,6 +463,17 @@ export async function asWin32(fn) {
  * Seed the catalog caches `on` reads so it never needs the network:
  * model-catalog.json and opencode-api.json, both keyed to `baseUrl`.
  */
+const SCOPE_MEMO = new Map();
+
+function scopedKey(apiKey) {
+  let cached = SCOPE_MEMO.get(apiKey);
+  if (cached === undefined) {
+    cached = `key:${scryptSync(apiKey, "aiand-catalog-scope-v1", 8).toString("hex")}`;
+    SCOPE_MEMO.set(apiKey, cached);
+  }
+  return cached;
+}
+
 export function seedCatalogCache(
   cfg,
   {
@@ -478,7 +489,7 @@ export function seedCatalogCache(
   const fetchedAt = Date.now();
   writeFileSync(join(cfg, "model-catalog.json"), JSON.stringify({ fetchedAt, baseUrl, models }));
   if (!skipScoped && apiKey) {
-    const scope = `key:${createHash("sha256").update(apiKey).digest("hex").slice(0, 16)}`;
+    const scope = scopedKey(apiKey);
     const scopedPath = join(cfg, "model-catalog-scoped.json");
     let existing = {};
     try {

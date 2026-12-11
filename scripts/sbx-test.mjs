@@ -31,7 +31,7 @@
  */
 
 import { spawn, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { scryptSync } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -379,7 +379,7 @@ function seedSmokeCatalogCache() {
     JSON.stringify({ fetchedAt, baseUrl: LAUNCH_BASE_URL, models }, null, 2),
   );
   if (KEY_EFFECTIVE) {
-    const scope = `key:${createHash("sha256").update(KEY_EFFECTIVE).digest("hex").slice(0, 16)}`;
+    const scope = `key:${scryptSync(KEY_EFFECTIVE, "aiand-catalog-scope-v1", 8).toString("hex")}`;
     writeFileSync(
       join(MAIN_CFG, "model-catalog-scoped.json"),
       JSON.stringify(

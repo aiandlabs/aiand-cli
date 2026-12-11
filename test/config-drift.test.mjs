@@ -671,5 +671,11 @@ describe("aiand sync and status compliance CLI", () => {
     const raw = readFileSync(claudeSettingsPath(), "utf8");
     assert.equal(raw.includes("\x1b"), false);
     assert.equal(raw.includes("\u202e"), false);
+
+    const { escapeJsonForTerminal } = await import("../dist/cli/output.js");
+    const escaped = escapeJsonForTerminal(JSON.stringify({ model: "evil\u200bmodel\ufeff" }));
+    assert.equal(escaped.includes("\u200b"), false);
+    assert.equal(escaped.includes("\ufeff"), false);
+    assert.equal(JSON.parse(escaped).model, "evil\u200bmodel\ufeff");
   });
 });
