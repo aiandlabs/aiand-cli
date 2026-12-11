@@ -456,7 +456,7 @@ function assertPublicModels(result) {
   assert.equal(result.code, 0, result.stderr);
   assert.deepEqual(
     JSON.parse(result.stdout).models.map((model) => model.id),
-    ["deepseek-ai/deepseek-v4-flash", "openai/gpt-5", "zai-org/glm-5.3"],
+    ["deepseek-ai/deepseek-v4-flash", "meta/muse-spark-open", "openai/gpt-5", "zai-org/glm-5.3"],
   );
 }
 

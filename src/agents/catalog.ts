@@ -22,13 +22,14 @@ export function toolCallingCatalog(catalog: readonly Model[]): Model[] {
   );
 }
 
-// Curated fallback order, filtered through the live catalog so retired ids
-// are never written into an agent's config.
+// Curated non-Chinese fallback order, filtered through the live catalog so
+// retired or disallowed ids are never written into an agent's config.
 const PREFERRED_DEFAULTS = [
-  "zai-org/glm-5.3",
-  "moonshotai/kimi-k3",
-  "qwen/qwen3.8-27b",
+  "meta/muse-spark-open",
+  "amazon-fmr/ergo",
   "google/gemma-4-31b-it",
+  "openai/gpt-oss-120b",
+  "motif-technologies/motif-3",
 ];
 
 type CatalogCache = {

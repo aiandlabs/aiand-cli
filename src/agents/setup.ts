@@ -109,7 +109,7 @@ export function assertFastModelFlag(adapter: AgentAdapter): void {
   });
 }
 
-function assertAgentAllowedByPolicy(adapter: AgentAdapter, policy: LoadedPolicy): void {
+export function assertAgentAllowedByPolicy(adapter: AgentAdapter, policy: LoadedPolicy): void {
   const allowedAgents = policy.settings.allowedAgents;
   if (allowedAgents === undefined) return;
 
@@ -128,7 +128,7 @@ function assertAgentAllowedByPolicy(adapter: AgentAdapter, policy: LoadedPolicy)
   }
 }
 
-function assertModelAllowedByPolicy(policy: LoadedPolicy, model: string): void {
+export function assertModelAllowedByPolicy(policy: LoadedPolicy, model: string): void {
   const allowedModels = policy.settings.allowedModels;
   if (allowedModels === undefined || allowedModels.includes(model)) return;
   throw new CliError(
@@ -136,7 +136,7 @@ function assertModelAllowedByPolicy(policy: LoadedPolicy, model: string): void {
   );
 }
 
-function catalogAllowedByPolicy(catalog: Model[], policy: LoadedPolicy): Model[] {
+export function catalogAllowedByPolicy(catalog: Model[], policy: LoadedPolicy): Model[] {
   const allowedModels = policy.settings.allowedModels;
   if (allowedModels === undefined) return catalog;
   return catalog.filter((model) => allowedModels.includes(model.id));

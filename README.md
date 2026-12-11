@@ -653,7 +653,7 @@ and are not yet covered by the 1.0 stability promise.
 aiand run "why is the sky blue?"
 cat main.ts | aiand run "review this file"
 git diff | aiand run "Review this diff. Be ruthless."
-aiand run -m deepseek-ai/deepseek-v4.1-flash-1017 --system "be terse" "summarize CAP theorem"
+aiand run -m amazon-fmr/ergo --system "be terse" "summarize CAP theorem"
 aiand run --no-stream --json "hello" | jq .usage
 ```
 
@@ -672,7 +672,7 @@ ID (`-q` hides it). Streaming runs also show cost and timing when the gateway's
 equivalent response headers. Unavailable values are omitted:
 
 ```
-deepseek-ai/deepseek-v4.1-flash-1017  ·  9 in / 21 out  ·  0.00001530 USD  ·  181ms  ·  919a9aa4…
+amazon-fmr/ergo  ·  9 in / 21 out  ·  0.00001530 USD  ·  181ms  ·  919a9aa4…
 ```
 
 Without `-m`, aiand uses your profile's model, or the recommended default from
@@ -697,7 +697,7 @@ Both cover your whole organization, not just this machine.
 
 ```bash
 aiand config                                     # current settings
-aiand config set model deepseek-ai/deepseek-v4.1-flash-1017
+aiand config set model amazon-fmr/ergo
 aiand config profiles                            # list profiles
 aiand config use work                            # switch profile
 aiand config path                                # where the files are

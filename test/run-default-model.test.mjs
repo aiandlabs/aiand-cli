@@ -44,8 +44,8 @@ describe("run default model resolution (mock gateway)", () => {
       });
       assert.equal(code, 0);
       const parsed = JSON.parse(stdout);
-      assert.equal(parsed.model, "zai-org/glm-5.3");
-      assert.equal(parsed.choices[0].message.content, "echo:zai-org/glm-5.3");
+      assert.equal(parsed.model, "meta/muse-spark-open");
+      assert.equal(parsed.choices[0].message.content, "echo:meta/muse-spark-open");
     });
   });
 

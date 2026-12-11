@@ -453,7 +453,7 @@ pwsh -ExecutionPolicy Bypass -File "$env:USERPROFILE\.aiand\cli\install.ps1" uni
 aiand run "why is the sky blue?"
 cat main.ts | aiand run "review this file"
 git diff | aiand run "Review this diff. Be ruthless."
-aiand run -m deepseek-ai/deepseek-v4.1-flash-1017 --system "be terse" "summarize CAP theorem"
+aiand run -m amazon-fmr/ergo --system "be terse" "summarize CAP theorem"
 aiand run --no-stream --json "hello" | jq .usage
 ```
 
@@ -464,7 +464,7 @@ aiand run --no-stream --json "hello" | jq .usage
 回答のたびに、モデル、トークン数、コスト、時間、リクエスト ID を示す薄い色のフッターが表示されます(`-q` で非表示)。ストリーミング実行でも、ゲートウェイの `metrics` イベントが `[DONE]` から 250 ミリ秒以内に届けば、コストと時間を表示します。`--no-stream` では同等のレスポンスヘッダーから読み取り、利用できない値は省略します。
 
 ```
-deepseek-ai/deepseek-v4.1-flash-1017  ·  9 in / 21 out  ·  0.00001530 USD  ·  181ms  ·  919a9aa4…
+amazon-fmr/ergo  ·  9 in / 21 out  ·  0.00001530 USD  ·  181ms  ·  919a9aa4…
 ```
 
 `-m` を指定しない場合、aiand はプロファイルのモデルか、カタログの推奨既定値を使います。`-m auto` は、ご利用のアカウントが対応している場合に、ai& がリクエストごとにモデルを選びます。既定のモデルは `aiand config set model <id>` で設定できます。
@@ -486,7 +486,7 @@ aiand usage --metrics              # 詳細な内訳
 
 ```bash
 aiand config                                     # 現在の設定
-aiand config set model deepseek-ai/deepseek-v4.1-flash-1017
+aiand config set model amazon-fmr/ergo
 aiand config profiles                            # プロファイルの一覧
 aiand config use work                            # プロファイルを切り替える
 aiand config path                                # ファイルの場所

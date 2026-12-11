@@ -92,12 +92,6 @@ export const FOREIGN_PROVIDER_KEYS = [
   "CLAUDE_CODE_USE_FOUNDRY",
 ];
 
-// Curated orders filtered through the live catalog, until a catalog field can
-// say which model suits which slot. Vision first for the main slots, since
-// pasting screenshots is routine in Claude Code.
-const MAIN_PREFERRED = ["moonshotai/kimi-k3", "qwen/qwen3.8-27b"];
-const FAST_PREFERRED = ["deepseek-ai/deepseek-v4.1-flash-1017", "google/gemma-4-31b-it"];
-
 export type Env = Record<string, string>;
 
 /** The two settings that can name the model Claude Code starts on, strongest first. */
@@ -119,7 +113,7 @@ const aliasName = (model: string): string => model.replace(/\[1m\]$/i, "").toLow
 export const isAlias = (model: string): boolean => Object.hasOwn(ALIAS_SLOTS, aliasName(model));
 
 export const claudeDefaultModel = (catalog: Model[], profileModel?: string): string =>
-  resolveDefault(catalog, profileModel, MAIN_PREFERRED);
+  resolveDefault(catalog, profileModel);
 
 /**
  * The model the user chose for Claude Code: `--model`, else the profile's
@@ -136,19 +130,16 @@ export function chosenModel(
 }
 
 /**
- * The fast slot's model (`haiku`: session titles and other background calls).
- * `--fast-model` when given; else the chosen model, so a user who picked one
- * model gets only that model; only with no choice at all does the
- * curated fast order apply.
+ * The fast slot's model (`haiku`: session titles and other background calls,
+ * plus auto-mode safety checks). Always follows `main` unless the user
+ * explicitly asked for a second model with `--fast-model`.
  */
 export function fastModel(
-  catalog: Model[],
+  _catalog: Model[],
   main: string,
   choice: { chosen?: string; fast?: string } = {},
 ): string {
-  if (choice.fast !== undefined) return choice.fast;
-  if (choice.chosen !== undefined) return choice.chosen;
-  return FAST_PREFERRED.find((id) => inCatalog(catalog, id)) ?? main;
+  return choice.fast ?? main;
 }
 
 function executableOnPath(binary: string, path: string): boolean {

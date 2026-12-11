@@ -118,7 +118,7 @@ async function set(args: string[], parsed: Parsed): Promise<void> {
   const value = valueParts.join(" ");
   if (!key || !value) {
     throw new CliError("Both a key and a value are required.", {
-      hint: "For example: aiand config set model zai-org/glm-5.3",
+      hint: "For example: aiand config set model amazon-fmr/ergo",
     });
   }
 

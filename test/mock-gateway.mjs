@@ -91,28 +91,30 @@ function catalogModel(id, capabilities = ["tools"]) {
 }
 
 // openai/gpt-5 first so a wrong "first catalog entry" default is distinguishable
-// from resolveDefault's curated preference for zai-org/glm-5.3.
+// from resolveDefault's curated preference for meta/muse-spark-open.
 const CATALOG = [
   catalogModel("openai/gpt-5"),
+  catalogModel("meta/muse-spark-open"),
   catalogModel("zai-org/glm-5.3"),
   catalogModel("deepseek-ai/deepseek-v4-flash"),
 ];
 
-// Permanent-on coverage uses Claude's preferred slots and a custom choice.
+// Permanent-on coverage uses US defaults, custom choices, and legacy models.
 // The authenticated gateway allows them even when a test's public cache does too.
 const SIGNED_IN_CATALOG = [
   ...CATALOG,
-  catalogModel("meta/muse-spark-open"),
+  catalogModel("amazon-fmr/ergo"),
+  catalogModel("google/gemma-4-31b-it"),
   catalogModel("moonshotai/kimi-k3"),
   catalogModel("deepseek-ai/deepseek-v4.1-flash-1017"),
 ];
 
 // deliberately different windows expose a shared/minimum-window hint.
 const CONTEXT_CATALOG = [
-  ...CATALOG.map((model, index) => ({
-    ...model,
-    context_window: [32768, 1048576, 262144][index],
-  })),
+  { ...catalogModel("openai/gpt-5"), context_window: 32768 },
+  { ...catalogModel("zai-org/glm-5.3"), context_window: 1048576 },
+  { ...catalogModel("deepseek-ai/deepseek-v4-flash"), context_window: 262144 },
+  { ...catalogModel("meta/muse-spark-open"), context_window: 1048576 },
   { ...catalogModel("vendor/custom[1m]"), context_window: 524288 },
 ];
 
@@ -122,7 +124,7 @@ const VISION_CATALOG = [
 ];
 
 const ORG_ALLOWED_CATALOG = [catalogModel("other/model")];
-const ORG_PUBLIC_CATALOG = [catalogModel("zai-org/glm-5.3"), ...ORG_ALLOWED_CATALOG];
+const ORG_PUBLIC_CATALOG = [catalogModel("meta/muse-spark-open"), ...ORG_ALLOWED_CATALOG];
 
 // A clipboard write and a window title, the way a prompt-injected page would
 // smuggle them through a model's answer and reasoning.

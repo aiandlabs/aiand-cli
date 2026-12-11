@@ -1972,11 +1972,11 @@ async function jsonContractDocument(invocation) {
         agentStatus || topLevelStatus
           ? {
               models: [
-                catalogModel("moonshotai/kimi-k3", {
+                catalogModel("meta/muse-spark-open", {
                   context_window: 1048576,
                   capabilities: ["tool_calling", "vision"],
                 }),
-                catalogModel("deepseek-ai/deepseek-v4.1-flash-1017", {
+                catalogModel("amazon-fmr/ergo", {
                   context_window: 262144,
                 }),
               ],
@@ -2001,6 +2001,14 @@ async function jsonContractDocument(invocation) {
       if (agentOff || agentStatus || topLevelStatus) {
         const on = await runCli(args, { env });
         assert.equal(on.code, 0, on.stderr);
+        if (agentStatus || topLevelStatus) {
+          // Simulate a hand-edited fast slot so the status JSON contract
+          // exercises its optional warnings array.
+          const settingsPath = join(home, ".claude", "settings.json");
+          const settings = JSON.parse(readFileSync(settingsPath, "utf8"));
+          settings.env.ANTHROPIC_DEFAULT_HAIKU_MODEL = "amazon-fmr/ergo";
+          writeFileSync(settingsPath, JSON.stringify(settings, null, 2));
+        }
         args = topLevelStatus
           ? ["status", "--json", "--local"]
           : [agent, agentOff ? "off" : "status", "--json"];
@@ -2174,7 +2182,7 @@ async function jsonContractDocument(invocation) {
     assert.equal(output.installed, true);
     assert.equal(typeof output.binary, "string");
     assert.equal(output.state, "on");
-    assert.equal(output.model, "moonshotai/kimi-k3");
+    assert.equal(output.model, "meta/muse-spark-open");
     for (const field of ["slots", "warnings"]) {
       assert.ok(
         Array.isArray(output[field]) && output[field].length > 0,
