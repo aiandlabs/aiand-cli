@@ -1,0 +1,6 @@
+# s3.en: Drift case 4: the primary model itself is blocked; pick an allowed one.
+
+$ aiand claude
+Claude Code has wired models blocked by your organization's model policy (Settings → Models): startup (model=moonshotai/kimi-k3), opus (ANTHROPIC_DEFAULT_OPUS_MODEL=moonshotai/kimi-k3), sonnet (ANTHROPIC_DEFAULT_SONNET_MODEL=moonshotai/kimi-k3), fable (ANTHROPIC_DEFAULT_FABLE_MODEL=moonshotai/kimi-k3), subagent (CLAUDE_CODE_SUBAGENT_MODEL=moonshotai/kimi-k3), fast (haiku) (ANTHROPIC_DEFAULT_HAIKU_MODEL=moonshotai/kimi-k3), auto-mode checks (CLAUDE_CODE_AUTO_MODE_MODEL=moonshotai/kimi-k3).
+Run `aiand sync --model meta/muse-spark-open` or `aiand claude on --model meta/muse-spark-open` to update.
+[exit 1]

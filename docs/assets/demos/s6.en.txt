@@ -1,0 +1,73 @@
+# s6.en: The Japanese UI: help and per-slot status, in English and in Japanese.
+
+$ aiand --help
+█████████   █████   ██████
+  ███░░░░░███ ░░███   ███░░███
+ ░███    ░███  ░░███  ░░██████
+ ░███████████  ░███   ██████
+ ░███░░░░░███  ░███ ░███░░███
+ ░███    ░███  ░███ ░███ ░░███
+ █████   █████ █████░░█████░███
+░░░░░   ░░░░░ ░░░░░  ░░░░░ ░░░
+v<version>
+
+aiand -- the ai& command line interface
+
+Usage
+  aiand <command> [options]
+  aiand <agent> [args…]
+  aiand <agent> on|off|status [options]
+
+Commands
+  login     Sign in with a browser approval
+  logout    End this machine's session
+  whoami    Show the signed-in identity
+  run       Send one prompt and print the answer
+  chat      Interactive conversation
+  models    List the model catalog
+  logs      Recent inference requests
+  usage     Request and token usage
+  orgs      List your organizations
+  config    Inspect and change stored settings
+  init      Detect agents and wire them to ai&
+  restore   Restore a pre-aiand config snapshot
+  status    Show auth and agent wiring
+  sync      Reconcile wired agents with allowed models
+  run-agent Run a coding agent on ai& for one session
+  key       Print the active session key
+
+Agents
+  aiand code [args…]             open OpenCode on ai&, the default agent
+  aiand <agent> [args…]          open a coding agent on ai&, set up as needed
+  aiand <agent> on|off|status    wire a coding agent to ai&
+  aiand init                     detect and wire agents
+  aiand run-agent <agent>        run a coding agent for one session
+  aiand status                   show auth and agent wiring
+
+Global options
+  --profile <name>    use a stored profile
+  --base-url <url>    point at a different API endpoint
+  --lang <en|ja>      display language (en or ja)
+  --json              machine-readable output
+  -h, --help          help for any command
+  -v, --version       print the version
+
+Get started
+  aiand code
+  aiand run "hello"
+
+Run `aiand <command> --help` for a command's own flags.
+
+$ aiand claude status
+agent               claude
+installed           /home/demo/.local/bin/claude
+state               on
+model               amazon-fmr/ergo
+policy              verified
+  startup           amazon-fmr/ergo  ✓ allowed
+  opus              amazon-fmr/ergo  ✓ allowed
+  sonnet            amazon-fmr/ergo  ✓ allowed
+  fable             amazon-fmr/ergo  ✓ allowed
+  subagent          amazon-fmr/ergo  ✓ allowed
+  fast (haiku)      amazon-fmr/ergo  ✓ allowed
+  auto-mode checks  amazon-fmr/ergo  ✓ allowed

@@ -4,7 +4,8 @@
     "test/**/*.mjs",
     "scripts/*.mjs",
     "scripts/claude-contract/run.mjs",
-    "scripts/policy-metaharness/run.mjs"
+    "scripts/policy-metaharness/run.mjs",
+    "scripts/demo/{run,render,tapes,preload,agent-stub,secret-tool-stub}.mjs"
   ],
   "project": ["src/**/*.ts", "test/**/*.mjs", "scripts/**/*.mjs"],
   "ignoreBinaries": [

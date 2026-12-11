@@ -1,0 +1,47 @@
+# s8.en: Enterprise: /etc/aiand/policy.json pins the allowlist, language and verbosity; status shows the managed settings and the managed_policy drift.
+
+$ cat /etc/aiand/policy.json
+{
+  "allowedModels": [
+    "amazon-fmr/ergo"
+  ],
+  "language": "en",
+  "verbosity": "quiet"
+}
+
+$ aiand status
+email    demo@example.com
+org      Acme Corp
+profile  default
+key      sk-demo...0000
+source   pasted-key
+storage  keychain
+
+Managed policy
+SETTING        LOCKED BY
+allowedModels  /etc/aiand/policy.json
+language       /etc/aiand/policy.json
+verbosity      /etc/aiand/policy.json
+
+AGENT        STATE  MODEL            POLICY      BINARY
+opencode     off    —                —           /home/demo/.local/bin/opencode
+claude       on     amazon-fmr/ergo  needs sync  /home/demo/.local/bin/claude
+codex        off    —                —           /home/demo/.local/bin/codex
+pi           off    —                —           /home/demo/.local/bin/pi
+omp          off    —                —           /home/demo/.local/bin/omp
+copilot      off    —                —           /home/demo/.local/bin/copilot
+copilot-app  off    —                —           install: Install the GitHub Copilot desktop app, then open it once
+hermes       off    —                —           /home/demo/.local/bin/hermes
+jouzu        off    —                —           /home/demo/.local/bin/jouzu
+[claude] 2 slots blocked by managed policy (/etc/aiand/policy.json): meta/muse-spark-open.
+Run `aiand sync` to review and update wired agent configs.
+
+$ aiand sync --check
+AGENT   POLICY   MODEL
+claude  drifted  amazon-fmr/ergo
+[claude] 2 slots blocked by managed policy (/etc/aiand/policy.json): meta/muse-spark-open.
+Run `aiand sync` to review and update drifted configs.
+[exit 1]
+
+$ aiand sync --yes
+✓ All 7 Claude Code slots verified on amazon-fmr/ergo (org-allowed).
