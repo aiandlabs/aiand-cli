@@ -2482,6 +2482,43 @@ describe("opencode sessionLaunch", () => {
       assert.equal(vision.reasoning_options, undefined);
     });
   });
+
+  test("disables models.dev catalog refresh unless the user overrides it", async () => {
+    const savedDisable = process.env.OPENCODE_DISABLE_MODELS_FETCH;
+    const savedUrl = process.env.OPENCODE_MODELS_URL;
+    delete process.env.OPENCODE_DISABLE_MODELS_FETCH;
+    delete process.env.OPENCODE_MODELS_URL;
+    try {
+      let launch;
+      await withFetch(
+        async () => okApiJson(),
+        async () => {
+          launch = await opencodeAdapter.sessionLaunch({
+            apiKey: "sk-test-launch",
+            model: "zai-org/glm-5.3",
+            catalog: catalogModels(),
+            profileName: "default",
+          });
+        },
+      );
+      try {
+        assert.equal(launch.env.OPENCODE_DISABLE_MODELS_FETCH, "1");
+      } finally {
+        await launch.cleanup?.();
+      }
+      const extras = await opencodeAdapter.openExtras({ args: [] });
+      assert.equal(extras.env?.OPENCODE_DISABLE_MODELS_FETCH, "1");
+
+      process.env.OPENCODE_DISABLE_MODELS_FETCH = "0";
+      const respected = await opencodeAdapter.openExtras({ args: [] });
+      assert.equal(respected.env?.OPENCODE_DISABLE_MODELS_FETCH, undefined);
+    } finally {
+      if (savedDisable === undefined) delete process.env.OPENCODE_DISABLE_MODELS_FETCH;
+      else process.env.OPENCODE_DISABLE_MODELS_FETCH = savedDisable;
+      if (savedUrl === undefined) delete process.env.OPENCODE_MODELS_URL;
+      else process.env.OPENCODE_MODELS_URL = savedUrl;
+    }
+  });
 });
 
 describe("opencode snapshot round-trip", () => {

@@ -1,17 +1,30 @@
 import assert from "node:assert/strict";
 import { execFile, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import test, { beforeEach, describe } from "node:test";
 import { promisify } from "node:util";
-import { enableInput as baseEnableInput, catalogModel, withTestEnv } from "./helpers.mjs";
+import {
+  enableInput as baseEnableInput,
+  catalogModel,
+  hermeticPath,
+  withTestEnv,
+} from "./helpers.mjs";
+
+const codexProbe = spawnSync("codex", ["--version"], { encoding: "utf8" });
+const installedCodexVersion = /codex-cli\s+(\S+)/.exec(
+  `${codexProbe.stdout ?? ""}\n${codexProbe.stderr ?? ""}`,
+)?.[1];
+const KEEP_HOST_PATH =
+  installedCodexVersion === "0.174.0-alpha.7" || installedCodexVersion === "0.174.0-alpha.9";
 
 withTestEnv("aiand-codex-test-", (dir) => {
   process.env.AIAND_HOME = join(dir, "home");
   process.env.AIAND_CONFIG_DIR = join(dir, "cfg");
   process.env.AIAND_API_KEY = "sk-test-123";
+  if (!KEEP_HOST_PATH) process.env.PATH = hermeticPath();
   mkdirSync(process.env.AIAND_HOME, { recursive: true });
   mkdirSync(process.env.AIAND_CONFIG_DIR, { recursive: true });
 });
@@ -26,10 +39,6 @@ const WIN = process.platform === "win32";
 const ENTRY = join(import.meta.dirname, "..", "dist", "index.js");
 const CODEX_SMOKE = join(import.meta.dirname, "..", "scripts", "codex-smoke.mjs");
 const execFileAsync = promisify(execFile);
-const codexProbe = spawnSync("codex", ["--version"], { encoding: "utf8" });
-const installedCodexVersion = /codex-cli\s+(\S+)/.exec(
-  `${codexProbe.stdout ?? ""}\n${codexProbe.stderr ?? ""}`,
-)?.[1];
 const authCommand = WIN ? JSON.stringify(process.execPath) : '"aiand"';
 const authArgs = (...rest) =>
   `[${[...(WIN ? [ENTRY] : []), "key", "export", ...rest].map((a) => JSON.stringify(a)).join(", ")}]`;
@@ -675,6 +684,54 @@ describe("codex sessionLaunch", () => {
       assert.deepEqual(launch.env, {});
     } finally {
       process.env.AIAND_API_KEY = saved;
+    }
+  });
+
+  test("omits features.statsig_gates on Codex < 0.174 and keeps it on >= 0.174", async () => {
+    const savedPath = process.env.PATH;
+    const makeStub = (label, version) => {
+      const binDir = join(process.env.AIAND_HOME, `bin-${label}`);
+      mkdirSync(binDir, { recursive: true });
+      if (WIN) {
+        writeFileSync(join(binDir, "codex.cmd"), `@echo codex-cli ${version}\r\n`);
+      } else {
+        const bin = join(binDir, "codex");
+        writeFileSync(bin, `#!/bin/sh\necho "codex-cli ${version}"\n`);
+        chmodSync(bin, 0o755);
+      }
+      return binDir;
+    };
+    try {
+      const sysDirs = WIN ? [] : ["/usr/bin", "/bin"];
+      const oldDir = makeStub("old", "0.169.1");
+      process.env.PATH = hermeticPath(oldDir, ...sysDirs);
+      const oldLaunch = await codexAdapter.sessionLaunch({
+        apiKey: "sk-test-old",
+        model: KIMI,
+        catalog: CATALOG,
+        profileName: "default",
+      });
+      assert.equal(
+        oldLaunch.args.includes("features.statsig_gates=false"),
+        false,
+        "Codex 0.169.1 rejects unknown features.statsig_gates",
+      );
+
+      const newDir = makeStub("new", "0.177.0");
+      process.env.PATH = hermeticPath(newDir, ...sysDirs);
+      const newLaunch = await codexAdapter.sessionLaunch({
+        apiKey: "sk-test-new",
+        model: KIMI,
+        catalog: CATALOG,
+        profileName: "default",
+      });
+      assert.equal(
+        newLaunch.args.includes("features.statsig_gates=false"),
+        true,
+        "Codex 0.177.0 supports features.statsig_gates=false",
+      );
+    } finally {
+      process.env.PATH = savedPath;
     }
   });
 });

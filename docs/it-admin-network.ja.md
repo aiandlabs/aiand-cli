@@ -82,7 +82,7 @@ release-assets.githubusercontent.com
 | --- | --- | --- | --- |
 | `api.aiand.com` | ai& の gateway。`aiand opencode on` が OpenCode の設定に書き込みます。 | 必須 | 無効にできません |
 | `registry.npmjs.org` | npm による OpenCode のインストール(見つからない場合に `aiand opencode` が提案します)と、そのプラットフォーム用パッケージ。 | 任意 | インストール時にだけ必要です。npm にレジストリやミラーを設定している場合は、そちらが使われます。 |
-| `models.opencode.ai` | models.dev のモデルカタログ。キャッシュがない場合は起動時に、その後は 1 時間ごとに取得します。取得できない場合は同梱のコピーを使います。 ([出典](https://github.com/anomalyco/opencode/blob/v1.18.32/packages/core/src/models-dev.ts)) | 任意 | `OPENCODE_DISABLE_MODELS_FETCH=1`。ミラーを使う場合は `OPENCODE_MODELS_URL`。 |
+| `models.opencode.ai` | models.dev のモデルカタログ。キャッシュがない場合は起動時に、その後は 1 時間ごとに取得します。取得できない場合は同梱のコピーを使います。 ([出典](https://github.com/anomalyco/opencode/blob/v1.18.32/packages/core/src/models-dev.ts)) | 任意 | `aiand opencode` や `aiand run-agent opencode` から起動すると自動で無効になります(`OPENCODE_DISABLE_MODELS_FETCH=1`)。`opencode` を直接起動する場合は `OPENCODE_DISABLE_MODELS_FETCH=1`、ミラーを使う場合は `OPENCODE_MODELS_URL` を設定します。 |
 | `registry.npmjs.org` | OpenCode の更新確認と自動アップグレード、および設定ディレクトリへのプラグインパッケージのバックグラウンドインストール。 ([出典](https://github.com/anomalyco/opencode/blob/v1.18.32/packages/opencode/src/installation/index.ts)) | 任意 | `opencode.json` の `"autoupdate": false`、または `OPENCODE_DISABLE_AUTOUPDATE=1`。プラグインのインストールを止める方法はありませんが、失敗しても OpenCode は警告を記録するだけです。 |
 | `github.com` | `PATH` に `rg` がない場合に ripgrep をダウンロードします。 ([出典](https://github.com/anomalyco/opencode/blob/v1.18.32/packages/core/src/ripgrep/binary.ts)) | 任意 | 事前に ripgrep をインストールしてください。 |
 | `release-assets.githubusercontent.com` | GitHub が ripgrep のダウンロードを配信するホスト。 | 任意 | 事前に ripgrep をインストールしてください。 |
