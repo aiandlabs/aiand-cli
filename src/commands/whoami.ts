@@ -1,6 +1,7 @@
 import { classifySource, probeIdentity, sourceLabel, storageLabel } from "../auth/identity.js";
 import { bool, parse, str } from "../cli/args.js";
 import { NotLoggedInError } from "../cli/errors.js";
+import { msg } from "../cli/i18n.js";
 import { fields, json, out, style, styled } from "../cli/output.js";
 import { CREDENTIAL_ORIGIN, maskKey } from "../config.js";
 import { SECOND_MS } from "../time.js";
@@ -42,13 +43,13 @@ export async function run(argv: string[]): Promise<void> {
   const storage = session.credential ? (cached?.storage ?? null) : null;
   // A pasted key is saved without an expiry; only the env key has no credential at all.
   const expires = expiresAt
-    ? `${expiresAt.toISOString().slice(0, 10)} ${style.dim("(rotated automatically)")}`
+    ? `${expiresAt.toISOString().slice(0, 10)} ${style.dim(msg("(rotated automatically)", "（自動ローテーション）"))}`
     : style.dim(
         !session.credential
-          ? "from AIAND_API_KEY"
+          ? msg("from AIAND_API_KEY", "AIAND_API_KEY より")
           : session.credential.origin === CREDENTIAL_ORIGIN.PASTE
-            ? "never (pasted key)"
-            : "unknown",
+            ? msg("never (pasted key)", "無期限（貼り付けキー）")
+            : msg("unknown", "不明"),
       );
 
   if (bool(parsed, "json")) {
@@ -67,14 +68,19 @@ export async function run(argv: string[]): Promise<void> {
     });
   }
   fields([
-    ["email", user?.email || styled(style.dim, "unknown")],
-    ["user id", user?.id || styled(style.dim, "unknown")],
-    ["org", org ? [`${org.name} `, styled(style.dim, `(${org.id})`)] : styled(style.dim, "none")],
-    ["profile", profile.name],
-    ["api", styled(style.dim, profile.apiUrl)],
-    ["key", styled(style.dim, maskKey(session.token))],
-    ["source", styled(style.dim, sourceLabel(session.credential))],
-    ["storage", styled(style.dim, storageLabel(storage, cached))],
-    ["expires", expires],
+    [msg("email", "メール"), user?.email || styled(style.dim, msg("unknown", "不明"))],
+    [msg("user id", "ユーザー ID"), user?.id || styled(style.dim, msg("unknown", "不明"))],
+    [
+      msg("org", "組織"),
+      org
+        ? [`${org.name} `, styled(style.dim, `(${org.id})`)]
+        : styled(style.dim, msg("none", "なし")),
+    ],
+    [msg("profile", "プロファイル"), profile.name],
+    [msg("api", "API"), styled(style.dim, profile.apiUrl)],
+    [msg("key", "キー"), styled(style.dim, maskKey(session.token))],
+    [msg("source", "取得元"), styled(style.dim, sourceLabel(session.credential))],
+    [msg("storage", "保存先"), styled(style.dim, storageLabel(storage, cached))],
+    [msg("expires", "有効期限"), expires],
   ]);
 }

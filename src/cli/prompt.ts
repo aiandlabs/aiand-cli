@@ -1,6 +1,7 @@
 import { stderr, stdin, stdout } from "node:process";
 import { createInterface } from "node:readline/promises";
 import { CliError, cancelled, EXIT } from "./errors.js";
+import { msg } from "./i18n.js";
 import { KEY, type PromptInput, type PromptOutput } from "./select.js";
 
 /**
@@ -87,9 +88,12 @@ export async function readSecret(
     }
     const line = (await readLineVisible(prompt, { input, output })).trim();
     if (!allowEmpty && !line)
-      throw new CliError("Input required.", {
+      throw new CliError(msg("Input required.", "入力が必要です。"), {
         exitCode: EXIT.ERROR,
-        hint: "Provide a key at the prompt, or set AIAND_API_KEY for scripts and CI.",
+        hint: msg(
+          "Provide a key at the prompt, or set AIAND_API_KEY for scripts and CI.",
+          "プロンプトでキーを入力するか、スクリプトや CI では AIAND_API_KEY を設定してください。",
+        ),
       });
     return line;
   }

@@ -519,6 +519,7 @@ and are not yet covered by the 1.0 stability promise.
 | --- | --- | --- | --- | --- |
 | top-level | `--profile` | - | yes | Use a stored profile |
 | top-level | `--base-url` | - | yes | Use a different API endpoint |
+| top-level | `--lang` | - | yes | Set display language (`en` or `ja`) |
 | top-level | `--json` | - | no | Produce machine-readable output |
 | top-level | `--help` | `-h` | no | Show help |
 | top-level | `--version` | `-v` | no | Print the version |

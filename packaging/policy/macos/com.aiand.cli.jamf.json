@@ -73,6 +73,14 @@
       "type": "string",
       "minLength": 1,
       "pattern": "^\\S(.*\\S)?$"
+    },
+    "language": {
+      "title": "CLI display language",
+      "description": "Default display language for CLI prompts, notices, and help: \"en\" or \"ja\". Commands, flags, exit codes, and \"--json\" keys stay English. Enabled: sets the default language when no \"--lang\" flag or \"AIAND_LANG\" environment variable is given. Disabled or Not configured: uses the user's configured language or the operating system locale.",
+      "property_order": 45,
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^\\S(.*\\S)?$"
     }
   }
 }

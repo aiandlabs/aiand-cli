@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { listModels, type Model } from "../api/models.js";
 import { CliError, EXIT } from "../cli/errors.js";
+import { msg } from "../cli/i18n.js";
 import { safeLine } from "../cli/output.js";
 import { configDir, writeFileAtomic } from "../config.js";
 import { PRIVATE_FILE_MODE } from "../fsutil.js";
@@ -244,10 +245,19 @@ export function validateCatalogModel(catalog: Model[], id: string, flag = "--mod
 /** Refuse a model the signed-in organization catalog does not allow. */
 export function validateAllowedCatalogModel(catalog: Model[], id: string, flag = "--model"): void {
   if (catalog.some((entry) => entry.id === id)) return;
-  throw new CliError(`${flag} "${id}" is not in the signed-in catalog.`, {
-    hint: `Use an allowed id from \`aiand models\` instead of "${id}", or ask your organization's admin to allow "${id}".`,
-    exitCode: EXIT.ERROR,
-  });
+  throw new CliError(
+    msg(
+      `${flag} "${id}" is not in the signed-in catalog.`,
+      `${flag} "${id}" はサインイン中の組織カタログに含まれていません。`,
+    ),
+    {
+      hint: msg(
+        `Use an allowed id from \`aiand models\` instead of "${id}", or ask your organization's admin to allow "${id}".`,
+        `"${id}" の代わりに \`aiand models\` で確認できる許可済みモデルを指定するか、組織の管理者に "${id}" の許可を依頼してください。`,
+      ),
+      exitCode: EXIT.ERROR,
+    },
+  );
 }
 
 /**

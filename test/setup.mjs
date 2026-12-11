@@ -100,6 +100,7 @@ for (const name of Object.keys(process.env)) {
   if (upper.startsWith("AIAND_") && !upper.startsWith("AIAND_TEST_")) delete process.env[name];
 }
 process.env.AIAND_NO_BROWSER = "1";
+process.env.AIAND_LANG = "en";
 // The developer's own proxy settings (scutil, the registry, gsettings) must
 // not route a test's requests; the system-proxy tests turn this back on.
 process.env.AIAND_SYSTEM_PROXY = "0";

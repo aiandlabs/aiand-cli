@@ -319,6 +319,7 @@ pwsh -ExecutionPolicy Bypass -File "$env:USERPROFILE\.aiand\cli\install.ps1" uni
 | --- | --- | --- | --- | --- |
 | top-level | `--profile` | - | yes | 使用する保存済みプロファイルを指定 |
 | top-level | `--base-url` | - | yes | 別の API エンドポイントを指定 |
+| top-level | `--lang` | - | yes | 表示言語を指定（`en` または `ja`） |
 | top-level | `--json` | - | no | 機械可読形式で出力 |
 | top-level | `--help` | `-h` | no | コマンドのヘルプを表示 |
 | top-level | `--version` | `-v` | no | CLI のバージョンを表示 |

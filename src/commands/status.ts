@@ -11,6 +11,7 @@ import { authStatus } from "../auth/identity.js";
 import { requireSessionKey } from "../auth/session.js";
 import { bool, parse, str } from "../cli/args.js";
 import { CliError, EXIT } from "../cli/errors.js";
+import { isJa, msg } from "../cli/i18n.js";
 import { err, fields, json, out, safeLine, style, styled, table } from "../cli/output.js";
 import { resolveVerbosity, type Verbosity } from "../cli/verbosity.js";
 import { resolveProfile } from "../config.js";
@@ -41,6 +42,30 @@ Exit codes
 Shows who you are signed in as, where the active key comes from, which
 storage tier holds it, and whether coding agents are wired to ai&.`;
 
+export function statusHelp(): string {
+  if (!isJa()) return help;
+  return `${style.bold("aiand status")} -- サインイン状態とエージェント設定を確認する
+
+使い方
+  aiand status [options]
+
+オプション
+      --json              機械可読な JSON 出力
+      --local             API を呼ばずにキャッシュ済みアカウント情報を読む
+      --verbose           設定済みエージェントの全スロットとポリシー内訳を表示
+  -q, --quiet             最小限の通知のみ表示
+      --profile <name>    対象プロファイルを指定
+      --lang <en|ja>      表示言語を指定（en または ja）
+  -h, --help              ヘルプを表示
+
+終了コード
+  0  サインイン済み、またはゲートウェイ未到達（障害時にスクリプトを誤終了させないため）
+  1  サインアウト中
+
+サインイン中のアカウント、キーの取得元、保存ティア、各コーディングエージェントの
+ai& 接続状態およびモデルポリシー適合状況を表示します。`;
+}
+
 export async function run(
   argv: string[],
   readPolicy: () => Promise<LoadedPolicy> = readManagedPolicy,
@@ -50,11 +75,20 @@ export async function run(
     verbose: { type: "boolean", default: false },
     quiet: { type: "boolean", short: "q", default: false },
   });
-  if (bool(parsed, "help")) return out(help);
+  if (bool(parsed, "help")) return out(statusHelp());
   if (parsed.positionals.length > 0) {
-    throw new CliError(`Unknown argument "${parsed.positionals[0]}".`, {
-      hint: "Run `aiand status --help` to see its flags.",
-    });
+    throw new CliError(
+      msg(
+        `Unknown argument "${parsed.positionals[0]}".`,
+        `不明な引数 "${parsed.positionals[0]}" です。`,
+      ),
+      {
+        hint: msg(
+          "Run `aiand status --help` to see its flags.",
+          "オプション一覧は `aiand status --help` で確認できます。",
+        ),
+      },
+    );
   }
 
   const policy = await readPolicy();
@@ -97,16 +131,28 @@ export async function run(
   if (!auth.reachable) {
     // Present-but-unreachable: exit 0 so scripts gating on this command do
     // not false-fail during an outage. The key is unverified, not absent.
-    out(style.yellow("Gateway unreachable."));
-    err(style.dim(auth.reason ? safeLine(auth.reason) : "Check your network and retry."));
+    out(style.yellow(msg("Gateway unreachable.", "ゲートウェイに接続できません。")));
+    err(
+      style.dim(
+        auth.reason
+          ? safeLine(auth.reason)
+          : msg("Check your network and retry.", "ネットワーク接続を確認して再試行してください。"),
+      ),
+    );
     printManagedPolicy(policy);
     printAgents(agents, verbosity);
     return;
   }
 
   if (!auth.signed_in) {
-    out(style.yellow("Not signed in."));
-    err(style.dim(auth.reason ? safeLine(auth.reason) : "Run `aiand login` first."));
+    out(style.yellow(msg("Not signed in.", "サインインしていません。")));
+    err(
+      style.dim(
+        auth.reason
+          ? safeLine(auth.reason)
+          : msg("Run `aiand login` first.", "先に `aiand login` を実行してください。"),
+      ),
+    );
     printManagedPolicy(policy);
     printAgents(agents, verbosity);
     process.exitCode = EXIT.ERROR;
@@ -114,14 +160,16 @@ export async function run(
   }
 
   fields([
-    ["email", auth.email || styled(style.dim, "unknown")],
-    ["org", auth.org || styled(style.dim, "none")],
-    ["profile", auth.profile],
-    ["key", styled(style.dim, auth.key ?? "unknown")],
-    ["source", styled(style.dim, auth.source ?? "unknown")],
-    ["storage", styled(style.dim, auth.storage ?? "unknown")],
+    [msg("email", "メール"), auth.email || styled(style.dim, msg("unknown", "不明"))],
+    [msg("org", "組織"), auth.org || styled(style.dim, msg("none", "なし"))],
+    [msg("profile", "プロファイル"), auth.profile],
+    [msg("key", "キー"), styled(style.dim, auth.key ?? msg("unknown", "不明"))],
+    [msg("source", "取得元"), styled(style.dim, auth.source ?? msg("unknown", "不明"))],
+    [msg("storage", "保存先"), styled(style.dim, auth.storage ?? msg("unknown", "不明"))],
   ]);
-  if (auth.storage_notice) err(style.yellow(`Note: ${auth.storage_notice}`));
+  if (auth.storage_notice) {
+    err(style.yellow(msg(`Note: ${auth.storage_notice}`, `注意: ${auth.storage_notice}`)));
+  }
 
   printManagedPolicy(policy);
   printAgents(agents, verbosity);
@@ -152,18 +200,20 @@ async function fetchComplianceMap(
 
 function policyLabel(a: AgentStatusResult) {
   if (a.state !== "on") return styled(style.dim, "—");
-  if (!a.compliance) return styled(style.dim, "unchecked");
-  return a.compliance.state === "verified" ? style.green("verified") : style.yellow("needs sync");
+  if (!a.compliance) return styled(style.dim, msg("unchecked", "未確認"));
+  return a.compliance.state === "verified"
+    ? style.green(msg("verified", "確認済み"))
+    : style.yellow(msg("needs sync", "要同期"));
 }
 
 function printManagedPolicy(policy: LoadedPolicy): void {
   const locks = Object.entries(policy.sources);
   if (locks.length === 0) return;
   out("");
-  out(style.bold("Managed policy"));
+  out(style.bold(msg("Managed policy", "管理ポリシー")));
   table(locks, [
-    { header: "setting", value: ([setting]) => setting },
-    { header: "locked by", value: ([, source]) => source },
+    { header: msg("setting", "設定項目"), value: ([setting]) => setting },
+    { header: msg("locked by", "適用元"), value: ([, source]) => source },
   ]);
 }
 
@@ -172,16 +222,18 @@ function printAgents(agents: AgentStatusResult[], verbosity: Verbosity): void {
   const hasCompliance = agents.some((a) => a.compliance !== undefined);
   out("");
   table(agents, [
-    { header: "agent", value: (a) => a.agent },
-    { header: "state", value: (a) => stateLabel(a.state) },
-    { header: "model", value: (a) => a.model || "—" },
+    { header: msg("agent", "エージェント"), value: (a) => a.agent },
+    { header: msg("state", "状態"), value: (a) => stateLabel(a.state) },
+    { header: msg("model", "モデル"), value: (a) => a.model || "—" },
     ...(hasCompliance
-      ? [{ header: "policy", value: (a: AgentStatusResult) => policyLabel(a) }]
+      ? [{ header: msg("policy", "ポリシー"), value: (a: AgentStatusResult) => policyLabel(a) }]
       : []),
     {
-      header: "binary",
+      header: msg("binary", "バイナリ"),
       value: (a) =>
-        a.installed ? (a.binary ?? "yes") : styled(style.dim, `install: ${installCmd(a)}`),
+        a.installed
+          ? (a.binary ?? msg("yes", "あり"))
+          : styled(style.dim, msg(`install: ${installCmd(a)}`, `導入: ${installCmd(a)}`)),
     },
   ]);
 
@@ -195,12 +247,22 @@ function printAgents(agents: AgentStatusResult[], verbosity: Verbosity): void {
       } else if (verbosity === "verbose" && row.compliance.prunedPickerModels.length > 0) {
         err(
           style.dim(
-            `[${row.agent}] Picker has ${row.compliance.prunedPickerModels.length} disallowed model(s): ${row.compliance.prunedPickerModels.map(safeLine).join(", ")}`,
+            msg(
+              `[${row.agent}] Picker has ${row.compliance.prunedPickerModels.length} disallowed model(s): ${row.compliance.prunedPickerModels.map(safeLine).join(", ")}`,
+              `[${row.agent}] ピッカーに未許可のモデルが ${row.compliance.prunedPickerModels.length} 件あります: ${row.compliance.prunedPickerModels.map(safeLine).join(", ")}`,
+            ),
           ),
         );
       }
     }
-    err(style.dim("Run `aiand sync` to review and update wired agent configs."));
+    err(
+      style.dim(
+        msg(
+          "Run `aiand sync` to review and update wired agent configs.",
+          "設定済みエージェントを確認・更新するには `aiand sync` を実行してください。",
+        ),
+      ),
+    );
   }
 }
 

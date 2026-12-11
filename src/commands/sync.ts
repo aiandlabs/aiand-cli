@@ -25,6 +25,7 @@ import type { AgentAdapter } from "../agents/types.js";
 import { applyManagedEndpoint, requireSessionKey } from "../auth/session.js";
 import { bool, parse, str } from "../cli/args.js";
 import { CliError, EXIT } from "../cli/errors.js";
+import { isJa, msg } from "../cli/i18n.js";
 import { err, json, out, safeLine, style, table } from "../cli/output.js";
 import { isInteractive } from "../cli/prompt.js";
 import { resolveVerbosity } from "../cli/verbosity.js";
@@ -53,6 +54,31 @@ Inspects wired coding agents against your organization's signed-in model
 catalog and any managed policy, prunes disallowed picker entries, and
 updates blocked or retired model slots with confirmation.`;
 
+export function syncHelp(): string {
+  if (!isJa()) return help;
+  return `${style.bold("aiand sync")} -- 設定済みコーディングエージェントを組織の許可モデルに同期する
+
+使い方
+  aiand sync [agent ...] [options]
+
+オプション
+      --model <id>        同期対象エージェントに指定する許可済みモデル
+      --yes               確認プロンプトなしで推奨モデルへ更新
+      --dry-run           変更を書き込まずに更新予定をプレビュー
+      --check             未同期のエージェントがあれば非ゼロ終了（読み取り専用）
+      --force             アプリ起動中の終了ガードを回避して強制更新
+      --verbose           全スロット・設定パス・削除ピッカーモデルを表示
+  -q, --quiet             最小限の通知のみ表示
+      --json              機械可読な JSON レポートを出力
+      --profile <name>    使用するプロファイルを指定
+      --base-url <url>    接続先の API エンドポイントを指定
+      --lang <en|ja>      表示言語を指定（en または ja）
+  -h, --help              ヘルプを表示
+
+サインイン中の組織カタログおよび管理ポリシーと設定済みエージェントを照合し、
+未許可のピッカー項目を削除してブロック済み・廃止済みスロットを更新します。`;
+}
+
 type SyncAction = "verified" | "picker-pruned" | "updated" | "would-update" | "drifted" | "skipped";
 
 type SyncEntry = {
@@ -70,14 +96,24 @@ function selectAdapters(names: string[]): AgentAdapter[] {
   for (const name of names) {
     const adapter = findAgent(name);
     if (!adapter) {
-      throw new CliError(`Unknown agent "${name}".`, {
-        hint: `Agents: ${AGENTS.filter((a) => !a.launcherOnly)
-          .map((a) => a.id)
-          .join(", ")}`,
+      throw new CliError(msg(`Unknown agent "${name}".`, `不明なエージェント "${name}" です。`), {
+        hint: msg(
+          `Agents: ${AGENTS.filter((a) => !a.launcherOnly)
+            .map((a) => a.id)
+            .join(", ")}`,
+          `対応エージェント: ${AGENTS.filter((a) => !a.launcherOnly)
+            .map((a) => a.id)
+            .join(", ")}`,
+        ),
       });
     }
     if (adapter.launcherOnly) {
-      throw new CliError(`${adapter.label} runs per session only and has no wired config to sync.`);
+      throw new CliError(
+        msg(
+          `${adapter.label} runs per session only and has no wired config to sync.`,
+          `${adapter.label} はセッション単位でのみ動作するため、同期対象の常設設定はありません。`,
+        ),
+      );
     }
     if (!selected.includes(adapter)) selected.push(adapter);
   }
@@ -100,7 +136,7 @@ export async function run(
     verbose: { type: "boolean", default: false },
     quiet: { type: "boolean", short: "q", default: false },
   });
-  if (bool(parsed, "help")) return out(help);
+  if (bool(parsed, "help")) return out(syncHelp());
 
   const policy = await (deps.readPolicy ?? readManagedPolicy)();
   const profileName = str(parsed, "profile");
@@ -201,10 +237,19 @@ export async function run(
         const target =
           explicitModel ?? recommendedModel(compliance, ctx.allowedCatalog, profile.model);
         if (!target) {
-          throw new CliError(`No tool-calling models are currently allowed for ${adapter.label}.`, {
-            hint: "Contact your organization's admin to allow at least one tool-calling model.",
-            exitCode: EXIT.ERROR,
-          });
+          throw new CliError(
+            msg(
+              `No tool-calling models are currently allowed for ${adapter.label}.`,
+              `現在 ${adapter.label} で許可されているツール対応モデルがありません。`,
+            ),
+            {
+              hint: msg(
+                "Contact your organization's admin to allow at least one tool-calling model.",
+                "組織の管理者にツール対応モデルを 1 つ以上許可するよう依頼してください。",
+              ),
+              exitCode: EXIT.ERROR,
+            },
+          );
         }
         const res = await reconcileAgent(adapter, {
           targetModel: target,
@@ -263,18 +308,28 @@ export async function run(
   }
 
   if (entries.length === 0) {
-    out(style.dim("No wired coding agents to sync."));
+    out(
+      style.dim(
+        msg("No wired coding agents to sync.", "同期対象の設定済みエージェントはありません。"),
+      ),
+    );
     return;
   }
 
   if (checkOnly || dryRun) {
+    const actionLabel = (action: SyncAction): string => {
+      if (action === "verified") return style.green(msg("verified", "確認済み"));
+      if (action === "would-update") return style.yellow(msg("would-update", "更新予定"));
+      if (action === "drifted") return style.yellow(msg("drifted", "要同期"));
+      return style.yellow(action);
+    };
     table(entries, [
-      { header: "agent", value: (e) => e.agent },
+      { header: msg("agent", "エージェント"), value: (e) => e.agent },
       {
-        header: "policy",
-        value: (e) => (e.action === "verified" ? style.green("verified") : style.yellow(e.action)),
+        header: msg("policy", "ポリシー"),
+        value: (e) => actionLabel(e.action),
       },
-      { header: "model", value: (e) => e.model ?? "—" },
+      { header: msg("model", "モデル"), value: (e) => e.model ?? "—" },
     ]);
     for (const entry of entries) {
       if (entry.action === "verified") continue;
@@ -284,13 +339,23 @@ export async function run(
       } else if (verbosity === "verbose" && entry.compliance.prunedPickerModels.length > 0) {
         err(
           style.dim(
-            `[${entry.agent}] Picker has ${entry.compliance.prunedPickerModels.length} disallowed model(s): ${entry.compliance.prunedPickerModels.map(safeLine).join(", ")}`,
+            msg(
+              `[${entry.agent}] Picker has ${entry.compliance.prunedPickerModels.length} disallowed model(s): ${entry.compliance.prunedPickerModels.map(safeLine).join(", ")}`,
+              `[${entry.agent}] ピッカーに未許可のモデルが ${entry.compliance.prunedPickerModels.length} 件あります: ${entry.compliance.prunedPickerModels.map(safeLine).join(", ")}`,
+            ),
           ),
         );
       }
     }
     if (checkOnly && anyDrifted) {
-      err(style.dim("Run `aiand sync` to review and update drifted configs."));
+      err(
+        style.dim(
+          msg(
+            "Run `aiand sync` to review and update drifted configs.",
+            "設定を確認して更新するには `aiand sync` を実行してください。",
+          ),
+        ),
+      );
       process.exitCode = EXIT.ERROR;
     }
     return;
@@ -305,7 +370,14 @@ export async function run(
     }
     if (entry.action === "verified") {
       if (verbosity !== "quiet") {
-        out(style.green(`✓ ${adapter.label} verified on ${safeLine(entry.model ?? "—")}.`));
+        out(
+          style.green(
+            msg(
+              `✓ ${adapter.label} verified on ${safeLine(entry.model ?? "—")}.`,
+              `✓ ${adapter.label} は ${safeLine(entry.model ?? "—")} で確認済みです。`,
+            ),
+          ),
+        );
       }
       continue;
     }
@@ -314,13 +386,19 @@ export async function run(
       if (verbosity === "verbose" && count > 0) {
         out(
           style.green(
-            `✓ ${adapter.label} picker updated (removed ${count}: ${entry.compliance.prunedPickerModels.map(safeLine).join(", ")}).`,
+            msg(
+              `✓ ${adapter.label} picker updated (removed ${count}: ${entry.compliance.prunedPickerModels.map(safeLine).join(", ")}).`,
+              `✓ ${adapter.label} のピッカーを更新しました（${count} 件削除: ${entry.compliance.prunedPickerModels.map(safeLine).join(", ")}）。`,
+            ),
           ),
         );
       } else if (verbosity !== "quiet") {
         out(
           style.green(
-            `✓ ${adapter.label} picker updated${count > 0 ? ` (${count} disallowed model${count === 1 ? "" : "s"} removed)` : ""}.`,
+            msg(
+              `✓ ${adapter.label} picker updated${count > 0 ? ` (${count} disallowed model${count === 1 ? "" : "s"} removed)` : ""}.`,
+              `✓ ${adapter.label} のピッカーを更新しました${count > 0 ? `（未許可モデル ${count} 件を削除）` : ""}。`,
+            ),
           ),
         );
       }
@@ -337,7 +415,12 @@ export async function run(
       if (verbosity === "verbose" && entry.compliance.blockedSlots.length > 0) {
         for (const slot of entry.compliance.blockedSlots) {
           stderr.write(
-            `${style.dim(`  replaced ${slot.label} (${slot.slot}): ${safeLine(slot.model)} (${reasonLabel(slot.reason, entry.compliance.policySource)})`)}\n`,
+            `${style.dim(
+              msg(
+                `  replaced ${slot.label} (${slot.slot}): ${safeLine(slot.model)} (${reasonLabel(slot.reason, entry.compliance.policySource)})`,
+                `  置換済み ${slot.label} (${slot.slot}): ${safeLine(slot.model)}（${reasonLabel(slot.reason, entry.compliance.policySource)}）`,
+              ),
+            )}\n`,
           );
         }
       }

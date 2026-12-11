@@ -223,6 +223,7 @@ allowedAgents  HKLM\Software\Policies\aiand\cli
 | `downloadMirror` | `REG_SZ` | string | The `https://` base URL that `install.sh` and `install.ps1` download release files from (for example `https://artifactory.example.com/artifactory/github-aiand-cli/releases`), with no credentials, query or fragment. |
 | `proxyPac` | `REG_SZ` | string | The PAC file URL every request is routed by (for example `https://proxy.example.com/proxy.pac`), or `auto` for WPAD. Ignored while `HTTPS_PROXY` or `HTTP_PROXY` is set. |
 | `verbosity` | `REG_SZ` | string | Default detail level for model-policy notices, `aiand status`, and `aiand sync`: `quiet`, `normal`, or `verbose`. Overridden by `--verbose`/`--quiet` flags and `AIAND_VERBOSITY`. |
+| `language` | `REG_SZ` | string | Default CLI display language (`en` or `ja`). Commands, flags, exit codes, and `--json` keys stay English. Overridden by `--lang` and `AIAND_LANG`. |
 
 A setting that is absent is not managed. Every string must be non-empty, with
 no spaces around it.

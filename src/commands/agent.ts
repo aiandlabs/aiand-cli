@@ -24,6 +24,7 @@ import type { AgentAdapter, Verb } from "../agents/types.js";
 import { applyManagedEndpoint, requireSessionKey } from "../auth/session.js";
 import { bool, type Parsed, parse, str } from "../cli/args.js";
 import { CliError } from "../cli/errors.js";
+import { isJa, msg } from "../cli/i18n.js";
 import { err, fields, json, out, printNotes, safeLine, style, styled } from "../cli/output.js";
 import { resolveVerbosity } from "../cli/verbosity.js";
 import { agentHome, normalizeBaseUrl, resolveProfile } from "../config.js";
@@ -36,6 +37,49 @@ const OPEN_CATALOG_TIMEOUT_MS = 3_000;
 const VERBS: Verb[] = ["on", "off", "status"];
 
 export function agentHelp(adapter: AgentAdapter): string {
+  const files = adapter
+    .managedFiles()
+    .map((file) => `  ${file.replace(agentHome(), "~")}`)
+    .join("\n");
+
+  const openUsage = adapter.configOnly
+    ? `  aiand [--profile <name>] ${adapter.id}`
+    : `  aiand [--profile <name>] ${adapter.id} [args…]`;
+
+  if (isJa()) {
+    const flagsJa = [
+      "      --model <id>        エージェントが送信するモデルを指定（既定: カタログ推奨）",
+      ...(adapter.fastModelFlag
+        ? ["      --fast-model <id>   バックグラウンド呼び出し用モデル（既定: --model と同じ）"]
+        : []),
+      "      --force             アプリ起動中の終了ガードを回避して強制更新",
+      "      --verbose           全スロットおよびポリシー詳細を表示",
+      "  -q, --quiet             最小限の通知のみ表示",
+      "      --json              機械可読な JSON 出力",
+      "      --profile <name>    使用するプロファイルを指定",
+      "      --base-url <url>    接続先の API エンドポイントを指定",
+      "      --lang <en|ja>      表示言語を指定（en または ja）",
+      "  -h, --help              ヘルプを表示",
+    ].join("\n");
+    return `${style.bold(`aiand ${adapter.id}`)} -- ${adapter.label} を ai& で使用する
+
+使い方
+${openUsage}
+  aiand ${adapter.id} on|off|status [options]
+
+サブコマンド
+  on       ${adapter.label} を ai& に接続設定する
+  off      aiand の設定を解除する（ユーザー編集は保持）
+  status   ${adapter.label} の接続状態とポリシー適合状況を表示する
+
+オプション
+${flagsJa}
+
+${files === "" ? "" : `設定ファイル\n${files}\n\n`}インストール
+  インストール手順: ${adapter.install.command}
+  詳細: ${adapter.install.url}`;
+  }
+
   const flags = [
     "      --model <id>        model for everything the agent sends (default: catalog preferred)",
     ...(adapter.fastModelFlag
@@ -50,14 +94,6 @@ export function agentHelp(adapter: AgentAdapter): string {
     "  -h, --help              show this help",
   ].join("\n");
 
-  const files = adapter
-    .managedFiles()
-    .map((file) => `  ${file.replace(agentHome(), "~")}`)
-    .join("\n");
-
-  const openUsage = adapter.configOnly
-    ? `  aiand [--profile <name>] ${adapter.id}`
-    : `  aiand [--profile <name>] ${adapter.id} [args…]`;
   const openPara = adapter.openLaunchesSession
     ? `  When you run \`aiand ${adapter.id}\` on its own, it starts one ${adapter.label} session on ai&. Your other ${adapter.label} windows stay as they are. If ${adapter.label} is not installed, aiand shows the install command (and runs npm installs if you say yes). Your args go straight to ${adapter.bin}. Put aiand's own flags before "${adapter.id}", and put \`--\` before an arg that is also an aiand command (on, off, status). To send every ${adapter.bin} through ai&, use \`aiand ${adapter.id} on\`.`
     : adapter.configOnly
@@ -231,7 +267,14 @@ async function runOpen(
       },
       async () => policy,
     );
-    err(style.green(`${adapter.label} is now using ai&.`));
+    err(
+      style.green(
+        msg(
+          `${adapter.label} is now using ai&.`,
+          `${adapter.label} で ai& を使用する設定にしました。`,
+        ),
+      ),
+    );
     printNotes(result.warnings);
   } else {
     const session = await requireSessionKey(profile);
@@ -309,11 +352,18 @@ async function runOn(adapter: AgentAdapter, parsed: Parsed, jsonOut: boolean): P
   if (jsonOut) {
     return json(result);
   }
-  out(style.green(`${adapter.label} is now using ai&.`));
+  out(
+    style.green(
+      msg(
+        `${adapter.label} is now using ai&.`,
+        `${adapter.label} で ai& を使用する設定にしました。`,
+      ),
+    ),
+  );
   fields([
-    ["agent", result.agent],
-    ["model", result.model],
-    ["files", result.files.join(", ")],
+    [msg("agent", "エージェント"), result.agent],
+    [msg("model", "モデル"), result.model],
+    [msg("files", "設定ファイル"), result.files.join(", ")],
   ]);
   printNotes(result.warnings ?? []);
 }
@@ -323,7 +373,11 @@ async function runOff(adapter: AgentAdapter, parsed: Parsed, jsonOut: boolean): 
   if (jsonOut) {
     return json(result);
   }
-  out(result.note ? style.dim(safeLine(result.note)) : `${adapter.label} is off.`);
+  out(
+    result.note
+      ? style.dim(safeLine(result.note))
+      : msg(`${adapter.label} is off.`, `${adapter.label} の ai& 接続を解除しました。`),
+  );
   printNotes(result.warnings ?? []);
 }
 
@@ -371,30 +425,34 @@ async function runStatus(adapter: AgentAdapter, parsed: Parsed, jsonOut: boolean
   const blockedKeys = new Set(result.compliance?.blockedSlots.map((s) => s.slot) ?? []);
   const slotStatusSuffix = (key: string, model: string | null): string => {
     if (!result.compliance || !model) return "";
-    return blockedKeys.has(key) ? `  ${style.red("✗ blocked")}` : `  ${style.green("✓ allowed")}`;
+    return blockedKeys.has(key)
+      ? `  ${style.red(msg("✗ blocked", "✗ ブロック"))}`
+      : `  ${style.green(msg("✓ allowed", "✓ 許可"))}`;
   };
 
   const modelLabel = result.model || styled(style.dim, "—");
   fields([
-    ["agent", result.agent],
+    [msg("agent", "エージェント"), result.agent],
     [
-      "installed",
-      result.installed ? (result.binary ?? styled(style.dim, "yes")) : styled(style.dim, "no"),
+      msg("installed", "導入済み"),
+      result.installed
+        ? (result.binary ?? styled(style.dim, msg("yes", "はい")))
+        : styled(style.dim, msg("no", "いいえ")),
     ],
-    ["state", stateLabel(result.state)],
-    ["model", modelLabel],
+    [msg("state", "状態"), stateLabel(result.state)],
+    [msg("model", "モデル"), modelLabel],
     ...(result.compliance
       ? ([
           [
-            "policy",
+            msg("policy", "ポリシー"),
             result.compliance.state === "verified"
-              ? style.green("verified")
-              : style.yellow("needs sync"),
+              ? style.green(msg("verified", "確認済み"))
+              : style.yellow(msg("needs sync", "要同期")),
           ],
         ] as [string, string][])
       : []),
     ...(result.state === "changed" && result.baseUrl !== undefined
-      ? ([["endpoint", result.baseUrl]] as [string, string][])
+      ? ([[msg("endpoint", "エンドポイント"), result.baseUrl]] as [string, string][])
       : []),
     // Every model the agent can send requests to, so none is a surprise.
     ...(result.slots ?? []).map(
@@ -411,11 +469,21 @@ async function runStatus(adapter: AgentAdapter, parsed: Parsed, jsonOut: boolean
     } else if (verbosity === "verbose" && result.compliance.prunedPickerModels.length > 0) {
       err(
         style.dim(
-          `Picker has ${result.compliance.prunedPickerModels.length} disallowed model(s): ${result.compliance.prunedPickerModels.map(safeLine).join(", ")}`,
+          msg(
+            `Picker has ${result.compliance.prunedPickerModels.length} disallowed model(s): ${result.compliance.prunedPickerModels.map(safeLine).join(", ")}`,
+            `ピッカーに未許可のモデルが ${result.compliance.prunedPickerModels.length} 件あります: ${result.compliance.prunedPickerModels.map(safeLine).join(", ")}`,
+          ),
         ),
       );
     }
-    err(style.dim(`Run \`aiand sync ${adapter.id}\` to review and update.`));
+    err(
+      style.dim(
+        msg(
+          `Run \`aiand sync ${adapter.id}\` to review and update.`,
+          `確認して更新するには \`aiand sync ${adapter.id}\` を実行してください。`,
+        ),
+      ),
+    );
   }
   printNotes([
     ...(result.error ? [result.error] : []),
@@ -423,10 +491,22 @@ async function runStatus(adapter: AgentAdapter, parsed: Parsed, jsonOut: boolean
     ...(result.warnings ?? []),
   ]);
   if (result.state === "changed") {
-    printNotes([`Run \`aiand ${adapter.id} on\` to restore the endpoint aiand wrote.`]);
+    printNotes([
+      msg(
+        `Run \`aiand ${adapter.id} on\` to restore the endpoint aiand wrote.`,
+        `aiand の設定へ戻すには \`aiand ${adapter.id} on\` を実行してください。`,
+      ),
+    ]);
   }
   if (!result.installed) {
-    err(style.dim(`Install it with: ${adapter.install.command}  See: ${adapter.install.url}`));
+    err(
+      style.dim(
+        msg(
+          `Install it with: ${adapter.install.command}  See: ${adapter.install.url}`,
+          `インストール手順: ${adapter.install.command}  詳細: ${adapter.install.url}`,
+        ),
+      ),
+    );
   }
 }
 
@@ -454,12 +534,12 @@ export async function routedAgents(probeFailure: "include" | "exclude"): Promise
 export function stateLabel(state: "on" | "off" | "changed" | "unknown"): string {
   switch (state) {
     case "on":
-      return style.green("on");
+      return style.green(msg("on", "有効"));
     case "off":
-      return style.dim("off");
+      return style.dim(msg("off", "無効"));
     case "changed":
-      return style.yellow("changed outside aiand");
+      return style.yellow(msg("changed outside aiand", "aiand 外で変更済み"));
     case "unknown":
-      return style.yellow("unknown");
+      return style.yellow(msg("unknown", "不明"));
   }
 }

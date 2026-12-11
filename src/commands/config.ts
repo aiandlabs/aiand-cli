@@ -2,6 +2,7 @@ import { printRebakeNotes, rebakeForBinding } from "../agents/rebake.js";
 import { wiredFor } from "../agents/wired.js";
 import { bool, type Parsed, parse, str } from "../cli/args.js";
 import { CliError } from "../cli/errors.js";
+import { isJa, msg, parseStrictLocale } from "../cli/i18n.js";
 import { err, fields, json, out, style, styled } from "../cli/output.js";
 import { parseVerbosity } from "../cli/verbosity.js";
 import {
@@ -45,16 +46,46 @@ Settable keys
   auth-url   base URL for sign-in and account
   model      default model for run, chat, run-agent, and <agent> on
   verbosity  policy and drift notice verbosity (quiet, normal, verbose)
+  language   display language (en, ja)
 
 Environment variables override stored settings: AIAND_API_KEY, AIAND_BASE_URL,
-AIAND_AUTH_URL, AIAND_PROFILE, AIAND_CONFIG_DIR, AIAND_VERBOSITY.`;
+AIAND_AUTH_URL, AIAND_PROFILE, AIAND_CONFIG_DIR, AIAND_VERBOSITY, AIAND_LANG.`;
+
+export function configHelp(): string {
+  if (!isJa()) return help;
+  return `${style.bold("aiand config")} -- 保存済み設定の確認・変更
+
+使い方
+  aiand config                     解決済みの設定を表示
+  aiand config path                設定ファイルの保存先パスを表示
+  aiand config set <key> <value>   アクティブなプロファイルの設定を変更
+  aiand config profiles            プロファイル一覧とサインイン状態を表示
+  aiand config use <profile>       デフォルトのプロファイルを切り替え
+
+オプション
+  --profile <name>    使用するプロファイルを指定
+  --base-url <url>    接続先の API エンドポイントを指定
+  --lang <en|ja>      表示言語を指定（en または ja）
+  --json              機械可読な JSON 出力
+  -h, --help          ヘルプを表示
+
+設定可能なキー
+  api-url    推論・カタログ・ログ・使用量のベース URL
+  auth-url   サインイン・アカウント用のベース URL
+  model      run / chat / run-agent / <agent> on のデフォルトモデル
+  verbosity  ポリシー・設定変更通知の詳細度（quiet, normal, verbose）
+  language   表示言語（en, ja）
+
+環境変数は保存済み設定より優先されます: AIAND_API_KEY, AIAND_BASE_URL,
+AIAND_AUTH_URL, AIAND_PROFILE, AIAND_CONFIG_DIR, AIAND_VERBOSITY, AIAND_LANG。`;
+}
 
 export async function run(
   argv: string[],
   readPolicy: () => Promise<LoadedPolicy> = readManagedPolicy,
 ): Promise<void> {
   const parsed = parse(argv);
-  if (bool(parsed, "help")) return out(help);
+  if (bool(parsed, "help")) return out(configHelp());
 
   const [subcommand, ...rest] = parsed.positionals;
   if (subcommand === undefined || subcommand === "set" || subcommand === "use") {
@@ -96,12 +127,23 @@ async function show(parsed: Parsed): Promise<void> {
   }
 
   fields([
-    ["profile", profile.name],
-    ["api url", profile.apiUrl],
-    ["auth url", profile.authUrl],
-    ["model", profile.model ?? styled(style.dim, "catalog preferred")],
-    ...(profile.verbosity ? ([["verbosity", profile.verbosity]] as [string, string][]) : []),
-    ["signed in", signedIn ? styled(style.green, "yes") : styled(style.dim, "no")],
+    [msg("profile", "プロファイル"), profile.name],
+    [msg("api url", "API URL"), profile.apiUrl],
+    [msg("auth url", "認証 URL"), profile.authUrl],
+    [
+      msg("model", "モデル"),
+      profile.model ?? styled(style.dim, msg("catalog preferred", "カタログ推奨")),
+    ],
+    ...(profile.verbosity
+      ? ([[msg("verbosity", "詳細度"), profile.verbosity]] as [string, string][])
+      : []),
+    ...(profile.language
+      ? ([[msg("language", "表示言語"), profile.language]] as [string, string][])
+      : []),
+    [
+      msg("signed in", "サインイン"),
+      signedIn ? styled(style.green, msg("yes", "はい")) : styled(style.dim, msg("no", "いいえ")),
+    ],
   ]);
 }
 
@@ -147,16 +189,45 @@ async function set(args: string[], parsed: Parsed): Promise<void> {
     case "verbosity":
       await updateProfile(name, { verbosity: parseVerbosity(value, "config set verbosity") });
       break;
+    case "language": {
+      const parsedLang = parseStrictLocale(value);
+      if (!parsedLang) {
+        throw new CliError(
+          msg(
+            `Invalid config set language value "${value}".`,
+            `config set language の値 "${value}" は無効です。`,
+          ),
+          {
+            hint: msg("Use one of: en, ja.", "en または ja を指定してください。"),
+          },
+        );
+      }
+      await updateProfile(name, { language: parsedLang });
+      break;
+    }
     default:
-      throw new CliError(`"${key}" is not a settable key.`, {
-        hint: "Settable keys: api-url, auth-url, model, verbosity.",
-      });
+      throw new CliError(
+        msg(`"${key}" is not a settable key.`, `"${key}" は設定可能なキーではありません。`),
+        {
+          hint: msg(
+            "Settable keys: api-url, auth-url, model, verbosity, language.",
+            "設定可能なキー: api-url, auth-url, model, verbosity, language",
+          ),
+        },
+      );
   }
 
   if (bool(parsed, "json")) {
     return json({ version: 1, profile: name, key, value });
   }
-  out(style.green(`Set ${key} = ${value} on profile "${name}".`));
+  out(
+    style.green(
+      msg(
+        `Set ${key} = ${value} on profile "${name}".`,
+        `プロファイル "${name}" の ${key} を ${value} に設定しました。`,
+      ),
+    ),
+  );
 }
 
 /** Agents wired for the old endpoint keep sending there, and keep their key. */

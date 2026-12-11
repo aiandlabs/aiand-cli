@@ -1,12 +1,14 @@
 import { type ParseArgsConfig, parseArgs } from "node:util";
 import { assertHttpsBaseUrl, assertNoV1Suffix } from "../config.js";
 import { CliError } from "./errors.js";
+import { msg, parseStrictLocale, setLocale } from "./i18n.js";
 
 type OptionsConfig = NonNullable<ParseArgsConfig["options"]>;
 
 const GLOBAL_OPTIONS = {
   profile: { type: "string" },
   "base-url": { type: "string" },
+  lang: { type: "string" },
   json: { type: "boolean", default: false },
   help: { type: "boolean", short: "h", default: false },
 } as const satisfies OptionsConfig;
@@ -37,12 +39,31 @@ export function parse(argv: string[], options: OptionsConfig = {}): Parsed {
     }) as Parsed;
   } catch (e) {
     const [first] = (e as Error).message.split(". ");
-    const hintBase = "Run the command with --help to see its flags.";
+    const hintBase = msg(
+      "Run the command with --help to see its flags.",
+      "フラグ一覧を確認するには `--help` を付けて実行してください。",
+    );
     const raw = /Unknown option ['"]?([^'"\s.,]+)/.exec((e as Error).message)?.[1];
     const suggestion = raw ? flagSuggestion(raw, Object.keys(merged)) : undefined;
     throw new CliError(`${(first ?? "Could not parse the arguments").replace(/\.$/, "")}.`, {
-      hint: suggestion ? `${hintBase}\nDid you mean --${suggestion}?` : hintBase,
+      hint: suggestion
+        ? `${hintBase}\n${msg(`Did you mean --${suggestion}?`, `もしかして --${suggestion} ですか？`)}`
+        : hintBase,
     });
+  }
+
+  const lang = parsed.values.lang;
+  if (typeof lang === "string") {
+    const resolved = parseStrictLocale(lang);
+    if (!resolved) {
+      throw new CliError(
+        msg(`Invalid --lang value "${lang}".`, `--lang の値 "${lang}" は無効です。`),
+        {
+          hint: msg("Use one of: en, ja.", "en または ja を指定してください。"),
+        },
+      );
+    }
+    setLocale(resolved);
   }
 
   const baseUrl = parsed.values["base-url"];

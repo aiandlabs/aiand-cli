@@ -226,6 +226,7 @@ allowedAgents  HKLM\Software\Policies\aiand\cli
 | `downloadMirror` | `REG_SZ` | 文字列 | `install.sh` と `install.ps1` がリリースファイルをダウンロードする `https://` のベース URL（例: `https://artifactory.example.com/artifactory/github-aiand-cli/releases`）。認証情報・クエリ・フラグメントは使えません。 |
 | `proxyPac` | `REG_SZ` | 文字列 | すべてのリクエストの経路を決める PAC ファイルの URL（例: https://proxy.example.com/proxy.pac）、または WPAD を使う `auto`。`HTTPS_PROXY` または `HTTP_PROXY` が設定されている間は無視されます。 |
 | `verbosity` | `REG_SZ` | 文字列 | モデルポリシー通知、`aiand status`、`aiand sync` の既定の詳細度（`quiet`、`normal`、`verbose`）。`--verbose`／`--quiet` フラグと `AIAND_VERBOSITY` で上書きできます。 |
+| `language` | `REG_SZ` | 文字列 | CLI の既定の表示言語（`en` または `ja`）。コマンド名、フラグ、終了コード、`--json` キーは英語のまま固定されます。`--lang` フラグと `AIAND_LANG` で上書きできます。 |
 
 値がない設定は管理されません。文字列は空にできず、前後に空白を入れることもできません。
 
