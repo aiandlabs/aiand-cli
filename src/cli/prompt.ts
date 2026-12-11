@@ -180,6 +180,10 @@ export async function readSecret(
       input.on("end", onEnd);
     });
   } finally {
+    // resume() above holds the event loop open; without this the command
+    // finishes but the process never exits (`aiand login --paste` on a TTY).
+    // A later reader (readline, readStdin) resumes stdin itself.
+    input.pause();
     try {
       input.setRawMode(false);
     } catch {

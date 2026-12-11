@@ -1,0 +1,6 @@
+# s3.ja: ドリフト (ケース 4): メインのモデル自体がブロック。許可済みモデルを選択。
+
+$ aiand claude
+Claude Code の設定モデルが組織のモデルポリシーによりブロック（設定 → モデル）: startup (model=moonshotai/kimi-k3), opus (ANTHROPIC_DEFAULT_OPUS_MODEL=moonshotai/kimi-k3), sonnet (ANTHROPIC_DEFAULT_SONNET_MODEL=moonshotai/kimi-k3), fable (ANTHROPIC_DEFAULT_FABLE_MODEL=moonshotai/kimi-k3), subagent (CLAUDE_CODE_SUBAGENT_MODEL=moonshotai/kimi-k3), fast (haiku) (ANTHROPIC_DEFAULT_HAIKU_MODEL=moonshotai/kimi-k3), auto-mode checks (CLAUDE_CODE_AUTO_MODE_MODEL=moonshotai/kimi-k3)
+更新するには `aiand sync --model meta/muse-spark-open` または `aiand claude on --model meta/muse-spark-open` を実行してください。
+[exit 1]

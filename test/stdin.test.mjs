@@ -144,6 +144,7 @@ class FakeSecretInput extends EventEmitter {
   constructor() {
     super();
     this.raw = false;
+    this.flowing = null;
   }
   get isTTY() {
     return true;
@@ -151,8 +152,12 @@ class FakeSecretInput extends EventEmitter {
   setRawMode(mode) {
     this.raw = mode;
   }
-  resume() {}
-  pause() {}
+  resume() {
+    this.flowing = true;
+  }
+  pause() {
+    this.flowing = false;
+  }
   setEncoding() {}
   send(chunk) {
     this.emit("data", chunk);
@@ -169,6 +174,31 @@ class FakeSecretOutput {
 }
 
 describe("readSecret raw mode", () => {
+  // A flowing stdin keeps the event loop alive: `aiand login --paste` on a
+  // terminal printed its success and then never exited. Found by the
+  // scripts/demo harness. Every way out of the prompt pauses stdin again.
+  test("pauses stdin again after Enter, Ctrl-C and end of input", async () => {
+    const entered = new FakeSecretInput();
+    const promise = readSecret("key: ", { input: entered, output: new FakeSecretOutput() });
+    assert.equal(entered.flowing, true);
+    entered.send(`sk-abc${KEY.ENTER_CR}`);
+    assert.equal(await promise, "sk-abc");
+    assert.equal(entered.flowing, false);
+    assert.equal(entered.raw, false);
+
+    const cancelled = new FakeSecretInput();
+    const cancelledRead = readSecret("key: ", { input: cancelled, output: new FakeSecretOutput() });
+    cancelled.send(KEY.CTRL_C);
+    await assert.rejects(cancelledRead, (error) => error.exitCode === 130);
+    assert.equal(cancelled.flowing, false);
+
+    const ended = new FakeSecretInput();
+    const endedRead = readSecret("key: ", { input: ended, output: new FakeSecretOutput() });
+    ended.emit("end");
+    await assert.rejects(endedRead, /Input ended/);
+    assert.equal(ended.flowing, false);
+  });
+
   test("arrow keys add no stars and no key material", async () => {
     const input = new FakeSecretInput();
     const output = new FakeSecretOutput();

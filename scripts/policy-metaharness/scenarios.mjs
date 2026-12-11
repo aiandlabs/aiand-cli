@@ -528,12 +528,27 @@ function writeExitStub(binDir, name, code) {
   }
 }
 
-function createSandbox({ agentId, baseUrl, apiKey, liveBinaries, egressUrl }) {
-  const dir = mkdtempSync(join(tmpdir(), `aiand-mh-${agentId}-`));
-  const home = join(dir, "home");
-  const cfg = join(dir, "cfg");
-  const work = join(dir, "work");
-  const bin = join(dir, "bin");
+/**
+ * A throwaway HOME / AIAND_HOME / AIAND_CONFIG_DIR plus every agent's home
+ * variable, an `aiand` shim for this checkout, and keychain stubs first on
+ * PATH. `plantStubs: false` skips the wire-auditing agent stubs (scripts/demo
+ * plants its own banner stubs instead); `paths` pins `dir`, `home`, `cfg`,
+ * `work` or `bin` to fixed locations instead of fresh temp directories.
+ */
+export function createSandbox({
+  agentId,
+  baseUrl,
+  apiKey,
+  liveBinaries,
+  egressUrl,
+  plantStubs = !liveBinaries,
+  paths = {},
+}) {
+  const dir = paths.dir ?? mkdtempSync(join(tmpdir(), `aiand-mh-${agentId}-`));
+  const home = paths.home ?? join(dir, "home");
+  const cfg = paths.cfg ?? join(dir, "cfg");
+  const work = paths.work ?? join(dir, "work");
+  const bin = paths.bin ?? join(dir, "bin");
   const xdgConfig = join(home, ".config");
   const claudeConfigDir = join(home, ".claude");
   const codexHome = join(home, ".codex");
@@ -595,7 +610,7 @@ function createSandbox({ agentId, baseUrl, apiKey, liveBinaries, egressUrl }) {
   writeExitStub(bin, "tasklist", 0);
 
   const stubScript = join(dir, "stub-agent.mjs");
-  if (!liveBinaries) {
+  if (plantStubs) {
     writeFileSync(stubScript, STUB_AGENT_SOURCE);
     for (const id of SUPPORTED_AGENTS) {
       writeExecutable(bin, AGENT_SPECS[id].bin, stubScript, [id]);
