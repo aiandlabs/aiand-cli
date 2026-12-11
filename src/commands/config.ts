@@ -3,6 +3,7 @@ import { wiredFor } from "../agents/wired.js";
 import { bool, type Parsed, parse, str } from "../cli/args.js";
 import { CliError } from "../cli/errors.js";
 import { err, fields, json, out, style, styled } from "../cli/output.js";
+import { parseVerbosity } from "../cli/verbosity.js";
 import {
   activeProfileName,
   assertHttpsBaseUrl,
@@ -40,12 +41,13 @@ Options
   -h, --help          show this help
 
 Settable keys
-  api-url   base URL for inference, catalog, logs, and usage
-  auth-url  base URL for sign-in and account
-  model     default model for run, chat, run-agent, and <agent> on
+  api-url    base URL for inference, catalog, logs, and usage
+  auth-url   base URL for sign-in and account
+  model      default model for run, chat, run-agent, and <agent> on
+  verbosity  policy and drift notice verbosity (quiet, normal, verbose)
 
 Environment variables override stored settings: AIAND_API_KEY, AIAND_BASE_URL,
-AIAND_AUTH_URL, AIAND_PROFILE, AIAND_CONFIG_DIR.`;
+AIAND_AUTH_URL, AIAND_PROFILE, AIAND_CONFIG_DIR, AIAND_VERBOSITY.`;
 
 export async function run(
   argv: string[],
@@ -98,6 +100,7 @@ async function show(parsed: Parsed): Promise<void> {
     ["api url", profile.apiUrl],
     ["auth url", profile.authUrl],
     ["model", profile.model ?? styled(style.dim, "catalog preferred")],
+    ...(profile.verbosity ? ([["verbosity", profile.verbosity]] as [string, string][]) : []),
     ["signed in", signedIn ? styled(style.green, "yes") : styled(style.dim, "no")],
   ]);
 }
@@ -141,9 +144,12 @@ async function set(args: string[], parsed: Parsed): Promise<void> {
     case "model":
       await updateProfile(name, { model: value });
       break;
+    case "verbosity":
+      await updateProfile(name, { verbosity: parseVerbosity(value, "config set verbosity") });
+      break;
     default:
       throw new CliError(`"${key}" is not a settable key.`, {
-        hint: "Settable keys: api-url, auth-url, model.",
+        hint: "Settable keys: api-url, auth-url, model, verbosity.",
       });
   }
 

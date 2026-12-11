@@ -65,6 +65,14 @@
       "type": "string",
       "minLength": 1,
       "pattern": "^\\S(.*\\S)?$"
+    },
+    "verbosity": {
+      "title": "Policy and drift notice verbosity",
+      "description": "Default detail level for model-policy notices, \"aiand status\", and \"aiand sync\": \"quiet\", \"normal\", or \"verbose\". Enabled: sets the default verbosity when no \"--verbose\"/\"--quiet\" flag or \"AIAND_VERBOSITY\" environment variable is given. Disabled or Not configured: uses the user's configured verbosity or \"normal\".",
+      "property_order": 40,
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^\\S(.*\\S)?$"
     }
   }
 }

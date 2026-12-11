@@ -561,7 +561,7 @@ export async function readBoundedText(
 const clip = (text: string): string =>
   text.length > ERROR_MESSAGE_MAX_CHARS ? `${text.slice(0, ERROR_MESSAGE_MAX_CHARS)}…` : text;
 
-async function toApiError(response: Response, envKey = false): Promise<ApiError> {
+export async function toApiError(response: Response, envKey = false): Promise<ApiError> {
   const requestId = response.headers.get(HEADERS.REQUEST_ID) ?? undefined;
   const text = await readBoundedText(response);
 

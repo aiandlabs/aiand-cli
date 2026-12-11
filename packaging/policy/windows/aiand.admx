@@ -54,5 +54,10 @@
       <supportedOn ref="SUPPORTED_aiandCli" />
       <elements><text id="proxyPac" valueName="proxyPac" required="true" maxLength="2048" /></elements>
     </policy>
+    <policy name="verbosity" class="Both" displayName="$(string.verbosity)" explainText="$(string.verbosity_Explain)" presentation="$(presentation.verbosity)" key="Software\Policies\aiand\cli">
+      <parentCategory ref="aiandCli" />
+      <supportedOn ref="SUPPORTED_aiandCli" />
+      <elements><text id="verbosity" valueName="verbosity" required="true" maxLength="2048" /></elements>
+    </policy>
   </policies>
 </policyDefinitions>

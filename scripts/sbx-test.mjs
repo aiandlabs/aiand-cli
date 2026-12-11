@@ -31,6 +31,7 @@
  */
 
 import { spawn, spawnSync } from "node:child_process";
+import { scryptSync } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -372,10 +373,29 @@ function seedSmokeCatalogCache() {
     output_per_1m: output,
     cached_input_per_1m: "0.10",
   }));
+  const fetchedAt = Date.now();
   writeFileSync(
     join(MAIN_CFG, "model-catalog.json"),
-    JSON.stringify({ fetchedAt: Date.now(), baseUrl: LAUNCH_BASE_URL, models }, null, 2),
+    JSON.stringify({ fetchedAt, baseUrl: LAUNCH_BASE_URL, models }, null, 2),
   );
+  if (KEY_EFFECTIVE) {
+    const scope = `key:${scryptSync(KEY_EFFECTIVE, "aiand-catalog-scope-v1", 8).toString("hex")}`;
+    writeFileSync(
+      join(MAIN_CFG, "model-catalog-scoped.json"),
+      JSON.stringify(
+        {
+          [`${scope}|${LAUNCH_BASE_URL}`]: {
+            fetchedAt,
+            baseUrl: LAUNCH_BASE_URL,
+            models,
+            policyRestricted: false,
+          },
+        },
+        null,
+        2,
+      ),
+    );
+  }
 }
 
 function cleanupSandbox() {

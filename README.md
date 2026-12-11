@@ -493,6 +493,7 @@ agent and is not part of this contract.
 | command | `init` | - | Detect agents and wire them to ai& |
 | command | `restore` | - | Restore a pre-aiand config snapshot |
 | command | `status` | - | Show auth and agent wiring |
+| command | `sync` | - | Reconcile wired agents with allowed models |
 | command | `run-agent` | - | Run a coding agent on ai& for one session |
 | command | `key` | - | Print the active session key |
 | agent | `opencode` | `code` | OpenCode coding agent |
@@ -581,7 +582,21 @@ and are not yet covered by the 1.0 stability promise.
 | command:restore | `--help` | `-h` | no | Show help |
 | command:status | `--json` | - | no | Produce machine-readable output |
 | command:status | `--local` | - | no | Read the cached identity without calling the API |
+| command:status | `--verbose` | - | no | Show full compliance and slot breakdown for wired agents |
+| command:status | `--quiet` | `-q` | no | Minimal notices |
 | command:status | `--profile` | - | yes | Use a stored profile |
+| command:status | `--help` | `-h` | no | Show help |
+| command:sync | `--model` | - | yes | Pin an allowed model across synced agents |
+| command:sync | `--yes` | - | no | Apply recommended replacements without prompting |
+| command:sync | `--dry-run` | - | no | Preview planned changes without writing |
+| command:sync | `--check` | - | no | Exit non-zero if any wired agent is drifted |
+| command:sync | `--force` | - | no | Proceed despite the applicable guard |
+| command:sync | `--verbose` | - | no | Show every slot, config path, and pruned picker model |
+| command:sync | `--quiet` | `-q` | no | Minimal notices |
+| command:sync | `--json` | - | no | Produce machine-readable output |
+| command:sync | `--profile` | - | yes | Use a stored profile |
+| command:sync | `--base-url` | - | yes | Use a different API endpoint |
+| command:sync | `--help` | `-h` | no | Show help |
 | command:run-agent | `--model` | - | yes | Select the model |
 | command:run-agent | `--fast-model` | - | yes | Select a separate background-call model |
 | command:run-agent | `--profile` | - | yes | Use a stored profile |
@@ -646,6 +661,24 @@ and are not yet covered by the 1.0 stability promise.
 | agent:jouzu | `--profile` | - | yes | Use a stored profile |
 | agent:jouzu | `--base-url` | - | yes | Use a different API endpoint |
 | agent:jouzu | `--help` | `-h` | no | Show help |
+| agent:opencode | `--verbose` | - | no | Show full compliance and slot details |
+| agent:opencode | `--quiet` | `-q` | no | Minimal notices |
+| agent:claude | `--verbose` | - | no | Show full compliance and slot details |
+| agent:claude | `--quiet` | `-q` | no | Minimal notices |
+| agent:codex | `--verbose` | - | no | Show full compliance and slot details |
+| agent:codex | `--quiet` | `-q` | no | Minimal notices |
+| agent:pi | `--verbose` | - | no | Show full compliance and slot details |
+| agent:pi | `--quiet` | `-q` | no | Minimal notices |
+| agent:omp | `--verbose` | - | no | Show full compliance and slot details |
+| agent:omp | `--quiet` | `-q` | no | Minimal notices |
+| agent:copilot | `--verbose` | - | no | Show full compliance and slot details |
+| agent:copilot | `--quiet` | `-q` | no | Minimal notices |
+| agent:copilot-app | `--verbose` | - | no | Show full compliance and slot details |
+| agent:copilot-app | `--quiet` | `-q` | no | Minimal notices |
+| agent:hermes | `--verbose` | - | no | Show full compliance and slot details |
+| agent:hermes | `--quiet` | `-q` | no | Minimal notices |
+| agent:jouzu | `--verbose` | - | no | Show full compliance and slot details |
+| agent:jouzu | `--quiet` | `-q` | no | Minimal notices |
 
 ### Running prompts
 

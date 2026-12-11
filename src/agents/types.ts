@@ -30,6 +30,18 @@ export type ModelSlots = {
   warnings: string[];
 };
 
+type PickerInspection = {
+  /** Model ids present in the baked picker/list that are not in the allowed catalog. */
+  disallowedModels: string[];
+  /** True when the baked picker/list differs from what the allowed catalog should show. */
+  stale: boolean;
+};
+
+export type RefreshModelsInput = {
+  /** Allowed tool-calling catalog for the signed-in org intersected with managed policy. */
+  catalog?: Model[];
+};
+
 export type EnableResult = {
   model: string; // the model now in effect, in the agent's own ref format
   catalogModel?: string; // its ai& catalog id, when it is one of ours
@@ -100,6 +112,8 @@ export type AgentAdapter = {
   modelSlots?(): Promise<ModelSlots | undefined>;
   // ^ Every model the wired config can send requests to, and a warning for
   // each one the user did not choose. Undefined when not wired.
+  inspectPicker?(allowedCatalog: readonly Model[]): Promise<PickerInspection | undefined>;
+  // ^ Check whether a baked picker or model map contains models not in allowedCatalog.
   fastModelFlag?: boolean; // accepts --fast-model (a separate model for background calls)
   launchModelFlags?: readonly string[];
   // ^ The agent's own flags naming its model. A session launch takes their
@@ -124,11 +138,10 @@ export type AgentAdapter = {
   // every other adapter keeps the catalog-membership error for it.
   sessionLaunch?(input: SessionLaunchInput): Promise<SessionLaunch>;
   openExtras?(input: { args: string[]; profileModel?: string }): Promise<OpenExtras>;
-  refreshModels?(): Promise<string[]>;
-  // ^ open on an already-routed agent: bring the model map `on` wrote up to
-  // the gateway's current one, touching nothing else and leaving a block the
-  // user edited alone. Never throws; resolves notes to print (empty when nothing
-  // needed saying).
+  refreshModels?(input?: RefreshModelsInput): Promise<string[]>;
+  // ^ Bring a baked model map or picker up to the org's allowed catalog,
+  // touching nothing else and leaving a user-edited block alone. Never throws;
+  // resolves notes to print (empty when nothing needed saying).
   disable(input?: DisableInput): Promise<undefined | DisableResult>;
   // ^ Subtract marked aiand writes; never a snapshot rewind.
   bakedBaseUrl?(): Promise<string | undefined>;

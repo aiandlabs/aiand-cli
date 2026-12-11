@@ -1,5 +1,7 @@
+import { scryptSync } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { listModels, type Model } from "../api/models.js";
 import { CliError, EXIT } from "../cli/errors.js";
 import { safeLine } from "../cli/output.js";
@@ -8,6 +10,7 @@ import { PRIVATE_FILE_MODE } from "../fsutil.js";
 import { HOUR_MS } from "../time.js";
 
 const CATALOG_CACHE_FILE = "model-catalog.json";
+const SCOPED_CATALOG_CACHE_FILE = "model-catalog-scoped.json";
 export const CATALOG_TTL_MS = 6 * HOUR_MS;
 
 /** Vision-capable means the capability list contains "vision". */
@@ -36,10 +39,37 @@ type CatalogCache = {
   fetchedAt: number;
   baseUrl: string;
   models: Model[];
+  policyRestricted?: boolean;
+};
+
+export type ScopedCatalog = {
+  models: Model[];
+  policyRestricted: boolean;
+  fromCache: boolean;
 };
 
 function catalogCachePath(): string {
   return join(configDir(), CATALOG_CACHE_FILE);
+}
+
+function scopedCatalogCachePath(): string {
+  return join(configDir(), SCOPED_CATALOG_CACHE_FILE);
+}
+
+const SCOPE_SALT = "aiand-catalog-scope-v1";
+const scopeMemo = new Map<string, string>();
+
+/** Non-reversible cache key scope for an API key; never writes the key to disk. */
+function scopeForKey(apiKey: string): string {
+  const cached = scopeMemo.get(apiKey);
+  if (cached !== undefined) return cached;
+  const scope = `key:${scryptSync(apiKey, SCOPE_SALT, 8).toString("hex")}`;
+  scopeMemo.set(apiKey, scope);
+  return scope;
+}
+
+function scopedEntryKey(apiKey: string, baseUrl: string): string {
+  return `${scopeForKey(apiKey)}|${baseUrl}`;
 }
 
 function parseCache(value: unknown): CatalogCache | null {
@@ -57,7 +87,88 @@ function parseCache(value: unknown): CatalogCache | null {
     if (!model.capabilities.every((cap) => typeof cap === "string")) return null;
     models.push(entry as Model);
   }
-  return { fetchedAt: record.fetchedAt, baseUrl: record.baseUrl, models };
+  return {
+    fetchedAt: record.fetchedAt,
+    baseUrl: record.baseUrl,
+    models,
+    ...(typeof record.policyRestricted === "boolean"
+      ? { policyRestricted: record.policyRestricted }
+      : {}),
+  };
+}
+
+async function readScopedCacheMap(): Promise<Record<string, CatalogCache>> {
+  try {
+    const raw = await readFile(scopedCatalogCachePath(), "utf8");
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out: Record<string, CatalogCache> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      const entry = parseCache(v);
+      if (entry) out[k] = entry;
+    }
+    return out;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    if (error instanceof SyntaxError) return {};
+    throw error;
+  }
+}
+
+export async function readScopedCatalogCache(
+  apiKey: string,
+  baseUrl: string,
+): Promise<ScopedCatalog | null> {
+  const map = await readScopedCacheMap();
+  const key = scopedEntryKey(apiKey, baseUrl);
+  const entry = Object.hasOwn(map, key) ? map[key] : undefined;
+  if (!entry || !isFresh(entry, baseUrl)) return null;
+  return {
+    models: withoutUnsafeIds(entry.models),
+    policyRestricted: entry.policyRestricted === true,
+    fromCache: true,
+  };
+}
+
+export async function writeScopedCatalogCache(
+  apiKey: string,
+  baseUrl: string,
+  models: Model[],
+  policyRestricted = false,
+): Promise<void> {
+  const safe = withoutUnsafeIds(models);
+  const existing = await readScopedCacheMap();
+  const key = scopedEntryKey(apiKey, baseUrl);
+  const current = Object.hasOwn(existing, key) ? existing[key] : undefined;
+  // Avoid churning the cache file on disk when a fresh entry already holds the
+  // exact same catalog and policy flag.
+  if (
+    current &&
+    isFresh(current, baseUrl) &&
+    (current.policyRestricted === true) === policyRestricted &&
+    isDeepStrictEqual(current.models, safe)
+  ) {
+    return;
+  }
+  const next: Record<string, CatalogCache> = {};
+  const now = Date.now();
+  // Drop expired entries on write so stale scopes do not accumulate.
+  for (const [k, entry] of Object.entries(existing)) {
+    if (now - entry.fetchedAt < CATALOG_TTL_MS) next[k] = entry;
+  }
+  next[key] = {
+    fetchedAt: now,
+    baseUrl,
+    models: safe,
+    policyRestricted,
+  };
+  await writeFileAtomic(scopedCatalogCachePath(), `${JSON.stringify(next, null, 2)}\n`, {
+    mode: PRIVATE_FILE_MODE,
+  });
+}
+
+export function sanitizeCatalogModels(models: Model[]): Model[] {
+  return withoutUnsafeIds(models);
 }
 
 async function readCache(): Promise<CatalogCache | null> {

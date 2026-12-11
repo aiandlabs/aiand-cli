@@ -13,7 +13,7 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { randomBytes, scryptSync } from "node:crypto";
 import { EventEmitter } from "node:events";
 import {
   chmodSync,
@@ -463,17 +463,43 @@ export async function asWin32(fn) {
  * Seed the catalog caches `on` reads so it never needs the network:
  * model-catalog.json and opencode-api.json, both keyed to `baseUrl`.
  */
+const SCOPE_MEMO = new Map();
+
+function scopedKey(apiKey) {
+  let cached = SCOPE_MEMO.get(apiKey);
+  if (cached === undefined) {
+    cached = `key:${scryptSync(apiKey, "aiand-catalog-scope-v1", 8).toString("hex")}`;
+    SCOPE_MEMO.set(apiKey, cached);
+  }
+  return cached;
+}
+
 export function seedCatalogCache(
   cfg,
   {
     baseUrl = CLOSED_URL,
     models = [catalogModel("zai-org/glm-5.3"), catalogModel("other/model")],
     opencodeModels = { "zai-org/glm-5.3": { id: "zai-org/glm-5.3", name: "GLM 5.3" } },
+    apiKey = FAKE_API_KEY,
+    policyRestricted = false,
+    skipScoped = false,
   } = {},
 ) {
   mkdirSync(cfg, { recursive: true });
   const fetchedAt = Date.now();
   writeFileSync(join(cfg, "model-catalog.json"), JSON.stringify({ fetchedAt, baseUrl, models }));
+  if (!skipScoped && apiKey) {
+    const scope = scopedKey(apiKey);
+    const scopedPath = join(cfg, "model-catalog-scoped.json");
+    let existing = {};
+    try {
+      existing = JSON.parse(readFileSync(scopedPath, "utf8"));
+    } catch {
+      existing = {};
+    }
+    existing[`${scope}|${baseUrl}`] = { fetchedAt, baseUrl, models, policyRestricted };
+    writeFileSync(scopedPath, JSON.stringify(existing));
+  }
   writeFileSync(
     join(cfg, "opencode-api.json"),
     JSON.stringify({ fetchedAt, baseUrl, models: opencodeModels }),

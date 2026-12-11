@@ -1,4 +1,11 @@
-import { publicJson, requestJson, type Session } from "./client.js";
+import {
+  parseJsonResponse,
+  publicJson,
+  publicRequest,
+  requestJson,
+  type Session,
+  toApiError,
+} from "./client.js";
 
 export type Model = {
   id: string;
@@ -21,6 +28,11 @@ export type Model = {
 
 type ModelList = { object: "list"; data: Model[] };
 
+export type ModelsWithPolicy = {
+  models: Model[];
+  policyRestricted: boolean;
+};
+
 export async function listModels(session: Session | null, apiUrl: string): Promise<Model[]> {
   const body = session
     ? await requestJson<ModelList>(session, { path: "/v1/models" })
@@ -28,9 +40,22 @@ export async function listModels(session: Session | null, apiUrl: string): Promi
   return body.data;
 }
 
-export async function listModelsWithKey(key: string, apiUrl: string): Promise<Model[]> {
-  const body = await publicJson<ModelList>(`${apiUrl}/v1/models`, {
+export async function listModelsWithKeyDetailed(
+  key: string,
+  apiUrl: string,
+  options: { timeoutMs?: number } = {},
+): Promise<ModelsWithPolicy> {
+  const signal =
+    options.timeoutMs !== undefined ? AbortSignal.timeout(options.timeoutMs) : undefined;
+  const response = await publicRequest(`${apiUrl}/v1/models`, {
     headers: { Authorization: `Bearer ${key}` },
+    ...(signal ? { signal } : {}),
   });
-  return body.data;
+  if (!response.ok) throw await toApiError(response);
+  const data = await parseJsonResponse<ModelList>(response);
+  const policyHeader = response.headers.get("x-aiand-model-policy")?.trim().toLowerCase();
+  return {
+    models: data.data,
+    policyRestricted: policyHeader === "restricted",
+  };
 }

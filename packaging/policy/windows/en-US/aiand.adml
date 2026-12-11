@@ -68,6 +68,14 @@ Enabled: the CLI routes requests through this PAC configuration, overriding AIAN
 Disabled or Not configured: the CLI reads AIAND_PROXY_PAC, then the operating system's proxy settings.
 
 Registry value: proxyPac (REG_SZ) under Software\Policies\aiand\cli.</string>
+      <string id="verbosity">Policy and drift notice verbosity</string>
+      <string id="verbosity_Explain">Default detail level for model-policy notices, &quot;aiand status&quot;, and &quot;aiand sync&quot;: &quot;quiet&quot;, &quot;normal&quot;, or &quot;verbose&quot;.
+
+Enabled: sets the default verbosity when no &quot;--verbose&quot;/&quot;--quiet&quot; flag or &quot;AIAND_VERBOSITY&quot; environment variable is given.
+
+Disabled or Not configured: uses the user's configured verbosity or &quot;normal&quot;.
+
+Registry value: verbosity (REG_SZ) under Software\Policies\aiand\cli.</string>
     </stringTable>
     <presentationTable>
       <presentation id="baseUrl"><textBox refId="baseUrl"><label>Endpoint URL</label></textBox></presentation>
@@ -75,6 +83,7 @@ Registry value: proxyPac (REG_SZ) under Software\Policies\aiand\cli.</string>
       <presentation id="allowedAgents"><multiTextBox refId="allowedAgents">Agent ids, one per line</multiTextBox></presentation>
       <presentation id="downloadMirror"><textBox refId="downloadMirror"><label>Mirror base URL</label></textBox></presentation>
       <presentation id="proxyPac"><textBox refId="proxyPac"><label>PAC URL or auto</label></textBox></presentation>
+      <presentation id="verbosity"><textBox refId="verbosity"><label>Verbosity (quiet, normal, or verbose)</label></textBox></presentation>
     </presentationTable>
   </resources>
 </policyDefinitionResources>

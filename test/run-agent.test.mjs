@@ -63,7 +63,11 @@ const env = withTestEnv("aiand-runagent-", (dir) => {
   mkdirSync(home, { recursive: true });
   mkdirSync(binDir, { recursive: true });
   // Seed a fresh catalog cache so session launches never hit the network.
-  seedCatalogCache(cfg, { baseUrl: "https://api.aiand.com", models: CATALOG });
+  seedCatalogCache(cfg, {
+    baseUrl: "https://api.aiand.com",
+    models: CATALOG,
+    apiKey: "sk-test-aiand",
+  });
 });
 
 const plantCaptureStub = (name) => plantStub(binDir, name, CAPTURE_STUB);
@@ -684,6 +688,7 @@ exit 42`,
           ...CATALOG,
           catalogModel(transcriptionId, { capabilities: ["chat", "reasoning", "audio"] }),
         ],
+        apiKey: "sk-test-aiand",
       });
 
       plantCaptureStub("opencode");
@@ -708,7 +713,11 @@ exit 42`,
       );
       assert.equal(existsSync(marker), false, "opencode never spawned");
     } finally {
-      seedCatalogCache(cfg, { baseUrl: "https://api.aiand.com", models: CATALOG });
+      seedCatalogCache(cfg, {
+        baseUrl: "https://api.aiand.com",
+        models: CATALOG,
+        apiKey: "sk-test-aiand",
+      });
       rmSync(capture, { recursive: true, force: true });
     }
   });
@@ -966,7 +975,11 @@ exit 42`,
       assert.equal(requests.length, 1, "catalog discovery did not fall back to /v1/models");
       assert.equal(requests[0].auth, "Bearer sk-test-aiand", "catalog discovery was authenticated");
     } finally {
-      seedCatalogCache(cfg, { baseUrl: "https://api.aiand.com", models: CATALOG });
+      seedCatalogCache(cfg, {
+        baseUrl: "https://api.aiand.com",
+        models: CATALOG,
+        apiKey: "sk-test-aiand",
+      });
       rmSync(capture, { recursive: true, force: true });
       await gateway.stop();
     }
@@ -1011,7 +1024,11 @@ exit 42`,
         assert.equal(existsSync(marker), false, `${agent} never spawned`);
       }
     } finally {
-      seedCatalogCache(cfg, { baseUrl: "https://api.aiand.com", models: CATALOG });
+      seedCatalogCache(cfg, {
+        baseUrl: "https://api.aiand.com",
+        models: CATALOG,
+        apiKey: "sk-test-aiand",
+      });
       rmSync(capture, { recursive: true, force: true });
       await gateway.stop();
     }
@@ -1083,7 +1100,7 @@ exit 42`,
       join(cfg, "config.json"),
       JSON.stringify({ profile: "default", profiles: { default: { apiUrl: custom } } }),
     );
-    seedCatalogCache(cfg, { baseUrl: custom, models: CATALOG });
+    seedCatalogCache(cfg, { baseUrl: custom, models: CATALOG, apiKey: "sk-test-aiand" });
     const capture = captureDir();
     try {
       const { code } = await stubCli(
@@ -1099,7 +1116,11 @@ exit 42`,
       assert.equal(config.provider?.aiand?.options?.baseURL, `${custom}/v1`);
     } finally {
       writeFileSync(join(cfg, "config.json"), JSON.stringify({ profile: "default", profiles: {} }));
-      seedCatalogCache(cfg, { baseUrl: "https://api.aiand.com", models: CATALOG });
+      seedCatalogCache(cfg, {
+        baseUrl: "https://api.aiand.com",
+        models: CATALOG,
+        apiKey: "sk-test-aiand",
+      });
       rmSync(capture, { recursive: true, force: true });
     }
   });
