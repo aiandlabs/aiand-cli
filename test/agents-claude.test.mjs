@@ -546,6 +546,17 @@ describe("claude on", () => {
     assertOnlyModel(readSettings(), OTHER);
   });
 
+  test("a 0.8.0 wiring on the old default migrates to the current default on re-on", async () => {
+    const LEGACY = "moonshotai/kimi-k3";
+    const catalog = [...CATALOG, catalogModel(LEGACY, { context_window: 262144 })];
+    await claudeAdapter.enable(enableInput({ model: LEGACY, pinModel: true, catalog }));
+    const record = JSON.parse(readFileSync(addedJsonPath(), "utf8"));
+    delete record.choice;
+    writeFileSync(addedJsonPath(), JSON.stringify(record));
+    await claudeAdapter.enable(enableInput({ catalog }));
+    assertOnlyModel(readSettings(), MAIN);
+  });
+
   test("with no model chosen, a re-on keeps every slot on the default as the default order moves", async () => {
     const withoutTop = CATALOG.filter((m) => m.id !== MAIN);
     await claudeAdapter.enable(enableInput({ catalog: withoutTop }));

@@ -371,9 +371,16 @@ export function parseSettings(path: string, raw: string): Record<string, unknown
 /** Slots that follow `--fast-model` rather than `--model`. */
 export const FAST_SIDE = new Set([FAST_SLOT, AUTO_MODE_MODEL_KEY]);
 
+/** Prior default models that 0.8.0 wrote when the user made no explicit choice. */
+const LEGACY_DEFAULT_MODELS = new Set([
+  "moonshotai/kimi-k3",
+  "qwen/qwen3.8-27b",
+  "zai-org/glm-5.3",
+]);
+
 /**
  * A record from before `chosen` was recorded (0.8.0): main slots that all
- * hold one served model other than the default were a `--model` choice.
+ * hold one served model other than a default were a `--model` choice.
  */
 export function legacyChosen(
   priorEnv: Env,
@@ -386,8 +393,14 @@ export function legacyChosen(
   if (values.size !== 1) return undefined;
   const [model] = values;
   if (model === undefined || !inCatalog(catalog, model)) return undefined;
-  // Our default, or the profile's model, was no --model choice.
-  if (model === claudeDefaultModel(catalog) || model === profileModel) return undefined;
+  // Our default (current or 0.8.0 legacy), or the profile's model, was no --model choice.
+  if (
+    model === claudeDefaultModel(catalog) ||
+    LEGACY_DEFAULT_MODELS.has(model) ||
+    model === profileModel
+  ) {
+    return undefined;
+  }
   return model;
 }
 
