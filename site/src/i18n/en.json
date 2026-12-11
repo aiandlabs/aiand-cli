@@ -1,0 +1,270 @@
+{
+  "lang": "en",
+  "ogLocale": "en_US",
+  "ogLocaleAlternate": "ja_JP",
+  "canonicalUrl": "https://code.aiand.com/",
+  "faviconHref": "favicon.png",
+  "homeHref": "/",
+  "altLang": "ja",
+  "altHref": "/ja/",
+  "docsHref": "https://docs.aiand.com/cli/",
+  "docsAgentsHref": "https://docs.aiand.com/cli/#coding-agents",
+  "agentsDocBase": "https://github.com/aiandlabs/aiand-cli/blob/main/docs/agents.md",
+  "policyDocHref": "https://github.com/aiandlabs/aiand-cli/blob/main/docs/models-and-policy.md",
+  "languageDocHref": "https://github.com/aiandlabs/aiand-cli/blob/main/docs/language.md",
+  "installAdminDocHref": "https://github.com/aiandlabs/aiand-cli/blob/main/docs/it-admin-install.md",
+  "deployAdminDocHref": "https://github.com/aiandlabs/aiand-cli/blob/main/docs/it-admin-deploy.md",
+  "networkAdminDocHref": "https://github.com/aiandlabs/aiand-cli/blob/main/docs/it-admin-network.md",
+  "certsAdminDocHref": "https://github.com/aiandlabs/aiand-cli/blob/main/docs/it-admin-certificates.md",
+  "egressJsonHref": "https://github.com/aiandlabs/aiand-cli/blob/main/docs/network-egress.json",
+  "policyTemplatesHref": "https://github.com/aiandlabs/aiand-cli/tree/main/packaging/policy",
+  "securityDocHref": "https://github.com/aiandlabs/aiand-cli/blob/main/SECURITY.md",
+  "supportDocHref": "https://github.com/aiandlabs/aiand-cli/blob/main/SUPPORT.md",
+  "governanceDocHref": "https://github.com/aiandlabs/aiand-cli/blob/main/GOVERNANCE.md",
+  "licenseHref": "https://github.com/aiandlabs/aiand-cli/blob/main/LICENSE",
+  "releasesHref": "https://github.com/aiandlabs/aiand-cli/releases/latest",
+  "meta": {
+    "title": "ai& code — One sign-in for every coding agent",
+    "description": "One sign-in. Every coding agent. Your org's rules. Install aiand to connect Claude Code, OpenCode, Codex, and more to ai& with zero proxies and built-in model policy enforcement.",
+    "ogTitle": "ai& code — One sign-in. Every coding agent. Your org's rules.",
+    "ogDescription": "Connect Claude Code, OpenCode, Codex, Pi, Oh My Pi, GitHub Copilot, Hermes Agent, and Jouzu to ai& with one browser login and automatic policy compliance."
+  },
+  "a11y": {
+    "skipToContent": "Skip to content",
+    "primaryNav": "Primary navigation",
+    "languageSwitcher": "Language",
+    "agentTablist": "Supported coding agents",
+    "installTablist": "Installation methods",
+    "copySuccess": "Copied to clipboard",
+    "copyError": "Copy failed. Select the command and copy manually."
+  },
+  "nav": {
+    "docs": "Docs",
+    "github": "GitHub",
+    "enLabel": "EN",
+    "jaLabel": "日本語"
+  },
+  "ui": {
+    "copy": "Copy",
+    "copied": "Copied",
+    "copyFailed": "Copy failed"
+  },
+  "hero": {
+    "eyebrow": "ai& CLI v1.0 · Open source · Zero runtime dependencies",
+    "title": "One sign-in. Every coding agent. Your org's rules.",
+    "lead": "Install the ai& CLI, sign in through your browser, and wire your coding agents directly to ai& — no proxy, no daemon, no copied API keys, and automatic model-policy enforcement.",
+    "terminalTitle": "~/your-project",
+    "termInstallNote": "Installed aiand 1.0.0 to ~/.aiand/cli",
+    "termLoginNote": "Signed in as dev@example.com (Acme Corp)",
+    "termLaunchNote": "All Claude Code slots verified on meta/muse-spark-open (org-allowed)."
+  },
+  "agentsSection": {
+    "heading": "Every coding agent, one workflow",
+    "lead": "Pick an agent to see its launch command, what `on` writes to its config, and per-agent docs. Deep-link any tab with `#agent=<id>`.",
+    "commandLabel": "Command",
+    "aliasLabel": "Also",
+    "writesLabel": "What `on` writes",
+    "guideLink": "Agent guide",
+    "cliDocsLink": "CLI docs",
+    "panelSelected": "Selected agent:",
+    "desktopBadge": "Wires the desktop app",
+    "desktopNote": "Configures the GitHub Copilot desktop app only — aiand does not launch the GUI. Open the app after running this command."
+  },
+  "agents": {
+    "opencode": {
+      "badge": "CLI agent",
+      "command": "aiand opencode",
+      "quickstartTitle": "Start OpenCode",
+      "writes": "Adds an aiand provider to ~/.config/opencode/opencode.json.",
+      "docSlug": "opencode"
+    },
+    "claude": {
+      "badge": "Session-first",
+      "command": "aiand claude",
+      "quickstartTitle": "Start Claude Code",
+      "writes": "aiand claude runs one isolated session without touching settings; aiand claude on writes an env block to ~/.claude/settings.json.",
+      "docSlug": "claude-code"
+    },
+    "codex": {
+      "badge": "CLI agent",
+      "command": "aiand codex",
+      "quickstartTitle": "Start Codex",
+      "writes": "Writes a separate profile to ~/.codex/aiand.config.toml so your default Codex profile stays untouched.",
+      "docSlug": "codex"
+    },
+    "pi": {
+      "badge": "CLI agent",
+      "command": "aiand pi",
+      "quickstartTitle": "Start Pi",
+      "writes": "Adds an aiand provider to ~/.pi/agent/models.json, the key to auth.json, and the default model to settings.json.",
+      "docSlug": "pi"
+    },
+    "omp": {
+      "badge": "CLI agent",
+      "command": "aiand omp",
+      "quickstartTitle": "Start Oh My Pi",
+      "writes": "Writes the aiand provider and default model to ~/.omp/agent/models.yml and ~/.omp/agent/config.yml.",
+      "docSlug": "oh-my-pi"
+    },
+    "copilot": {
+      "badge": "CLI agent",
+      "command": "aiand copilot",
+      "quickstartTitle": "Start GitHub Copilot",
+      "writes": "Adds a provider entry to ~/.copilot/providers.json and sets the default model in ~/.copilot/settings.json.",
+      "docSlug": "github-copilot-cli"
+    },
+    "copilot-app": {
+      "badge": "Wires the desktop app",
+      "command": "aiand copilot-app",
+      "quickstartTitle": "Wire GitHub Copilot app",
+      "writes": "Writes aiand provider rows into ~/.copilot/data.db. Wires the desktop app only; open the app yourself to use it.",
+      "docSlug": "github-copilot-app"
+    },
+    "hermes": {
+      "badge": "CLI agent",
+      "command": "aiand hermes",
+      "quickstartTitle": "Start Hermes Agent",
+      "writes": "Adds a provider plugin under ~/.hermes/plugins/ and updates ~/.hermes/config.yaml and .env.",
+      "docSlug": "hermes-agent"
+    },
+    "jouzu": {
+      "badge": "CLI agent",
+      "command": "aiand jouzu",
+      "quickstartTitle": "Start Jouzu",
+      "writes": "Adds the aiand provider to Jouzu's agent/models.json, the key to auth.json, and the default model to settings.json.",
+      "docSlug": "jouzu"
+    }
+  },
+  "install": {
+    "heading": "Install and quickstart",
+    "lead": "Prebuilt installers need no Node.js and no administrator rights. Every download is verified against SHA256SUMS.",
+    "tabs": {
+      "unix": {
+        "label": "macOS / Linux",
+        "command": "curl -fsSL https://github.com/aiandlabs/aiand-cli/releases/latest/download/install.sh | bash",
+        "note": "Installs into ~/.aiand/cli with no admin rights. Uses a prebuilt binary if Node.js 22.21+ is not installed."
+      },
+      "windows": {
+        "label": "Windows",
+        "command": "irm https://github.com/aiandlabs/aiand-cli/releases/latest/download/install.ps1 | iex",
+        "note": "Works in Windows PowerShell 5.1 and PowerShell 7. Installs into %USERPROFILE%\\.aiand\\cli with no elevation."
+      },
+      "npm": {
+        "label": "npm",
+        "command": "npm install -g @aiand/cli",
+        "note": "Works on macOS, Linux, and Windows. Requires Node.js 22.21 or newer."
+      },
+      "enterprise": {
+        "label": "Enterprise",
+        "summary": "Per-machine installers and offline deployment for IT teams: Windows MSI and MSIX (x64 & arm64), universal macOS .pkg, winget manifests, internal mirrors (--mirror), and air-gapped offline bundles (--from + --sums-sha256).",
+        "installGuideLink": "IT admin install guide",
+        "deployGuideLink": "Deployment & MDM guide",
+        "releasesLink": "GitHub Releases"
+      }
+    },
+    "stepsHeading": "Quickstart",
+    "step1Label": "Create an ai& account",
+    "step1Cta": "Sign up",
+    "step2Label": "Apply your promo code",
+    "step2Tip": "Promo codes are provided during ai& events. Skip this step if you already have credits.",
+    "step2Cta": "Redeem",
+    "step3Label": "Install the CLI",
+    "step4Label": "Sign in through your browser",
+    "step5FallbackLabel": "Start OpenCode"
+  },
+  "policy": {
+    "heading": "Stays inside your org's policy",
+    "lead": "When your organization restricts allowed models, aiand checks every agent slot before launch, fails closed offline without a fresh scoped cache, and never silently switches your active model.",
+    "statusTitle": "aiand claude status",
+    "statusCommand": "aiand claude status",
+    "statusRows": {
+      "agent": "agent",
+      "installed": "installed",
+      "state": "state",
+      "stateValue": "on",
+      "model": "model",
+      "policy": "policy",
+      "policyValue": "needs sync",
+      "allowed": "✓ allowed",
+      "blocked": "✗ blocked"
+    },
+    "driftTitle": "Pre-launch drift check",
+    "driftCommand": "aiand claude",
+    "driftWarning": "Your model policy changed since Claude Code was last configured (blocked by your organization's model policy (Settings → Models)).",
+    "driftBlocked": "  Blocked slots (1): fast / haiku (moonshotai/kimi-k3)",
+    "driftQuestion": "? Claude Code config update required",
+    "driftOpt1": "❯ Update all Claude Code slots to meta/muse-spark-open and launch (recommended)",
+    "driftOpt2": "  Choose a different allowed model…",
+    "driftOpt3": "  Show full details",
+    "driftOpt4": "  Cancel without launching",
+    "detailsSummary": "Show full details",
+    "detailsBody": "  Config: ~/.claude/settings.json\n  Policy: Settings → Models (organization restricted policy)\n  Blocked slots (would fail with 403):\n    fast / haiku  ANTHROPIC_DEFAULT_HAIKU_MODEL=moonshotai/kimi-k3\n  Picker: 2 disallowed models will be removed.",
+    "syncNote": "Audit and reconcile every wired agent at once with `aiand sync` (or `aiand sync --check` in CI).",
+    "docLink": "Read the models and policy guide"
+  },
+  "japanese": {
+    "heading": "Built for Japanese teams",
+    "lead": "First-class English and Japanese output with zero external dependencies. Commands, flags, exit codes, and `--json` payloads stay invariant in English so automation never breaks.",
+    "enTitle": "English (en)",
+    "jaTitle": "Japanese (ja)",
+    "enCommand": "aiand --lang en claude status",
+    "jaCommand": "aiand --lang ja claude status",
+    "enLines": "agent      claude\ninstalled  /usr/local/bin/claude\nstate      on\nmodel      meta/muse-spark-open\npolicy     verified\n  primary    meta/muse-spark-open  ✓ allowed\n  fast       meta/muse-spark-open  ✓ allowed",
+    "jaLines": "エージェント  claude\n導入済み      /usr/local/bin/claude\n状態          有効\nモデル        meta/muse-spark-open\nポリシー      確認済み\n  primary    meta/muse-spark-open  ✓ 許可\n  fast       meta/muse-spark-open  ✓ 許可",
+    "mdmNote": "Set the managed policy `language` key (`en` or `ja`) via Group Policy ADMX/ADML (en-US & ja-JP), Intune, Jamf Pro, macOS MDM, or Linux `/etc/aiand/policy.json`. Users can still pass `--lang` or `AIAND_LANG` per command.",
+    "docLink": "Read the language and localization guide"
+  },
+  "enterprise": {
+    "heading": "Ready for managed fleets",
+    "lead": "Deploy per-machine packages, lock settings centrally through MDM, and audit every outbound host before rollout.",
+    "cards": {
+      "packages": {
+        "title": "Enterprise packages",
+        "body": "Windows MSI and MSIX (x64 & arm64), universal macOS .pkg, and winget manifests. Every release ships with SHA256SUMS verification and built-in signing hooks for your organization's code-signing certificate.",
+        "linkText": "Deployment guide"
+      },
+      "mdm": {
+        "title": "9 MDM policy templates",
+        "body": "Generated from the CLI's own policy readers: ADMX, en-US & ja-JP ADML, Intune custom profile, macOS .mobileconfig and .plist, Jamf Pro schema, and Linux policy.json with JSON Schema.",
+        "linkText": "Browse policy templates"
+      },
+      "egress": {
+        "title": "Egress allow-list",
+        "body": "Every host, port, and purpose is published in a machine-readable JSON manifest so security teams can configure firewall and proxy rules without guesswork.",
+        "linkText": "View network-egress.json"
+      },
+      "proxy": {
+        "title": "System CA & proxy PAC",
+        "body": "Automatically trusts corporate root CAs from the OS certificate store and resolves system proxies, PAC scripts, and WPAD discovery.",
+        "linkText": "Network & CA guides"
+      },
+      "offline": {
+        "title": "Offline bundle & mirrors",
+        "body": "Install where GitHub and npm are blocked using a corporate npm registry, an HTTPS download mirror (--mirror), or an air-gapped file-share bundle pinned with --sums-sha256.",
+        "linkText": "IT admin install guide"
+      },
+      "metaharness": {
+        "title": "Policy metaharness verified",
+        "body": "Verified against real agent binaries by the policy metaharness — testing wiring, model slots, picker pruning, and drift protection against real upstream executables.",
+        "linkText": "Models & policy guide"
+      }
+    }
+  },
+  "trust": {
+    "heading": "Open, auditable, minimal",
+    "lead": "Built in the open with zero runtime npm dependencies and documented security, support, and governance policies.",
+    "openSourceBadge": "Apache-2.0 open source",
+    "zeroDepsBadge": "Zero runtime dependencies",
+    "securityLink": "Security policy",
+    "supportLink": "Support policy",
+    "governanceLink": "Governance",
+    "licenseLink": "Apache-2.0 License"
+  },
+  "footer": {
+    "console": "Console",
+    "docs": "Docs",
+    "github": "GitHub",
+    "home": "ai&",
+    "copyright": "© 2026 ai&"
+  }
+}
