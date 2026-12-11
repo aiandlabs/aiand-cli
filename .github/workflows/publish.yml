@@ -525,14 +525,14 @@ jobs:
     if: github.ref_type == 'branch'
     runs-on: ubuntu-latest # trusted publishing does not support self-hosted runners
     timeout-minutes: 25
-    # Least privilege: this job runs without environment reviewers on pushes to
-    # main, so it must not hold repo-wide `contents: write` (which could alter
-    # stable GitHub Release assets or tags). It publishes to npm under `next`
-    # with provenance via OIDC only.
+    # Least privilege: isolate npm OIDC publishing (which installs npm@11) from
+    # GitHub Release writes. This job never holds `contents: write`.
     permissions:
       contents: read
       id-token: write # OIDC for trusted publishing, and npm provenance
     environment: next
+    outputs:
+      skipped: ${{ steps.publish.outputs.skip }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -607,3 +607,62 @@ jobs:
         env:
           VERSION: ${{ needs.build.outputs.version }}
           SHA512: ${{ needs.build.outputs.sha512 }}
+
+  # Separated from `publish-next` so the OIDC/npm-install job never holds
+  # `contents: write`, while still updating the rolling `next` prerelease's
+  # SHA256SUMS required by `install.sh --channel next`.
+  publish-next-manifest:
+    needs: [build, publish-next]
+    if: github.ref_type == 'branch' && needs.publish-next.outputs.skipped != '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # move the rolling `next` GitHub prerelease only
+    environment: next
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-tarball
+          path: ${{ runner.temp }}/build
+      - name: Check the artifact is the build job's tarball
+        run: bash .github/scripts/check-artifact.sh "$RUNNER_TEMP/build" "$TGZ" "$SHA256" "$SHA512"
+        env:
+          TGZ: ${{ needs.build.outputs.tarball }}
+          SHA256: ${{ needs.build.outputs.sha256 }}
+          SHA512: ${{ needs.build.outputs.sha512 }}
+      # `install.sh --channel next` reads releases/download/next/SHA256SUMS
+      # and requires npm's tarball to match it, the same two-party check as a
+      # stable install. Updated only after npm serves these bytes, and only
+      # while npm's `next` dist-tag points to this build.
+      - name: Point the next prerelease at this build
+        run: |
+          set -euo pipefail
+          NEXT="$(curl -fsSL https://registry.npmjs.org/%40aiand%2Fcli/next | jq -r '.version // empty' || true)"
+          if [ "$NEXT" != "$VERSION" ]; then
+            echo "::notice::npm's next is ${NEXT:-unset}, not $VERSION: leaving the next prerelease as it is"
+            exit 0
+          fi
+          (cd "$RUNNER_TEMP/build" && sha256sum "$TGZ" > "$RUNNER_TEMP/SHA256SUMS")
+          cat "$RUNNER_TEMP/SHA256SUMS"
+          printf '%s\n' \
+            "Builds of main, published to npm as @aiand/cli@next. Not a release: see the latest release for that." \
+            "" \
+            "version: $VERSION" \
+            "packed-from: $GITHUB_SHA" > "$RUNNER_TEMP/notes.md"
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/next" > /dev/null 2>&1; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/next" -f sha="$GITHUB_SHA" -F force=true > /dev/null
+          fi
+          if gh release view next -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload next "$RUNNER_TEMP/SHA256SUMS" --clobber -R "$GITHUB_REPOSITORY"
+            gh release edit next -R "$GITHUB_REPOSITORY" --title next --notes-file "$RUNNER_TEMP/notes.md" --prerelease --latest=false
+          else
+            gh release create next -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title next --notes-file "$RUNNER_TEMP/notes.md" --prerelease --latest=false "$RUNNER_TEMP/SHA256SUMS"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+          TGZ: ${{ needs.build.outputs.tarball }}

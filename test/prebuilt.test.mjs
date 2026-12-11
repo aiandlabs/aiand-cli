@@ -293,6 +293,13 @@ test("macOSSigningFromEnv accepts complete configuration and rejects partial or 
     }),
     MACOS_ENTITLEMENTS,
   );
+  // Paths whose first repo-relative segment starts with `..` (e.g. `..signing/`) are still inside the repo.
+  assert.equal(
+    resolveMacOSEntitlements({
+      AIAND_MACOS_ENTITLEMENTS: join(process.cwd(), "..signing", "custom.plist"),
+    }),
+    MACOS_ENTITLEMENTS,
+  );
 });
 
 test("packaging/macos/entitlements.plist grants only the V8 hardened-runtime entitlements", () => {
@@ -408,8 +415,18 @@ test("removeWindowsSignature invokes signtool remove /s and tolerates missing si
   const commands = [];
   const exec = (command, args, options) => commands.push([command, args, options]);
 
-  assert.equal(removeWindowsSignature(target, exec), true);
+  assert.equal(removeWindowsSignature(target, exec, { env: {} }), true);
   assert.deepEqual(commands, [["signtool", ["remove", "/s", target], { stdio: "inherit" }]]);
+
+  const externalSigntool = join(root, "signtool.exe");
+  const overrideCommands = [];
+  assert.equal(
+    removeWindowsSignature(target, (command, args) => overrideCommands.push([command, args]), {
+      env: { SIGNTOOL: externalSigntool },
+    }),
+    true,
+  );
+  assert.deepEqual(overrideCommands, [[externalSigntool, ["remove", "/s", target]]]);
 
   const missingExec = () => {
     throw Object.assign(new Error("spawn signtool ENOENT"), { code: "ENOENT" });
@@ -465,7 +482,7 @@ test("signWindowsPrebuilt signs and verifies with SHA-256 and an RFC 3161 timest
   const commands = [];
   const exec = (command, args, options) => commands.push([command, args, options]);
 
-  signWindowsPrebuilt(signedArtifact, { certificateSha1, timestampUrl }, exec);
+  signWindowsPrebuilt(signedArtifact, { certificateSha1, timestampUrl }, exec, { env: {} });
 
   assert.deepEqual(commands, [
     [
@@ -486,6 +503,17 @@ test("signWindowsPrebuilt signs and verifies with SHA-256 and an RFC 3161 timest
     ],
     ["signtool", ["verify", "/pa", "/all", "/v", signedArtifact], { stdio: "inherit" }],
   ]);
+
+  const externalSigntool = join(root, "signtool.exe");
+  const overrideCommands = [];
+  signWindowsPrebuilt(
+    signedArtifact,
+    { certificateSha1, timestampUrl },
+    (command, args) => overrideCommands.push([command, args]),
+    { env: { SIGNTOOL: externalSigntool } },
+  );
+  assert.equal(overrideCommands[0][0], externalSigntool);
+  assert.equal(overrideCommands[1][0], externalSigntool);
 });
 
 test("signWindowsPrebuilt supports Azure Trusted Signing with /dlib and /dmdf", () => {
@@ -496,7 +524,7 @@ test("signWindowsPrebuilt supports Azure Trusted Signing with /dlib and /dmdf", 
   const commands = [];
   const exec = (command, args, options) => commands.push([command, args, options]);
 
-  signWindowsPrebuilt(signedArtifact, { dlibPath, metadataPath, timestampUrl }, exec);
+  signWindowsPrebuilt(signedArtifact, { dlibPath, metadataPath, timestampUrl }, exec, { env: {} });
 
   assert.deepEqual(commands, [
     [

@@ -500,7 +500,13 @@ const JOBS = jobsOf(workflow);
 describe("job layout", () => {
   test("a v* tag publishes latest, and a push to main publishes next", () => {
     assert.match(workflow, /\non:\n {2}push:\n {4}tags: \["v\*"\]\n {4}branches: \[main\]\n/);
-    assert.deepEqual(Object.keys(JOBS).sort(), ["build", "packages", "publish", "publish-next"]);
+    assert.deepEqual(Object.keys(JOBS).sort(), [
+      "build",
+      "packages",
+      "publish",
+      "publish-next",
+      "publish-next-manifest",
+    ]);
     assert.match(JOBS.packages, /\n {4}if: github\.ref_type == 'tag'\n/);
     assert.match(JOBS.packages, /\n {4}uses: \.\/\.github\/workflows\/packages\.yml\n/);
     assert.match(JOBS.packages, /\n {4}permissions:\n {6}contents: read\n/);
@@ -568,6 +574,18 @@ describe("job layout", () => {
       }
     });
   }
+
+  test("publish-next-manifest updates only the next prerelease without npm install or OIDC", () => {
+    const job = JOBS["publish-next-manifest"];
+    assert.match(job, /\n {4}needs: \[build, publish-next\]\n/);
+    assert.match(job, /\n {4}environment: next\n/);
+    assert.match(job, /\n {6}contents: write\b/);
+    assert.doesNotMatch(job, /id-token/);
+    assert.doesNotMatch(job, /npm install|npm pack|npm publish/);
+    assert.match(job, /\.github\/scripts\/check-artifact\.sh/);
+    assert.match(job, /gh release upload next\b/);
+    assert.match(job, /gh release create next\b/);
+  });
 
   test("every action is pinned by a full commit sha", () => {
     for (const file of ["publish.yml", "packages.yml", "backport.yml"]) {

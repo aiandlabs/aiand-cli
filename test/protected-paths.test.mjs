@@ -329,11 +329,33 @@ test("a renamed file counts once and both its names are judged", { skip }, () =>
   assert.match(run.out, /::error::install\.sh needs approval/);
 });
 
-test("protected-paths.yml re-evaluates on pull_request_review submitted/dismissed without checking out PR code", () => {
-  assert.match(
+test("unlinked commit author or committer fails closed on protected paths", { skip }, () => {
+  const ownerOne = { login: "owner-one", type: "User" };
+  const unlinkedAuthor = runCheck({
+    prAnswer: [pr(1)],
+    files: fileRows(["install.sh"]),
+    commits: [commit({ sha: HEAD, author: null, committer: { login: "someone", type: "User" } })],
+    reviews: [{ user: ownerOne, state: "APPROVED", commit_id: HEAD }],
+  });
+  assert.equal(unlinkedAuthor.status, 1, unlinkedAuthor.out);
+  assert.match(unlinkedAuthor.out, /unlinked author identity/);
+
+  const unlinkedCommitter = runCheck({
+    prAnswer: [pr(1)],
+    files: fileRows(["install.sh"]),
+    commits: [commit({ sha: HEAD, author: { login: "someone", type: "User" }, committer: null })],
+    reviews: [{ user: ownerOne, state: "APPROVED", commit_id: HEAD }],
+  });
+  assert.equal(unlinkedCommitter.status, 1, unlinkedCommitter.out);
+  assert.match(unlinkedCommitter.out, /unlinked committer identity/);
+});
+
+test("protected-paths.yml runs only on pull_request_target from the default branch without PR code", () => {
+  assert.match(WORKFLOW, /pull_request_target:/);
+  assert.doesNotMatch(
     WORKFLOW,
-    /pull_request_review:\n {4}types: \[submitted, dismissed\]/,
-    "workflow must trigger on pull_request_review submitted and dismissed",
+    /^\s*pull_request_review:/m,
+    "must not trigger on pull_request_review (which executes from the PR merge ref)",
   );
   assert.match(WORKFLOW, /ref: \$\{\{ github\.event\.repository\.default_branch \}\}/);
   assert.doesNotMatch(WORKFLOW, /pull_request\.head|head_ref|head\.sha/);

@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, realpathSync } from "node:fs";
 import { chmod, copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { builtinModules } from "node:module";
-import { isAbsolute, join, relative, resolve, win32 } from "node:path";
+import { isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { inject } from "postject";
@@ -11,6 +11,10 @@ import { nodeSupportsEnvProxy } from "../dist/cli/proxy.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 export const MACOS_ENTITLEMENTS = join(ROOT, "packaging", "macos", "entitlements.plist");
+
+function isOutsidePath(rel) {
+  return rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
+}
 
 function isAbsoluteExternalPath(value, root = ROOT) {
   if (typeof value !== "string") return false;
@@ -21,14 +25,15 @@ function isAbsoluteExternalPath(value, root = ROOT) {
   if (!isWinAbs) {
     const resolvedRoot = resolve(root);
     const resolvedVal = resolve(trimmed);
-    const rel = relative(resolvedRoot, resolvedVal);
-    if (rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))) return false;
+    if (!isOutsidePath(relative(resolvedRoot, resolvedVal))) return false;
     if (existsSync(resolvedVal) && existsSync(resolvedRoot)) {
-      const realRel = relative(realpathSync(resolvedRoot), realpathSync(resolvedVal));
-      if (realRel === "" || (!realRel.startsWith("..") && !isAbsolute(realRel))) return false;
+      if (!isOutsidePath(relative(realpathSync(resolvedRoot), realpathSync(resolvedVal)))) {
+        return false;
+      }
     }
   } else {
-    const normRoot = win32.normalize(resolve(root)).toLowerCase().replace(/\\+$/, "");
+    const resolvedWinRoot = /^[A-Za-z]:[\\/]/.test(root) ? root : resolve(root);
+    const normRoot = win32.normalize(resolvedWinRoot).toLowerCase().replace(/\\+$/, "");
     const normVal = win32.normalize(trimmed).toLowerCase().replace(/\\+$/, "");
     if (normVal === normRoot || normVal.startsWith(`${normRoot}\\`)) return false;
   }
@@ -169,6 +174,35 @@ export function findWindowsKitTool(tool, env = process.env) {
   return null;
 }
 
+function runWindowsSignTool(
+  args,
+  exec = execFileSync,
+  { env = process.env, platform = process.platform } = {},
+) {
+  const envSigntool = env.SIGNTOOL?.trim();
+  const command = envSigntool && isAbsoluteExternalPath(envSigntool) ? envSigntool : "signtool";
+  try {
+    exec(command, args, { stdio: "inherit" });
+    return command;
+  } catch (error) {
+    if (
+      command === "signtool" &&
+      platform === "win32" &&
+      error &&
+      typeof error === "object" &&
+      "code" in error &&
+      error.code === "ENOENT"
+    ) {
+      const sdkTool = findWindowsKitTool("signtool.exe", env);
+      if (sdkTool !== null) {
+        exec(sdkTool, args, { stdio: "inherit" });
+        return sdkTool;
+      }
+    }
+    throw error;
+  }
+}
+
 /**
  * Strip the upstream Node.js Authenticode signature from a copied Windows
  * binary before postject modifies its PE sections, avoiding a corrupt
@@ -179,21 +213,11 @@ export function removeWindowsSignature(
   exec = execFileSync,
   { required = false, env = process.env, platform = process.platform } = {},
 ) {
-  const runRemove = (command) => exec(command, ["remove", "/s", artifact], { stdio: "inherit" });
-  const envSigntool = env.SIGNTOOL?.trim();
-  const command = envSigntool && isAbsoluteExternalPath(envSigntool) ? envSigntool : "signtool";
   try {
-    runRemove(command);
+    runWindowsSignTool(["remove", "/s", artifact], exec, { env, platform });
     return true;
   } catch (error) {
     if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") {
-      if (command === "signtool" && platform === "win32") {
-        const sdkTool = findWindowsKitTool("signtool.exe", env);
-        if (sdkTool !== null) {
-          runRemove(sdkTool);
-          return true;
-        }
-      }
       if (required) throw error;
       return false;
     }
@@ -245,6 +269,7 @@ export function signWindowsPrebuilt(
   artifact,
   { certificateSha1, dlibPath, metadataPath, timestampUrl },
   exec = execFileSync,
+  { env = process.env, platform = process.platform } = {},
 ) {
   const hasSha1 = typeof certificateSha1 === "string" && certificateSha1.trim() !== "";
   const hasDlib = typeof dlibPath === "string" && dlibPath.trim() !== "";
@@ -262,12 +287,12 @@ export function signWindowsPrebuilt(
   const methodArgs = hasSha1
     ? ["/sha1", certificateSha1]
     : ["/dlib", dlibPath, "/dmdf", metadataPath];
-  exec(
-    "signtool",
+  const tool = runWindowsSignTool(
     ["sign", "/fd", "SHA256", ...methodArgs, "/tr", timestampUrl, "/td", "SHA256", artifact],
-    { stdio: "inherit" },
+    exec,
+    { env, platform },
   );
-  exec("signtool", ["verify", "/pa", "/all", "/v", artifact], { stdio: "inherit" });
+  exec(tool, ["verify", "/pa", "/all", "/v", artifact], { stdio: "inherit" });
 }
 
 /**

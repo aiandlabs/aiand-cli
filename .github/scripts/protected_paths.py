@@ -136,16 +136,24 @@ def complete_commit_list(commits, pr, repo, pr_number):
 
 def collect_pr_actors(pr, commits):
     """Return lowercase logins of every actor who opened, authored, or committed
-    to the PR (including the head commit's author and committer)."""
+    to the PR (including the head commit's author and committer).
+    Fails closed (raises Unresolvable) if the PR opener or any commit's author
+    or committer is unlinked, so an owner cannot bypass self-approval with an
+    unlinked git email."""
     actors = set()
     opener = pr.get("user")
-    if isinstance(opener, dict) and opener.get("login"):
-        actors.add(opener["login"].lower())
+    if not (isinstance(opener, dict) and opener.get("login")):
+        raise Unresolvable("PR opener has no linked GitHub account")
+    actors.add(opener["login"].lower())
     for commit in commits:
+        sha = str(commit.get("sha") or "unknown")[:12]
         for role in ("author", "committer"):
             actor = commit.get(role)
-            if isinstance(actor, dict) and actor.get("login"):
-                actors.add(actor["login"].lower())
+            if not (isinstance(actor, dict) and actor.get("login")):
+                raise Unresolvable(
+                    f"commit {sha} has an unlinked {role} identity (no GitHub login)"
+                )
+            actors.add(actor["login"].lower())
     return actors
 
 
@@ -195,7 +203,14 @@ def main():
     commits = gh(f"repos/{repo}/pulls/{pr_number}/commits?per_page=100")
     if not complete_commit_list(commits, pr, repo, pr_number):
         return 1
-    pr_actors = collect_pr_actors(pr, commits)
+    try:
+        pr_actors = collect_pr_actors(pr, commits)
+    except Unresolvable as exc:
+        print(
+            f"::error::Cannot verify independent approval for protected paths: "
+            f"{safe(str(exc))}."
+        )
+        return 1
 
     reviews = gh(f"repos/{repo}/pulls/{pr_number}/reviews?per_page=100")
     approvers = independent_approvers(reviews, head_sha, pr_actors)
@@ -222,7 +237,7 @@ def main():
                 f"from an owner who did not author or commit to this PR "
                 f"(owners: {safe(', '.join(sorted(owners)))})"
             )
-    print("Approving the latest commit re-runs this check automatically.")
+    print("After an approval, re-run this job from the PR's checks.")
     return 1
 
 

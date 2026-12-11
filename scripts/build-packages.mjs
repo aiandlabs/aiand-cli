@@ -328,7 +328,7 @@ function buildMsi({ binary, arch, out, env }) {
       "-o",
       artifact,
     ]);
-    if (signing !== null) signWindowsPrebuilt(artifact, signing);
+    if (signing !== null) signWindowsPrebuilt(artifact, signing, undefined, { env });
     return artifact;
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -349,7 +349,7 @@ function buildMsix({ binary, arch, out, env }) {
     );
     const artifact = join(out, artifactName("msix", arch));
     run(findMakeAppx(env), ["pack", "/o", "/d", dir, "/p", artifact]);
-    if (signing !== null) signWindowsPrebuilt(artifact, signing);
+    if (signing !== null) signWindowsPrebuilt(artifact, signing, undefined, { env });
     return artifact;
   } finally {
     rmSync(dir, { recursive: true, force: true });
