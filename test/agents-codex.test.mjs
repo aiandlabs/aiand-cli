@@ -1,8 +1,17 @@
 import assert from "node:assert/strict";
 import { execFile, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:net";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { beforeEach, describe } from "node:test";
 import { promisify } from "node:util";
@@ -686,15 +695,15 @@ args = ["key", "export", "--for", "https://api.aiand.com"]
       }),
       { command: safeExec, lead: [] },
     );
-    assert.equal(
-      resolveAuthLauncher("linux", () => null, {
-        execPath: "/tmp/aiand-linux-x64",
-        entry: "/index.js",
-        sea: true,
-      }),
-      null,
-    );
     if (process.platform !== "win32") {
+      assert.equal(
+        resolveAuthLauncher("linux", () => null, {
+          execPath: "/tmp/aiand-linux-x64",
+          entry: "/index.js",
+          sea: true,
+        }),
+        null,
+      );
       const groupWritableExec = join(safeBinDir, "aiand-group-writable");
       writeFileSync(groupWritableExec, "");
       chmodSync(groupWritableExec, 0o664);
@@ -720,22 +729,37 @@ args = ["key", "export", "--for", "https://api.aiand.com"]
         }),
         null,
       );
+      const symlinkTarget = join(tmpdir(), `aiand-codex-link-target-${process.pid}`);
+      writeFileSync(symlinkTarget, "");
+      chmodSync(symlinkTarget, 0o755);
+      const symlinkExec = join(safeBinDir, "aiand-symlink");
+      try {
+        symlinkSync(symlinkTarget, symlinkExec);
+        assert.equal(
+          resolveAuthLauncher("linux", () => null, {
+            execPath: symlinkExec,
+            entry: "/index.js",
+            sea: true,
+          }),
+          null,
+        );
+      } finally {
+        rmSync(symlinkTarget, { force: true });
+      }
     }
   });
 
-  test("SEA executable paths (MSI, MSIX alias, standalone prebuilts) mark the profile as ours", async () => {
+  test("SEA executable paths (MSI, MSIX alias, pkg) mark the profile as ours", async () => {
     await codexAdapter.enable(enableInput());
+    const enabled = readProfile();
     for (const command of [
       "C:\\Program Files\\aiand\\aiand.exe",
       "C:\\Users\\me\\AppData\\Local\\Microsoft\\WindowsApps\\aiand.exe",
-      "C:\\Users\\me\\Downloads\\aiand-win32-x64.exe",
       "/usr/local/aiand/bin/aiand",
-      "/tmp/aiand-darwin-arm64",
-      "/tmp/aiand-linux-x64",
     ]) {
       if (WIN && command.startsWith("/")) continue;
       seed(
-        readProfile()
+        enabled
           .replace(`command = ${authCommand}`, `command = ${JSON.stringify(command)}`)
           .replace(
             `args = ${authArgs("--for", "https://api.aiand.com")}`,

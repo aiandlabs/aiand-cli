@@ -507,6 +507,7 @@ describe("updateInstallHint", () => {
         platform: "win32",
         execPath: "C:\\Users\\u\\.aiand\\cli\\aiand.exe",
         sea: true,
+        home: "/srv/u",
       }),
       'powershell -NoProfile -ExecutionPolicy Bypass -File "C:\\Users\\u\\.aiand\\cli\\install.ps1" update',
     );

@@ -2052,7 +2052,7 @@ run_launcher() {
 }
 
 has_purge_node() {
-  command -v node >/dev/null 2>&1 && node_meets_minimum
+  command -v node >/dev/null 2>&1 && node -e 'process.exit(0)' >/dev/null 2>&1
 }
 
 # Strict RFC 8259 JSON parser in POSIX awk for Node-less prebuilt installs,
@@ -2304,6 +2304,10 @@ purge_json_awk() {
         if ((root SUBSEP "problems") in obj_has) {
           emit_array(obj[root, "problems"], "problem")
         }
+        if ((root SUBSEP "overlays") in obj_has && type[obj[root, "overlays"]] == "obj") {
+          ov_id = obj[root, "overlays"]
+          if ((ov_id SUBSEP "unmarked_with_key") in obj_has) emit_array(obj[ov_id, "unmarked_with_key"], "problem")
+        }
         exit 0
       }
       if (mode == "unrevoked") {
@@ -2380,7 +2384,16 @@ unrevoked_profiles() {
 # caller treats as "cannot prove nothing is signed in".
 purge_credential_names() {
   if ! has_purge_node; then
-    [[ -e "$1" ]] || return 0
+    if [[ ! -e "$1" ]]; then
+      if [[ -L "$1" ]]; then
+        local open_err=""
+        open_err="$(cat "$1" 2>&1 >/dev/null || true)"
+        case "${open_err}" in
+          *"Too many levels"*|*"loop"*) return 2 ;;
+        esac
+      fi
+      return 0
+    fi
     [[ -f "$1" && -r "$1" ]] || return 2
     purge_json_awk credential_names <"$1"
     return $?
@@ -2419,6 +2432,8 @@ logout_leftovers() {
       for (const name of list(dir.kept)) console.log("kept\t" + show(name));
       for (const name of list(dir.left)) console.log("left\t" + show(name));
       for (const problem of list(doc.problems)) console.log("problem\t" + show(problem));
+      const overlays = doc.overlays && typeof doc.overlays === "object" ? doc.overlays : {};
+      for (const dir of list(overlays.unmarked_with_key)) console.log("problem\t" + show(dir));
     });
   ' 2>/dev/null
 }

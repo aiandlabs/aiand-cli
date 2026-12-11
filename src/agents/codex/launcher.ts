@@ -98,9 +98,7 @@ function resolveSeaExecutable(
  */
 const SHARED_TEMP_DIRS = new Set(["/tmp", "/var/tmp", "/private/tmp", "/dev/shm"]);
 
-function isSafePosixSeaExecutable(execPath: string): boolean {
-  if (!isAbsolute(execPath)) return false;
-  const normalized = resolve(execPath);
+function isSafePosixPath(normalized: string): boolean {
   const parentDir = dirname(normalized);
   if (SHARED_TEMP_DIRS.has(parentDir)) return false;
   if (process.platform !== "win32") {
@@ -122,6 +120,24 @@ function isSafePosixSeaExecutable(execPath: string): boolean {
       current = up;
       isDirectParent = false;
     }
+  }
+  return true;
+}
+
+function isSafePosixSeaExecutable(execPath: string): boolean {
+  if (!isAbsolute(execPath)) return false;
+  const normalized = resolve(execPath);
+  if (process.platform !== "win32") {
+    try {
+      if (lstatSync(normalized).isSymbolicLink()) return false;
+    } catch {}
+  }
+  if (!isSafePosixPath(normalized)) return false;
+  if (process.platform !== "win32") {
+    try {
+      const real = realpathSync(normalized);
+      if (real !== normalized && !isSafePosixPath(real)) return false;
+    } catch {}
   }
   return true;
 }

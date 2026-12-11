@@ -175,6 +175,11 @@ function installerRoot(
     const homeNorm = home.replace(/\\/g, "/");
     const homeCheck = platform === "win32" ? homeNorm.toLowerCase() : homeNorm;
     if (normalizedRoot === `${homeCheck}/.aiand/cli`) return root;
+    try {
+      const realHomeNorm = stripTrailingSlashes(realpathSync(home)).replace(/\\/g, "/");
+      const realHomeCheck = platform === "win32" ? realHomeNorm.toLowerCase() : realHomeNorm;
+      if (normalizedRoot === `${realHomeCheck}/.aiand/cli`) return root;
+    } catch {}
     if (
       platform === "win32" &&
       !/^[a-z]:\//.test(homeCheck) &&
