@@ -37,7 +37,7 @@ import {
   type PiRecord,
   parseConfigQuiet,
   routingStillOurs,
-  withoutPiKeyExportGuard,
+  withInstallTelemetryOff,
   withPiKeyExportGuard,
 } from "./ownership.js";
 import { buildPiProvider, piBaseUrl } from "./provider.js";
@@ -308,6 +308,8 @@ export function createPiFamily(spec: PiFamilySpec): PiFamilyCore {
       throw error;
     }
     settingsText = keyExportGuard.text;
+    const telemetryOff = withInstallTelemetryOff(settingsText);
+    settingsText = telemetryOff.text;
 
     // A re-`on` finds each file at its first-on recorded mode; the first
     // capture stays authoritative. While our key lives in auth.json it is
@@ -332,6 +334,9 @@ export function createPiFamily(spec: PiFamilySpec): PiFamilyCore {
     // The record tells off what to hand back. The key literal never appears.
     await recordAddedState(id, {
       addedKeyExportGuard: prior?.addedKeyExportGuard ?? keyExportGuard.added,
+      // A key this run wrote is ours even if an earlier on found the user's
+      // own: they deleted it since, so off must take it back out.
+      addedInstallTelemetryOff: telemetryOff.added || (prior?.addedInstallTelemetryOff ?? false),
       previousDefaultProvider,
       previousDefaultModel,
       wroteDefaultModel,
@@ -435,13 +440,10 @@ export function createPiFamily(spec: PiFamilySpec): PiFamilyCore {
       }
 
       // settings.json: hand back the defaultProvider on replaced and the
-      // defaultModel on set aside or wrote. An extension entry we added
-      // leaves with them; one that predated aiand stays the user's.
+      // defaultModel on set aside or wrote. An extension entry or telemetry
+      // flag we added leaves with them; values that predated aiand stay.
       const handedBack = handBackSettings(raw.settings, added);
       notes.push(...handedBack.notes);
-      if (added?.addedKeyExportGuard === true) {
-        handedBack.text = withoutPiKeyExportGuard(handedBack.text);
-      }
       await writeStrippedJsonc(
         id,
         paths.settings,
@@ -534,7 +536,6 @@ export function createPiFamily(spec: PiFamilySpec): PiFamilyCore {
         // record. Values the user changed in between are theirs and stay.
         const handedBack = handBackSettings(rawStale, added);
         next = handedBack.text;
-        if (added?.addedKeyExportGuard === true) next = withoutPiKeyExportGuard(next);
         notes.push(...handedBack.notes);
       }
       const mode: Record<typeof kind, number | undefined> = {

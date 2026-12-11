@@ -1300,9 +1300,11 @@ every setting are in the
 
 ## Behind a corporate proxy
 
-For direct CLI egress, browser-sign-in loopback callbacks, proxy relaunch
-behavior, and coding-agent scope, see the
-[IT administrator network and proxy guide](docs/it-admin-network.md). For
+Every host the CLI, its installers and each coding agent it sets up contact,
+with what each is for and how to turn the optional ones off, is in the
+[IT administrator network and proxy guide](docs/it-admin-network.md), along with
+browser-sign-in loopback callbacks and proxy relaunch behavior. The same list is
+machine-readable in [`docs/network-egress.json`](docs/network-egress.json). For
 AppLocker, App Control for Business, PowerShell Constrained Language Mode and
 redirected profiles, see the
 [IT administrator guide for managed Windows PCs](docs/it-admin-windows.md).
