@@ -34,10 +34,16 @@ const ALLOWED_HTTPS_HOSTS = new Set([
   "github.com",
 ]);
 
-const SAFE_RELATIVE_HREF = /^(?:\/(?!\/)|\.\.?\/|[a-zA-Z0-9._-]+(?:\/|$)|#)/;
+const SAFE_RELATIVE_HREF = /^(?:\/(?![/\\])[^\s\\]*|\.\.?\/[^\s\\]*|#[a-zA-Z0-9._%-]*)$/;
+const ALLOWED_BARE_ASSET_HREFS = new Set(["favicon.png"]);
+const INVISIBLE_FORMAT_CHARS = /[\u061c\u200b\u200c\u200e\u200f\u2060\ufeff\u{e0000}-\u{e007f}]/gu;
+
+const CANONICAL_AGENT_COMMANDS = Object.freeze(
+  Object.fromEntries(AGENTS.map((agent) => [agent.id, `aiand ${agent.id}`])),
+);
 
 function cleanText(value) {
-  return sanitizeForTerminal(String(value));
+  return sanitizeForTerminal(String(value)).replace(INVISIBLE_FORMAT_CHARS, "");
 }
 
 function sanitizeStringsDeep(value) {
@@ -60,18 +66,39 @@ export function safeInstallCommand(key, command) {
   return clean === canonical ? clean : canonical;
 }
 
+export function safeAgentCommand(agentId, command) {
+  const canonical = CANONICAL_AGENT_COMMANDS[agentId];
+  if (!canonical) return "";
+  const clean = cleanText(command ?? "").trim();
+  return clean === canonical ? clean : canonical;
+}
+
 export function safeHref(value, fallback = "#") {
   const clean = cleanText(value ?? "").trim();
-  if (!clean) return fallback;
+  if (!clean || /[\s\\]/.test(clean)) return fallback;
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(clean)) {
     try {
       const parsed = new URL(clean);
-      if (parsed.protocol === "https:" && ALLOWED_HTTPS_HOSTS.has(parsed.hostname)) {
+      if (
+        parsed.protocol === "https:" &&
+        !parsed.username &&
+        !parsed.password &&
+        !parsed.port &&
+        ALLOWED_HTTPS_HOSTS.has(parsed.hostname)
+      ) {
+        if (
+          parsed.hostname === "github.com" &&
+          parsed.pathname !== "/aiandlabs/aiand-cli" &&
+          !parsed.pathname.startsWith("/aiandlabs/aiand-cli/")
+        ) {
+          return fallback;
+        }
         return clean;
       }
     } catch {}
     return fallback;
   }
+  if (ALLOWED_BARE_ASSET_HREFS.has(clean)) return clean;
   return SAFE_RELATIVE_HREF.test(clean) ? clean : fallback;
 }
 
@@ -183,6 +210,7 @@ function renderAgentPanels(data) {
       `${safeHref(data.agentsDocBase)}#${encodeURIComponent(entry.docSlug)}`,
     );
     const docsAgentsHref = safeHref(data.docsAgentsHref);
+    const agentCommand = safeAgentCommand(agent.id, entry.command);
     const cmdId = `cmd-agent-${agent.id}`;
 
     return [
@@ -195,7 +223,7 @@ function renderAgentPanels(data) {
       aliasHtml ? `    ${aliasHtml}` : "",
       `  </div>`,
       `  <div class="cmd">`,
-      `    <div class="cmd-text"><span class="prompt" aria-hidden="true">$</span><code id="${escapeHtml(cmdId)}">${escapeHtml(entry.command)}</code></div>`,
+      `    <div class="cmd-text"><span class="prompt" aria-hidden="true">$</span><code id="${escapeHtml(cmdId)}">${escapeHtml(agentCommand)}</code></div>`,
       `    <button type="button" class="copy" data-target="${escapeHtml(cmdId)}">${escapeHtml(data.ui.copy)}</button>`,
       `  </div>`,
       `  <div class="agent-meta">`,
@@ -357,7 +385,7 @@ function buildSiteConfig(data) {
   for (const agent of AGENTS) {
     const entry = data.agents[agent.id];
     agents[agent.id] = {
-      command: entry.command,
+      command: safeAgentCommand(agent.id, entry.command),
       quickstartTitle: entry.quickstartTitle,
     };
     agentAliases[agent.id] = agent.id;
@@ -431,7 +459,7 @@ export function renderLocale(locale) {
     step4UnixNote: data.install.step4UnixNote,
     defaultInstallCommand: safeInstallCommand("unix", data.install.tabs.unix.command),
     step5InitialLabel: firstAgentEntry.quickstartTitle,
-    step5InitialCommand: firstAgentEntry.command,
+    step5InitialCommand: safeAgentCommand(firstAgent.id, firstAgentEntry.command),
     uiCopy: data.ui.copy,
     policyHeading: data.policy.heading,
     policyLead: data.policy.lead,
