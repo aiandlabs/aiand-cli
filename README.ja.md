@@ -964,6 +964,8 @@ Node 22.21 以降が必要です。
 ## コントリビューションとセキュリティ
 
 ソースからのビルド、テスト、リリース: [CONTRIBUTING.md](CONTRIBUTING.md)(英語)
+サポートポリシーと互換性の約束: [SUPPORT.ja.md](SUPPORT.ja.md)([English](SUPPORT.md))
+ガバナンスとリリース承認: [GOVERNANCE.ja.md](GOVERNANCE.ja.md)([English](GOVERNANCE.md))
 脆弱性は非公開で報告してください: [SECURITY.md](SECURITY.md)(英語)
 aiand-cli の開発に協力してくれた方々: [THANKS.md](THANKS.md)
 

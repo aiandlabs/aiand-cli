@@ -1422,6 +1422,8 @@ that gate on it keep working during an outage.
 ## Contributing and security
 
 Building from source, tests, and releases: [CONTRIBUTING.md](CONTRIBUTING.md).
+Support policy and compatibility promise: [SUPPORT.md](SUPPORT.md) ([日本語](SUPPORT.ja.md)).
+Project governance and release approvals: [GOVERNANCE.md](GOVERNANCE.md) ([日本語](GOVERNANCE.ja.md)).
 Report vulnerabilities privately: [SECURITY.md](SECURITY.md).
 People who have helped build aiand-cli: [THANKS.md](THANKS.md).
 
