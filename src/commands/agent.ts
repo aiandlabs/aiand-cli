@@ -309,8 +309,6 @@ async function runOpen(
       } else {
         printNotes((await adapter.refreshModels?.({ catalog: ctx.allowedCatalog })) ?? []);
       }
-    } else {
-      printNotes((await adapter.refreshModels?.()) ?? []);
     }
   }
   if (adapter.configOnly) {

@@ -109,6 +109,68 @@ describe("aiand <agent> opens the agent", () => {
     );
   });
 
+  // #5114
+  test("opencode open: an unavailable signed-in catalog leaves the model map byte-identical and still launches", async () => {
+    const state = freshState();
+    const requestLog = `${state.capture}.gateway.log`;
+    const gateway = await startMockGateway({ args: ["--log", requestLog] });
+    const baseUrl = `${gateway.url}/stub/catalog-timeout`;
+    const env = { AIAND_BASE_URL: baseUrl, AIAND_ALLOW_KEY_TO: gateway.url };
+    const publicOnlyModel = "public-only/model";
+    try {
+      const wired = await cli(["opencode", "on"], state, env);
+      assert.equal(wired.code, 0, wired.stderr);
+
+      const scopedPath = join(state.cfg, "model-catalog-scoped.json");
+      const scoped = JSON.parse(readFileSync(scopedPath, "utf8"));
+      let removedScopedEntry = false;
+      for (const [scope, entry] of Object.entries(scoped)) {
+        if (entry.baseUrl === baseUrl) {
+          delete scoped[scope];
+          removedScopedEntry = true;
+        }
+      }
+      assert.equal(removedScopedEntry, true, "the open has no fresh key-scoped fallback");
+      writeFileSync(scopedPath, JSON.stringify(scoped));
+
+      const apiCachePath = join(state.cfg, "opencode-api.json");
+      const apiCache = JSON.parse(readFileSync(apiCachePath, "utf8"));
+      apiCache.fetchedAt = Date.now() - 7 * 60 * 60 * 1000;
+      writeFileSync(apiCachePath, JSON.stringify(apiCache));
+
+      const before = readFileSync(opencodeJson(state));
+      const wiringRequestCount = readFileSync(requestLog, "utf8").trim().split("\n").length;
+      const { code, stderr } = await cli(["opencode", "run", "--flag", "hi"], state, env);
+      assert.equal(code, 42, stderr);
+      assert.deepEqual(capturedArgs(state), ["run", "--flag", "hi"]);
+      assert.deepEqual(
+        readFileSync(opencodeJson(state)),
+        before,
+        "opencode.json stayed byte-identical",
+      );
+      const config = JSON.parse(readFileSync(opencodeJson(state), "utf8"));
+      assert.equal(Object.hasOwn(config.provider.aiand.models, publicOnlyModel), false);
+
+      const openRequests = readFileSync(requestLog, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+        .slice(wiringRequestCount);
+      assert.equal(
+        openRequests.filter((request) => request.path.endsWith("/v1/models")).length,
+        1,
+        "open attempted the signed-in catalog",
+      );
+      assert.equal(
+        openRequests.some((request) => request.path.endsWith("/v1/api.json")),
+        false,
+        "open made no unauthenticated model-map request",
+      );
+    } finally {
+      await gateway.stop();
+    }
+  });
+
   test("aiand code is OpenCode", async () => {
     const state = freshState();
     const { code } = await cli(["code", "--continue"], state);
