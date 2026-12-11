@@ -1,0 +1,67 @@
+import { lstat, readFile, unlink } from "node:fs/promises";
+import { join } from "node:path";
+import { getAsset, isSea } from "node:sea";
+import { configDir, PRIVATE_FILE_MODE, restrictToOwner, writeFileAtomic } from "../../fsutil.js";
+import { PI_KEY_EXPORT_GUARD_PATH } from "./guard.js";
+
+/** SEA asset key embedded by scripts/build-prebuilt.mjs. */
+export const PI_GUARD_ASSET_KEY = "pi-guard.mjs";
+
+/** Filename materialized under configDir() when running as a SEA binary. */
+export const PI_GUARD_CONFIG_FILE = "pi-guard.mjs";
+
+function isSeaRuntime(): boolean {
+  try {
+    return isSea();
+  } catch {
+    return false;
+  }
+}
+
+export type GuardPathOptions = {
+  sea?: boolean;
+  configDir?: string;
+  readAsset?: (key: string) => string;
+};
+
+/**
+ * The path Pi and Jouzu load for the key-export guard extension: the compiled
+ * dist module under plain Node, or the materialized file under configDir()
+ * when running as a Single Executable Application.
+ */
+export function piKeyExportGuardPath(
+  opts: Pick<GuardPathOptions, "sea" | "configDir"> = {},
+): string {
+  const sea = opts.sea ?? isSeaRuntime();
+  if (!sea) return PI_KEY_EXPORT_GUARD_PATH;
+  return join(opts.configDir ?? configDir(), PI_GUARD_CONFIG_FILE);
+}
+
+/**
+ * Resolve the guard path and, when running as a SEA binary, materialize the
+ * embedded extension asset into an owner-only file under configDir().
+ */
+export async function ensurePiKeyExportGuardPath(opts: GuardPathOptions = {}): Promise<string> {
+  const sea = opts.sea ?? isSeaRuntime();
+  if (!sea) return PI_KEY_EXPORT_GUARD_PATH;
+
+  const target = join(opts.configDir ?? configDir(), PI_GUARD_CONFIG_FILE);
+  const assetText = opts.readAsset
+    ? opts.readAsset(PI_GUARD_ASSET_KEY)
+    : getAsset(PI_GUARD_ASSET_KEY, "utf8");
+
+  const existing = await lstat(target).catch(() => null);
+  if (existing?.isSymbolicLink()) {
+    await unlink(target);
+  } else if (existing?.isFile()) {
+    const current = await readFile(target, "utf8").catch(() => null);
+    const modeOk = process.platform === "win32" || (existing.mode & 0o777) === PRIVATE_FILE_MODE;
+    if (current === assetText && modeOk) {
+      await restrictToOwner(target, { dir: false });
+      return target;
+    }
+  }
+
+  await writeFileAtomic(target, assetText, { mode: PRIVATE_FILE_MODE });
+  return target;
+}

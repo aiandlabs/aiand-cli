@@ -28,6 +28,7 @@ import type {
   ProbeDetail,
   ProbeResult,
 } from "../types.js";
+import { ensurePiKeyExportGuardPath, piKeyExportGuardPath } from "./guard-path.js";
 import { OFF_AGENT_LOCK_WAIT_MS, withAgentConfigLock } from "./lock.js";
 import {
   aiandProvider,
@@ -298,9 +299,10 @@ export function createPiFamily(spec: PiFamilySpec): PiFamilyCore {
 
     // Load the packaged tool_call guard too. Validate it after all in-memory
     // settings edits but before the first write, exactly like the file reads.
+    const guardPath = piKeyExportGuardPath();
     let keyExportGuard: { text: string; added: boolean };
     try {
-      keyExportGuard = withPiKeyExportGuard(settingsText);
+      keyExportGuard = withPiKeyExportGuard(settingsText, guardPath);
     } catch (error) {
       if (error instanceof SyntaxError) {
         throw notValidJsonError(paths.settings, INVALID_CONFIG_HINT);
@@ -328,12 +330,14 @@ export function createPiFamily(spec: PiFamilySpec): PiFamilyCore {
     // refusal (a key file inside a git repo) leaves nothing half-wired.
     await writeKeyFile(paths.auth, authText, { mode: PRIVATE_FILE_MODE, agentId: id });
     if (authText === raw.auth) await chmod(paths.auth, PRIVATE_FILE_MODE);
+    await ensurePiKeyExportGuardPath();
     await writeFileAtomic(paths.models, modelsText, { mode: previousModelsMode });
     await writeFileAtomic(paths.settings, settingsText, { mode: previousSettingsMode });
 
     // The record tells off what to hand back. The key literal never appears.
     await recordAddedState(id, {
       addedKeyExportGuard: prior?.addedKeyExportGuard ?? keyExportGuard.added,
+      wroteKeyExportGuardPath: keyExportGuard.added ? guardPath : prior?.wroteKeyExportGuardPath,
       // A key this run wrote is ours even if an earlier on found the user's
       // own: they deleted it since, so off must take it back out.
       addedInstallTelemetryOff: telemetryOff.added || (prior?.addedInstallTelemetryOff ?? false),

@@ -15,15 +15,27 @@ const NODE_BUILTINS = builtinModules.flatMap((name) =>
 );
 
 /** The configuration consumed by Node's --experimental-sea-config. */
-export function seaConfiguration(main, output, packageJson) {
+export function seaConfiguration(
+  main,
+  output,
+  packageJson,
+  { piGuard = join(ROOT, "dist", "agents", "pi", "guard.js"), platform = process.platform } = {},
+) {
+  // On Linux, --use-system-ca reads SSL_CERT_FILE and SSL_CERT_DIR; the CLI
+  // merges the distribution CA bundle itself in cli/system-ca.ts instead.
+  const execArgv =
+    platform === "linux" ? ["--use-env-proxy"] : ["--use-env-proxy", "--use-system-ca"];
   return {
     main,
     output,
-    assets: { "package.json": packageJson },
+    assets: {
+      "package.json": packageJson,
+      "pi-guard.mjs": piGuard,
+    },
     disableExperimentalSEAWarning: true,
     useCodeCache: false,
     useSnapshot: false,
-    execArgv: ["--use-env-proxy", "--use-system-ca"],
+    execArgv,
     execArgvExtension: "none",
   };
 }
@@ -174,7 +186,12 @@ export async function buildPrebuilt(
 
     await writeFile(
       configuration,
-      JSON.stringify(seaConfiguration(bundle, blob, join(ROOT, "package.json"))),
+      JSON.stringify(
+        seaConfiguration(bundle, blob, join(ROOT, "package.json"), {
+          piGuard: join(ROOT, "dist", "agents", "pi", "guard.js"),
+          platform: process.platform,
+        }),
+      ),
     );
     // Generate with the same Node executable that is copied below, so the SEA
     // blob format and the injected runtime cannot drift apart.

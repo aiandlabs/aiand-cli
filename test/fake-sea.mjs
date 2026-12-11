@@ -22,9 +22,14 @@ if (process.env.AIAND_TEST_SEA_EXEC !== undefined) {
       fileURLToPath(new URL("../package.json", import.meta.url)),
       "utf8",
     );
+    const piGuard = readFileSync(
+      fileURLToPath(new URL("../dist/agents/pi/guard.js", import.meta.url)),
+      "utf8",
+    );
     sea.isSea = () => true;
     sea.getAsset = (key, encoding) => {
       if (key === "package.json") return encoding ? pkgJson : Buffer.from(pkgJson);
+      if (key === "pi-guard.mjs") return encoding ? piGuard : Buffer.from(piGuard);
       throw new Error(`unexpected SEA asset ${key}`);
     };
     syncBuiltinESMExports();

@@ -2051,6 +2051,292 @@ run_launcher() {
   fi
 }
 
+has_purge_node() {
+  command -v node >/dev/null 2>&1 && node_meets_minimum
+}
+
+# Strict RFC 8259 JSON parser in POSIX awk for Node-less prebuilt installs,
+# matching the fail-closed contract of the node parsers below.
+# Modes:
+#   unrevoked        -> stdin is logout JSON; prints unrevoked profiles, exit 2 on invalid
+#   credential_names -> stdin is credentials.json; prints top-level keys, exit 2 on invalid
+#   leftovers        -> stdin is logout --all JSON; prints kind<TAB>value, exit 0 on invalid
+purge_json_awk() {
+  LC_ALL=C awk -v mode="$1" '
+    BEGIN {
+      for (i = 1; i < 256; i++) ord[sprintf("%c", i)] = i
+      hex = "0123456789abcdef"
+      next_id = 0
+    }
+    { src = (NR == 1 ? $0 : src "\n" $0) }
+    function fail() {
+      exit (mode == "leftovers" ? 0 : 2)
+    }
+    function sanitize(s,   out, i, n, c, b, b2) {
+      out = ""
+      n = length(s)
+      for (i = 1; i <= n; i++) {
+        c = substr(s, i, 1)
+        b = ord[c] + 0
+        if (b < 32 || b == 127) {
+          out = out "?"
+        } else if (b == 194 && i < n) {
+          b2 = ord[substr(s, i + 1, 1)] + 0
+          if (b2 >= 128 && b2 <= 159) {
+            out = out "?"
+            i++
+          } else {
+            out = out c
+          }
+        } else {
+          out = out c
+        }
+      }
+      return out
+    }
+    function skip_ws(   c) {
+      while (pos <= len) {
+        c = substr(src, pos, 1)
+        if (c == " " || c == "\t" || c == "\r" || c == "\n") pos++
+        else break
+      }
+    }
+    function hex4(at,   i, d, v) {
+      if (at + 3 > len) fail()
+      v = 0
+      for (i = 0; i < 4; i++) {
+        d = index(hex, tolower(substr(src, at + i, 1)))
+        if (d == 0) fail()
+        v = v * 16 + (d - 1)
+      }
+      return v
+    }
+    function utf8_cp(cp) {
+      if (cp == 0) return "\001"
+      if (cp < 128) return sprintf("%c", cp)
+      if (cp < 2048) return sprintf("%c%c", 192 + int(cp / 64), 128 + (cp % 64))
+      if (cp < 65536) {
+        return sprintf("%c%c%c", 224 + int(cp / 4096), 128 + int((cp % 4096) / 64), 128 + (cp % 64))
+      }
+      return sprintf("%c%c%c%c", 240 + int(cp / 262144), 128 + int((cp % 262144) / 4096), 128 + int((cp % 4096) / 64), 128 + (cp % 64))
+    }
+    function parse_string(   out, c, b, cp, lo) {
+      if (substr(src, pos, 1) != "\"") fail()
+      pos++
+      out = ""
+      while (pos <= len) {
+        c = substr(src, pos, 1)
+        if (c == "\"") {
+          pos++
+          return out
+        }
+        if (c == "\\") {
+          pos++
+          if (pos > len) fail()
+          c = substr(src, pos, 1)
+          pos++
+          if (c == "\"" || c == "\\" || c == "/") out = out c
+          else if (c == "b") out = out "\b"
+          else if (c == "f") out = out "\f"
+          else if (c == "n") out = out "\n"
+          else if (c == "r") out = out "\r"
+          else if (c == "t") out = out "\t"
+          else if (c == "u") {
+            cp = hex4(pos)
+            pos += 4
+            if (cp >= 55296 && cp <= 56319 && pos + 5 <= len && substr(src, pos, 2) == "\\u") {
+              lo = hex4(pos + 2)
+              if (lo >= 56320 && lo <= 57343) {
+                pos += 6
+                cp = 65536 + (cp - 55296) * 1024 + (lo - 56320)
+              }
+            }
+            out = out utf8_cp(cp)
+          } else {
+            fail()
+          }
+        } else {
+          b = ord[c] + 0
+          if (b < 32) fail()
+          out = out c
+          pos++
+        }
+      }
+      fail()
+    }
+    function check_delim(   c) {
+      if (pos > len) return
+      c = substr(src, pos, 1)
+      if (c != " " && c != "\t" && c != "\r" && c != "\n" && c != "," && c != "]" && c != "}") fail()
+    }
+    function parse_value(depth,   id, c, k, v, rest) {
+      if (depth > 64) fail()
+      skip_ws()
+      if (pos > len) fail()
+      c = substr(src, pos, 1)
+      id = ++next_id
+      if (c == "{") {
+        type[id] = "obj"
+        nkeys[id] = 0
+        pos++
+        skip_ws()
+        if (pos <= len && substr(src, pos, 1) == "}") {
+          pos++
+          return id
+        }
+        while (1) {
+          skip_ws()
+          if (pos > len || substr(src, pos, 1) != "\"") fail()
+          k = parse_string()
+          skip_ws()
+          if (pos > len || substr(src, pos, 1) != ":") fail()
+          pos++
+          v = parse_value(depth + 1)
+          if (!((id SUBSEP k) in obj_has)) {
+            obj_has[id, k] = 1
+            nkeys[id]++
+            keys[id, nkeys[id]] = k
+          }
+          obj[id, k] = v
+          skip_ws()
+          if (pos > len) fail()
+          c = substr(src, pos, 1)
+          if (c == "}") {
+            pos++
+            return id
+          }
+          if (c != ",") fail()
+          pos++
+        }
+      }
+      if (c == "[") {
+        type[id] = "arr"
+        nitems[id] = 0
+        pos++
+        skip_ws()
+        if (pos <= len && substr(src, pos, 1) == "]") {
+          pos++
+          return id
+        }
+        while (1) {
+          v = parse_value(depth + 1)
+          nitems[id]++
+          items[id, nitems[id]] = v
+          skip_ws()
+          if (pos > len) fail()
+          c = substr(src, pos, 1)
+          if (c == "]") {
+            pos++
+            return id
+          }
+          if (c != ",") fail()
+          pos++
+        }
+      }
+      if (c == "\"") {
+        type[id] = "str"
+        val[id] = parse_string()
+        return id
+      }
+      if (substr(src, pos, 4) == "true") {
+        type[id] = "bool"
+        val[id] = "true"
+        pos += 4
+        check_delim()
+        return id
+      }
+      if (substr(src, pos, 5) == "false") {
+        type[id] = "bool"
+        val[id] = "false"
+        pos += 5
+        check_delim()
+        return id
+      }
+      if (substr(src, pos, 4) == "null") {
+        type[id] = "null"
+        val[id] = "null"
+        pos += 4
+        check_delim()
+        return id
+      }
+      rest = substr(src, pos)
+      if (match(rest, /^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?/) && RSTART == 1) {
+        type[id] = "num"
+        val[id] = substr(rest, 1, RLENGTH)
+        pos += RLENGTH
+        check_delim()
+        return id
+      }
+      fail()
+    }
+    function node_str(id) {
+      if (type[id] == "str" || type[id] == "num" || type[id] == "bool" || type[id] == "null") {
+        return val[id]
+      }
+      return ""
+    }
+    function emit_array(arr_id, prefix,   i) {
+      if (arr_id == "" || type[arr_id] != "arr") return
+      for (i = 1; i <= nitems[arr_id]; i++) {
+        print prefix "\t" sanitize(node_str(items[arr_id, i]))
+      }
+    }
+    END {
+      len = length(src)
+      pos = 1
+      root = parse_value(0)
+      skip_ws()
+      if (pos <= len) fail()
+      if (type[root] != "obj") fail()
+      if (mode == "credential_names") {
+        for (i = 1; i <= nkeys[root]; i++) print sanitize(keys[root, i])
+        exit 0
+      }
+      if (mode == "leftovers") {
+        if ((root SUBSEP "keys_left_on_disk") in obj_has) {
+          emit_array(obj[root, "keys_left_on_disk"], "key")
+        }
+        if ((root SUBSEP "config_dir") in obj_has && type[obj[root, "config_dir"]] == "obj") {
+          dir_id = obj[root, "config_dir"]
+          if ((dir_id SUBSEP "kept") in obj_has) emit_array(obj[dir_id, "kept"], "kept")
+          if ((dir_id SUBSEP "left") in obj_has) emit_array(obj[dir_id, "left"], "left")
+        }
+        if ((root SUBSEP "problems") in obj_has) {
+          emit_array(obj[root, "problems"], "problem")
+        }
+        exit 0
+      }
+      if (mode == "unrevoked") {
+        all = ((root SUBSEP "profiles") in obj_has && type[obj[root, "profiles"]] == "arr")
+        if ((root SUBSEP "complete") in obj_has && type[obj[root, "complete"]] == "bool" && val[obj[root, "complete"]] == "false" && (root SUBSEP "problems") in obj_has && type[obj[root, "problems"]] == "arr" && nitems[obj[root, "problems"]] > 0) {
+          print "(credentials logout --all could not read)"
+        }
+        if (all && nitems[obj[root, "profiles"]] == 0) {
+          nlisted = split(ENVIRON["AIAND_PURGE_NAMES"], listed_arr, "\n")
+          for (i = 1; i <= nlisted; i++) {
+            if (listed_arr[i] != "") print sanitize(listed_arr[i])
+          }
+        }
+        row_count = all ? nitems[obj[root, "profiles"]] : 1
+        for (i = 1; i <= row_count; i++) {
+          row = all ? items[obj[root, "profiles"], i] : root
+          if (type[row] != "obj") fail()
+          if (((row SUBSEP "signed_in") in obj_has && type[obj[row, "signed_in"]] == "bool" && val[obj[row, "signed_in"]] == "false") || ((row SUBSEP "source") in obj_has && type[obj[row, "source"]] == "str" && val[obj[row, "source"]] == "pasted-key") || ((row SUBSEP "revoked") in obj_has && type[obj[row, "revoked"]] == "bool" && val[obj[row, "revoked"]] == "true")) {
+            continue
+          }
+          if ((row SUBSEP "profile") in obj_has && type[obj[row, "profile"]] == "str") {
+            print sanitize(val[obj[row, "profile"]])
+          } else {
+            print "?"
+          }
+        }
+        exit 0
+      }
+      fail()
+    }
+  ' 2>/dev/null
+}
+
 # Reads one `aiand logout --json` result (one profile) or `logout --all
 # --json` result (a `profiles` array) on stdin and prints each profile whose
 # minted key is not confirmed revoked. Pasted keys are not ours to revoke,
@@ -2062,6 +2348,10 @@ run_launcher() {
 # credentials.json listed before sign-out, one per line) names some, which are
 # then printed as unrevoked.
 unrevoked_profiles() {
+  if ! has_purge_node; then
+    purge_json_awk unrevoked
+    return $?
+  fi
   node -e '
     let text = "";
     process.stdin.on("data", (chunk) => (text += chunk)).on("end", () => {
@@ -2089,6 +2379,12 @@ unrevoked_profiles() {
 # when the file is absent, exit 2 when it exists but cannot be read, which the
 # caller treats as "cannot prove nothing is signed in".
 purge_credential_names() {
+  if ! has_purge_node; then
+    [[ -e "$1" ]] || return 0
+    [[ -f "$1" && -r "$1" ]] || return 2
+    purge_json_awk credential_names <"$1"
+    return $?
+  fi
   node -e '
     const fs = require("node:fs");
     let text;
@@ -2106,6 +2402,10 @@ purge_credential_names() {
 # config directory), `problem`. Control characters are replaced, since the
 # strings can carry text from files and errors.
 logout_leftovers() {
+  if ! has_purge_node; then
+    purge_json_awk leftovers
+    return $?
+  fi
   node -e '
     let text = "";
     process.stdin.on("data", (chunk) => (text += chunk)).on("end", () => {
@@ -2159,8 +2459,8 @@ PURGE_ALL_EXIT=0
 PURGE_LEFTOVERS=""
 purge_sign_out() {
   local launcher="$1" config_dir="$2" help profiles line name result unrevoked listed status failed=0 bad=() seen=" "
-  if ! command -v node >/dev/null 2>&1; then
-    echo "Error: node is needed to confirm that signing out revoked the keys." >&2
+  if ! has_purge_node && ! command -v awk >/dev/null 2>&1; then
+    echo "Error: node or awk is needed to confirm that signing out revoked the keys." >&2
     return 1
   fi
   # Read before signing out: logout --all deletes the file, and a CLI that

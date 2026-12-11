@@ -481,6 +481,55 @@ describe("updateInstallHint", () => {
       "bash /opt/aiand/install.sh update",
     );
   });
+
+  test("SEA prebuilt installs recommend install.sh update or install.ps1 update", () => {
+    assert.equal(
+      updateInstallHint({
+        platform: "linux",
+        execPath: "/srv/u/.aiand/cli/aiand",
+        sea: true,
+        home: "/srv/u",
+      }),
+      "bash ~/.aiand/cli/install.sh update",
+    );
+    assert.equal(
+      updateInstallHint({
+        platform: "darwin",
+        execPath: "/opt/aiand/aiand",
+        aiandDir: "/opt/aiand/",
+        sea: true,
+        home: "/srv/u",
+      }),
+      "bash /opt/aiand/install.sh update",
+    );
+    assert.equal(
+      updateInstallHint({
+        platform: "win32",
+        execPath: "C:\\Users\\u\\.aiand\\cli\\aiand.exe",
+        sea: true,
+      }),
+      'powershell -NoProfile -ExecutionPolicy Bypass -File "C:\\Users\\u\\.aiand\\cli\\install.ps1" update',
+    );
+    assert.equal(
+      updateInstallHint({
+        platform: "win32",
+        execPath: "C:\\opt\\aiand\\aiand.exe",
+        aiandDir: "c:\\opt\\aiand\\",
+        sea: true,
+      }),
+      'powershell -NoProfile -ExecutionPolicy Bypass -File "C:\\opt\\aiand\\install.ps1" update',
+    );
+    assert.equal(
+      updateInstallHint({
+        platform: "linux",
+        execPath: "/tmp/aiand-linux-x64",
+        aiandDir: "",
+        sea: true,
+        home: "/srv/u",
+      }),
+      "npm install -g @aiand/cli@latest",
+    );
+  });
 });
 
 describe("updateInstallHint default launched path", () => {

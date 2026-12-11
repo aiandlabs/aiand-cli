@@ -11,13 +11,26 @@
 //    /Library/Managed Preferences on macOS), every setting is locked by it.
 // 4. With allowedAgents narrowed to one agent, setting up another is refused.
 // 5. An unknown setting in the machine policy stops the CLI (fails closed).
+// 6. Codex on/status/off wires the SEA executable cleanly (MSIX uses the
+//    WindowsApps alias), and Pi/Jouzu on/off materialize and remove the guard.
 // The machine policy is removed again afterwards, pass or fail.
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
+import { PI_GUARD_CONFIG_FILE } from "../dist/agents/pi/guard-path.js";
 import { PACKAGE_MARKER } from "../dist/housekeeping/package-install.js";
 import {
   MACOS_POLICY_PATH,
@@ -98,24 +111,151 @@ const machinePolicy = {
   },
 }[process.platform];
 
-function aiand(executable, home, args) {
+function aiandEnv(home, extra = {}) {
+  return {
+    PATH: process.env.PATH,
+    SystemRoot: process.env.SystemRoot,
+    ...(process.env.LOCALAPPDATA ? { LOCALAPPDATA: process.env.LOCALAPPDATA } : {}),
+    HOME: home,
+    USERPROFILE: home,
+    AIAND_HOME: join(home, ".aiand"),
+    AIAND_CONFIG_DIR: join(home, "config"),
+    AIAND_SYSTEM_PROXY: "0",
+    NO_COLOR: "1",
+    CI: "1",
+    ...extra,
+  };
+}
+
+function aiand(executable, home, args, extraEnv = {}) {
   const result = spawnSync(executable, args, {
     encoding: "utf8",
     timeout: 60_000,
-    env: {
-      PATH: process.env.PATH,
-      SystemRoot: process.env.SystemRoot,
-      HOME: home,
-      USERPROFILE: home,
-      AIAND_HOME: join(home, ".aiand"),
-      AIAND_CONFIG_DIR: join(home, "config"),
-      AIAND_SYSTEM_PROXY: "0",
-      NO_COLOR: "1",
-      CI: "1",
-    },
+    env: aiandEnv(home, extraEnv),
   });
   if (result.error) throw result.error;
   return result;
+}
+
+function aiandAsync(executable, home, args, extraEnv = {}) {
+  return new Promise((resolve, reject) => {
+    execFile(
+      executable,
+      args,
+      { encoding: "utf8", timeout: 60_000, env: aiandEnv(home, extraEnv) },
+      (error, stdout, stderr) => {
+        if (error && typeof error.code !== "number") {
+          reject(error);
+          return;
+        }
+        resolve({ status: error ? error.code : 0, stdout, stderr });
+      },
+    );
+  });
+}
+
+async function smokeAgentWiring(executable, home, expectedPackage) {
+  const modelId = "zai-org/glm-5.3";
+  const server = createServer((req, res) => {
+    res.writeHead(req.url === "/v1/models" ? 200 : 404, { "Content-Type": "application/json" });
+    res.end(
+      JSON.stringify(
+        req.url === "/v1/models"
+          ? { data: [{ id: modelId, capabilities: ["tools"], reasoning_efforts: ["high"] }] }
+          : { error: "not found" },
+      ),
+    );
+    req.resume();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const jouzuHome = join(home, "jouzu");
+  const stubBin = join(home, "stub-bin");
+  mkdirSync(stubBin, { recursive: true });
+  for (const name of ["codex", "pi", "jouzu"]) {
+    if (process.platform === "win32") {
+      writeFileSync(
+        join(stubBin, `${name}.cmd`),
+        name === "codex"
+          ? "@echo off\r\necho codex-cli 0.177.0\r\n"
+          : "@echo off\r\necho 1.0.0\r\n",
+      );
+    } else {
+      const bin = join(stubBin, name);
+      writeFileSync(
+        bin,
+        name === "codex" ? "#!/bin/sh\necho 'codex-cli 0.177.0'\n" : "#!/bin/sh\necho '1.0.0'\n",
+      );
+      chmodSync(bin, 0o755);
+    }
+  }
+  const extraEnv = {
+    PATH: [stubBin, process.env.PATH].filter(Boolean).join(delimiter),
+    AIAND_API_KEY: "sk-smoke-package-000000",
+    AIAND_BASE_URL: baseUrl,
+    AIAND_ALLOW_KEY_TO: baseUrl,
+    JOUZU_HOME: jouzuHome,
+  };
+  try {
+    const codexOn = await aiandAsync(
+      executable,
+      home,
+      ["codex", "on", "--model", modelId],
+      extraEnv,
+    );
+    assert.equal(codexOn.status, 0, codexOn.stderr || codexOn.stdout);
+    const codexProfilePath = join(home, ".aiand", ".codex", "aiand.config.toml");
+    const codexProfile = readFileSync(codexProfilePath, "utf8");
+    assert.match(codexProfile, /^args = \["key", "export", "--for",/m);
+    assert.doesNotMatch(codexProfile, /index\.js/);
+    if (process.platform === "win32" && expectedPackage === "msix" && process.env.LOCALAPPDATA) {
+      const expectedAlias = win32.join(
+        process.env.LOCALAPPDATA,
+        "Microsoft",
+        "WindowsApps",
+        "aiand.exe",
+      );
+      assert.ok(
+        codexProfile.includes(`command = ${JSON.stringify(expectedAlias)}`),
+        `expected MSIX alias ${expectedAlias} in:\n${codexProfile}`,
+      );
+    }
+    const codexStatus = await aiandAsync(executable, home, ["codex", "status", "--json"], extraEnv);
+    assert.equal(codexStatus.status, 0, codexStatus.stderr || codexStatus.stdout);
+    assert.equal(JSON.parse(codexStatus.stdout).state, "on");
+    const codexOff = await aiandAsync(executable, home, ["codex", "off"], extraEnv);
+    assert.equal(codexOff.status, 0, codexOff.stderr || codexOff.stdout);
+    assert.equal(existsSync(codexProfilePath), false);
+    console.log("ok: codex on/status/off wired the SEA binary cleanly");
+
+    const expectedGuard = join(home, "config", PI_GUARD_CONFIG_FILE);
+    for (const [agent, settingsPath] of [
+      ["pi", join(home, ".aiand", ".pi", "agent", "settings.json")],
+      ["jouzu", join(jouzuHome, "agent", "settings.json")],
+    ]) {
+      const onRes = await aiandAsync(executable, home, [agent, "on", "--model", modelId], extraEnv);
+      assert.equal(onRes.status, 0, onRes.stderr || onRes.stdout);
+      assert.equal(existsSync(expectedGuard), true, `${agent} materialized ${expectedGuard}`);
+      const settings = JSON.parse(readFileSync(settingsPath, "utf8"));
+      assert.ok(
+        Array.isArray(settings.extensions) && settings.extensions.includes(expectedGuard),
+        `${agent} settings.json did not register ${expectedGuard}: ${JSON.stringify(settings)}`,
+      );
+      const offRes = await aiandAsync(executable, home, [agent, "off"], extraEnv);
+      assert.equal(offRes.status, 0, offRes.stderr || offRes.stdout);
+      if (existsSync(settingsPath)) {
+        const afterOff = JSON.parse(readFileSync(settingsPath, "utf8"));
+        assert.equal(afterOff.extensions?.includes(expectedGuard) ?? false, false);
+      }
+      console.log(`ok: ${agent} on/off materialized and removed ${PI_GUARD_CONFIG_FILE}`);
+    }
+  } finally {
+    await new Promise((resolve) => {
+      server.close(() => resolve());
+      server.closeAllConnections();
+    });
+  }
 }
 
 /** `aiand status --json --local`'s locks. Signed out (as here), status exits 1 with full JSON. */
@@ -128,7 +268,7 @@ function statusLocks(executable, home) {
   return JSON.parse(result.stdout).locks;
 }
 
-function main() {
+async function main() {
   const [executable, ...rest] = process.argv.slice(2);
   const expectedPackage = rest[rest.indexOf("--package") + 1];
   if (!executable || machinePolicy === undefined) {
@@ -176,6 +316,9 @@ function main() {
     assert.notEqual(closed.status, 0, "an unknown policy setting must stop the CLI");
     assert.match(closed.stderr, /unknown "notASetting" setting/);
     console.log("ok: an unknown machine policy setting fails closed");
+
+    machinePolicy.clear();
+    await smokeAgentWiring(executable, home, expectedPackage);
   } finally {
     machinePolicy.clear();
     rmSync(home, { recursive: true, force: true });
@@ -186,10 +329,8 @@ if (!existsSync(join(ROOT, "dist", "policy.js"))) {
   console.error("package-smoke: run npm run build first");
   process.exitCode = 1;
 } else {
-  try {
-    main();
-  } catch (error) {
+  main().catch((error) => {
     console.error(`package-smoke: ${error instanceof Error ? error.stack : String(error)}`);
     process.exitCode = 1;
-  }
+  });
 }

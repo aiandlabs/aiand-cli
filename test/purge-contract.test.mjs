@@ -7,7 +7,7 @@
 // `unrevoked_profiles`) reads what it printed. scripts/e2e.mjs runs the whole
 // purge the same way; this keeps the contract in `npm test`.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -20,6 +20,7 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import test, { after, before, describe } from "node:test";
 import { BIN, cliEnv, runCli, withTestEnv } from "./helpers.mjs";
+import { controlledNodePath, HAS_BASH } from "./installer-fixtures.mjs";
 
 const env = withTestEnv("aiand-purge-contract-", () => {});
 const root = join(import.meta.dirname, "..");
@@ -27,25 +28,45 @@ const installSh = readFileSync(join(root, "install.sh"), "utf8");
 const installPs1 = readFileSync(join(root, "install.ps1"), "utf8");
 
 /** The node program install.sh's `unrevoked_profiles` runs on stdin. */
-const PARSER = /unrevoked_profiles\(\) \{\n {2}node -e '([\s\S]*?)'\s*2>\/dev\/null\n\}/.exec(
-  installSh,
-)?.[1];
+const PARSER =
+  /unrevoked_profiles\(\) \{[\s\S]*?\n {2}node -e '([\s\S]*?)'\s*2>\/dev\/null\n\}/.exec(
+    installSh,
+  )?.[1];
+
+/** The POSIX awk fallback install.sh uses when `node` is absent or below minimum. */
+const AWK_FUNC = /purge_json_awk\(\) \{[\s\S]*?\n\}/.exec(installSh)?.[0];
+
+function parseVerdictRun(run) {
+  if (run.status === 2) return "unreadable";
+  assert.equal(run.status, 0, run.stderr);
+  return run.stdout.split("\n").filter(Boolean);
+}
 
 /**
  * install.sh's verdict on `text`: the profiles it calls unrevoked, or
- * "unreadable". `names` is what credentials.json listed before sign-out
+ * "unreadable". Runs both the node parser and the node-less awk fallback and
+ * asserts they agree. `names` is what credentials.json listed before sign-out
  * (AIAND_PURGE_NAMES).
  */
 function installerVerdict(text, names = []) {
-  assert.ok(PARSER, "found the parser in install.sh");
-  const run = spawnSync(process.execPath, ["-e", PARSER], {
+  assert.ok(PARSER, "found the node parser in install.sh");
+  const nodeRun = spawnSync(process.execPath, ["-e", PARSER], {
     input: text,
     encoding: "utf8",
     env: { ...process.env, AIAND_PURGE_NAMES: names.join("\n") },
   });
-  if (run.status === 2) return "unreadable";
-  assert.equal(run.status, 0, run.stderr);
-  return run.stdout.split("\n").filter(Boolean);
+  const nodeVerdict = parseVerdictRun(nodeRun);
+  if (HAS_BASH) {
+    assert.ok(AWK_FUNC, "found purge_json_awk in install.sh");
+    const awkRun = spawnSync("bash", ["-c", `${AWK_FUNC}\npurge_json_awk unrevoked`], {
+      input: text,
+      encoding: "utf8",
+      env: { ...process.env, AIAND_PURGE_NAMES: names.join("\n") },
+    });
+    const awkVerdict = parseVerdictRun(awkRun);
+    assert.deepEqual(awkVerdict, nodeVerdict, `awk fallback diverged from node on: ${text}`);
+  }
+  return nodeVerdict;
 }
 
 let gateway;
@@ -297,6 +318,124 @@ describe("a credential whose secret cannot be read (a locked keychain)", () => {
     assert.ok(existsSync(join(box.cfg, "config.json")), "kept the config dir");
     assert.ok(existsSync(checkout), "kept the checkout");
     assert.ok(existsSync(launcher), "kept the launcher");
+  });
+});
+
+describe("install.sh uninstall --purge without node on PATH", { skip: !HAS_BASH }, () => {
+  function seedInstalled(box) {
+    const checkout = join(box.home, ".aiand", "cli");
+    mkdirSync(checkout, { recursive: true });
+    writeFileSync(join(checkout, "package.json"), JSON.stringify({ name: "@aiand/cli" }));
+    writeFileSync(
+      join(checkout, ".aiand-installer-owned"),
+      "aiand-cli installer ownership marker\n",
+    );
+    const launcherDir = join(box.home, ".local", "bin");
+    mkdirSync(launcherDir, { recursive: true });
+    const launcher = join(launcherDir, "aiand");
+    // The launcher invokes an absolute path (like a prebuilt SEA executable),
+    // while install.sh itself runs with no `node` on PATH.
+    writeFileSync(
+      launcher,
+      `#!/bin/sh\n# aiand launcher (test stub)\nexec "${process.execPath}" "${BIN}" "$@"\n`,
+    );
+    chmodSync(launcher, 0o755);
+    return { checkout, launcher };
+  }
+
+  function runPurgeWithoutNode(box) {
+    const fixture = controlledNodePath(mkdtempSync(join(env.dir, "no-node-")), "none");
+    return new Promise((resolve, reject) => {
+      execFile(
+        "bash",
+        [join(root, "install.sh"), "uninstall", "--purge"],
+        {
+          env: {
+            ...process.env,
+            ...fixture.env,
+            PATH: fixture.path,
+            HOME: box.home,
+            USERPROFILE: box.home,
+            AIAND_HOME: box.home,
+            AIAND_CONFIG_DIR: box.cfg,
+            AIAND_API_KEY: undefined,
+            AIAND_KEY_STORAGE: "plaintext",
+            AIAND_BASE_URL: "http://127.0.0.1:9",
+            AIAND_AUTH_URL: undefined,
+            AIAND_DIR: undefined,
+            AIAND_UNINSTALL_FORCE: undefined,
+            AIAND_SOURCE: undefined,
+          },
+          encoding: "utf8",
+          timeout: 30_000,
+        },
+        (error, stdout, stderr) => {
+          if (error && typeof error.code !== "number") {
+            reject(error);
+            return;
+          }
+          resolve({ status: error ? error.code : 0, stdout, stderr });
+        },
+      );
+    });
+  }
+
+  test("revokes minted keys and removes checkout, launcher, and config dir without node", async () => {
+    const box = seed({
+      default: { origin: "device", refresh: "rt-ok-1" },
+      mine: { origin: "paste" },
+    });
+    const { checkout, launcher } = seedInstalled(box);
+    const run = await runPurgeWithoutNode(box);
+    assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
+    assert.equal(existsSync(box.cfg), false, "removed config dir");
+    assert.equal(existsSync(checkout), false, "removed checkout");
+    assert.equal(existsSync(launcher), false, "removed launcher");
+  });
+
+  test("aborts and deletes nothing when a revoke fails without node", async () => {
+    const box = seed({
+      default: { origin: "device", refresh: "rt-ok-1" },
+      work: { origin: "device", refresh: "rt-fail-2" },
+    });
+    const { checkout, launcher } = seedInstalled(box);
+    const run = await runPurgeWithoutNode(box);
+    assert.notEqual(run.status, 0, `${run.stdout}\n${run.stderr}`);
+    assert.match(run.stderr, /could not revoke the keys of:.*work/i);
+    assert.ok(existsSync(join(box.cfg, "credentials.json")), "kept failed revoke sign-in");
+    assert.ok(existsSync(checkout), "kept the checkout");
+    assert.ok(existsSync(launcher), "kept the launcher");
+  });
+
+  test("aborts and deletes nothing when credentials.json is malformed without node", async () => {
+    const box = seed({ default: { origin: "device", refresh: "rt-ok-1" } });
+    writeFileSync(join(box.cfg, "credentials.json"), "{not valid json");
+    const { checkout, launcher } = seedInstalled(box);
+    const run = await runPurgeWithoutNode(box);
+    assert.notEqual(run.status, 0, `${run.stdout}\n${run.stderr}`);
+    assert.match(run.stderr, /could not read .*credentials\.json/i);
+    assert.ok(existsSync(join(box.cfg, "credentials.json")), "kept credentials.json");
+    assert.ok(existsSync(checkout), "kept the checkout");
+    assert.ok(existsSync(launcher), "kept the launcher");
+  });
+
+  test("awk leftovers parser matches node leftovers parser including control-char sanitization", () => {
+    const payload = JSON.stringify({
+      keys_left_on_disk: ["/tmp/a\u001b[31mb"],
+      config_dir: { kept: ["credentials.json"], left: ["notes\u0007.txt"] },
+      problems: ["problem\u0085one"],
+    });
+    const awkRun = spawnSync("bash", ["-c", `${AWK_FUNC}\npurge_json_awk leftovers`], {
+      input: payload,
+      encoding: "utf8",
+    });
+    assert.equal(awkRun.status, 0, awkRun.stderr);
+    assert.deepEqual(awkRun.stdout.split("\n").filter(Boolean), [
+      "key\t/tmp/a?[31mb",
+      "kept\tcredentials.json",
+      "left\tnotes?.txt",
+      "problem\tproblem?one",
+    ]);
   });
 });
 
