@@ -1284,7 +1284,14 @@ function Fetch-ReleaseToStaging {
     # 'Stop' would throw on: collect both streams and replay stderr as text.
     $hadNodeUseEnvProxy = Test-Path env:NODE_USE_ENV_PROXY
     $prevNodeUseEnvProxy = $env:NODE_USE_ENV_PROXY
+    $hadNoProxy = Test-Path env:NO_PROXY
+    $prevNoProxy = $env:NO_PROXY
+    $hadNoProxyLower = Test-Path env:no_proxy
+    $prevNoProxyLower = $env:no_proxy
+    $loopbackBypass = '127.0.0.1,localhost,::1'
     $env:NODE_USE_ENV_PROXY = '1'
+    $env:NO_PROXY = if ($prevNoProxy) { "$prevNoProxy,$loopbackBypass" } else { $loopbackBypass }
+    $env:no_proxy = if ($prevNoProxyLower) { "$prevNoProxyLower,$loopbackBypass" } else { $loopbackBypass }
     $ErrorActionPreference = 'Continue'
     $lines = @()
     $code = 1
@@ -1294,6 +1301,8 @@ function Fetch-ReleaseToStaging {
         throw
     } finally {
         if ($hadNodeUseEnvProxy) { $env:NODE_USE_ENV_PROXY = $prevNodeUseEnvProxy } else { Remove-Item env:NODE_USE_ENV_PROXY -ErrorAction SilentlyContinue }
+        if ($hadNoProxy) { $env:NO_PROXY = $prevNoProxy } else { Remove-Item env:NO_PROXY -ErrorAction SilentlyContinue }
+        if ($hadNoProxyLower) { $env:no_proxy = $prevNoProxyLower } else { Remove-Item env:no_proxy -ErrorAction SilentlyContinue }
     }
     $ErrorActionPreference = 'Stop'
     $version = ''

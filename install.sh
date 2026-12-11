@@ -1215,7 +1215,10 @@ fetch_release_to_staging() {
   if [[ -n "${SUMS_PIN}" ]]; then
     args+=("--sums-sha256=${SUMS_PIN}")
   fi
-  if ! RELEASE_VERSION="$(NODE_USE_ENV_PROXY=1 node --disable-warning=UNDICI-EHPA "${DOWNLOAD_DIR}/fetch-release.cjs" "${args[@]}")" || [[ -z "${RELEASE_VERSION}" ]]; then
+  local loopback_bypass="127.0.0.1,localhost,::1"
+  local eff_no_proxy="${NO_PROXY:+${NO_PROXY},}${loopback_bypass}"
+  local eff_no_proxy_lower="${no_proxy:+${no_proxy},}${loopback_bypass}"
+  if ! RELEASE_VERSION="$(NO_PROXY="${eff_no_proxy}" no_proxy="${eff_no_proxy_lower}" NODE_USE_ENV_PROXY=1 node --disable-warning=UNDICI-EHPA "${DOWNLOAD_DIR}/fetch-release.cjs" "${args[@]}")" || [[ -z "${RELEASE_VERSION}" ]]; then
     echo "error: no verified release was installed; the existing installation was left unchanged." >&2
     exit 1
   fi

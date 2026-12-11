@@ -9,7 +9,6 @@ import {
   writeFileSync,
 } from "node:fs";
 import http from "node:http";
-import net from "node:net";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import {
@@ -358,7 +357,7 @@ for (const [file, kind, skip] of HOSTS) {
     }
   });
 
-  test(`${file} routes fetch-release.cjs through HTTP_PROXY via NODE_USE_ENV_PROXY=1`, {
+  test(`${file} keeps loopback fetches direct and routes non-loopback HTTPS through HTTPS_PROXY`, {
     skip,
   }, async () => {
     const c = caseDir();
@@ -366,57 +365,61 @@ for (const [file, kind, skip] of HOSTS) {
     const sockets = new Set();
     const proxy = http.createServer((req, res) => {
       proxied.push(`HTTP ${req.url}`);
-      const target = new URL(req.url);
-      const upstream = http.get(
-        { host: target.hostname, port: target.port, path: `${target.pathname}${target.search}` },
-        (up) => {
-          res.writeHead(up.statusCode ?? 502, up.headers);
-          up.pipe(res);
-        },
-      );
-      upstream.on("error", () => res.writeHead(502).end());
+      res.writeHead(502).end();
     });
-    proxy.on("connect", (req, clientSocket, head) => {
+    proxy.on("connect", (req, clientSocket) => {
       proxied.push(`CONNECT ${req.url}`);
-      const [host, portText] = String(req.url).split(":");
-      const upstream = net.connect(Number(portText), host, () => {
-        clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
-        if (head.length > 0) upstream.write(head);
-        upstream.pipe(clientSocket);
-        clientSocket.pipe(upstream);
-      });
       sockets.add(clientSocket);
-      sockets.add(upstream);
-      const cleanup = () => {
-        sockets.delete(clientSocket);
-        sockets.delete(upstream);
-      };
-      clientSocket.on("close", cleanup);
-      upstream.on("close", cleanup);
-      upstream.on("error", () => clientSocket.destroy());
-      clientSocket.on("error", () => upstream.destroy());
+      clientSocket.on("close", () => sockets.delete(clientSocket));
+      clientSocket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
     });
     await new Promise((resolve) => proxy.listen(0, "127.0.0.1", resolve));
     try {
       const version = nextVersion();
       publishToDouble(double, version);
       const proxyUrl = `http://127.0.0.1:${proxy.address().port}`;
-      const targetHost = new URL(double.base).host;
-      const run = await runInstaller(kind, c.dir, {
+      const direct = await runInstaller(kind, c.dir, {
         env: {
           ...releaseEnv(version),
           HTTP_PROXY: proxyUrl,
           http_proxy: proxyUrl,
+          HTTPS_PROXY: proxyUrl,
+          https_proxy: proxyUrl,
           NO_PROXY: "",
           no_proxy: "",
           NODE_USE_ENV_PROXY: undefined,
         },
       });
-      assert.equal(run.status, 0, run.stderr);
-      assert.equal(packageAt(run.home).version, version);
+      assert.equal(direct.status, 0, direct.stderr);
+      assert.equal(packageAt(direct.home).version, version);
+      assert.equal(
+        proxied.length,
+        0,
+        `expected loopback fetches to bypass HTTP_PROXY, saw: ${proxied.join(", ")}`,
+      );
+
+      // Non-loopback HTTPS mirror fetches route through HTTPS_PROXY via NODE_USE_ENV_PROXY=1.
+      const c2 = caseDir();
+      try {
+        await runInstaller(kind, c2.dir, {
+          args: ["--mirror", "https://mirror.example.invalid/releases"],
+          env: {
+            AIAND_INSTALL_NPM_REGISTRY: `${double.base}/npm`,
+            AIAND_VERSION: version,
+            HTTPS_PROXY: proxyUrl,
+            https_proxy: proxyUrl,
+            NO_PROXY: "",
+            no_proxy: "",
+            NODE_OPTIONS: "",
+            NODE_USE_ENV_PROXY: undefined,
+          },
+        });
+      } finally {
+        c2.cleanup();
+      }
       assert.ok(
-        proxied.some((entry) => entry.includes(targetHost)),
-        `expected fetch-release.cjs requests through proxy to ${targetHost}, saw: ${proxied.join(", ")}`,
+        proxied.includes("CONNECT mirror.example.invalid:443"),
+        `expected non-loopback HTTPS fetch to CONNECT via HTTPS_PROXY, saw: ${proxied.join(", ")}`,
       );
     } finally {
       for (const socket of sockets) socket.destroy();
