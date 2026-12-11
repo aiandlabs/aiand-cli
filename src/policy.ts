@@ -1,4 +1,5 @@
 import { lstatSync, readFileSync } from "node:fs";
+import { userInfo } from "node:os";
 import { CliError } from "./cli/errors.js";
 import { isLocale, type Locale } from "./cli/i18n.js";
 import { isVerbosity, type Verbosity } from "./cli/verbosity.js";
@@ -228,20 +229,17 @@ export function readLinuxPolicy(options?: {
   return validatePolicySettings(path, Object.entries(parsed as Record<string, unknown>));
 }
 
-export async function readMacOSPolicy(options?: {
-  path?: string;
-  fileSystem?: Pick<PolicyFileSystem, "lstat">;
-  run?: (
-    command: string,
-    args: string[],
-    options: { timeoutMs: number },
-  ) => Promise<{ code: number | null; stdout: string }>;
-}): Promise<LoadedPolicy> {
-  const path = options?.path ?? MACOS_POLICY_PATH;
-  const fileSystem = options?.fileSystem ?? {
-    lstat: (filePath: string) => lstatSync(filePath),
-  };
+type MacOSPolicyRunner = (
+  command: string,
+  args: string[],
+  options: { timeoutMs: number },
+) => Promise<{ code: number | null; stdout: string }>;
 
+async function readMacOSPolicyFile(
+  path: string,
+  fileSystem: Pick<PolicyFileSystem, "lstat">,
+  run: MacOSPolicyRunner,
+): Promise<LoadedPolicy> {
   let stats: ReturnType<PolicyFileSystem["lstat"]>;
   try {
     stats = fileSystem.lstat(path);
@@ -257,7 +255,6 @@ export async function readMacOSPolicy(options?: {
     throw new CliError(`Managed policy "${path}" must be a regular file owned by root.`);
   }
 
-  const run = options?.run ?? runTool;
   let result: { code: number | null; stdout: string };
   try {
     result = await run("/usr/bin/plutil", ["-convert", "json", "-o", "-", path], {
@@ -281,6 +278,32 @@ export async function readMacOSPolicy(options?: {
   }
 
   return validatePolicySettings(path, Object.entries(parsed as Record<string, unknown>));
+}
+
+export async function readMacOSPolicy(options?: {
+  path?: string;
+  /** Override only the user plist location, for hermetic tests. */
+  userPath?: string;
+  /** Defaults to node:os userInfo; used when userPath is absent. */
+  userInfo?: () => { username: string };
+  fileSystem?: Pick<PolicyFileSystem, "lstat">;
+  run?: MacOSPolicyRunner;
+}): Promise<LoadedPolicy> {
+  const path = options?.path ?? MACOS_POLICY_PATH;
+  const userPath =
+    options?.userPath ??
+    `/Library/Managed Preferences/${(options?.userInfo ?? userInfo)().username}/com.aiand.cli.plist`;
+  const fileSystem = options?.fileSystem ?? {
+    lstat: (filePath: string) => lstatSync(filePath),
+  };
+  const run = options?.run ?? runTool;
+
+  const user = await readMacOSPolicyFile(userPath, fileSystem, run);
+  const device = await readMacOSPolicyFile(path, fileSystem, run);
+  return {
+    settings: { ...user.settings, ...device.settings },
+    sources: { ...user.sources, ...device.sources },
+  };
 }
 
 const WINDOWS_POLICY_TIMEOUT_MS = 10_000;
