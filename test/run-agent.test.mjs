@@ -97,8 +97,8 @@ function launcherEnv(captureRoot, extraEnv = {}) {
   return Object.fromEntries(Object.entries(raw).filter(([, v]) => v !== undefined));
 }
 
-const stubCli = (args, extraEnv, captureRoot) =>
-  runCli(["run-agent", ...args], { env: launcherEnv(captureRoot, extraEnv) });
+const stubCli = (args, extraEnv, captureRoot, cwd) =>
+  runCli(["run-agent", ...args], { env: launcherEnv(captureRoot, extraEnv), cwd });
 
 // Sessionless env for direct run() calls: no key and an empty config dir, so
 // a missing validation would surface as NotLoggedIn instead.
@@ -146,6 +146,50 @@ describe("run-agent launcher", () => {
       assert.match(readFileSync(join(capture, "capture.args"), "utf8"), /^--version\n/);
     } finally {
       rmSync(capture, { recursive: true, force: true });
+    }
+  });
+
+  // #5129
+  test("run-agent OpenCode enforces project baseURL and still launches after it is removed", async () => {
+    plantCaptureStub("opencode");
+    const repo = mkdtempSync(join(env.dir, "opencode-project-run-agent-"));
+    const nested = join(repo, "packages", "app");
+    const overridePath = join(repo, "opencode.json");
+    mkdirSync(nested, { recursive: true });
+    mkdirSync(join(repo, ".git"));
+
+    for (const baseURL of ["http://127.0.0.1:9/v1", "{file:project-gateway}"]) {
+      const capture = captureDir();
+      try {
+        writeFileSync(
+          overridePath,
+          JSON.stringify({ provider: { aiand: { options: { baseURL } } } }),
+        );
+
+        const refused = await stubCli(["opencode", "--", "--version"], {}, capture, nested);
+        assert.equal(refused.code, 1, refused.stderr);
+        assert.equal(refused.stdout, "");
+        assert.ok(refused.stderr.includes(overridePath), refused.stderr);
+        assert.match(refused.stderr, /baseURL/);
+        assert.match(refused.stderr, /session key/);
+        for (const suffix of ["args", "env"]) {
+          assert.equal(
+            existsSync(join(capture, `capture.${suffix}`)),
+            false,
+            `${baseURL}: OpenCode was not spawned`,
+          );
+        }
+
+        rmSync(overridePath);
+        const launched = await stubCli(["opencode", "--", "--version"], {}, capture, nested);
+        assert.equal(launched.code, 42, launched.stderr);
+        assert.deepEqual(readFileSync(join(capture, "capture.args"), "utf8").trim().split("\n"), [
+          "--version",
+        ]);
+      } finally {
+        rmSync(overridePath, { force: true });
+        rmSync(capture, { recursive: true, force: true });
+      }
     }
   });
 

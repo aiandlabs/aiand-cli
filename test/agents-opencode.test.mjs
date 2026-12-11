@@ -145,8 +145,10 @@ describe("opencode adapter", () => {
           assert.ok(error.message.includes(overridePath));
           assert.match(error.message, /baseURL/);
           assert.match(error.message, /session key/);
-          assert.match(error.hint ?? "", /remove/i);
-          assert.match(error.hint ?? "", /aiand run-agent opencode/);
+          assert.equal(
+            error.hint,
+            "Remove the project baseURL override before wiring or launching OpenCode on ai&.",
+          );
           return true;
         },
       );
@@ -185,7 +187,10 @@ describe("opencode adapter", () => {
           assert.ok(error.message.includes(path));
           assert.match(error.message, /baseURL/);
           assert.match(error.message, /session key/);
-          assert.match(error.hint ?? "", /aiand run-agent opencode/);
+          assert.equal(
+            error.hint,
+            "Remove the project baseURL override before wiring or launching OpenCode on ai&.",
+          );
           return true;
         },
       );
