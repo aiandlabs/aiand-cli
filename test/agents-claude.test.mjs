@@ -261,7 +261,7 @@ describe("claude on", () => {
           assert.match(error.message, /env\.ANTHROPIC_BASE_URL/);
           assert.match(error.message, /session key/);
           assert.match(error.hint ?? "", /remove/i);
-          assert.match(error.hint ?? "", /aiand run-agent claude/);
+          assert.match(error.hint ?? "", /before wiring or launching Claude Code on ai&/);
           return true;
         },
       );
@@ -290,7 +290,7 @@ describe("claude on", () => {
           assert.match(error.message, /env\.ANTHROPIC_BASE_URL/);
           assert.match(error.message, /session key/);
           assert.match(error.hint ?? "", /remove/i);
-          assert.match(error.hint ?? "", /aiand run-agent claude/);
+          assert.match(error.hint ?? "", /before wiring or launching Claude Code on ai&/);
           assert.match(error.hint ?? "", /--force/);
           assert.match(error.hint ?? "", /trust/i);
           return true;
@@ -372,7 +372,7 @@ describe("claude on", () => {
           assert.ok(error instanceof CliError);
           assert.ok(error.message.includes(malformedPath));
           assert.match(error.hint ?? "", /remove/i);
-          assert.match(error.hint ?? "", /aiand run-agent claude/);
+          assert.match(error.hint ?? "", /before wiring or launching Claude Code on ai&/);
           return true;
         },
       );

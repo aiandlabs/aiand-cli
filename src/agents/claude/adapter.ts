@@ -549,6 +549,7 @@ export const claudeAdapter: AgentAdapter = {
     return true;
   },
   async sessionLaunch(input: SessionLaunchInput) {
+    await enableGuard({ force: false });
     // Works with no prior `on`: `--settings` layers a throwaway 0600 file over
     // the user's settings, and Claude Code loads the token from it. Without
     // subprocess environment scrubbing Claude Code exports that env block, key
