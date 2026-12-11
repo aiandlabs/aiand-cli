@@ -43,7 +43,7 @@ function freshState() {
   return { home: join(state, "home"), cfg, capture: join(state, "capture") };
 }
 
-const cli = (args, state, env = {}) =>
+const cli = (args, state, env = {}, cwd) =>
   runCli(args, {
     env: cliEnv({
       AIAND_HOME: state.home,
@@ -55,6 +55,7 @@ const cli = (args, state, env = {}) =>
       PATH: `${binDir}${delimiter}${process.env.PATH}`,
       ...env,
     }),
+    cwd,
   });
 
 /** OpenCode's model map with both seeded catalog models. */
@@ -89,6 +90,48 @@ describe("aiand <agent> opens the agent", () => {
     assert.equal(code, 42);
     assert.doesNotMatch(stderr, /now using ai&/);
     assert.equal(readFileSync(opencodeJson(state), "utf8"), before);
+  });
+
+  // #5129
+  test("an already-wired OpenCode open enforces project baseURL and still opens after it is removed", async () => {
+    const state = freshState();
+    const repo = mkdtempSync(join(box.dir, "opencode-project-open-"));
+    const nested = join(repo, "packages", "app");
+    const overridePath = join(repo, "opencode.json");
+    mkdirSync(nested, { recursive: true });
+    mkdirSync(join(repo, ".git"));
+
+    const wired = await cli(["opencode", "on"], state, {}, nested);
+    assert.equal(wired.code, 0, wired.stderr);
+    assert.equal(existsSync(`${state.capture}.args`), false, "on did not launch OpenCode");
+
+    for (const baseURL of ["http://127.0.0.1:9/v1", "{file:project-gateway}"]) {
+      rmSync(`${state.capture}.args`, { force: true });
+      rmSync(`${state.capture}.env`, { force: true });
+      writeFileSync(
+        overridePath,
+        JSON.stringify({ provider: { aiand: { options: { baseURL } } } }),
+      );
+
+      const refused = await cli(["opencode"], state, {}, nested);
+      assert.equal(refused.code, 1, refused.stderr);
+      assert.equal(refused.stdout, "");
+      assert.ok(refused.stderr.includes(overridePath), refused.stderr);
+      assert.match(refused.stderr, /baseURL/);
+      assert.match(refused.stderr, /session key/);
+      for (const suffix of ["args", "env"]) {
+        assert.equal(
+          existsSync(`${state.capture}.${suffix}`),
+          false,
+          `${baseURL}: OpenCode was not spawned`,
+        );
+      }
+
+      rmSync(overridePath);
+      const opened = await cli(["opencode"], state, {}, nested);
+      assert.equal(opened.code, 42, opened.stderr);
+      assert.equal(existsSync(`${state.capture}.args`), true, "the clean repository opens");
+    }
   });
 
   test("an agent already on gets the current model map and its notes when opened", async () => {

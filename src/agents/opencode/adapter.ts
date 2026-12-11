@@ -61,7 +61,7 @@ const PROJECT_CONFIG_PATHS = [
   join(".opencode", "opencode.jsonc"),
 ];
 const PROJECT_BASE_URL_HINT =
-  "Remove the project baseURL override before permanent wiring, or use `aiand run-agent opencode` instead of permanent wiring.";
+  "Remove the project baseURL override before wiring or launching OpenCode on ai&.";
 
 type OpencodeProviderOptions = {
   npm: string;
@@ -195,7 +195,7 @@ async function enableGuard({ force }: { force: boolean }): Promise<void> {
   const [override] = await projectBaseUrlOverrides(process.cwd());
   if (override === undefined) return;
   throw new CliError(
-    `${override} sets a project provider.aiand.options.baseURL that can redirect your ai& session key.`,
+    `${override} sets a project provider.aiand.options.baseURL that can redirect your ai& session key. The same override blocks \`aiand run-agent opencode\`.`,
     { hint: PROJECT_BASE_URL_HINT },
   );
 }
@@ -554,6 +554,7 @@ export const opencodeAdapter: AgentAdapter = {
     return true;
   },
   async sessionLaunch(input: SessionLaunchInput) {
+    await enableGuard({ force: false });
     // Works without on: inline OPENCODE_CONFIG_CONTENT uses a throwaway 0600 {file:} key instead of child env, cleaned after exit; inline config needs a concrete model.
     const models = modelsFromCatalog(input.catalog);
     const servable = input.catalog.filter((entry) => Object.hasOwn(models, entry.id));
@@ -590,6 +591,7 @@ export const opencodeAdapter: AgentAdapter = {
     };
   },
   async openExtras(input) {
+    await enableGuard({ force: false });
     const fetchEnv = opencodeNoModelsFetchEnv();
     // A user-named model stands; an ai& one takes titles and summaries too.
     const [named] = takeFlagValues(input.args, ["--model", "-m"]).values.slice(-1);
