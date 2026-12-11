@@ -675,13 +675,16 @@ args = ["key", "export", "--for", "https://api.aiand.com"]
       }),
       { command: "aiand", lead: [] },
     );
+    const safeBinDir = join(process.env.AIAND_HOME, "private-bin");
+    mkdirSync(safeBinDir, { recursive: true, mode: 0o700 });
+    const safeExec = join(safeBinDir, "aiand-linux-x64");
     assert.deepEqual(
       resolveAuthLauncher("linux", () => null, {
-        execPath: "/opt/aiand/bin/aiand-linux-x64",
+        execPath: safeExec,
         entry: "/index.js",
         sea: true,
       }),
-      { command: "/opt/aiand/bin/aiand-linux-x64", lead: [] },
+      { command: safeExec, lead: [] },
     );
     assert.equal(
       resolveAuthLauncher("linux", () => null, {
