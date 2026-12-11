@@ -102,18 +102,24 @@ test("latest resolves the main head and its commit-pinned installer", async () =
   assert.deepEqual(requests.map(endpoint), ["/repos/NousResearch/hermes-agent/commits/main"]);
 });
 
-test("latest falls back to git ls-remote when the GitHub API rate-limits (403/429)", async () => {
+test("latest falls back to git info/refs over HTTPS when the GitHub API rate-limits (403/429)", async () => {
+  const refsUrl = "http://127.0.0.1:9/hermes-agent.git/info/refs?service=git-upload-pack";
+  const pkt = (line) => `${(line.length + 4).toString(16).padStart(4, "0")}${line}`;
+  const pktLine = `${pkt("# service=git-upload-pack\n")}0000${pkt(`${MAIN_COMMIT} refs/heads/main\n`)}0000`;
   for (const status of [403, 429]) {
-    let gitCalls = 0;
+    const requested = [];
     const descriptor = await resolveHermesRelease("latest", {
       apiBaseUrl: `${API}/`,
-      fetchImpl: fixtureFetch({ message: "API rate limit exceeded" }, [], status),
-      gitLsRemote: async () => {
-        gitCalls += 1;
-        return MAIN_COMMIT;
+      gitRefsUrl: refsUrl,
+      fetchImpl: async (url) => {
+        requested.push(String(url));
+        if (String(url) === refsUrl) {
+          return new Response(pktLine, { status: 200 });
+        }
+        return jsonResponse({ message: "API rate limit exceeded" }, status);
       },
     });
-    assert.equal(gitCalls, 1);
+    assert.deepEqual(requested, [`${API}/commits/main`, refsUrl]);
     assert.equal(descriptor.commit, MAIN_COMMIT);
     assert.equal(descriptor.installerUrl, `${RAW_INSTALLERS}/${MAIN_COMMIT}/scripts/install.sh`);
     assert.equal(descriptor.installerSha256, null);
@@ -122,8 +128,11 @@ test("latest falls back to git ls-remote when the GitHub API rate-limits (403/42
   await assert.rejects(
     resolveHermesRelease("latest", {
       apiBaseUrl: `${API}/`,
-      fetchImpl: fixtureFetch({ message: "rate limited" }, [], 403),
-      gitLsRemote: async () => "not-a-sha",
+      gitRefsUrl: refsUrl,
+      fetchImpl: async (url) =>
+        String(url) === refsUrl
+          ? new Response("0000not-a-valid-ref", { status: 200 })
+          : jsonResponse({ message: "rate limited" }, 403),
     }),
     /40-character sha/i,
   );
