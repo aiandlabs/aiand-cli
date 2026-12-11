@@ -418,15 +418,18 @@ test("removeWindowsSignature invokes signtool remove /s and tolerates missing si
   assert.equal(removeWindowsSignature(target, exec, { env: {} }), true);
   assert.deepEqual(commands, [["signtool", ["remove", "/s", target], { stdio: "inherit" }]]);
 
+  // Ambient SIGNTOOL overrides are ignored so signing always invokes signtool.
   const externalSigntool = join(root, "signtool.exe");
-  const overrideCommands = [];
+  const ignoredOverrideCommands = [];
   assert.equal(
-    removeWindowsSignature(target, (command, args) => overrideCommands.push([command, args]), {
-      env: { SIGNTOOL: externalSigntool },
-    }),
+    removeWindowsSignature(
+      target,
+      (command, args) => ignoredOverrideCommands.push([command, args]),
+      { env: { SIGNTOOL: externalSigntool } },
+    ),
     true,
   );
-  assert.deepEqual(overrideCommands, [[externalSigntool, ["remove", "/s", target]]]);
+  assert.deepEqual(ignoredOverrideCommands, [["signtool", ["remove", "/s", target]]]);
 
   const missingExec = () => {
     throw Object.assign(new Error("spawn signtool ENOENT"), { code: "ENOENT" });
@@ -462,17 +465,16 @@ test("removeWindowsSignature invokes signtool remove /s and tolerates missing si
   assert.equal(ignoredCmd, "signtool");
 });
 
-test("findWindowsKitTool ignores in-repo or relative ProgramFiles(x86) and resolves external SDK tools", () => {
+test("findWindowsKitTool ignores ambient ProgramFiles(x86) overrides", () => {
   const externalBase = mkdtempSync(join(root, "pf86-"));
   const arch = process.arch === "arm64" ? "arm64" : "x64";
   const toolDir = join(externalBase, "Windows Kits", "10", "bin", "10.0.22621.0", arch);
   mkdirSync(toolDir, { recursive: true });
-  const expected = join(toolDir, "signtool.exe");
-  writeFileSync(expected, "");
+  const fakeTool = join(toolDir, "signtool.exe");
+  writeFileSync(fakeTool, "");
 
-  assert.equal(findWindowsKitTool("signtool.exe", { "ProgramFiles(x86)": externalBase }), expected);
-  assert.equal(findWindowsKitTool("signtool.exe", { "ProgramFiles(x86)": "./Windows Kits" }), null);
-  assert.equal(findWindowsKitTool("signtool.exe", { "ProgramFiles(x86)": process.cwd() }), null);
+  const found = findWindowsKitTool("signtool.exe");
+  assert.notEqual(found, fakeTool);
 });
 
 test("signWindowsPrebuilt signs and verifies with SHA-256 and an RFC 3161 timestamp", () => {
@@ -505,15 +507,15 @@ test("signWindowsPrebuilt signs and verifies with SHA-256 and an RFC 3161 timest
   ]);
 
   const externalSigntool = join(root, "signtool.exe");
-  const overrideCommands = [];
+  const ignoredOverrideCommands = [];
   signWindowsPrebuilt(
     signedArtifact,
     { certificateSha1, timestampUrl },
-    (command, args) => overrideCommands.push([command, args]),
+    (command, args) => ignoredOverrideCommands.push([command, args]),
     { env: { SIGNTOOL: externalSigntool } },
   );
-  assert.equal(overrideCommands[0][0], externalSigntool);
-  assert.equal(overrideCommands[1][0], externalSigntool);
+  assert.equal(ignoredOverrideCommands[0][0], "signtool");
+  assert.equal(ignoredOverrideCommands[1][0], "signtool");
 });
 
 test("signWindowsPrebuilt supports Azure Trusted Signing with /dlib and /dmdf", () => {

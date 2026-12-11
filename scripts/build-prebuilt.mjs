@@ -151,49 +151,38 @@ function codesign(...args) {
   execFileSync("codesign", args, { stdio: "inherit" });
 }
 
-export function findWindowsKitTool(tool, env = process.env) {
-  const envProgramFiles = env["ProgramFiles(x86)"];
-  if (envProgramFiles !== undefined && !isAbsoluteExternalPath(envProgramFiles)) {
-    return null;
-  }
-  const programFiles =
-    envProgramFiles !== undefined ? envProgramFiles.trim() : "C:\\Program Files (x86)";
-  const kits = join(programFiles, "Windows Kits", "10", "bin");
-  const versions = existsSync(kits)
-    ? readdirSync(kits)
+const WINDOWS_KITS_ROOT = "C:\\Program Files (x86)\\Windows Kits\\10\\bin";
+
+export function findWindowsKitTool(tool) {
+  const versions = existsSync(WINDOWS_KITS_ROOT)
+    ? readdirSync(WINDOWS_KITS_ROOT)
         .filter((name) => /^10\.\d+\.\d+\.\d+$/.test(name))
         .sort((a, b) => a.localeCompare(b, "en", { numeric: true }))
     : [];
   const host = process.arch === "arm64" ? "arm64" : "x64";
   for (const version of versions.reverse()) {
     for (const arch of [host, "x64", "x86"]) {
-      const candidate = join(kits, version, arch, tool);
-      if (existsSync(candidate) && isAbsoluteExternalPath(candidate)) return candidate;
+      const candidate = join(WINDOWS_KITS_ROOT, version, arch, tool);
+      if (existsSync(candidate)) return candidate;
     }
   }
   return null;
 }
 
-function runWindowsSignTool(
-  args,
-  exec = execFileSync,
-  { env = process.env, platform = process.platform } = {},
-) {
-  const envSigntool = env.SIGNTOOL?.trim();
-  const command = envSigntool && isAbsoluteExternalPath(envSigntool) ? envSigntool : "signtool";
+function runWindowsSignTool(args, exec = execFileSync, { platform = process.platform } = {}) {
+  const command = "signtool";
   try {
     exec(command, args, { stdio: "inherit" });
     return command;
   } catch (error) {
     if (
-      command === "signtool" &&
       platform === "win32" &&
       error &&
       typeof error === "object" &&
       "code" in error &&
       error.code === "ENOENT"
     ) {
-      const sdkTool = findWindowsKitTool("signtool.exe", env);
+      const sdkTool = findWindowsKitTool("signtool.exe");
       if (sdkTool !== null) {
         exec(sdkTool, args, { stdio: "inherit" });
         return sdkTool;
