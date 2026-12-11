@@ -230,6 +230,15 @@ export async function logout(opts: LogoutOptions = {}): Promise<void> {
     // profile in wired.json does not establish ownership. Codex holds no key,
     // so its disable() checks the profile stored in its auth command instead.
     const candidates = new Set((await wiredFor(profile.name)).map(({ agent }) => agent));
+    if (candidates.size === 0) {
+      err(
+        style.dim(
+          `Profile "${profile.name}" is not the active profile ("${loadConfig().profile}"); baked keys were left in place in agent configs. Switch to it and log out again to strip them.`,
+        ),
+      );
+    }
+    const activeCredential =
+      candidates.size > 0 ? await loadCredential(loadConfig().profile) : undefined;
     for (const adapter of AGENTS) {
       if (adapter.launcherOnly || !candidates.has(adapter.id)) continue;
       try {
@@ -238,6 +247,9 @@ export async function logout(opts: LogoutOptions = {}): Promise<void> {
           if (result?.stripped) await forgetWired(adapter.id);
           continue;
         }
+        // The same key cannot distinguish a non-active wiring from one now
+        // serving the active profile.
+        if (activeCredential?.access_token === credential.access_token) continue;
         const ownsKey = await adapter.refreshKey?.({
           apiKey: credential.access_token,
           previousKey: credential.access_token,

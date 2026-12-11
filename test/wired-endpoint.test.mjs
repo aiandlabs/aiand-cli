@@ -274,6 +274,49 @@ describe("logout strips only the logged-out profile's baked key", () => {
     }
   });
 
+  test("logout --profile keeps wiring that could belong to the active profile", async () => {
+    const box = sandbox("aiand-wired-logout-shared-");
+    try {
+      box.writeConfig({ default: {}, other: {} });
+      box.writeCredential("default", "sk-shared", PROD);
+      box.writeCredential("other", "sk-shared", PROD);
+      box.wireOpencode("sk-shared");
+      box.recordWired(PROD, "other");
+      const configBefore = readFileSync(box.opencode, "utf8");
+      const wiredBefore = readFileSync(box.cfg("wired.json"), "utf8");
+
+      const r = await runCli(["logout", "--profile", "other"], { env: box.env });
+
+      assert.equal(r.code, 0, r.stderr);
+      assert.equal(readFileSync(box.opencode, "utf8"), configBefore);
+      assert.equal(readFileSync(box.cfg("wired.json"), "utf8"), wiredBefore);
+      assert.equal(box.credentials().other, undefined);
+      assert.equal(box.credentials().default.origin, "paste");
+    } finally {
+      rmSync(box.dir, { recursive: true, force: true });
+    }
+  });
+
+  test("logout --profile reports agent keys it cannot identify", async () => {
+    const box = sandbox("aiand-wired-logout-unrecorded-");
+    try {
+      box.writeConfig({ default: {}, other: {} });
+      box.writeCredential("default", "sk-default", PROD);
+      box.writeCredential("other", "sk-other", PROD);
+      box.wireOpencode("sk-other");
+
+      const r = await runCli(["logout", "--profile", "other"], { env: box.env });
+
+      assert.equal(r.code, 0, r.stderr);
+      assert.match(r.stderr, /not the active profile.*left in place/);
+      assert.equal(box.bakedKey(), "sk-other");
+      assert.equal(box.credentials().other, undefined);
+      assert.equal(box.credentials().default.origin, "paste");
+    } finally {
+      rmSync(box.dir, { recursive: true, force: true });
+    }
+  });
+
   test("logout --profile preserves a key rebaked to the active profile when wired.json is stale", async () => {
     const box = sandbox("aiand-wired-logout-stale-");
     try {
