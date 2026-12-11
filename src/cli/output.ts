@@ -80,6 +80,8 @@ const ESC_CODE = 0x1b;
 const DEL = 0x7f;
 const C1_CSI = 0x9b;
 const C1_ST = 0x9c;
+const LINE_SEP = 0x2028;
+const PARA_SEP = 0x2029;
 
 const isHighSurrogate = (code: number): boolean => code >= 0xd800 && code <= 0xdbff;
 const isLowSurrogate = (code: number): boolean => code >= 0xdc00 && code <= 0xdfff;
@@ -239,7 +241,7 @@ export class TerminalSanitizer {
       this.pendingCr = true;
       return prefix;
     }
-    if (code === LF) return prefix + this.newline();
+    if (code === LF || code === LINE_SEP || code === PARA_SEP) return prefix + this.newline();
     if (code === TAB) return prefix + (this.singleLine ? " " : "\t");
     if (code === ESC_CODE) {
       this.state = "esc";

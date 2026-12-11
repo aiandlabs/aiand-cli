@@ -30,7 +30,7 @@ export type DriftPromptIO = {
 export function reasonLabel(reason: DriftReason | undefined, policySource?: string): string {
   switch (reason) {
     case "managed_policy":
-      return `blocked by managed policy (${policySource ?? "managed policy"})`;
+      return `blocked by managed policy (${policySource ? safeLine(policySource) : "managed policy"})`;
     case "org_policy":
       return "blocked by your organization's model policy (Settings → Models)";
     default:

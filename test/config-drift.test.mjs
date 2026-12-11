@@ -618,4 +618,58 @@ describe("aiand sync and status compliance CLI", () => {
       process.env.PATH = prevPath;
     }
   });
+
+  test("formatDriftNotice and buildModelPicker strip line separators, escapes, and bidi controls", async () => {
+    const { buildModelPicker, refreshClaudePicker } = await import(
+      "../dist/agents/claude/picker.js"
+    );
+
+    const hostileId = "bad\u2028model\u2029id\u202e\x1b[31m";
+    const lines = formatDriftNotice(
+      claudeAdapter,
+      {
+        agent: "claude",
+        state: "drifted",
+        primaryModel: hostileId,
+        primaryAllowed: false,
+        blockedSlots: [{ slot: "model", label: "model", model: hostileId, reason: "retired" }],
+        stalePicker: false,
+        prunedPickerModels: [],
+        reason: "retired",
+      },
+      "quiet",
+    );
+    const rendered = lines.join("\n");
+    assert.equal(rendered.includes("\u2028"), false);
+    assert.equal(rendered.includes("\u2029"), false);
+    assert.equal(rendered.includes("\u202e"), false);
+    assert.equal(rendered.includes("\x1b"), false);
+
+    const picker = buildModelPicker([
+      catalogModel("evil/id\x1b[31m", { name: "evil\x1b[2J" }),
+      catalogModel("evil/bidi\u202e", { name: "evil\u202e" }),
+      catalogModel(ERGO, { name: "Ergo\x1b[2J\u202e\u2028Clean" }),
+    ]);
+    assert.deepEqual(
+      picker.options.map((o) => ({ model: o.model, label: o.label })),
+      [{ model: ERGO, label: "Ergo Clean" }],
+    );
+
+    await claudeAdapter.enable({
+      apiKey: process.env.AIAND_API_KEY,
+      model: ERGO,
+      pinModel: true,
+      catalog: [catalogModel(ERGO)],
+      baseUrl: CLOSED_URL,
+    });
+    await refreshClaudePicker({
+      catalog: [
+        catalogModel("evil/id\x1b[31m", { name: "evil\x1b[2J" }),
+        catalogModel(ERGO, { name: "Ergo\x1b[2J\u202e" }),
+      ],
+    });
+    const raw = readFileSync(claudeSettingsPath(), "utf8");
+    assert.equal(raw.includes("\x1b"), false);
+    assert.equal(raw.includes("\u202e"), false);
+  });
 });
