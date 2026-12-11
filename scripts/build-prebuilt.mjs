@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync } from "node:fs";
 import { chmod, copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { builtinModules } from "node:module";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve, win32 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { inject } from "postject";
@@ -19,14 +19,31 @@ function isAbsoluteExternalPath(value, root = ROOT) {
   const isWinAbs = /^[A-Za-z]:[\\/]/.test(trimmed);
   if (!isWinAbs && !isAbsolute(trimmed)) return false;
   if (!isWinAbs) {
-    const rel = relative(resolve(root), resolve(trimmed));
+    const resolvedRoot = resolve(root);
+    const resolvedVal = resolve(trimmed);
+    const rel = relative(resolvedRoot, resolvedVal);
     if (rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))) return false;
+    if (existsSync(resolvedVal) && existsSync(resolvedRoot)) {
+      const realRel = relative(realpathSync(resolvedRoot), realpathSync(resolvedVal));
+      if (realRel === "" || (!realRel.startsWith("..") && !isAbsolute(realRel))) return false;
+    }
   } else {
-    const normRoot = resolve(root).replaceAll("/", "\\").toLowerCase();
-    const normVal = trimmed.replaceAll("/", "\\").toLowerCase();
+    const normRoot = win32.normalize(resolve(root)).toLowerCase().replace(/\\+$/, "");
+    const normVal = win32.normalize(trimmed).toLowerCase().replace(/\\+$/, "");
     if (normVal === normRoot || normVal.startsWith(`${normRoot}\\`)) return false;
   }
   return true;
+}
+
+export function resolveMacOSEntitlements(env = process.env) {
+  const raw = env.AIAND_MACOS_ENTITLEMENTS;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (trimmed !== "" && isAbsoluteExternalPath(trimmed)) {
+      return trimmed;
+    }
+  }
+  return MACOS_ENTITLEMENTS;
 }
 const SEA_SENTINEL = "NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2";
 const NODE_BUILTINS = builtinModules.flatMap((name) =>
@@ -130,12 +147,13 @@ function codesign(...args) {
 }
 
 export function findWindowsKitTool(tool, env = process.env) {
-  const kits = join(
-    env["ProgramFiles(x86)"] ?? "C:\\Program Files (x86)",
-    "Windows Kits",
-    "10",
-    "bin",
-  );
+  const envProgramFiles = env["ProgramFiles(x86)"];
+  if (envProgramFiles !== undefined && !isAbsoluteExternalPath(envProgramFiles)) {
+    return null;
+  }
+  const programFiles =
+    envProgramFiles !== undefined ? envProgramFiles.trim() : "C:\\Program Files (x86)";
+  const kits = join(programFiles, "Windows Kits", "10", "bin");
   const versions = existsSync(kits)
     ? readdirSync(kits)
         .filter((name) => /^10\.\d+\.\d+\.\d+$/.test(name))
@@ -145,7 +163,7 @@ export function findWindowsKitTool(tool, env = process.env) {
   for (const version of versions.reverse()) {
     for (const arch of [host, "x64", "x86"]) {
       const candidate = join(kits, version, arch, tool);
-      if (existsSync(candidate)) return candidate;
+      if (existsSync(candidate) && isAbsoluteExternalPath(candidate)) return candidate;
     }
   }
   return null;

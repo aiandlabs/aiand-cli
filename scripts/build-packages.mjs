@@ -42,8 +42,8 @@ import { basename, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import {
-  MACOS_ENTITLEMENTS,
   macOSSigningFromEnv,
+  resolveMacOSEntitlements,
   signWindowsPrebuilt,
   windowsSigningFromEnv,
 } from "./build-prebuilt.mjs";
@@ -399,7 +399,7 @@ async function buildPkg({ binaries, out, env }) {
         // The hardened runtime refuses V8's run-time code generation unless
         // the entitlements plist grants it.
         "--entitlements",
-        env.AIAND_MACOS_ENTITLEMENTS?.trim() || MACOS_ENTITLEMENTS,
+        signing.entitlements ?? resolveMacOSEntitlements(env),
         executable,
       ]);
     }

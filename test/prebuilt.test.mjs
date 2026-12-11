@@ -16,9 +16,11 @@ import { basename, join } from "node:path";
 import test, { after, before, beforeEach } from "node:test";
 import {
   buildPrebuilt,
+  findWindowsKitTool,
   MACOS_ENTITLEMENTS,
   macOSSigningFromEnv,
   removeWindowsSignature,
+  resolveMacOSEntitlements,
   seaConfiguration,
   signMacOSPrebuilt,
   signWindowsPrebuilt,
@@ -277,6 +279,20 @@ test("macOSSigningFromEnv accepts complete configuration and rejects partial or 
       notaryIssuer: "00000000-0000-0000-0000-000000000000",
     },
   );
+  assert.equal(
+    resolveMacOSEntitlements({ AIAND_MACOS_ENTITLEMENTS: customEntitlements }),
+    customEntitlements,
+  );
+  assert.equal(
+    resolveMacOSEntitlements({ AIAND_MACOS_ENTITLEMENTS: "./custom.plist" }),
+    MACOS_ENTITLEMENTS,
+  );
+  assert.equal(
+    resolveMacOSEntitlements({
+      AIAND_MACOS_ENTITLEMENTS: join(process.cwd(), "packaging", "macos", "entitlements.plist"),
+    }),
+    MACOS_ENTITLEMENTS,
+  );
 });
 
 test("packaging/macos/entitlements.plist grants only the V8 hardened-runtime entitlements", () => {
@@ -427,6 +443,19 @@ test("removeWindowsSignature invokes signtool remove /s and tolerates missing si
     { required: false, platform: "linux", env: { SIGNTOOL: "./tools/signtool.exe" } },
   );
   assert.equal(ignoredCmd, "signtool");
+});
+
+test("findWindowsKitTool ignores in-repo or relative ProgramFiles(x86) and resolves external SDK tools", () => {
+  const externalBase = mkdtempSync(join(root, "pf86-"));
+  const arch = process.arch === "arm64" ? "arm64" : "x64";
+  const toolDir = join(externalBase, "Windows Kits", "10", "bin", "10.0.22621.0", arch);
+  mkdirSync(toolDir, { recursive: true });
+  const expected = join(toolDir, "signtool.exe");
+  writeFileSync(expected, "");
+
+  assert.equal(findWindowsKitTool("signtool.exe", { "ProgramFiles(x86)": externalBase }), expected);
+  assert.equal(findWindowsKitTool("signtool.exe", { "ProgramFiles(x86)": "./Windows Kits" }), null);
+  assert.equal(findWindowsKitTool("signtool.exe", { "ProgramFiles(x86)": process.cwd() }), null);
 });
 
 test("signWindowsPrebuilt signs and verifies with SHA-256 and an RFC 3161 timestamp", () => {
