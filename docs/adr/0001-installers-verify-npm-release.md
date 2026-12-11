@@ -281,3 +281,14 @@ hour ahead of the clock, and nothing is published for it.
   a shell script can't do without new tooling. This prebuilt slice adds no
   signature verification, notarization, release attestation verification, or
   npm sha512 for a binary npm does not serve. Those remain separate concerns.
+
+## Update (1.0)
+
+Releases starting at `1.0.0` attach additional verified assets alongside the
+npm tarball, installer scripts, and per-platform prebuilt executables: Windows
+MSI and MSIX installers (`x64` and `arm64`), a universal macOS `.pkg`,
+`aiand-policy-templates-<version>.zip`, `aiand-winget-<version>.zip`, and
+per-platform offline bundles (`aiand-offline-<version>-<platform>.{zip,tar.gz}`
+with `SHA256SUMS.offline`). All release assets remain hashed in `SHA256SUMS`
+(or `SHA256SUMS.offline` for the offline bundles) and validated by
+`scripts/release.mjs` before a draft release is published.

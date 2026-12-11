@@ -228,8 +228,9 @@ allowedAgents  HKLM\Software\Policies\aiand\cli
 A setting that is absent is not managed. Every string must be non-empty, with
 no spaces around it.
 
-`aiand status` reports every setting above as locked as soon as it is set, and
-the CLI enforces all seven settings.
+`aiand status` reports every setting above as locked as soon as it is set: the
+CLI enforces all nine settings, and `install.sh` / `install.ps1` read
+`downloadMirror` directly from the same administrator-owned locations.
 
 ### Bad policy stops the CLI
 
@@ -300,6 +301,8 @@ administrator, can write the values directly:
 ```powershell
 reg add HKLM\Software\Policies\aiand\cli /v allowedAgents /t REG_MULTI_SZ /d "claude\0opencode" /f
 reg add HKLM\Software\Policies\aiand\cli /v telemetry /t REG_DWORD /d 0 /f
+reg add HKLM\Software\Policies\aiand\cli /v verbosity /t REG_SZ /d "normal" /f
+reg add HKLM\Software\Policies\aiand\cli /v language /t REG_SZ /d "en" /f
 ```
 
 ### macOS: configuration profile
@@ -328,7 +331,9 @@ Write `/etc/aiand/policy.json` as root, mode `0644`, with one JSON object:
 {
   "baseUrl": "https://api.aiand.com",
   "allowedAgents": ["claude", "opencode"],
-  "telemetry": false
+  "telemetry": false,
+  "verbosity": "normal",
+  "language": "en"
 }
 ```
 

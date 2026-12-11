@@ -111,7 +111,7 @@ release-assets.githubusercontent.com
 
 確認したバージョン(aiand がインストールするもの): `0.165.0`
 
-`aiand` プロファイルは `[otel] metrics_exporter = "none"` と `[analytics] enabled = false` を設定するため、Codex はメトリクスや分析データを OpenAI に送信しません。ai& の利用に OpenAI へのサインインは不要です。
+`aiand` プロファイルは `[otel] metrics_exporter = "none"` と `[analytics] enabled = false` を設定するため、Codex はメトリクスや分析データを OpenAI に送信しません。Codex `0.174` 以降（`0.177+` を含む）では Statsig の機能フラグ確認を抑止するため `[features] statsig_gates = false` も設定し、このキーを拒否する `0.174` 未満では自動的に省略します。ai& の利用に OpenAI へのサインインは不要です。
 
 | ホスト | 用途 | 要否 | 無効にする方法 |
 | --- | --- | --- | --- |
@@ -145,7 +145,7 @@ release-assets.githubusercontent.com
 
 確認したバージョン(aiand がインストールするもの): `18.4.4`
 
-ローカルの小型モデルの重み(`huggingface.co`)は、ローカルモデルのロールを選んだ場合だけダウンロードされます。タイトル生成には ai& のモデルが使われます。
+ローカルの小型モデルの重み(`huggingface.co`)は、ローカルモデルのロールを選んだ場合だけダウンロードされます。タイトル生成には ai& のモデルが使われます。`aiand omp` と `aiand run-agent omp` のセッションオーバーレイは `startup.checkUpdate` と 6 つの未認証サードパーティ起動時検出プロバイダーも無効化し、起動したセッションが ai& 以外の外部エンドポイントに接続しないようにします。
 
 | ホスト | 用途 | 要否 | 無効にする方法 |
 | --- | --- | --- | --- |

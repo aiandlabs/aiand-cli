@@ -7,8 +7,8 @@
 
 | Channel | npm dist-tag | What it is | Version looks like |
 | --- | --- | --- | --- |
-| stable | `latest` | A release: tagged, with a changelog section and a GitHub release | `0.9.0` |
-| next | `next` | The newest build of `main` that passed CI | `0.9.1-next.20261128090503.g1a2b3c4` |
+| stable | `latest` | A release: tagged, with a changelog section and a GitHub release | `1.1.0` |
+| next | `next` | The newest build of `main` that passed CI | `1.1.1-next.20261211090503.g1a2b3c4` |
 
 Use stable unless you want a fix before it is released, or want to try what is
 coming. A next build passed the same CI as a release, but nobody has picked it
@@ -40,7 +40,7 @@ From a saved copy of the script, the flag works on both:
 shell that a project's `.envrc` or dev container set up cannot switch an
 install onto next.
 
-The next channel needs Node 22 or newer. There are no prebuilt executables for
+The next channel needs Node 22.21 or newer. There are no prebuilt executables for
 it, so on a machine without Node the installer stops and changes nothing.
 
 ## Stay on it, or go back

@@ -1,6 +1,6 @@
 # Contributing
 
-Node 22+, TypeScript, plain `tsc`, zero runtime dependencies. Domain
+Node 22.21+, TypeScript, plain `tsc`, zero runtime dependencies. Domain
 vocabulary lives in [CONTEXT.md](CONTEXT.md); use its terms in code, docs,
 and commit messages.
 
@@ -57,7 +57,21 @@ npm run check:dist                  # asserts on the built binary
 npm run check:public                # repository hygiene checks
 node scripts/e2e.mjs                # agent-adapter and uninstall changes
 node scripts/install-behavior.mjs   # install.sh / install.ps1 changes
+node scripts/policy-metaharness/run.mjs  # 4-phase policy metaharness across all 8 launchable agents
 ```
+
+### Writing Japanese strings (`msg(en, ja)`)
+
+User-facing terminal copy uses `msg(en, ja)` from `src/cli/i18n.ts` so English
+and Japanese stay in sync with zero runtime dependencies:
+
+- Keep commands, agent IDs, aliases, flags, config paths, exit codes, and all
+  `--json` keys and enum values in English across locales.
+- Provide concise, natural Japanese alongside every new user-facing notice,
+  prompt, or help block.
+- Keep `docs/*.md` and `docs/*.ja.md` in structural parity (matching heading
+  counts per level and fenced code blocks); `test/docs-parity.test.mjs`
+  enforces this in CI.
 
 `npm test` preloads `test/setup.mjs`, which keeps the run off your machine:
 no browser opens, the OS keychain is stubbed out, and `fetch` to anything but
@@ -114,6 +128,17 @@ when coverage goes up; never lower it to land a change.
   events. Fork pull requests get no secrets and skip it.
 - `installer` / `installer-windows`: a real install into an isolated home on
   Ubuntu and Windows, `scripts/install-behavior.mjs`, and uninstall.
+- `packages` (`windows` x64/arm64, `macos`): builds and install-tests the MSI,
+  MSIX, macOS pkg, winget manifests, and policy templates with managed policy
+  applied.
+- Policy verification metaharness (`scripts/policy-metaharness/run.mjs`):
+  verifies clean launch, config drift, managed policy, and offline fail-closed
+  behavior across all 8 launchable coding agents against a strict egress double
+  (also supports `--live-binaries` against real agent binaries).
+- Nightly real-binary compatibility audits (`claude-contract.yml`,
+  `opencode-codex-nightly.yml`, `copilot-nightly.yml`, `omp-nightly.yml`,
+  `pi-jouzu-model-audit.yml`, `hermes-nightly.yml`): verify `stable`, `latest`,
+  and `next` upstream agent releases against `aiand`.
 - `npm audit` (daily, not per PR): advisories and registry signatures for the
   installed toolchain.
 
@@ -177,8 +202,11 @@ approval, downloads that tarball, and stops unless its sha256 and sha512 match
 what the build job reported. It then publishes exactly that tarball to npm,
 waits until npm serves the same sha512, and creates the GitHub release with
 that version's changelog section as its notes and `SHA256SUMS`, `install.sh`,
-and `install.ps1` as assets. The installers refuse a release with no
-`SHA256SUMS`, so don't create or edit a release by hand.
+`install.ps1`, the prebuilt executables, the Windows MSI/MSIX and macOS pkg
+installers, `aiand-policy-templates-<version>.zip`, `aiand-winget-<version>.zip`,
+and the per-platform offline bundles (`SHA256SUMS.offline`) as assets. The
+installers refuse a release with no `SHA256SUMS`, so don't create or edit a
+release by hand.
 
 If a run dies after `npm publish` (npm slow to serve the version, or the
 release step failing), re-run the workflow. A version already on npm with no
@@ -191,7 +219,9 @@ first run always takes the build job's tarball, and if the draft release
 already holds a tarball of that name it has to be byte-identical to it, or the
 run stops and says so. (Delete the asset from the draft release, after
 finding out who attached it, to go on.) The release is published only when the
-draft holds exactly the tarball, `SHA256SUMS`, `install.sh` and `install.ps1`;
+draft holds the validated release manifest (tarball, `SHA256SUMS`, `install.sh`,
+`install.ps1`, prebuilt executables, enterprise packages, policy/winget zips,
+and offline bundles);
 any other asset on it stops the run before anything is published, and the
 error names what to remove with `gh release delete-asset`. The workflow also pins an exact
 Node version, so a later run packs on the same toolchain; bump it deliberately.

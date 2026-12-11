@@ -10,7 +10,7 @@ Every agent takes the same commands:
 | --- | --- |
 | `aiand <agent>` | Open the agent on ai&. Wires it first if it is not wired yet |
 | `aiand <agent> on` | Wire the agent permanently, so the plain binary uses ai& |
-| `aiand <agent> status` | Show what the agent is actually configured to use |
+| `aiand <agent> status` | Show what the agent is actually configured to use, with per-slot compliance (`✓ allowed` / `✗ blocked`) |
 | `aiand <agent> off` | Remove exactly what aiand added |
 | `aiand run-agent <agent>` | Use ai& for one session and write nothing to the agent's config |
 | `aiand restore <agent> --force` | Put the agent's config back byte for byte as it was before aiand first touched it |
@@ -60,6 +60,12 @@ turn them off).
   relative entry (such as `./node_modules/.bin`) is dropped, because it would
   resolve to the folder you are standing in, where a cloned repository could
   plant the program the agent runs. Give the agent's tools as absolute paths.
+- Before launching a wired agent, aiand checks every configured model slot and
+  picker list against your organization's allowed catalog and any managed
+  policy. Picker-only drift is pruned automatically; blocked slots pause with a
+  confirmation menu so your active model is never switched silently. Reconcile
+  all wired agents at once with `aiand sync`. See
+  [Models, Policy, and Config Drift](models-and-policy.md).
 - When your key rotates, aiand updates the agents it wired, so they keep
   working without another `on`. It does so only for an agent wired for the
   same API endpoint as the key, and only where the agent still holds the key
@@ -111,11 +117,21 @@ that project file: its per-session inline config keeps the ai& endpoint in the
 session overlay, so project routing cannot replace it, and permanent user config
 is left alone.
 
+Both `on` and `aiand run-agent opencode` deny reads of files carrying the
+session key and shell commands starting with `aiand key export*`. Existing
+`bash` and `read` permission rules are preserved, and `off` restores the
+original permission object when you have not edited it. This string-pattern
+rule is not a full shell sandbox.
+
 Both `on` and `aiand run-agent opencode` set `permission.webfetch` to `"ask"`, so
 OpenCode requires approval before fetching a URL. An existing `"deny"` stays
 denied, while an existing `"allow"` becomes `"ask"`. If you have not edited the
 permission object, `off` restores its original value; a later edit is left in
 place with a note.
+
+Launched sessions (`aiand opencode` and `aiand run-agent opencode`) also set
+`OPENCODE_DISABLE_MODELS_FETCH=1` so OpenCode does not fetch external model
+lists at startup.
 
 This approval rule is not an OS credential sandbox or a network sandbox. It only
 controls OpenCode's web-fetch permission, not other programs or network paths.
@@ -158,8 +174,9 @@ mode's safety checks to the Sonnet slot.
   and safety checks a separate model. A re-run of `on`, and `aiand claude`
   sessions, keep a `--model` choice; a profile model is followed as it
   changes.
-- **You did not:** every slot gets the default model from aiand's preferred
-  order, so Claude Code still sends requests to one model only unless you pass
+- **You did not:** every slot gets the default model from the
+  [curated default preference order](models-and-policy.md#default-model-preference-order),
+  so Claude Code still sends requests to one model only unless you pass
   `--fast-model <id>`.
 
 `aiand claude --model <id>` (one session) does the same for that session.
@@ -293,7 +310,10 @@ come along.
   Plan Mode too, and turns off Codex's hosted tools (web search, image
   generation and the like), which ai& does not run.
 - **No metrics or analytics to OpenAI.** The profile sets
-  `[otel] metrics_exporter = "none"` and `[analytics] enabled = false`.
+  `[otel] metrics_exporter = "none"` and `[analytics] enabled = false`. When
+  installed Codex is `0.174` or newer (including `0.177+`), aiand also writes
+  `[features] statsig_gates = false` to suppress Statsig feature-flag calls; on
+  Codex `< 0.174`, which rejects that key, aiand omits it automatically.
 - **Your changes survive.** A model or level you pick in Codex's `/model` stays
   across another `on`; pass `--model <id>` to switch. Settings of your own in
   the profile survive `on` and `off`.
@@ -380,7 +400,9 @@ through another interpreter, or every other route to the key-bearing
 
 One-session launches keep session history in omp's own session dir, including
 its XDG location (`$XDG_DATA_HOME/omp/sessions`) when omp was migrated with
-`omp config init-xdg`.
+`omp config init-xdg`. Session overlays also set `startup.checkUpdate: false`
+and disable six unauthenticated third-party startup discovery providers so
+launched sessions do not dial external endpoints outside ai&.
 
 ## GitHub Copilot CLI
 

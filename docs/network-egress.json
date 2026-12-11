@@ -80,8 +80,8 @@
       "agent": true,
       "version": "0.165.0",
       "note": {
-        "en": "The `aiand` profile sets `[otel] metrics_exporter = \"none\"` and `[analytics] enabled = false`, so Codex sends no metrics or analytics to OpenAI. It uses ai& with no OpenAI sign-in.",
-        "ja": "`aiand` プロファイルは `[otel] metrics_exporter = \"none\"` と `[analytics] enabled = false` を設定するため、Codex はメトリクスや分析データを OpenAI に送信しません。ai& の利用に OpenAI へのサインインは不要です。"
+        "en": "The `aiand` profile sets `[otel] metrics_exporter = \"none\"` and `[analytics] enabled = false`, so Codex sends no metrics or analytics to OpenAI. On Codex `>= 0.174` (including `0.177+`), aiand also sets `[features] statsig_gates = false` to suppress Statsig feature-flag checks; on older releases (`< 0.174`) that reject the key, aiand omits it automatically. It uses ai& with no OpenAI sign-in.",
+        "ja": "`aiand` プロファイルは `[otel] metrics_exporter = \"none\"` と `[analytics] enabled = false` を設定するため、Codex はメトリクスや分析データを OpenAI に送信しません。Codex `0.174` 以降（`0.177+` を含む）では Statsig の機能フラグ確認を抑止するため `[features] statsig_gates = false` も設定し、このキーを拒否する `0.174` 未満では自動的に省略します。ai& の利用に OpenAI へのサインインは不要です。"
       }
     },
     {
@@ -106,8 +106,8 @@
       "agent": true,
       "version": "18.4.4",
       "note": {
-        "en": "Local tiny-model weights (`huggingface.co`) are downloaded only when you choose a local model role. Title generation uses the ai& model.",
-        "ja": "ローカルの小型モデルの重み(`huggingface.co`)は、ローカルモデルのロールを選んだ場合だけダウンロードされます。タイトル生成には ai& のモデルが使われます。"
+        "en": "Local tiny-model weights (`huggingface.co`) are downloaded only when you choose a local model role. Title generation uses the ai& model. `aiand omp` and `aiand run-agent omp` session overlays also disable `startup.checkUpdate` and six unauthenticated third-party startup discovery providers so launched sessions do not dial external endpoints outside ai&.",
+        "ja": "ローカルの小型モデルの重み(`huggingface.co`)は、ローカルモデルのロールを選んだ場合だけダウンロードされます。タイトル生成には ai& のモデルが使われます。`aiand omp` と `aiand run-agent omp` のセッションオーバーレイは `startup.checkUpdate` と 6 つの未認証サードパーティ起動時検出プロバイダーも無効化し、起動したセッションが ai& 以外の外部エンドポイントに接続しないようにします。"
       }
     },
     {

@@ -6,11 +6,11 @@
 
 `aiand` は ai& の推論 API を使うためのコマンドラインツールです。ブラウザでサインインし、そのあとで Claude Code、OpenCode、Codex などのコーディングエージェントを ai& につなぎます。プロキシやデーモンは使いません。プロンプトの送信、モデルと料金の一覧表示、リクエストと使用量の確認もできます。
 
-ガイド: [docs.aiand.com/ja/cli](https://docs.aiand.com/ja/cli/)
+ガイド: [docs.aiand.com/ja/cli](https://docs.aiand.com/ja/cli/) · 概要: [code.aiand.com](https://code.aiand.com/)
 
 ## クイックスタート
 
-1. **インストールします。** Node.js 22 以降が必要です。
+1. **インストールします。** ビルド済みバイナリのインストーラーでは Node.js は不要です。npm でインストールする場合は Node.js 22.21 以降が必要です。
 
    macOS と Linux:
 
@@ -49,7 +49,7 @@
 
 ## 対応エージェント
 
-ai& CLI は次のコーディングエージェントで使えます。
+ai& CLI は 8 つのコーディングエージェントと GitHub Copilot デスクトップアプリに対応しています。
 
 | エージェント | コマンド | `on` コマンドが変更するもの |
 | --- | --- | --- |
@@ -99,11 +99,35 @@ aiand claude status              # Claude Code の現在の接続先を確認す
 aiand claude off                 # Anthropic のモデルに戻す
 ```
 
-- **`aiand claude on`** は、ゲートウェイの URL、API キー、モデルの設定を `~/.claude/settings.json`(または `$CLAUDE_CONFIG_DIR/settings.json`)に書き込みます。以降は、すべての `claude` が ai& を使います。モデルを選ぶには `--model <id>` を付けます。
+- **`aiand claude on`** は、ゲートウェイの URL、API キー、モデルの設定を `~/.claude/settings.json`(または `$CLAUDE_CONFIG_DIR/settings.json`)に書き込みます。以降は、すべての `claude` が ai& を使います。モデルを選ぶには `--model <id>` を付けます。指定すると、バックグラウンド呼び出しを含め、Claude Code のすべてのリクエストがそのモデルへ送られます。
 - **すでに開いているセッションも切り替わります。** Claude Code は `on` と `off` を実行中のセッションにも反映します。`on` を実行するとすぐに ai& に切り替わり、`off` を実行すると元に戻ります。`off` は、実行中のセッションが設定を読み込み直すまで約 3 秒かかります。それでも ai& から応答するセッションは、`/exit` のあと `claude --continue` で開き直してください。
 - **元に戻すには** `aiand claude off` を実行します。aiand が追加した内容だけを削除し、ご自身の編集は残します。`aiand restore claude --force` を実行すると、aiand が最初に変更する前のファイルにそのまま戻せます。
 
 Claude Code をつないでいる間、API キーは `settings.json` に保存されます。このファイルを dotfiles のリポジトリに含めないでください。`on` が変更するその他の内容(コンテキストサイズ、`/model` の一覧、WebSearch)は [docs/agents.ja.md](https://github.com/aiandlabs/aiand-cli/blob/main/docs/agents.ja.md#claude-code) にあります。
+
+## 組織のモデルポリシーへの準拠
+
+組織が利用可能なモデルを制限している場合、`aiand` は設定時および毎回起動前に許可リストを強制します。
+
+- **ポリシー準拠の既定値:** `--model` を省略すると、`aiand` は米国ホストの非中国系既定モデル群（`meta/muse-spark-open`、`amazon-fmr/ergo`、`google/gemma-4-31b-it`、`openai/gpt-oss-120b`、`motif-technologies/motif-3`）を組織のライブカタログで絞り込んで選択します。Claude Code では `--fast-model` を明示しない限り、バックグラウンド・サブエージェント・自動モードの安全性チェックを含む全スロットが選択モデルに揃います。
+- **起動前のドリフト検出と `aiand sync`:** 接続済みエージェントの起動前に、全スロットを組織カタログおよび管理ポリシーと照合します。ピッカーのみのドリフトは自動で整理され、ブロック中のスロットがある場合は 1 キー操作の確認メニューと展開可能な**詳細を表示**ビューで一時停止します（アクティブモデルを暗黙に切り替えることはありません）。全エージェントをまとめて同期するには `aiand sync`（CI では `aiand sync --check`）を実行します。
+- **スロット別の準拠状態:** `aiand status` はエージェント単位で `確認済み`（`verified`）または `要同期`（`needs sync`）を表示し、`aiand <agent> status` は各スロットの横に `✓ 許可` / `✗ ブロック`（`✓ allowed` / `✗ blocked`）を表示します。
+
+詳細（既定順位、キー別キャッシュとオフライン時のフェイルクローズ、5 つのドリフトケース、`aiand sync`、詳細度レベル）:
+[docs/models-and-policy.ja.md](docs/models-and-policy.ja.md)。
+
+## 言語設定
+
+`aiand` は外部依存なしで英語（`en`）と日本語（`ja`）のランタイム出力に対応しています。
+
+```bash
+aiand --lang ja status            # コマンド単位
+export AIAND_LANG=ja              # 現在のシェル
+aiand config set language ja      # アクティブなプロファイル
+```
+
+IT 管理者は管理ポリシーの `language` でも既定言語を指定できます。コマンド名、フラグ、終了コード、`--json` 出力はすべてのロケールで英語のまま不変です。詳細な優先順位（`LC_ALL`、`LC_MESSAGES`、`LANG`）:
+[docs/language.ja.md](docs/language.ja.md)。
 
 ## サインイン
 
@@ -261,10 +285,11 @@ pwsh -ExecutionPolicy Bypass -File "$env:USERPROFILE\.aiand\cli\install.ps1" uni
 | `aiand login` / `logout` | このマシンのセッションを開始 / 終了 |
 | `aiand logout --all` | このマシンから ai& のすべてのキーと設定を削除 |
 | `aiand whoami` | ID、組織、キーの有効期限 |
-| `aiand status` | サインイン状態、キーの保存先、各エージェントの接続状態 |
+| `aiand status` | サインイン状態、キーの保存先、各エージェントの接続・準拠状態（`確認済み` / `要同期`） |
+| `aiand sync` | 接続済みエージェントを組織・管理ポリシーと照合し、ドリフトしたスロットを同期 |
 | `aiand code` | OpenCode を ai& で開く(必要なら先に設定) |
 | `aiand <agent>` | コーディングエージェントを同様に ai& で開く |
-| `aiand <agent> on\|off\|status` | コーディングエージェントを ai& につなぐ / 解除する |
+| `aiand <agent> on\|off\|status` | コーディングエージェントの接続・解除・スロット別の準拠状態（`✓ 許可` / `✗ ブロック`）を確認 |
 | `aiand init` | インストール済みのエージェントを検出して、まとめて接続を設定 |
 | `aiand run-agent <agent>` | 1 回のセッションだけ、エージェントを ai& で実行 |
 | `aiand restore <agent> --force` | エージェントの設定を aiand の導入前の状態に戻す |
@@ -337,7 +362,7 @@ pwsh -ExecutionPolicy Bypass -File "$env:USERPROFILE\.aiand\cli\install.ps1" uni
 | command:whoami | `--json` | - | no | サインイン中の ID 情報を機械可読形式で出力 |
 | command:whoami | `--local` | - | no | API を呼ばずキャッシュ済みの ID 情報を読み込み |
 | command:whoami | `--profile` | - | yes | 特定のプロファイルの ID 情報を表示 |
-| command:run | `--model` | `-m` | yes | 呼び出すモデルを指定（既定はカタログの推奨モデル） |
+| command:run | `--model` | `-m` | yes | 呼び出すモデルを指定 |
 | command:run | `--system` | - | yes | システムプロンプトを指定 |
 | command:run | `--max-tokens` | - | yes | 生成する最大トークン数を指定 |
 | command:run | `--temperature` | - | yes | 生成の温度を指定 |
@@ -348,7 +373,7 @@ pwsh -ExecutionPolicy Bypass -File "$env:USERPROFILE\.aiand\cli\install.ps1" uni
 | command:run | `--no-stream` | - | no | 応答全体を待ってから出力 |
 | command:run | `--json` | - | no | API の生のレスポンスを出力 |
 | command:run | `--quiet` | `-q` | no | 統計フッターを非表示 |
-| command:chat | `--model` | `-m` | yes | 呼び出すモデルを指定（既定はカタログの推奨モデル） |
+| command:chat | `--model` | `-m` | yes | 呼び出すモデルを指定 |
 | command:chat | `--system` | - | yes | セッションのシステムプロンプトを指定 |
 | command:chat | `--max-tokens` | - | yes | 生成する最大トークン数を指定 |
 | command:chat | `--temperature` | - | yes | 生成の温度を指定 |
@@ -407,56 +432,56 @@ pwsh -ExecutionPolicy Bypass -File "$env:USERPROFILE\.aiand\cli\install.ps1" uni
 | command:key | `--base-url` | - | yes | 別の API エンドポイントを指定 |
 | command:key | `--for` | - | yes | キーの送信先 API オリジンを指定（保存済みログインの発行先と一致する必要あり） |
 | command:key | `--help` | `-h` | no | このヘルプを表示 |
-| agent:opencode | `--model` | - | yes | エージェントからのすべてのリクエストに使うモデルを指定（既定はカタログの推奨モデル） |
+| agent:opencode | `--model` | - | yes | エージェントからのすべてのリクエストに使うモデルを指定 |
 | agent:opencode | `--force` | - | no | アプリがメモリ内に設定を保持している場合に終了ガードを回避 |
 | agent:opencode | `--json` | - | no | 機械可読形式で出力 |
 | agent:opencode | `--profile` | - | yes | 保存済みプロファイルを使用 |
 | agent:opencode | `--base-url` | - | yes | 別の API エンドポイントを指定 |
 | agent:opencode | `--help` | `-h` | no | このヘルプを表示 |
-| agent:claude | `--model` | - | yes | エージェントからのすべてのリクエストに使うモデルを指定（既定はカタログの推奨モデル） |
+| agent:claude | `--model` | - | yes | エージェントからのすべてのリクエストに使うモデルを指定 |
 | agent:claude | `--fast-model` | - | yes | バックグラウンド呼び出し用に別モデルを指定（既定は `--model`） |
 | agent:claude | `--force` | - | no | アプリがメモリ内に設定を保持している場合に終了ガードを回避 |
 | agent:claude | `--json` | - | no | 機械可読形式で出力 |
 | agent:claude | `--profile` | - | yes | 保存済みプロファイルを使用 |
 | agent:claude | `--base-url` | - | yes | 別の API エンドポイントを指定 |
 | agent:claude | `--help` | `-h` | no | このヘルプを表示 |
-| agent:codex | `--model` | - | yes | エージェントからのすべてのリクエストに使うモデルを指定（既定はカタログの推奨モデル） |
+| agent:codex | `--model` | - | yes | エージェントからのすべてのリクエストに使うモデルを指定 |
 | agent:codex | `--force` | - | no | アプリがメモリ内に設定を保持している場合に終了ガードを回避 |
 | agent:codex | `--json` | - | no | 機械可読形式で出力 |
 | agent:codex | `--profile` | - | yes | 保存済みプロファイルを使用 |
 | agent:codex | `--base-url` | - | yes | 別の API エンドポイントを指定 |
 | agent:codex | `--help` | `-h` | no | このヘルプを表示 |
-| agent:pi | `--model` | - | yes | エージェントからのすべてのリクエストに使うモデルを指定（既定はカタログの推奨モデル） |
+| agent:pi | `--model` | - | yes | エージェントからのすべてのリクエストに使うモデルを指定 |
 | agent:pi | `--force` | - | no | アプリがメモリ内に設定を保持している場合に終了ガードを回避 |
 | agent:pi | `--json` | - | no | 機械可読形式で出力 |
 | agent:pi | `--profile` | - | yes | 保存済みプロファイルを使用 |
 | agent:pi | `--base-url` | - | yes | 別の API エンドポイントを指定 |
 | agent:pi | `--help` | `-h` | no | このヘルプを表示 |
-| agent:omp | `--model` | - | yes | エージェントからのすべてのリクエストに使うモデルを指定（既定はカタログの推奨モデル） |
+| agent:omp | `--model` | - | yes | エージェントからのすべてのリクエストに使うモデルを指定 |
 | agent:omp | `--force` | - | no | アプリがメモリ内に設定を保持している場合に終了ガードを回避 |
 | agent:omp | `--json` | - | no | 機械可読形式で出力 |
 | agent:omp | `--profile` | - | yes | 保存済みプロファイルを使用 |
 | agent:omp | `--base-url` | - | yes | 別の API エンドポイントを指定 |
 | agent:omp | `--help` | `-h` | no | このヘルプを表示 |
-| agent:copilot | `--model` | - | yes | エージェントからのすべてのリクエストに使うモデルを指定（既定はカタログの推奨モデル） |
+| agent:copilot | `--model` | - | yes | エージェントからのすべてのリクエストに使うモデルを指定 |
 | agent:copilot | `--force` | - | no | アプリがメモリ内に設定を保持している場合に終了ガードを回避 |
 | agent:copilot | `--json` | - | no | 機械可読形式で出力 |
 | agent:copilot | `--profile` | - | yes | 保存済みプロファイルを使用 |
 | agent:copilot | `--base-url` | - | yes | 別の API エンドポイントを指定 |
 | agent:copilot | `--help` | `-h` | no | このヘルプを表示 |
-| agent:copilot-app | `--model` | - | yes | エージェントからのすべてのリクエストに使うモデルを指定（既定はカタログの推奨モデル） |
+| agent:copilot-app | `--model` | - | yes | エージェントからのすべてのリクエストに使うモデルを指定 |
 | agent:copilot-app | `--force` | - | no | アプリがメモリ内に設定を保持している場合に終了ガードを回避 |
 | agent:copilot-app | `--json` | - | no | 機械可読形式で出力 |
 | agent:copilot-app | `--profile` | - | yes | 保存済みプロファイルを使用 |
 | agent:copilot-app | `--base-url` | - | yes | 別の API エンドポイントを指定 |
 | agent:copilot-app | `--help` | `-h` | no | このヘルプを表示 |
-| agent:hermes | `--model` | - | yes | エージェントからのすべてのリクエストに使うモデルを指定（既定はカタログの推奨モデル） |
+| agent:hermes | `--model` | - | yes | エージェントからのすべてのリクエストに使うモデルを指定 |
 | agent:hermes | `--force` | - | no | アプリがメモリ内に設定を保持している場合に終了ガードを回避 |
 | agent:hermes | `--json` | - | no | 機械可読形式で出力 |
 | agent:hermes | `--profile` | - | yes | 保存済みプロファイルを使用 |
 | agent:hermes | `--base-url` | - | yes | 別の API エンドポイントを指定 |
 | agent:hermes | `--help` | `-h` | no | このヘルプを表示 |
-| agent:jouzu | `--model` | - | yes | エージェントからのすべてのリクエストに使うモデルを指定（既定はカタログの推奨モデル） |
+| agent:jouzu | `--model` | - | yes | エージェントからのすべてのリクエストに使うモデルを指定 |
 | agent:jouzu | `--force` | - | no | アプリがメモリ内に設定を保持している場合に終了ガードを回避 |
 | agent:jouzu | `--json` | - | no | 機械可読形式で出力 |
 | agent:jouzu | `--profile` | - | yes | 保存済みプロファイルを使用 |
@@ -521,6 +546,8 @@ aiand usage --metrics              # 詳細な内訳
 ```bash
 aiand config                                     # 現在の設定
 aiand config set model amazon-fmr/ergo
+aiand config set verbosity quiet                 # quiet / normal / verbose
+aiand config set language ja                     # en または ja
 aiand config profiles                            # プロファイルの一覧
 aiand config use work                            # プロファイルを切り替える
 aiand config path                                # ファイルの場所
@@ -549,6 +576,9 @@ aiand config path                                # ファイルの場所
 | `AIAND_WIPE_OUTSIDE_HOME=1` | ホームディレクトリの外にある `AIAND_CONFIG_DIR` を `logout --all` が削除できるようにする |
 | `AIAND_UPDATE_CHECK=0` または `NO_UPDATE_CHECK=1` | 更新のお知らせを無効にする(`CI` が設定されている場合も無効) |
 | `AIAND_DEBUG=1` | 通常は表示されない詳細(たとえば、ファイルをご自身のアカウントだけに制限できなかった理由)を表示する |
+| `AIAND_LANG` | 表示言語の上書き（`en` または `ja`）。詳細は [docs/language.ja.md](docs/language.ja.md) を参照 |
+| `AIAND_VERBOSITY` | ポリシー・ドリフト通知の詳細度（`quiet`、`normal`、`verbose`）。詳細は [docs/models-and-policy.ja.md](docs/models-and-policy.ja.md) を参照 |
+| `AIAND_SYSTEM_CA=0` | CLI による OS 証明書ストアの自動追加と起動エージェントへの引き渡しを無効にする |
 | `NO_COLOR` | 色を無効にする |
 
 インストーラーには専用の変数(`AIAND_VERSION`、`AIAND_DIR`、`AIAND_NO_MODIFY_PATH`)があります。`install.sh` と `install.ps1` の冒頭を参照してください。

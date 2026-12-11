@@ -6,8 +6,11 @@ This guide is for machines where users have no admin rights, and where GitHub
 and `registry.npmjs.org` may be out of reach: only a company npm registry
 (Artifactory, Nexus, Verdaccio), a company download mirror, or a file share.
 It covers `install.sh` (macOS, Linux, Git Bash) and `install.ps1` (Windows
-PowerShell 5.1 and PowerShell 7). For the CLI's own traffic after install, see
-the [IT administrator network and proxy guide](it-admin-network.md).
+PowerShell 5.1 and PowerShell 7). For per-machine enterprise packages (Windows
+MSI/MSIX, macOS pkg, winget) and central MDM policies, see the
+[IT administrator deployment and managed settings guide](it-admin-deploy.md).
+For the CLI's own traffic after install, see the
+[IT administrator network and proxy guide](it-admin-network.md).
 
 ## No admin rights needed
 
@@ -26,14 +29,15 @@ for machines where IT manages it.
 
 Two routes, picked automatically:
 
-- **Node.js 22 or newer on PATH**: the installer unpacks the npm tarball of the
+- **Node.js 22.21 or newer on PATH**: the installer unpacks the npm tarball of the
   release and runs it with that Node.
 - **No suitable Node**: the installer uses the release's prebuilt executable
   for the platform (`aiand-win32-x64.exe`, `aiand-darwin-arm64`, and so on),
   which needs no Node at all. Where application control (AppLocker, WDAC)
   blocks executables under the user profile, allow
-  `%USERPROFILE%\.aiand\cli\aiand.exe`, or install Node 22 or newer where it is
-  allowed and use the Node route.
+  `%USERPROFILE%\.aiand\cli\aiand.exe`, install Node 22.21 or newer where it is
+  allowed, or deploy the per-machine MSI/MSIX (see the
+  [deployment guide](it-admin-deploy.md)).
 
 ## What the installer reaches by default
 
@@ -158,7 +162,7 @@ known release, pin its `SHA256SUMS` (see
 
 ## Option 2: offline bundle
 
-Each release from this version on publishes one archive per platform, plus a
+Each release from `1.0.0` onward publishes one archive per platform, plus a
 checksum file for them:
 
 | Asset | For |
@@ -173,7 +177,7 @@ checksum file for them:
 Each archive holds one directory, `aiand-offline-<version>-<platform>`, with the
 release's `SHA256SUMS`, its npm tarball, `install.sh`, `install.ps1` and, when
 the release publishes one, the platform's prebuilt executable. A bundle without
-a prebuilt still installs anywhere Node 22 or newer is on PATH.
+a prebuilt still installs anywhere Node 22.21 or newer is on PATH.
 
 ### Prepare the share (once per release)
 
@@ -263,6 +267,7 @@ from.
 
 | Flag | Variable | Meaning |
 | --- | --- | --- |
+| `--channel <stable\|next>` | `AIAND_CHANNEL` | install from the `stable` release channel (default) or `next` prerelease channel (PowerShell: `-Channel`) |
 | `--from <path>` | | install from an offline bundle (archive or directory) |
 | `--mirror <url>` | | download release files from this https mirror (also on `update`) |
 | | `downloadMirror` (managed policy) | the mirror for every install and update, set by an administrator |

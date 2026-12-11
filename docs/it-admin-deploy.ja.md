@@ -230,8 +230,9 @@ allowedAgents  HKLM\Software\Policies\aiand\cli
 
 値がない設定は管理されません。文字列は空にできず、前後に空白を入れることもできません。
 
-`aiand status` は、上の設定を指定した時点で固定済みとして表示し、CLI は 7 つすべての
-設定を適用します。
+`aiand status` は、上の設定を指定した時点で固定済みとして表示します。CLI は
+9 つすべての設定を適用し、`install.sh` と `install.ps1` も同じ管理者所有の
+場所から `downloadMirror` を直接読み込みます。
 
 ### 誤ったポリシーでは CLI は動作しません
 
@@ -302,6 +303,8 @@ Configuration Manager の構成項目や、管理者として実行する任意�
 ```powershell
 reg add HKLM\Software\Policies\aiand\cli /v allowedAgents /t REG_MULTI_SZ /d "claude\0opencode" /f
 reg add HKLM\Software\Policies\aiand\cli /v telemetry /t REG_DWORD /d 0 /f
+reg add HKLM\Software\Policies\aiand\cli /v verbosity /t REG_SZ /d "normal" /f
+reg add HKLM\Software\Policies\aiand\cli /v language /t REG_SZ /d "en" /f
 ```
 
 ### macOS: 構成プロファイル
@@ -330,7 +333,9 @@ root として `/etc/aiand/policy.json` をモード `0644` で作成し、JSON 
 {
   "baseUrl": "https://api.aiand.com",
   "allowedAgents": ["claude", "opencode"],
-  "telemetry": false
+  "telemetry": false,
+  "verbosity": "normal",
+  "language": "en"
 }
 ```
 
