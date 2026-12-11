@@ -1287,6 +1287,17 @@ Only the documents and fields described above are covered by this contract.
 Every unlisted `--json` output, including all other login output, remains
 experimental and outside the 1.0 stability promise.
 
+## Deploying to managed machines
+
+Each release carries an MSI and an MSIX for Windows (x64 and arm64), a macOS
+pkg (Apple silicon and Intel), winget manifests, and templates for settings
+IT fixes centrally: Group Policy ADMX/ADML (English and Japanese), an Intune
+profile, a macOS configuration profile and Jamf Pro schema, and a Linux
+`/etc/aiand/policy.json` schema. `aiand status` shows which settings are
+locked and by what. Silent install commands, detection rules, exit codes and
+every setting are in the
+[IT administrator deployment and managed settings guide](docs/it-admin-deploy.md).
+
 ## Behind a corporate proxy
 
 For direct CLI egress, browser-sign-in loopback callbacks, proxy relaunch

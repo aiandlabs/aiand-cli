@@ -457,3 +457,8 @@ jobs:
           Write-Output "copilot via run-agent: $out"
         env:
           AIAND_API_KEY: ${{ secrets.AIAND_API_KEY }}
+  # The enterprise packages (MSI, MSIX, macOS pkg) built, installed silently,
+  # checked with managed policy applied, and removed, plus the policy
+  # templates and winget manifests. See packages.yml.
+  packages:
+    uses: ./.github/workflows/packages.yml

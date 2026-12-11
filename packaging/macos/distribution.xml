@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  productbuild distribution for the ai& CLI. scripts/build-packages.mjs fills
+  in the version, the architectures and the component package. Installs to the system
+  volume only; there are no choices to make, so `installer -pkg` and MDM
+  installs need no answers.
+-->
+<installer-gui-script minSpecVersion="2">
+  <title>ai&amp; CLI</title>
+  <organization>com.aiand</organization>
+  <options customize="never" require-scripts="false" hostArchitectures="{{ARCHITECTURES}}" rootVolumeOnly="true" />
+  <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true" />
+  <allowed-os-versions>
+    <os-version min="11.0" />
+  </allowed-os-versions>
+  <choices-outline>
+    <line choice="default">
+      <line choice="com.aiand.cli" />
+    </line>
+  </choices-outline>
+  <choice id="default" />
+  <choice id="com.aiand.cli" visible="false">
+    <pkg-ref id="com.aiand.cli" />
+  </choice>
+  <pkg-ref id="com.aiand.cli" version="{{VERSION}}" onConclusion="none">{{COMPONENT}}</pkg-ref>
+</installer-gui-script>

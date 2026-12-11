@@ -902,6 +902,10 @@ aiand config path                                # ファイルの場所
 
 このコントラクトの対象は、上記のドキュメントとフィールドだけです。表にないすべての `--json` 出力(その他のログイン出力を含む)は実験的なままで、1.0 の安定性の約束の対象外です。
 
+## 管理対象のマシンへの配布
+
+各リリースには、Windows 用の MSI と MSIX（x64 と arm64）、macOS 用の pkg（Apple シリコンと Intel）、winget マニフェスト、IT が一元管理する設定のテンプレートが含まれます。テンプレートは、グループポリシーの ADMX/ADML（英語と日本語）、Intune のプロファイル、macOS の構成プロファイルと Jamf Pro のスキーマ、Linux の `/etc/aiand/policy.json` のスキーマです。固定されている設定とその出所は `aiand status` で確認できます。サイレントインストールのコマンド、検出規則、終了コード、各設定の内容は [IT 管理者向け配布・管理設定ガイド](docs/it-admin-deploy.ja.md)を参照してください。
+
 ## 企業プロキシの内側で使う
 
 直接実行する CLI の egress、ブラウザサインインのループバックコールバック、プロキシ再起動の動作、コーディングエージェントの対象範囲については、[IT 管理者向けネットワーク・プロキシガイド](docs/it-admin-network.ja.md)を参照してください。AppLocker、App Control for Business、PowerShell の制約付き言語モード、リダイレクトされたプロファイルについては、[管理された Windows PC 向けの IT 管理者ガイド](docs/it-admin-windows.ja.md)を参照してください。

@@ -22,6 +22,7 @@ import { printBanner } from "./cli/ui/banner.js";
 import { agentHelp, runAgentCommand } from "./commands/agent.js";
 import { COMMANDS, findCommand, suggest } from "./commands/index.js";
 import { finalizeOnVersionChange } from "./housekeeping/finalize.js";
+import { installPackage } from "./housekeeping/package-install.js";
 import { checkForUpdate } from "./housekeeping/update.js";
 import {
   BRIDGE_MARKER,
@@ -125,7 +126,7 @@ async function runSystemHousekeeping(): Promise<void> {
   if (!interactive) return;
 
   const [update, notes] = await Promise.all([
-    checkForUpdate(),
+    installPackage() === undefined ? checkForUpdate() : Promise.resolve(null),
     finalizeOnVersionChange().catch(() => []),
   ]);
   if (update) {
@@ -349,6 +350,7 @@ function mayUseNetwork(argv: string[]): boolean {
     return false;
   }
   if (rest.includes("--help") || rest.includes("-h")) return false;
+  if (first === "status" && rest.includes("--local")) return false;
   const verb = rest[1];
   return !(findAgent(first) !== undefined && (verb === "off" || verb === "status"));
 }

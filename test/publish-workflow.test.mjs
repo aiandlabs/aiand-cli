@@ -16,12 +16,14 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { describe } from "node:test";
+import { buildOfflineBundles } from "../scripts/offline-bundle.mjs";
 
 const root = join(import.meta.dirname, "..");
 const workflow = readFileSync(join(root, ".github", "workflows", "publish.yml"), "utf8");
@@ -183,14 +185,15 @@ const RELEASE_STEP = /- name: Create the GitHub release\n {8}run: \|\n([\s\S]*?)
   .exec(workflow)?.[1]
   .replace(/^ {10}/gm, "");
 
+const PACKAGES = ["aiand-1.2.3-win32-x64.msi", "aiand-1.2.3-darwin.pkg"];
 const BUNDLES = ["aiand-offline-1.2.3-linux-x64.tar.gz", "SHA256SUMS.offline"];
-const OWN_ASSETS = [TGZ, "SHA256SUMS", "install.sh", "install.ps1", ...BUNDLES];
+const OWN_ASSETS = [TGZ, "SHA256SUMS", "install.sh", "install.ps1", ...PACKAGES, ...BUNDLES];
 
 /**
  * Run the release step against a stub `gh`. `draft` is the assets already on a
  * draft release (the pack step uploaded the tarball), or null for no release.
  */
-function releaseStep({ draft, bundles = BUNDLES }) {
+function releaseStep({ draft, packages = PACKAGES, bundles = BUNDLES }) {
   assert.ok(RELEASE_STEP, "found the release step in publish.yml");
   const dir = mkdtempSync(join(tmpdir(), "aiand-release-"));
   try {
@@ -201,8 +204,9 @@ function releaseStep({ draft, bundles = BUNDLES }) {
     mkdirSync(bin);
     mkdirSync(assets);
     mkdirSync(out, { recursive: true });
-    for (const name of ["SHA256SUMS", "install.sh", "install.ps1"])
+    for (const name of ["SHA256SUMS", "install.sh", "install.ps1", ...PACKAGES])
       writeFileSync(join(out, name), `fresh ${name}`);
+    writeFileSync(join(dir, "tmp", "packages.list"), packages.map((name) => `${name}\n`).join(""));
     mkdirSync(join(dir, "tmp", "offline"));
     for (const name of bundles.filter((entry) => !entry.includes("/"))) {
       writeFileSync(join(dir, "tmp", "offline", name), `fresh ${name}`);
@@ -272,6 +276,86 @@ test("a draft that holds exactly the release's assets is published", () => {
   assert.ok(r.calls.some((c) => /^gh release edit v1\.2\.3 .*--draft=false --latest/.test(c)));
 });
 
+test("a draft is published only with every package the packages job built", () => {
+  const r = releaseStep({ draft: [TGZ, PACKAGES[0]] });
+  assert.equal(r.status, 0, r.output);
+  assert.deepEqual(r.assets, [...OWN_ASSETS].sort(), "the release step attaches the packages");
+  assert.ok(r.published);
+
+  const stale = releaseStep({ draft: [TGZ, "aiand-1.2.2-darwin.pkg"] });
+  assert.notEqual(stale.status, 0, "a package from another version is not this release's");
+  assert.match(stale.output, /aiand-1\.2\.2-darwin\.pkg/);
+  assert.ok(!stale.published);
+});
+
+const PACKAGES_STEP =
+  /- name: Add the packages to the release files\n {8}run: \|\n([\s\S]*?)\n {6}#/
+    .exec(workflow)?.[1]
+    .replace(/^ {10}/gm, "");
+
+function packagesStep(built) {
+  assert.ok(PACKAGES_STEP, "found the packages step in publish.yml");
+  const dir = mkdtempSync(join(tmpdir(), "aiand-packages-"));
+  try {
+    const out = join(dir, "release");
+    const packages = join(dir, "packages");
+    mkdirSync(out);
+    mkdirSync(packages);
+    writeFileSync(join(out, "SHA256SUMS"), `${"a".repeat(64)}  ${TGZ}\n`);
+    for (const name of built) writeFileSync(join(packages, name), `bytes of ${name}`);
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "sha256sum"), '#!/bin/sh\nshasum -a 256 "$@"\n');
+    chmodSync(join(bin, "sha256sum"), 0o755);
+    const run = spawnSync("bash", ["-c", PACKAGES_STEP], {
+      encoding: "utf8",
+      env: { PATH: `${bin}:${process.env.PATH}`, GITHUB_REF_NAME: "v1.2.3", RUNNER_TEMP: dir },
+    });
+    const read = (path) => (existsSync(path) ? readFileSync(path, "utf8") : "");
+    return {
+      status: run.status,
+      output: run.stderr + run.stdout,
+      sums: read(join(out, "SHA256SUMS")),
+      list: read(join(dir, "packages.list")).split("\n").filter(Boolean),
+    };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const ALL_PACKAGES = [
+  "aiand-1.2.3-win32-x64.msi",
+  "aiand-1.2.3-win32-arm64.msi",
+  "aiand-1.2.3-win32-x64.msix",
+  "aiand-1.2.3-win32-arm64.msix",
+  "aiand-1.2.3-darwin.pkg",
+  "aiand-policy-templates-1.2.3.zip",
+  "aiand-winget-1.2.3.zip",
+];
+
+test("every package goes into SHA256SUMS and the release's list, after the tarball", () => {
+  const r = packagesStep(ALL_PACKAGES);
+  assert.equal(r.status, 0, r.output);
+  assert.deepEqual(r.list, ALL_PACKAGES);
+  const lines = r.sums.trim().split("\n");
+  assert.ok(lines[0].endsWith(`  ${TGZ}`), "the tarball line stays first");
+  for (const name of ALL_PACKAGES)
+    assert.ok(
+      lines.some((line) => line.endsWith(`  ${name}`)),
+      name,
+    );
+});
+
+test("a missing package stops the release before anything is published", () => {
+  const r = packagesStep(ALL_PACKAGES.filter((name) => !name.endsWith(".pkg")));
+  assert.notEqual(r.status, 0);
+  assert.match(r.output, /did not produce aiand-1\.2\.3-darwin\.pkg/);
+  assert.ok(
+    workflow.indexOf("- name: Add the packages") < workflow.indexOf("- name: Publish to npm"),
+    "the packages are checked before npm publish",
+  );
+});
+
 test("a SHA256SUMS.offline naming a path outside the offline directory is refused", () => {
   for (const name of [
     "aiand-offline-../../evil.tar.gz",
@@ -293,10 +377,49 @@ test("a release without offline bundles is not published", () => {
   assert.ok(!r.published);
 });
 
+test("offline bundles build from a release directory that includes the enterprise packages", () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "aiand-release-offline-")));
+  try {
+    const out = join(dir, "release");
+    const packages = join(dir, "packages");
+    const offline = join(dir, "offline");
+    mkdirSync(out);
+    mkdirSync(packages);
+    const core = [
+      [TGZ, "tarball-bytes"],
+      ["install.sh", "#!/bin/sh\n"],
+      ["install.ps1", "# ps1\n"],
+    ];
+    for (const [name, body] of core) writeFileSync(join(out, name), body);
+    writeFileSync(
+      join(out, "SHA256SUMS"),
+      core
+        .map(([name, body]) => `${createHash("sha256").update(body).digest("hex")}  ${name}\n`)
+        .join(""),
+    );
+    for (const name of ALL_PACKAGES) writeFileSync(join(packages, name), `bytes of ${name}`);
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "sha256sum"), '#!/bin/sh\nshasum -a 256 "$@"\n');
+    chmodSync(join(bin, "sha256sum"), 0o755);
+    const run = spawnSync("bash", ["-c", PACKAGES_STEP], {
+      encoding: "utf8",
+      env: { PATH: `${bin}:${process.env.PATH}`, GITHUB_REF_NAME: "v1.2.3", RUNNER_TEMP: dir },
+    });
+    assert.equal(run.status, 0, run.stderr + run.stdout);
+    const written = buildOfflineBundles(out, offline);
+    assert.ok(written.length > 0);
+    assert.ok(existsSync(join(offline, "SHA256SUMS.offline")));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("the offline bundles are built from the packed release before it is created", () => {
   const build = workflow.indexOf("- name: Build the offline bundles");
+  const packages = workflow.indexOf("- name: Add the packages to the release files");
   const stage = workflow.indexOf("- name: Stage the release tarball and SHA256SUMS");
-  assert.ok(stage >= 0 && build > stage);
+  assert.ok(stage >= 0 && packages > stage && build > packages);
   assert.ok(build < workflow.indexOf("- name: Create the GitHub release"));
   assert.match(
     workflow,
@@ -377,7 +500,11 @@ const JOBS = jobsOf(workflow);
 describe("job layout", () => {
   test("a v* tag publishes latest, and a push to main publishes next", () => {
     assert.match(workflow, /\non:\n {2}push:\n {4}tags: \["v\*"\]\n {4}branches: \[main\]\n/);
-    assert.deepEqual(Object.keys(JOBS).sort(), ["build", "publish", "publish-next"]);
+    assert.deepEqual(Object.keys(JOBS).sort(), ["build", "packages", "publish", "publish-next"]);
+    assert.match(JOBS.packages, /\n {4}if: github\.ref_type == 'tag'\n/);
+    assert.match(JOBS.packages, /\n {4}uses: \.\/\.github\/workflows\/packages\.yml\n/);
+    assert.match(JOBS.packages, /\n {4}permissions:\n {6}contents: read\n/);
+    assert.doesNotMatch(JOBS.packages, /id-token|: write|environment:/);
     assert.match(JOBS.publish, /\n {4}if: github\.ref_type == 'tag'\n/);
     assert.match(JOBS["publish-next"], /\n {4}if: github\.ref_type == 'branch'\n/);
     assert.match(JOBS.publish, /npm publish "\$TARBALL" --tag "\$DIST_TAG"/);
@@ -411,13 +538,13 @@ describe("job layout", () => {
     assert.doesNotMatch(build, /git (commit|push|tag)/);
   });
 
-  for (const [name, environment] of [
-    ["publish", "release"],
-    ["publish-next", "next"],
+  for (const [name, environment, needs] of [
+    ["publish", "release", /needs: \[build, packages\]/],
+    ["publish-next", "next", /needs: build/],
   ]) {
     test(`${name} uploads only the build job's checked artifact, from the ${environment} environment`, () => {
       const job = JOBS[name];
-      assert.match(job, /\n {4}needs: build\n/);
+      assert.match(job, new RegExp(`\\n {4}${needs.source}\\n`));
       assert.match(job, new RegExp(`\\n {4}environment: ${environment}\\n`));
       assert.match(job, /\n {6}id-token: write/);
       assert.doesNotMatch(job, /npm pack|npm ci|npm run build/);
@@ -430,11 +557,16 @@ describe("job layout", () => {
       );
       assert.match(job.slice(check), /SHA256: \$\{\{ needs\.build\.outputs\.sha256 \}\}/);
       assert.match(job.slice(check), /SHA512: \$\{\{ needs\.build\.outputs\.sha512 \}\}/);
+      if (name === "publish") {
+        assert.match(job, /pattern: packages-\*/);
+      } else {
+        assert.doesNotMatch(job, /packages-\*/);
+      }
     });
   }
 
   test("every action is pinned by a full commit sha", () => {
-    for (const file of ["publish.yml", "backport.yml"]) {
+    for (const file of ["publish.yml", "packages.yml", "backport.yml"]) {
       const text = readFileSync(join(root, ".github", "workflows", file), "utf8");
       for (const [, ref] of text.matchAll(/uses: [^@\s]+@(\S+)/g)) {
         assert.match(ref, /^[0-9a-f]{40}$/, `${file}: ${ref}`);

@@ -164,7 +164,16 @@ export function prebuiltReleaseManifest(directory, version, { requirePrebuilts =
   }
   const coreInputs = [`aiand-cli-${version}.tgz`, "install.sh", "install.ps1"];
   const prebuiltNames = PREBUILT_PLATFORMS.map(([, name]) => name);
-  const allowed = new Set([...coreInputs, ...prebuiltNames, "SHA256SUMS"]);
+  const packageNames = [
+    `aiand-${version}-win32-x64.msi`,
+    `aiand-${version}-win32-arm64.msi`,
+    `aiand-${version}-win32-x64.msix`,
+    `aiand-${version}-win32-arm64.msix`,
+    `aiand-${version}-darwin.pkg`,
+    `aiand-policy-templates-${version}.zip`,
+    `aiand-winget-${version}.zip`,
+  ];
+  const allowed = new Set([...coreInputs, ...prebuiltNames, ...packageNames, "SHA256SUMS"]);
   const root = resolve(directory);
   let canonicalRoot;
   try {
@@ -192,6 +201,13 @@ export function prebuiltReleaseManifest(directory, version, { requirePrebuilts =
   for (const name of coreInputs) validateReleaseAsset(name, statReleaseAsset(root, name));
   for (const name of prebuiltNames) {
     const stat = statReleaseAsset(root, name, requirePrebuilts);
+    if (stat) {
+      validateReleaseAsset(name, stat);
+      inputs.push(name);
+    }
+  }
+  for (const name of packageNames) {
+    const stat = statReleaseAsset(root, name, false);
     if (stat) {
       validateReleaseAsset(name, stat);
       inputs.push(name);

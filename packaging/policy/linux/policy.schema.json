@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/aiandlabs/aiand-cli/blob/main/packaging/policy/linux/policy.schema.json",
+  "title": "ai& CLI managed policy (/etc/aiand/policy.json)",
+  "description": "One JSON object, in a regular file owned by root. An unknown key, a wrong type, a blank string or a string with spaces around it makes the CLI refuse to run.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "baseUrl": {
+      "description": "The ai& API base URL the CLI uses for sign-in and API calls, for example https://api.aiand.com. Use https, and leave out /v1. Enabled: the CLI uses this endpoint. User settings, environment variables and command-line flags cannot change it. Disabled or Not configured: users choose the endpoint.",
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^\\S(.*\\S)?$"
+    },
+    "allowedModels": {
+      "description": "The model ids that \"aiand <agent> on\" may write into a coding agent's configuration. Enter one model id per line, with no blank lines and no spaces around an id. Enabled: only these models can be chosen. An empty list allows none. Disabled or Not configured: any model in the account's catalog.",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "^\\S(.*\\S)?$"
+      }
+    },
+    "allowedAgents": {
+      "description": "The coding agents that \"aiand <agent> on\", \"aiand init\" and opening an agent may set up. Enter one agent id per line, with no blank lines: opencode, claude, codex, pi, omp, copilot, copilot-app, hermes, jouzu. Enabled: only these agents can be set up. An empty list blocks all setup. Turning an agent off and \"aiand status\" stay available. Disabled or Not configured: every agent.",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "^\\S(.*\\S)?$"
+      }
+    },
+    "telemetry": {
+      "description": "Whether the CLI may send usage telemetry. Disabled: telemetry is off, and users cannot turn it on. Enabled: telemetry is allowed. Not configured: users decide.",
+      "type": "boolean"
+    },
+    "selfUpdate": {
+      "description": "Whether the CLI may update itself and offer updates. Disabled: the CLI neither updates itself nor offers updates; IT deploys new versions. Enabled: self-update is allowed. Not configured: users decide.",
+      "type": "boolean"
+    },
+    "downloadMirror": {
+      "description": "The https base URL that install.sh and install.ps1 download release files from (for example https://artifactory.example.com/artifactory/github-aiand-cli/releases). Use https with no credentials, query or fragment. Enabled: installs and updates use this mirror without a flag; \"--mirror\" naming a different URL is refused. \"--from\" offline bundles stay available. Disabled or Not configured: installers download from GitHub releases unless \"--mirror\" is given.",
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^\\S(.*\\S)?$"
+    },
+    "proxyPac": {
+      "description": "The PAC file URL every request is routed by (for example https://proxy.example.com/proxy.pac), or \"auto\" for WPAD. Ignored while HTTPS_PROXY or HTTP_PROXY is set. Enabled: the CLI routes requests through this PAC configuration, overriding AIAND_PROXY_PAC and the operating system's proxy settings. Disabled or Not configured: the CLI reads AIAND_PROXY_PAC, then the operating system's proxy settings.",
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^\\S(.*\\S)?$"
+    }
+  }
+}
