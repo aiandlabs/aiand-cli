@@ -134,7 +134,7 @@ export function updateInstallHint(opts?: {
   const sea = opts?.sea ?? isSea();
   const launched =
     opts?.launched ?? (sea ? (opts?.execPath ?? process.execPath) : (process.argv[1] ?? ""));
-  const home = (opts?.home ?? homedir()).replace(/[\\/]+$/, "");
+  const home = stripTrailingSlashes(opts?.home ?? homedir());
   const root = installerRoot(
     launched,
     opts?.aiandDir ?? process.env.AIAND_DIR,
@@ -185,9 +185,15 @@ function installerRoot(
   } else if (normalizedRoot.includes("/.aiand/")) {
     return root;
   }
-  const dir = aiandDir?.replace(/\\/g, "/").replace(/\/+$/, "");
+  const dir = aiandDir ? stripTrailingSlashes(aiandDir).replace(/\\/g, "/") : undefined;
   const dirCheck = platform === "win32" ? dir?.toLowerCase() : dir;
   return dirCheck && normalizedRoot === dirCheck ? root : undefined;
+}
+
+function stripTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && (value[end - 1] === "/" || value[end - 1] === "\\")) end -= 1;
+  return value.slice(0, end);
 }
 
 function shellQuote(value: string): string {
