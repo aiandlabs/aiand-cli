@@ -14,8 +14,8 @@ Please include:
   (`aiand status`)
 - any mitigation you know of
 
-Fixes ship in the latest release only; there are no backport branches before
-`1.0`.
+Fixes ship on the latest release and supported major release lines; see
+[SUPPORT.md](SUPPORT.md) for the support window.
 
 ## Trust boundary
 
