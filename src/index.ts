@@ -7,7 +7,14 @@ import { fileURLToPath } from "node:url";
 import { findAgent } from "./agents/registry.js";
 import { VERSION } from "./api/client.js";
 import { ApiError, CliError, EXIT } from "./cli/errors.js";
-import { isJa, msg, parseStrictLocale, resolveLocale, setLocale } from "./cli/i18n.js";
+import {
+  isJa,
+  msg,
+  normalizeLocale,
+  parseStrictLocale,
+  resolveLocale,
+  setLocale,
+} from "./cli/i18n.js";
 import { err, out, safeLine, sanitizeForTerminal, style } from "./cli/output.js";
 import {
   bridgeRelaunchPlan,
@@ -264,6 +271,11 @@ async function initLocale(argv: readonly string[]): Promise<void> {
       );
     }
     setLocale(parsed);
+    return;
+  }
+  const envLang = normalizeLocale(process.env.AIAND_LANG);
+  if (envLang !== undefined) {
+    setLocale(envLang);
     return;
   }
   const profileFlag = findFlagValue(argv, "--profile");
