@@ -20,10 +20,12 @@ import {
   harnessEnv,
   hermeticPath,
   plantStub,
+  plantWindowsTools,
   removeStub,
   runCli,
   seedCatalogCache,
   startMockGateway,
+  systemRootEnv,
   WAIT_TIMEOUT_MS,
   withEnv,
   withTestEnv,
@@ -162,6 +164,132 @@ describe("run-agent launcher", () => {
       assert.doesNotMatch(readFileSync(join(capture, "capture.env"), "utf8"), /sk-test-aiand/);
     } finally {
       rmSync(capture, { recursive: true, force: true });
+    }
+  });
+
+  test("run-agent claude reaches the agent with CP932-encoded Windows ACL output through dist/index.js", {
+    skip:
+      process.platform !== "win32" &&
+      "Windows PATH and executable resolution need a real Windows host",
+  }, async () => {
+    const sandbox = mkdtempSync(join(env.dir, "cp932-claude-"));
+    const nonAsciiTmp = join(sandbox, "tmp-田中太郎-キー");
+    const localHome = join(sandbox, "home");
+    const localCfg = join(sandbox, "cfg");
+    const localBin = join(sandbox, "bin");
+    const systemRoot = join(sandbox, "system-root");
+    const toolLog = join(sandbox, "acl-calls.log");
+    const agentArgsFile = join(sandbox, "agent-args.json");
+    mkdirSync(nonAsciiTmp, { recursive: true });
+    mkdirSync(localHome, { recursive: true });
+    mkdirSync(localBin, { recursive: true });
+    seedCatalogCache(localCfg, {
+      baseUrl: "https://api.aiand.com",
+      models: CATALOG,
+      apiKey: "sk-test-aiand",
+    });
+
+    // Only the characters used by this fixture need a mapping: the tools emit
+    // real CP932 bytes, and each stream splits its first 田 between writes.
+    const cp932Script = `
+const cp932Hex = { "田": "9363", "中": "9286", "太": "91be", "郎": "9859", "キ": "834c", "ー": "815b" };
+const cp932 = (text) => Buffer.from(Array.from(text, (char) => {
+  if (cp932Hex[char]) return cp932Hex[char];
+  if (char.codePointAt(0) > 0x7f) throw new Error("character missing from CP932 fixture: " + char);
+  return Buffer.from(char, "ascii").toString("hex");
+}).join(""), "hex");
+const emitCp932 = (text) => {
+  const bytes = cp932(text);
+  const split = bytes.indexOf(0x93) + 1;
+  process.stdout.write(bytes.subarray(0, split));
+  setImmediate(() => process.stdout.write(bytes.subarray(split)));
+};
+`;
+    const sid = "S-1-5-21-111-222-333-1001";
+    const principal = "host\\田中太郎";
+    const ownListingEntry = "HOST\\田中太郎";
+    plantWindowsTools(systemRoot, {
+      "System32/reg.exe": `
+process.exit(1);
+`,
+      "System32/whoami.exe": `
+import { appendFileSync } from "node:fs";
+appendFileSync(process.env.AIAND_TEST_TOOL_LOG, JSON.stringify({ tool: "whoami", argv: process.argv.slice(2) }) + "\\n");
+${cp932Script}
+emitCp932(${JSON.stringify(`"${principal}","${sid}"\r\n`)});
+`,
+      "System32/icacls.exe": `
+import { appendFileSync } from "node:fs";
+const argv = process.argv.slice(2);
+appendFileSync(process.env.AIAND_TEST_TOOL_LOG, JSON.stringify({ tool: "icacls", argv }) + "\\n");
+${cp932Script}
+if (argv.length === 1) {
+  emitCp932(argv[0] + ${JSON.stringify(` ${ownListingEntry}:(OI)(CI)(F)\r\n    BUILTIN\\Users:(OI)(CI)(F)\r\n\r\nSuccessfully processed 1 files; Failed processing 0 files\r\n`)});
+}
+`,
+    });
+    plantWindowsTools(localBin, {
+      "claude.exe": `
+import { writeFileSync } from "node:fs";
+writeFileSync(process.env.AIAND_TEST_AGENT_ARGS, JSON.stringify(process.argv.slice(2)));
+process.exit(42);
+`,
+    });
+
+    const result = await runCli(["run-agent", "claude", "--", "--version"], {
+      env: {
+        ...harnessEnv(),
+        SystemRoot: process.env.SystemRoot,
+        ...systemRootEnv(systemRoot),
+        AIAND_HOME: localHome,
+        AIAND_CONFIG_DIR: localCfg,
+        AIAND_API_KEY: "sk-test-aiand",
+        AIAND_TEST_TOOL_LOG: toolLog,
+        AIAND_TEST_AGENT_ARGS: agentArgsFile,
+        HOME: localHome,
+        USERPROFILE: localHome,
+        TEMP: nonAsciiTmp,
+        TMP: nonAsciiTmp,
+        TMPDIR: nonAsciiTmp,
+        PATH: `${localBin}${delimiter}${process.env.PATH}`,
+      },
+    });
+
+    assert.equal(result.code, 42, result.stderr);
+    assert.doesNotMatch(
+      `${result.stdout}\n${result.stderr}`,
+      /temporary directory[\s\S]*was not private/i,
+    );
+    const agentArgs = JSON.parse(readFileSync(agentArgsFile, "utf8"));
+    assert.equal(agentArgs[0], "--settings");
+    assert.ok(agentArgs[1].startsWith(nonAsciiTmp));
+    assert.equal(agentArgs.at(-1), "--version");
+    assert.equal(
+      existsSync(agentArgs[1]),
+      false,
+      "launcher cleanup removed the throwaway settings",
+    );
+
+    const calls = readFileSync(toolLog, "utf8")
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+    const grants = calls.filter((call) => call.argv?.includes("/grant:r"));
+    assert.ok(grants.length >= 2, "the overlay dir and marker were restricted");
+    for (const grant of grants) {
+      assert.ok(grant.argv[0].startsWith(nonAsciiTmp));
+      assert.ok(grant.argv[0].includes("田中太郎-キー"));
+      assert.ok([`*${sid}:(OI)(CI)F`, `*${sid}:F`].includes(grant.argv.at(-1)));
+    }
+    const removals = calls.filter((call) => call.argv?.includes("/remove"));
+    assert.ok(removals.length > 0, "the different ASCII principal was removed");
+    for (const removal of removals) {
+      assert.deepEqual(removal.argv.slice(1), ["/remove", "BUILTIN\\Users"]);
+      assert.ok(
+        !removal.argv.some((arg) => arg.toLowerCase().includes(principal)),
+        "the CP932 owner was not removed",
+      );
     }
   });
 
