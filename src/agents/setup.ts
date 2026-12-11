@@ -291,6 +291,7 @@ export async function agentOn(
       profileName: profile.name,
       catalog,
       baseUrl: profile.apiUrl,
+      telemetry: policy.settings.telemetry,
     });
     await recordWired(adapter.id, profile.name, normalizeBaseUrl(profile.apiUrl));
     // The wired model warns when it is text-only and can't take images. A
