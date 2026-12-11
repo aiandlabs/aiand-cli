@@ -1,5 +1,5 @@
 import { lstat, readFile, unlink } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { getAsset, isSea } from "node:sea";
 import { configDir, PRIVATE_FILE_MODE, restrictToOwner, writeFileAtomic } from "../../fsutil.js";
 import { PI_KEY_EXPORT_GUARD_PATH } from "./guard.js";
@@ -9,6 +9,21 @@ export const PI_GUARD_ASSET_KEY = "pi-guard.mjs";
 
 /** Filename materialized under configDir() when running as a SEA binary. */
 export const PI_GUARD_CONFIG_FILE = "pi-guard.mjs";
+
+const DARWIN_ROOT_SYMLINKS = new Set(["/var", "/tmp", "/etc"]);
+
+async function hasSymlinkAncestor(dir: string): Promise<boolean> {
+  let current = resolve(dir);
+  while (true) {
+    if (!(process.platform === "darwin" && DARWIN_ROOT_SYMLINKS.has(current))) {
+      const info = await lstat(current).catch(() => null);
+      if (info?.isSymbolicLink()) return true;
+    }
+    const parent = dirname(current);
+    if (parent === current) return false;
+    current = parent;
+  }
+}
 
 function isSeaRuntime(): boolean {
   try {
@@ -45,7 +60,12 @@ export async function ensurePiKeyExportGuardPath(opts: GuardPathOptions = {}): P
   const sea = opts.sea ?? isSeaRuntime();
   if (!sea) return PI_KEY_EXPORT_GUARD_PATH;
 
-  const target = join(opts.configDir ?? configDir(), PI_GUARD_CONFIG_FILE);
+  const baseDir = opts.configDir ?? configDir();
+  if (await hasSymlinkAncestor(baseDir)) {
+    return PI_KEY_EXPORT_GUARD_PATH;
+  }
+
+  const target = join(baseDir, PI_GUARD_CONFIG_FILE);
   const assetText = opts.readAsset
     ? opts.readAsset(PI_GUARD_ASSET_KEY)
     : getAsset(PI_GUARD_ASSET_KEY, "utf8");

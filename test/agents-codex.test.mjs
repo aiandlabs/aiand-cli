@@ -644,8 +644,9 @@ describe("codex status and keys", () => {
     );
   });
 
-  test("bare standalone prebuilt names are not claimed as ours, while absolute paths are", async () => {
-    seed(`model = "${GLM}"
+  test("foreign standalone prebuilt names (bare or arbitrary absolute paths) are not claimed as ours", async () => {
+    for (const command of ["aiand-linux-x64", "/tmp/aiand-linux-x64"]) {
+      seed(`model = "${GLM}"
 model_provider = "aiand"
 
 [model_providers.aiand]
@@ -654,24 +655,15 @@ base_url = "https://api.aiand.com/v1"
 wire_api = "responses"
 
 [model_providers.aiand.auth]
-command = "aiand-linux-x64"
+command = ${JSON.stringify(command)}
 args = ["key", "export", "--for", "https://api.aiand.com"]
 `);
-    assert.equal((await codexAdapter.probe()).active, false);
-
-    seed(`model = "${GLM}"
-model_provider = "aiand"
-
-[model_providers.aiand]
-name = "ai&"
-base_url = "https://api.aiand.com/v1"
-wire_api = "responses"
-
-[model_providers.aiand.auth]
-command = "/opt/aiand/aiand-linux-x64"
-args = ["key", "export", "--for", "https://api.aiand.com"]
-`);
-    assert.equal((await codexAdapter.probe()).active, true);
+      assert.equal(
+        (await codexAdapter.probe()).active,
+        false,
+        `command ${command} must be foreign`,
+      );
+    }
   });
 
   test("on POSIX SEA, PATH aiand wins and standalone binaries off PATH fall back to execPath", () => {

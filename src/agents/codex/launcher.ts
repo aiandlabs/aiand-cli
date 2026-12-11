@@ -1,5 +1,6 @@
+import { realpathSync } from "node:fs";
 import { userInfo } from "node:os";
-import { isAbsolute, win32 } from "node:path";
+import { isAbsolute, resolve, win32 } from "node:path";
 import { isSea } from "node:sea";
 import { fileURLToPath } from "node:url";
 import { findOnPath } from "../detect.js";
@@ -153,6 +154,21 @@ const programName = (command: unknown): string | null =>
 
 const STANDALONE_PREBUILT_NAME = /^aiand-(?:darwin|linux|win32)-(?:arm64|x64)$/;
 
+function canonicalPath(value: string): string {
+  try {
+    return realpathSync(value);
+  } catch {
+    return resolve(value);
+  }
+}
+
+function matchesRunningSeaExecutable(command: unknown): boolean {
+  if (!isSeaRuntime() || typeof command !== "string" || !isAbsoluteCommand(command)) return false;
+  const a = canonicalPath(command);
+  const b = canonicalPath(process.execPath);
+  return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
 // `node <install>/dist/index.js`: how Windows Node installs reach this aiand with no shim.
 const isNodeEntryLaunch = (command: unknown, args: unknown[]): boolean =>
   programName(command) === "node" &&
@@ -165,7 +181,11 @@ export function authArguments(auth: Record<string, unknown> | undefined): unknow
   if (!Array.isArray(args)) return undefined;
   const name = programName(auth?.command);
   if (name === AUTH_COMMAND) return args;
-  if (name !== null && STANDALONE_PREBUILT_NAME.test(name) && isAbsoluteCommand(auth?.command)) {
+  if (
+    name !== null &&
+    STANDALONE_PREBUILT_NAME.test(name) &&
+    matchesRunningSeaExecutable(auth?.command)
+  ) {
     return args;
   }
   return isNodeEntryLaunch(auth?.command, args) ? args.slice(1) : undefined;
