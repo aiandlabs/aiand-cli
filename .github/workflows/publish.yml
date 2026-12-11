@@ -57,14 +57,21 @@ jobs:
             echo "::error::tag $TAG does not match package.json version $VERSION (expected v$VERSION)"
             exit 1
           fi
+          MAINTENANCE="release/${VERSION%%.*}.x"
           git fetch --quiet origin main
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
-            echo "::error::$TAG points at $GITHUB_SHA, which is not on main"
+          git fetch --quiet origin "$MAINTENANCE" 2>/dev/null || true
+          if git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            BRANCH=main
+          elif git rev-parse --quiet --verify "origin/$MAINTENANCE" > /dev/null \
+            && git merge-base --is-ancestor "$GITHUB_SHA" "origin/$MAINTENANCE"; then
+            BRANCH="$MAINTENANCE"
+          else
+            echo "::error::$TAG points at $GITHUB_SHA, which is not on main or $MAINTENANCE"
             exit 1
           fi
           CI="$(gh run list -R "$GITHUB_REPOSITORY" --workflow CI --commit "$GITHUB_SHA" --event push --status success --json databaseId --jq 'length')"
           if [ "$CI" = "0" ]; then
-            echo "::error::no successful CI run on main for $GITHUB_SHA; wait for CI (or fix it) and re-push the tag"
+            echo "::error::no successful CI run on $BRANCH for $GITHUB_SHA; wait for CI (or fix it) and re-push the tag"
             exit 1
           fi
           # The GitHub release is created after npm publish, from this section;
