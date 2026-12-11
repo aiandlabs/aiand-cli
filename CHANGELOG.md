@@ -7,6 +7,8 @@ breaking changes while the command surface settles.
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-11
+
 ### Fixed
 
 - `--model <id>` now puts every model slot of Claude Code on that model:
