@@ -132,7 +132,7 @@ do not want, `aiand restore opencode --force` puts back the exact file from
 before aiand first touched it.
 
 `aiand run-agent opencode` writes each model's published reasoning levels into
-the session. GLM-5.3 gets low, high, and max. `aiand opencode on` already
+the session. `meta/muse-spark-open` gets low, medium, high, and xhigh. `aiand opencode on` already
 copies those levels from the gateway.
 
 ## Claude Code
@@ -158,8 +158,9 @@ mode's safety checks to the Sonnet slot.
   and safety checks a separate model. A re-run of `on`, and `aiand claude`
   sessions, keep a `--model` choice; a profile model is followed as it
   changes.
-- **You did not:** the main slots get a vision model and the `haiku` slot a
-  fast one, from aiand's preferred order.
+- **You did not:** every slot gets the default model from aiand's preferred
+  order, so Claude Code still sends requests to one model only unless you pass
+  `--fast-model <id>`.
 
 `aiand claude --model <id>` (one session) does the same for that session.
 `aiand claude status` lists the model in every slot and warns about any slot
@@ -198,15 +199,15 @@ What else `on` changes:
 - **Other clouds.** The Bedrock, Vertex and Foundry switches are written as
   `0`, so one left on elsewhere cannot route Claude Code away from ai&.
 - **Auto-mode safety checks.** In auto mode (Claude Code's default permission
-  mode) Claude Code asks a model whether each checked action is safe. Each check
-  sends about 30,000 input tokens, and on the main model they cost more than the
-  coding work. `on` points them at the fast model with
-  `CLAUDE_CODE_AUTO_MODE_MODEL` (Claude Code 2.1.302 or later; older versions
-  ignore it and use the main model). It also sets
-  `CLAUDE_CODE_AUTO_MODE_SERVER=0`, so Claude Code always runs the checks
-  itself: the checks Anthropic runs server-side need Claude models, and without
-  that setting Claude Code would ask for them, fall back, and show a notice
-  that a later release will ask about or deny every checked action instead.
+  mode) Claude Code asks a model whether each checked action is safe. `on`
+  writes `CLAUDE_CODE_AUTO_MODE_MODEL` (Claude Code 2.1.302 or later; older
+  versions ignore it and use the main model) to the same model as every other
+  slot, or to `--fast-model <id>` when you opt into a cheaper model for
+  background calls and checks. It also sets `CLAUDE_CODE_AUTO_MODE_SERVER=0`,
+  so Claude Code always runs the checks itself: the checks Anthropic runs
+  server-side need Claude models, and without that setting Claude Code would
+  ask for them, fall back, and show a notice that a later release will ask
+  about or deny every checked action instead.
   See [ADR 2](adr/0002-claude-auto-mode-safety-checks.md).
 - **WebSearch** is denied because it runs on Anthropic's servers. WebFetch
   still works.
@@ -222,7 +223,7 @@ What else `on` changes:
   host Claude Code can still contact is in the
   [IT administrator network guide](it-admin-network.md#claude-code).
 - **`/effort`** is sent to ai& as the model's reasoning level, so pick one the
-  model publishes: `moonshotai/kimi-k3` takes `low`, `high` and `max`, and any
+  model publishes: `meta/muse-spark-open` takes `low`, `medium`, `high` and `xhigh`, and any
   other level is rejected.
 
 One-session launches through `aiand claude` and `aiand run-agent claude` use
@@ -336,8 +337,8 @@ invocation through Node or another interpreter, reads of the key-bearing
 
 Pi offers each model's published reasoning levels. A level the model does not
 publish stays hidden. Pi's own default is medium. When medium is not in the
-model's list, Pi moves up to the next level it does publish. On GLM-5.3 that
-level is high.
+model's list, Pi moves up to the next level it does publish. On
+`google/gemma-4-31b-it` that level is high.
 
 `on` and `aiand run-agent pi` also set `enableInstallTelemetry: false`, so Pi
 does not report installs and upgrades to pi.dev; a value of your own is left
@@ -464,7 +465,7 @@ interpreters, so these protections do not prove that a prompt-injected Hermes
 session cannot read the key.
 
 - **Reasoning levels.** The generated provider carries each model's published
-  levels (GLM-5.3 offers low, high, and max). A stock install leaves the level
+  levels (`meta/muse-spark-open` offers low, medium, high, and xhigh). A stock install leaves the level
   unset, so no `reasoning_effort` is sent and the gateway's per-model default
   applies; a level you pick is clamped onto the published set.
 - **Model.** The top-level model pins from the live catalog. Pass `--model <id>`

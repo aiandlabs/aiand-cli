@@ -86,8 +86,18 @@ describe("validateAllowedCatalogModel", () => {
 });
 
 describe("resolveDefault", () => {
-  test("prefers the curated order that exists in the live catalog", () => {
-    assert.equal(catalog.resolveDefault(fixtureModels), "zai-org/glm-5.3");
+  test("prefers the curated non-Chinese order that exists in the live catalog", () => {
+    assert.equal(catalog.resolveDefault(fixtureModels), "google/gemma-4-31b-it");
+    const withUsModels = [
+      ...fixtureModels,
+      catalogModel("amazon-fmr/ergo", { capabilities: ["tool_calling"] }),
+      catalogModel("meta/muse-spark-open", { capabilities: ["tool_calling", "vision"] }),
+    ];
+    assert.equal(catalog.resolveDefault(withUsModels), "meta/muse-spark-open");
+    assert.equal(
+      catalog.resolveDefault(withUsModels.filter((m) => m.id !== "meta/muse-spark-open")),
+      "amazon-fmr/ergo",
+    );
   });
 
   test("honors an explicit profile model present in the catalog", () => {
@@ -98,7 +108,10 @@ describe("resolveDefault", () => {
   });
 
   test("ignores a profile model the catalog no longer serves", () => {
-    assert.equal(catalog.resolveDefault(fixtureModels, "retired/old-model"), "zai-org/glm-5.3");
+    assert.equal(
+      catalog.resolveDefault(fixtureModels, "retired/old-model"),
+      "google/gemma-4-31b-it",
+    );
   });
 
   test("falls back to the first catalog entry when no preferred id matches", () => {

@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import { registerAgent } from "../dist/agents/registry.js";
 import { agentOn } from "../dist/agents/setup.js";
 import { CliError } from "../dist/cli/errors.js";
+import { run as runAgentCommand } from "../dist/commands/run-agent.js";
 import {
   CLOSED_URL,
   cliEnv,
@@ -507,4 +508,82 @@ test("aiand opencode off and status remain available under an agent allowlist", 
   assert.equal(report.agents.find((agent) => agent.agent === "opencode").state, "off");
   assert.equal(report.locks.allowedAgents, WINDOWS_MACHINE_POLICY_KEY);
   assertNoSetupWrites(cli);
+});
+
+test("aiand run-agent enforces allowedAgents through dist/index.js", async () => {
+  const cli = windowsPolicyCli();
+  const result = await runCli(["run-agent", "opencode", "--", "--version"], { env: cli.env });
+
+  assert.equal(result.code, 1, result.stderr);
+  assert.equal(result.stdout, "");
+  assert.ok(result.stderr.includes(POLICY_REJECTION), result.stderr);
+  assert.ok(result.stderr.includes(WINDOWS_MACHINE_POLICY_KEY), result.stderr);
+  assert.doesNotMatch(result.stderr, /not installed|Not logged in|Not signed in/i);
+  assertNoSetupWrites(cli);
+});
+
+test("aiand run-agent --model enforces allowedModels through dist/index.js", async () => {
+  const cli = windowsPolicyCli({ allowedAgents: ["opencode"], allowedModels: [MODEL] });
+  const result = await runCli(
+    ["run-agent", "opencode", "--model", OTHER_MODEL, "--", "--version"],
+    { env: cli.env },
+  );
+
+  assert.equal(result.code, 1, result.stderr);
+  assert.equal(result.stdout, "");
+  assert.ok(
+    result.stderr.includes(
+      `Managed policy "${WINDOWS_MACHINE_POLICY_KEY}" does not allow model "${OTHER_MODEL}" to be written.`,
+    ),
+    result.stderr,
+  );
+  assert.doesNotMatch(result.stderr, /not installed|not logged in|not signed in/i);
+  assertNoSetupWrites(cli);
+});
+
+test("run-agent rejects disallowed passthrough --model, --fast-model, and empty allowedModels", async () => {
+  const paths = sandbox("run-agent-policy-");
+  const adapter = makeFixture(paths.home, { id: "run-agent-policy-fixture" });
+  adapter.fastModelFlag = true;
+  adapter.launchModelFlags = ["--model"];
+  adapter.sessionLaunch = async (input) => ({
+    env: {},
+    args: [input.model ?? ""],
+    cleanup: async () => {},
+  });
+  registerAgent(adapter);
+  seedCatalogCache(paths.cfg);
+
+  await withEnv(isolatedEnv(paths.home, paths.cfg, paths.copilotHome), async () => {
+    await assert.rejects(
+      runAgentCommand(
+        ["run-agent-policy-fixture", "--fast-model", OTHER_MODEL, "--", "--version"],
+        async () => policy(undefined, [MODEL]),
+      ),
+      (error) =>
+        error instanceof CliError &&
+        error.message ===
+          `Managed policy "${POLICY_SOURCE}" does not allow model "${OTHER_MODEL}" to be written.`,
+    );
+
+    await assert.rejects(
+      runAgentCommand(["run-agent-policy-fixture", "--", "--model", OTHER_MODEL], async () =>
+        policy(undefined, [MODEL]),
+      ),
+      (error) =>
+        error instanceof CliError &&
+        error.message ===
+          `Managed policy "${POLICY_SOURCE}" does not allow model "${OTHER_MODEL}" to be written.`,
+    );
+
+    await assert.rejects(
+      runAgentCommand(["run-agent-policy-fixture", "--", "--version"], async () =>
+        policy(undefined, ["nonexistent/model"]),
+      ),
+      (error) =>
+        error instanceof CliError &&
+        error.message ===
+          `Managed policy "${POLICY_SOURCE}" does not allow any model in the signed-in catalog.`,
+    );
+  });
 });
