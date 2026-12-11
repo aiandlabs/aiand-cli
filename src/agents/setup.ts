@@ -1,6 +1,7 @@
 import { listModelsWithKeyDetailed, type Model } from "../api/models.js";
 import { applyManagedEndpoint, requireSessionKey } from "../auth/session.js";
 import { ApiError, CliError, EXIT, SYNTHETIC_STATUS } from "../cli/errors.js";
+import { msg } from "../cli/i18n.js";
 import { normalizeBaseUrl, redactUrl, resolveProfile } from "../config.js";
 import { type LoadedPolicy, readManagedPolicy } from "../policy.js";
 import { storeTrustNotes } from "./ca-trust.js";
@@ -130,10 +131,19 @@ export async function requireSignedInCatalog(
 ): Promise<ScopedCatalog> {
   const catalog = await resolveSignedInCatalog(key, apiUrl, options);
   if (catalog !== null) return catalog;
-  throw new CliError("Could not reach the gateway to verify your organization's allowed models.", {
-    hint: "Check your network and retry when online.",
-    exitCode: EXIT.ERROR,
-  });
+  throw new CliError(
+    msg(
+      "Could not reach the gateway to verify your organization's allowed models.",
+      "組織の許可モデルを確認するためにゲートウェイへ接続できませんでした。",
+    ),
+    {
+      hint: msg(
+        "Check your network and retry when online.",
+        "ネットワーク接続を確認し、オンライン状態で再試行してください。",
+      ),
+      exitCode: EXIT.ERROR,
+    },
+  );
 }
 
 /** `--fast-model` is for adapters with a separate fast model; elsewhere --model sets every model. */

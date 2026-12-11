@@ -3,6 +3,7 @@ import { browserLogin, deviceLogin, type OnReplace, pasteLogin } from "../auth/l
 import { noteReplacedSignIn, type ReplacedSignIn, retireReplacedSignIn } from "../auth/replace.js";
 import { bool, parse, str } from "../cli/args.js";
 import { CliError } from "../cli/errors.js";
+import { msg } from "../cli/i18n.js";
 import { json, out, safeLine, style } from "../cli/output.js";
 import { confirm, isInteractive } from "../cli/prompt.js";
 import { loadCredential } from "../config.js";
@@ -85,16 +86,26 @@ export async function run(
     if (bool(parsed, "json")) {
       return json({ version: 1, profile: profile.name, source: CREDENTIAL_SOURCE.ENV });
     }
-    out(style.yellow("AIAND_API_KEY is set — using it as the session. Nothing stored."));
+    out(
+      style.yellow(
+        msg(
+          "AIAND_API_KEY is set — using it as the session. Nothing stored.",
+          "AIAND_API_KEY が設定されているため、そのキーをセッションとして使用します（保存は行いません）。",
+        ),
+      ),
+    );
     return;
   }
 
   const existing = await loadCredential(profile.name);
   if (!bool(parsed, "force") && existing) {
     if (isInteractive()) {
-      const email = safeLine(existing.user?.email ?? "unknown");
+      const email = safeLine(existing.user?.email ?? msg("unknown", "不明"));
       const again = await confirm(
-        `Profile ${profile.name} is already signed in as ${email}. Sign in again and replace it?`,
+        msg(
+          `Profile ${profile.name} is already signed in as ${email}. Sign in again and replace it?`,
+          `プロファイル ${profile.name} は既に ${email} としてサインイン済みです。再サインインして上書きしますか？`,
+        ),
         {
           default: false,
         },
@@ -103,13 +114,22 @@ export async function run(
         if (bool(parsed, "json")) {
           return json({ version: 1, profile: profile.name, source: classifySource(existing) });
         }
-        out("Keeping the existing session.");
+        out(msg("Keeping the existing session.", "既存のセッションを維持します。"));
         return;
       }
     } else {
-      throw new CliError(`Profile "${profile.name}" is already signed in.`, {
-        hint: "Run `aiand whoami` to see who, or `aiand login --force` to replace it.",
-      });
+      throw new CliError(
+        msg(
+          `Profile "${profile.name}" is already signed in.`,
+          `プロファイル "${profile.name}" は既にサインイン済みです。`,
+        ),
+        {
+          hint: msg(
+            "Run `aiand whoami` to see who, or `aiand login --force` to replace it.",
+            "確認するには `aiand whoami`、上書きするには `aiand login --force` を実行してください。",
+          ),
+        },
+      );
     }
   }
 

@@ -43,6 +43,8 @@
 			<string>https://proxy.example.com/proxy.pac</string>
 			<key>verbosity</key>
 			<string>verbose</string>
+			<key>language</key>
+			<string>ja</string>
 		</dict>
 	</array>
 	<key>PayloadDescription</key>

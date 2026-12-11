@@ -1,5 +1,6 @@
 import { lstatSync, readFileSync } from "node:fs";
 import { CliError } from "./cli/errors.js";
+import { isLocale, type Locale } from "./cli/i18n.js";
 import { isVerbosity, type Verbosity } from "./cli/verbosity.js";
 import { windowsSystemTool } from "./cli/win-spawn.js";
 import { runTool } from "./fsutil.js";
@@ -48,6 +49,8 @@ export type ManagedPolicy = {
   proxyPac?: string;
   /** Default compliance and config-drift verbosity: "quiet", "normal", or "verbose". */
   verbosity?: Verbosity;
+  /** Default CLI display language: "en" or "ja". */
+  language?: Locale;
 };
 
 /** @public setting names that can be locked by managed policy */
@@ -69,6 +72,7 @@ export const MANAGED_POLICY_SETTINGS = {
   downloadMirror: "text",
   proxyPac: "text",
   verbosity: "text",
+  language: "text",
 } as const satisfies Record<PolicySetting, "text" | "list" | "boolean">;
 
 export type LoadedPolicy = {
@@ -165,6 +169,10 @@ function validatePolicySettings(source: string, entries: [string, unknown][]): L
       case "verbosity":
         if (!isVerbosity(value)) throw invalidSetting(source, key);
         settings.verbosity = value;
+        break;
+      case "language":
+        if (!isLocale(value)) throw invalidSetting(source, key);
+        settings.language = value;
         break;
       default:
         throw new CliError(`Managed policy "${source}" has an unknown "${key}" setting.`);
@@ -299,6 +307,7 @@ function registrySetting(key: string, name: string, type: string, data: string):
     case "downloadMirror":
     case "proxyPac":
     case "verbosity":
+    case "language":
       if (type !== "REG_SZ") throw invalidSetting(key, name);
       return data;
     case "allowedModels":

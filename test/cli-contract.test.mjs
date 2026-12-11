@@ -500,6 +500,7 @@ const japaneseFlags = readFlagContract(
 const stableFlagManifest = [
   { owner: "top-level", long: "--profile", short: null, takesValue: true },
   { owner: "top-level", long: "--base-url", short: null, takesValue: true },
+  { owner: "top-level", long: "--lang", short: null, takesValue: true },
   { owner: "top-level", long: "--json", short: null, takesValue: false },
   { owner: "top-level", long: "--help", short: "-h", takesValue: false },
   { owner: "top-level", long: "--version", short: "-v", takesValue: false },
@@ -686,7 +687,8 @@ test("stable flag manifest matches runtime and both READMEs", async () => {
 function flagProbeArgs(row, mode) {
   const flag = mode === "short" ? row.short : row.long;
   assert.ok(flag, `${row.owner} ${row.long} has a ${mode} spelling`);
-  const fixture = row.long === "--base-url" ? CLOSED_URL : "flag-probe-fixture";
+  const fixture =
+    row.long === "--base-url" ? CLOSED_URL : row.long === "--lang" ? "en" : "flag-probe-fixture";
   const valid = row.takesValue
     ? mode === "short"
       ? [flag, fixture]

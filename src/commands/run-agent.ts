@@ -22,6 +22,7 @@ import type { AgentAdapter } from "../agents/types.js";
 import type { Model } from "../api/models.js";
 import { applyManagedEndpoint, requireSessionKey } from "../auth/session.js";
 import { CliError } from "../cli/errors.js";
+import { msg, parseStrictLocale, setLocale } from "../cli/i18n.js";
 import { out, style } from "../cli/output.js";
 import { assertHttpsBaseUrl, assertNoV1Suffix, resolveProfile } from "../config.js";
 import { type LoadedPolicy, readManagedPolicy } from "../policy.js";
@@ -117,6 +118,18 @@ function splitInvocation(argv: string[]): Invocation {
     } else if (token.startsWith("--base-url=")) {
       baseUrl = inlineValue(token, "--base-url");
       i += 1;
+    } else if (token === "--lang" || token.startsWith("--lang=")) {
+      const rawLang =
+        token === "--lang" ? takeValue(head, i, "--lang") : inlineValue(token, "--lang");
+      const parsedLang = parseStrictLocale(rawLang);
+      if (!parsedLang) {
+        throw new CliError(
+          msg(`Invalid --lang value "${rawLang}".`, `--lang の値 "${rawLang}" は無効です。`),
+          { hint: msg("Use one of: en, ja.", "en または ja を指定してください。") },
+        );
+      }
+      setLocale(parsedLang);
+      i += token === "--lang" ? 2 : 1;
     } else {
       // Anything unrecognized before the separator (flags we don't own, bare
       // positionals) is still the agent's, prepended ahead of the tail args.

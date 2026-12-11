@@ -2,6 +2,7 @@ import { readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { provesAiandConfigDir } from "./auth/config-wipe.js";
 import { CliError } from "./cli/errors.js";
+import type { Locale } from "./cli/i18n.js";
 import { INVALID_KEY_MESSAGE, isValidKeyShape } from "./cli/redact.js";
 import type { Verbosity } from "./cli/verbosity.js";
 import { isConfigId, newConfigId } from "./config-files.js";
@@ -28,6 +29,7 @@ export type Profile = {
   apiUrl?: string;
   model?: string;
   verbosity?: Verbosity;
+  language?: Locale;
 };
 
 export type Config = {

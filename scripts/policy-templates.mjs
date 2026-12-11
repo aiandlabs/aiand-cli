@@ -222,6 +222,7 @@ export const POLICY_SETTINGS = [
   {
     name: "verbosity",
     kind: "text",
+    enum: ["quiet", "normal", "verbose"],
     example: "verbose",
     en: {
       title: "Policy and drift notice verbosity",
@@ -241,6 +242,32 @@ export const POLICY_SETTINGS = [
         "有効: `--verbose`/`--quiet` フラグや `AIAND_VERBOSITY` 環境変数が指定されていない場合の既定の詳細度を設定します。",
         "無効または未構成: ユーザー設定の詳細度、または `normal` を使います。",
         `レジストリ値: ${REGISTRY_KEY} の verbosity（REG_SZ）。`,
+      ],
+    },
+  },
+  {
+    name: "language",
+    kind: "text",
+    enum: ["en", "ja"],
+    example: "ja",
+    en: {
+      title: "CLI display language",
+      label: "Language (en or ja)",
+      explain: [
+        "Default display language for CLI prompts, notices, and help: `en` or `ja`. Commands, flags, exit codes, and `--json` keys stay English.",
+        "Enabled: sets the default language when no `--lang` flag or `AIAND_LANG` environment variable is given.",
+        "Disabled or Not configured: uses the user's configured language or the operating system locale.",
+        `Registry value: language (REG_SZ) under ${REGISTRY_KEY}.`,
+      ],
+    },
+    ja: {
+      title: "CLI の表示言語",
+      label: "表示言語（en または ja）",
+      explain: [
+        "CLI のプロンプト、通知、ヘルプの既定の表示言語です（`en` または `ja`）。コマンド名、フラグ、終了コード、`--json` のキーは英語のまま固定されます。",
+        "有効: `--lang` フラグや `AIAND_LANG` 環境変数が指定されていない場合の既定の表示言語を設定します。",
+        "無効または未構成: ユーザー設定の表示言語、またはオペレーティングシステムのロケールを使います。",
+        `レジストリ値: ${REGISTRY_KEY} の language（REG_SZ）。`,
       ],
     },
   },
@@ -493,7 +520,12 @@ export function renderPreferencePlist() {
 function jsonSchemaType(setting) {
   if (setting.kind === "boolean") return { type: "boolean" };
   if (setting.kind === "text") {
-    return { type: "string", minLength: 1, pattern: "^\\S(.*\\S)?$" };
+    return {
+      type: "string",
+      minLength: 1,
+      pattern: "^\\S(.*\\S)?$",
+      ...(setting.enum ? { enum: setting.enum } : {}),
+    };
   }
   return { type: "array", items: { type: "string", minLength: 1, pattern: "^\\S(.*\\S)?$" } };
 }

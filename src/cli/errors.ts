@@ -1,3 +1,4 @@
+import { msg } from "./i18n.js";
 import { safeLine } from "./output.js";
 
 /** Process exit codes; README "Exit codes" documents each one. */
@@ -43,12 +44,16 @@ export const LOGIN_CANCELLED_MESSAGE = "Login cancelled.";
 
 /** The user cancelled (Ctrl-C, Esc): exit 130 with a one-line message. */
 export function cancelled(): CliError {
-  return new CliError(CANCELLED_MESSAGE, { exitCode: EXIT.INTERRUPTED });
+  return new CliError(msg(CANCELLED_MESSAGE, "キャンセルしました。"), {
+    exitCode: EXIT.INTERRUPTED,
+  });
 }
 
 /** A sign-in the user cancelled mid-flow. */
 export function loginCancelled(): CliError {
-  return new CliError(LOGIN_CANCELLED_MESSAGE, { exitCode: EXIT.INTERRUPTED });
+  return new CliError(msg(LOGIN_CANCELLED_MESSAGE, "サインインをキャンセルしました。"), {
+    exitCode: EXIT.INTERRUPTED,
+  });
 }
 
 /** A stored sign-in exists, but for an endpoint other than the one asked for. */
@@ -61,7 +66,10 @@ export class NotBoundError extends CliError {
 
 export class NotLoggedInError extends CliError {
   constructor() {
-    super("Not logged in.", { exitCode: EXIT.NOT_SIGNED_IN, hint: "Run `aiand login` first." });
+    super(msg("Not logged in.", "サインインしていません。"), {
+      exitCode: EXIT.NOT_SIGNED_IN,
+      hint: msg("Run `aiand login` first.", "先に `aiand login` を実行してください。"),
+    });
     this.name = "NotLoggedInError";
   }
 }

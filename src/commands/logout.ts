@@ -2,6 +2,7 @@ import { logout as logoutFlow } from "../auth/logout.js";
 import { logoutAll, WIPE_OUTSIDE_HOME_ENV } from "../auth/logout-all.js";
 import { bool, parse, str } from "../cli/args.js";
 import { CliError } from "../cli/errors.js";
+import { msg } from "../cli/i18n.js";
 import { out, style } from "../cli/output.js";
 import { CONSOLE_KEYS_URL } from "../config.js";
 
@@ -44,19 +45,42 @@ export async function run(argv: string[]): Promise<void> {
   });
   if (bool(parsed, "help")) return out(help);
   if (parsed.positionals.length > 0) {
-    throw new CliError(`Unknown argument "${parsed.positionals[0]}".`, {
-      hint: "Run `aiand logout --help` to see its flags.",
-    });
+    throw new CliError(
+      msg(
+        `Unknown argument "${parsed.positionals[0]}".`,
+        `不明な引数 "${parsed.positionals[0]}" です。`,
+      ),
+      {
+        hint: msg(
+          "Run `aiand logout --help` to see its flags.",
+          "オプション一覧は `aiand logout --help` で確認できます。",
+        ),
+      },
+    );
   }
 
   if (bool(parsed, "all")) {
     if (str(parsed, "profile") !== undefined) {
-      throw new CliError("--all covers every profile; drop --profile.", {
-        hint: "Run `aiand logout --profile <name>` to sign out of one profile only.",
-      });
+      throw new CliError(
+        msg(
+          "--all covers every profile; drop --profile.",
+          "--all は全プロファイルを対象にするため、--profile は併用できません。",
+        ),
+        {
+          hint: msg(
+            "Run `aiand logout --profile <name>` to sign out of one profile only.",
+            "1 つのプロファイルだけサインアウトするには `aiand logout --profile <name>` を実行してください。",
+          ),
+        },
+      );
     }
     if (bool(parsed, "revoke") && bool(parsed, "keep-remote")) {
-      throw new CliError("--revoke and --keep-remote contradict each other.");
+      throw new CliError(
+        msg(
+          "--revoke and --keep-remote contradict each other.",
+          "--revoke と --keep-remote は同時に指定できません。",
+        ),
+      );
     }
     return logoutAll({
       force: bool(parsed, "force"),

@@ -76,6 +76,14 @@ Enabled: sets the default verbosity when no &quot;--verbose&quot;/&quot;--quiet&
 Disabled or Not configured: uses the user's configured verbosity or &quot;normal&quot;.
 
 Registry value: verbosity (REG_SZ) under Software\Policies\aiand\cli.</string>
+      <string id="language">CLI display language</string>
+      <string id="language_Explain">Default display language for CLI prompts, notices, and help: &quot;en&quot; or &quot;ja&quot;. Commands, flags, exit codes, and &quot;--json&quot; keys stay English.
+
+Enabled: sets the default language when no &quot;--lang&quot; flag or &quot;AIAND_LANG&quot; environment variable is given.
+
+Disabled or Not configured: uses the user's configured language or the operating system locale.
+
+Registry value: language (REG_SZ) under Software\Policies\aiand\cli.</string>
     </stringTable>
     <presentationTable>
       <presentation id="baseUrl"><textBox refId="baseUrl"><label>Endpoint URL</label></textBox></presentation>
@@ -84,6 +92,7 @@ Registry value: verbosity (REG_SZ) under Software\Policies\aiand\cli.</string>
       <presentation id="downloadMirror"><textBox refId="downloadMirror"><label>Mirror base URL</label></textBox></presentation>
       <presentation id="proxyPac"><textBox refId="proxyPac"><label>PAC URL or auto</label></textBox></presentation>
       <presentation id="verbosity"><textBox refId="verbosity"><label>Verbosity (quiet, normal, or verbose)</label></textBox></presentation>
+      <presentation id="language"><textBox refId="language"><label>Language (en or ja)</label></textBox></presentation>
     </presentationTable>
   </resources>
 </policyDefinitionResources>

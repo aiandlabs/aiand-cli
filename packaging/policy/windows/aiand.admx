@@ -59,5 +59,10 @@
       <supportedOn ref="SUPPORTED_aiandCli" />
       <elements><text id="verbosity" valueName="verbosity" required="true" maxLength="2048" /></elements>
     </policy>
+    <policy name="language" class="Both" displayName="$(string.language)" explainText="$(string.language_Explain)" presentation="$(presentation.language)" key="Software\Policies\aiand\cli">
+      <parentCategory ref="aiandCli" />
+      <supportedOn ref="SUPPORTED_aiandCli" />
+      <elements><text id="language" valueName="language" required="true" maxLength="2048" /></elements>
+    </policy>
   </policies>
 </policyDefinitions>
