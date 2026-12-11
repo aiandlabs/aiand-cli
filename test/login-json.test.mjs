@@ -29,6 +29,8 @@ function childEnv(dir, extra = {}) {
   return cliEnv({
     AIAND_HOME: join(dir, "home"),
     AIAND_CONFIG_DIR: join(dir, "cfg"),
+    HOME: join(dir, "user-home"),
+    USERPROFILE: join(dir, "user-home"),
     AIAND_API_KEY: "sk-test-env-key",
     AIAND_BASE_URL: CLOSED_URL,
     AIAND_AUTH_URL: CLOSED_URL,
@@ -275,6 +277,63 @@ describe("login no-op JSON", () => {
     assert.match(r.stdout, /Keeping the existing session\./);
     assert.throws(() => JSON.parse(r.stdout));
     assert.deepEqual(fixtureSnapshot(dir), before);
+  });
+
+  test("login replacement: full-width IME yes proceeds like ASCII yes through dist/index.js", async () => {
+    await withMockGateway(async ({ url }) => {
+      const outcomes = [];
+      for (const answer of ["yes", "ｙｅｓ"]) {
+        const dir = testDir();
+        seedPastedSession(dir);
+
+        const r = await runCli(["login", "--json"], {
+          env: {
+            ...declinedReplacementEnv(dir),
+            AIAND_BASE_URL: url,
+            AIAND_AUTH_URL: url,
+            SSH_CONNECTION: "127.0.0.1 1 127.0.0.1 2",
+          },
+          input: `${answer}\n`,
+        });
+
+        assert.equal(r.code, 0, `exit ${r.code}: ${r.stderr}`);
+        assert.match(r.stderr, /Sign in again and replace it\?/);
+        assert.match(r.stderr, /SSH session detected — signing in with a device code\./);
+        assert.match(r.stderr, /Your code\s+BCDF-GHJK/);
+        const report = JSON.parse(r.stdout);
+        assert.deepEqual(report, {
+          profile: "default",
+          user: { id: "u1", email: "happy@example.com" },
+          org: { id: "org_1", name: "Happy Org" },
+          key: "sk-new-...oken",
+          version: 1,
+        });
+        assert.equal(r.stdout.includes(DEVICE_ACCESS_TOKEN), false);
+        assert.equal(r.stderr.includes(DEVICE_ACCESS_TOKEN), false);
+
+        const metadata = JSON.parse(readFileSync(join(dir, "cfg", "credentials.json"), "utf8"));
+        const plaintext = JSON.parse(
+          readFileSync(join(dir, "cfg", "credentials-plaintext.json"), "utf8"),
+        );
+        const stored = JSON.parse(plaintext.default);
+        assert.equal(metadata.default.origin, "device");
+        assert.equal(metadata.default.storage, "plaintext");
+        assert.equal(stored.access_token, DEVICE_ACCESS_TOKEN);
+        assert.equal(stored.refresh_token, DEVICE_REFRESH_TOKEN);
+        outcomes.push({
+          report,
+          credential: {
+            origin: metadata.default.origin,
+            storage: metadata.default.storage,
+            user: metadata.default.user,
+            org: metadata.default.org,
+            access_token: stored.access_token,
+            refresh_token: stored.refresh_token,
+          },
+        });
+      }
+      assert.deepEqual(outcomes[1], outcomes[0]);
+    });
   });
 
   test("human path still prints prose, not JSON", async () => {

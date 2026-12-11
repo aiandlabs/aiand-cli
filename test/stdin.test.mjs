@@ -392,4 +392,63 @@ describe("prompt output defaults to stderr", () => {
     assert.equal(value, true);
     assert.match(output.text, /Sure\?/);
   });
+
+  test("confirm: NFKC-normalizes full-width IME affirmative answers", async () => {
+    for (const answer of ["Ｙ", "ｙ", "ＹＥＳ", "ｙｅｓ", " \tｙｅｓ \t", "ＹeＳ", "yＥs"]) {
+      const input = new PassThrough();
+      input.isTTY = true;
+      input.write(`${answer}\n`);
+      const output = new FakeSecretOutput();
+      assert.equal(await confirm("Sure?", { input, output }), true, JSON.stringify(answer));
+    }
+  });
+
+  test("confirm: ASCII y and yes remain affirmative", async () => {
+    for (const answer of ["y", "Y", "yes", "YES", " Yes "]) {
+      const input = new PassThrough();
+      input.isTTY = true;
+      input.write(`${answer}\n`);
+      const output = new FakeSecretOutput();
+      assert.equal(await confirm("Sure?", { input, output }), true, JSON.stringify(answer));
+    }
+  });
+
+  test("confirm: empty answers preserve true and false defaults", async () => {
+    for (const fallback of [true, false]) {
+      for (const answer of ["", " \t"]) {
+        const input = new PassThrough();
+        input.isTTY = true;
+        input.write(`${answer}\n`);
+        const output = new FakeSecretOutput();
+        assert.equal(await confirm("Sure?", { default: fallback, input, output }), fallback);
+        assert.match(output.text, fallback ? /\[Y\/n\]/ : /\[y\/N\]/);
+      }
+    }
+  });
+
+  test("confirm: unrecognized answers return false", async () => {
+    for (const [answer, fallback] of [
+      ["n", false],
+      ["no", false],
+      ["oui", false],
+      ["はい", false],
+      ["ＹＥＳＳ", false],
+      ["not yes", true],
+    ]) {
+      const input = new PassThrough();
+      input.isTTY = true;
+      input.write(`${answer}\n`);
+      const output = new FakeSecretOutput();
+      assert.equal(await confirm("Sure?", { default: fallback, input, output }), false);
+    }
+  });
+
+  test("confirm: non-TTY returns the default without prompting", async () => {
+    const input = new PassThrough();
+    input.write("yes\n");
+    const output = new FakeSecretOutput();
+    assert.equal(await confirm("Sure?", { input, output }), false);
+    assert.equal(output.text, "");
+    assert.equal(await readLineVisible("", { input, output }), "yes");
+  });
 });
