@@ -7,6 +7,8 @@ breaking changes while the command surface settles.
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-11
+
 ### Fixed
 
 - A failed revoke during login now prints the profile name as one safe line,
@@ -113,6 +115,172 @@ breaking changes while the command surface settles.
 - `install.ps1` runs the `aiand` launcher, and `aiand.cmd` only when
   `OS` is `Windows_NT`, so the version check and the login offer work under
   PowerShell on Linux.
+
+### Added
+
+- Every merge to `main` that passes CI is published to npm as `@aiand/cli@next`, with provenance. Install it with `install.sh --channel next`, `install.ps1 -Channel next`, or `npm install -g @aiand/cli@next`. The installers check a next build against npm's sha512 and the `SHA256SUMS` on the `next` prerelease, as they do a release, and an install of a next build stays on next when it updates.
+- Fixes can be released from a `release/<major>.x` branch, and a `backport-<major>.x` label on a pull request into `main` opens a pull request that cherry-picks it there.
+- An IT administrator guide to company root certificates, in English and Japanese.
+- Added offline installs: `install.sh --from` and `install.ps1 --from` install from an offline bundle, an archive or directory holding a release's `SHA256SUMS`, npm tarball, installer scripts and the platform's prebuilt, with no network, checking every file against that `SHA256SUMS`. Each release now publishes one bundle per platform (`aiand-offline-<version>-<platform>.tar.gz`, `.zip` for Windows) and `SHA256SUMS.offline`.
+- Added company download mirrors: `--mirror` takes an `https://` mirror of the GitHub releases for `SHA256SUMS` and the prebuilt executables, an administrator can make it the default with the new `downloadMirror` managed policy setting, and a failing mirror stops the install instead of falling back to GitHub. Only the command line chooses a mirror or bundle; no environment variable does.
+- Added `--sums-sha256` (`AIAND_SUMS_SHA256`), which stops an install unless the `SHA256SUMS` it reads, from a mirror or a bundle, has that sha256. A mirror or bundle supplies its own `SHA256SUMS`, so this pin is what ties it to the real release.
+- `install.ps1` unpacks a `.zip` bundle in PowerShell Constrained Language Mode too, with `Expand-Archive` or `tar`.
+- Added the IT administrator install guide (`docs/it-admin-install.md`, in English and Japanese): per-user locations with no admin rights, company mirrors, offline bundles, and agent installs.
+- `install.ps1` runs in PowerShell Constrained Language Mode, which AppLocker and App Control for Business impose on a script they have not approved, and on the `irm … | iex` one-liner: every .NET call has a cmdlet path, the user PATH keeps its `%VARIABLE%` entries and value type, and the installer says which mode it is in.
+- Where Group Policy sets an execution policy that refuses `install.ps1` as a file, the IT administrator guide shows how to pass arguments (`uninstall`, `uninstall --purge`) to the downloaded script as a script block, which also works in Constrained Language Mode.
+- An IT administrator guide for managed Windows PCs, in English and Japanese (`docs/it-admin-windows.md`): what aiand runs and from where, what to allow in AppLocker and App Control for Business, PowerShell Constrained Language Mode and execution policy, Microsoft Defender and SmartScreen, and roaming or redirected profiles.
+- With no `HTTPS_PROXY` or `HTTP_PROXY` set, the CLI now uses the proxy from system settings: the Windows proxy settings (Group Policy, per-user or machine-wide, and the WinHTTP proxy), PAC files, automatic detection through WPAD (DHCP and DNS), the macOS proxy settings and GNOME's on Linux. `AIAND_PROXY_PAC` (a PAC URL, or `auto`) and a managed policy `proxyPac` setting name a PAC file on any system; `AIAND_SYSTEM_PROXY=0` turns this off.
+- Proxy sign-in without a password prompt: NTLM and Negotiate (Kerberos) as the signed-in Windows user, and Negotiate with the Kerberos ticket on macOS and Linux, with tokens computed by the operating system's own curl. Basic, and NTLM away from Windows, use `AIAND_PROXY_USERNAME` and `AIAND_PROXY_PASSWORD`. No proxy credential is written to disk or printed.
+- PAC files run in an isolated worker with only the PAC functions, a time limit per call and a memory cap.
+- Coding agents opened with `aiand <agent>` go through the same proxy route, and `aiand <agent> on` says when an agent started on its own cannot. The IT administrator guide (English and Japanese) documents all of this, with a table of each agent's proxy support.
+- Version, help and local-only commands start without reading proxy settings; other commands keep the outcome of proxy discovery for ten minutes per network, so a PAC host that cannot be reached costs one wait, not one per command. A configured PAC file that cannot be loaded is reported in one line.
+- A proxy named by a PAC file that WPAD found never receives `AIAND_PROXY_USERNAME`/`AIAND_PROXY_PASSWORD`, and gets integrated sign-in only inside the network's own domain or at a private address. Plain http goes to the proxy as an ordinary request.
+- PAC URLs must be http or https; `NO_PROXY` still sends the hosts it lists direct when the proxy comes from system settings.
+- Loopback always goes direct, whatever a PAC file says.
+- Enterprise packages on every release: a per-machine MSI and an MSIX for Windows x64 and arm64, a universal macOS pkg, and winget manifests. Each installs silently (`msiexec /qn`, `Add-AppxPackage`, `installer -pkg`) and is install-tested in CI with managed policy applied. Packages are unsigned until signed releases arrive; the build has signing hooks.
+- Managed settings templates: Group Policy ADMX with English and Japanese ADML, an Intune custom profile that ingests them, a macOS configuration profile, preference file and Jamf Pro schema, and a Linux `policy.json` sample with its JSON Schema. Tests fail when the templates and the CLI's policy readers disagree.
+- The IT administrator deployment and managed settings guide, in English and Japanese.
+- Run nightly offline release-channel model audits for Claude Code, OpenCode, Codex, Pi, Jouzu, Oh My Pi, Copilot CLI, and Hermes.
+- `aiand sync` audits every wired coding agent against the organization's current allowed model catalog and managed policy, reporting compliant vs drifted agents and updating drifted configs (`--check` for CI exit codes, `--dry-run`, `--yes`, `--model <id>`).
+- `aiand <agent> status` now shows a per-slot policy compliance breakdown (`✓ allowed` / `✗ blocked`) alongside each configured model slot, and `aiand status` summarizes each wired agent as `verified` or `needs sync`.
+- Pre-launch config-drift detection across coding agents with a reassuring 5-case interactive workflow (auto-switchable default, auto-switchable managed policy, single-action update, primary model blocked with interactive allowed-model picker, and non-TTY/offline refusal) plus an expandable `Show full details` view.
+- Output verbosity control via `-q` / `--quiet`, `--verbose`, `AIAND_VERBOSITY`, `aiand config set verbosity <quiet|normal|verbose>`, and the `verbosity` managed-policy setting across all MDM templates.
+- `SUPPORT.md`, `SUPPORT.ja.md`, `GOVERNANCE.md`, and `GOVERNANCE.ja.md` documenting support channels, Node.js and release-line windows, and repository governance in English and Japanese.
+- English and Japanese CLI runtime localization (`--lang <en|ja>`, `AIAND_LANG`, `aiand config set language <en|ja>`, and the `language` managed-policy setting across all Windows, macOS, and Linux MDM templates), following POSIX `LC_ALL` → `LC_MESSAGES` → `LANG` fallback when unset while keeping `--json` output stable and unlocalized.
+- Contributor policy-verification metaharness (`scripts/policy-metaharness/`) that exercises all 8 launchable coding agents through clean launch, mid-session catalog drift, MDM policy override, and offline fail-closed scenarios against a strict egress-blocking gateway double.
+- Add a fail-closed macOS managed-policy reader that validates root-owned managed preferences, converts them with system `plutil`, and records per-setting lock sources.
+- `aiand status` now reports administrator-managed setting locks and their sources in prose and JSON, so users can see which settings are managed and where each lock comes from.
+- Enforce managed-policy `allowedAgents` allowlists before permanent agent setup through `on`, `init`, and opening an agent, while leaving `off` and status available.
+- Enforce managed-policy `allowedModels` allowlists for permanent agent setup, including explicit, launch-resolved, and default models and the catalog supplied to adapters.
+- Added optional Developer ID signing and notarization for macOS prebuilt builds, while ordinary development builds retain their existing post-injection ad-hoc signature.
+- Added release-install and update fallbacks in both installers for hosts without suitable Node: the selected prebuilt executable and preserved installer scripts must match the resolved GitHub release's `SHA256SUMS`, and the executable must report the expected version and pass `--help` before activation.
+- Added native launchers that execute the verified prebuilt directly, plus loopback installer fixtures and tests for channel selection, integrity and runtime verification, downgrade refusal, and preservation of existing installations.
+- Added a validated prebuilt release manifest helper that hashes the exact staged assets in order and exposes deterministic `SHA256SUMS` output through `release.mjs prebuilt-sums`.
+- Added optional Authenticode signing and verification for Windows prebuilt builds, using a SHA-256 signature and an RFC 3161 SHA-256 timestamp with a certificate selected by its SHA-1 thumbprint.
+- Extend the real-binary Codex loopback smoke with a trusted nested project whose provider override targets a second double, proving the allowed project reasoning setting loads while every Responses request and the fake bearer key remain at the original gateway double.
+- Add an offline real-binary Codex smoke journey that audits every Responses request for the configured model.
+- Add an offline real-binary Hermes smoke journey that audits every chat-completions request for the selected model.
+- Add an English and Japanese flag reference with extension-only contract coverage for documented top-level, canonical command, and canonical agent flags.
+- Release preparation now generates categorized changelog entries from one-note-per-PR files in `changes/`, consumes exactly the notes it renders, and includes any remaining legacy `[Unreleased]` entries during the transition.
+- Added real-installer regression coverage pinning the noninteractive sign-in hint and absence of a login question on verified prebuilt and npm release installs.
+- Added opt-in Windows rollout integration journeys covering noninteractive native CLI installation, real HKCU/HKLM managed-policy status locks, malformed-policy failures, and registry and temporary-home cleanup.
+- Audit every gateway request from a real Claude Code task against the explicitly chosen model and preserve the captured request log as contract evidence.
+- Add testable OpenCode and Codex release-channel descriptors and a CLI for adapter-pinned stable plus npm latest and next versions.
+- Add a testable Pi and Jouzu release-channel resolver for pinned, latest, and optional next releases.
+- Add a testable Oh My Pi release-channel resolver for pinned, latest, and optional next release assets and checksums.
+- Add verified, per-channel Oh My Pi release downloads and an offline release-asset smoke runner that audits every completion request.
+- Add Copilot CLI release selection to the agent release-channel resolver using the adapter's stable pin and npm dist-tags.
+- Add a testable Hermes release-channel resolver for stable installer pins and latest main-commit metadata.
+- Cover the offline Hermes smoke command-entry-point journey, including request-model audits and overlay/store-shim cleanup.
+- Publish every host the CLI, its installers, browser sign-in and each coding agent it sets up contact, with what each is for and how to turn the optional ones off, in `docs/network-egress.json` and in the IT administrator network guide generated from it (English and Japanese). The test suite now fails when the CLI's code or installers name a host the list does not have, or the list keeps a host nothing uses. The scan catches quoted hostnames on any TLD and the static end of hosts built from templates or joined strings, and each agent's entries record the version they were checked at, so bumping an agent's pinned version fails the suite until its hosts are re-checked.
+
+### Changed
+
+- Publishing packs the tarball once in a build job with read access only. The publish job uploads only that tarball, after checking its sha256 and sha512.
+- The installers now take the npm tarball from the registry in the npm config (`npm config get registry`, `NPM_CONFIG_REGISTRY`, `.npmrc`, or an `@aiand` scope registry). A registry other than `registry.npmjs.org` is fetched through `npm pack`, so its credentials, proxy and CA settings apply, and the tarball must still match both that registry's sha512 and the release's `SHA256SUMS`. A failing registry stops the install; nothing falls back to the public one.
+- A failed agent install now says that npm uses the registry in the npm config, and, outside Windows, how to point npm's global installs at a folder the user owns when there are no admin rights.
+- A CLI installed from one of the packages shows no update notice.
+- Default model preference order now prefers US-hosted, non-Chinese models: `meta/muse-spark-open`, `amazon-fmr/ergo`, `google/gemma-4-31b-it`, `openai/gpt-oss-120b`, then `motif-technologies/motif-3` (with fallback to the first tool-calling model in the org's allowed catalog). Re-running `aiand claude on` automatically migrates installs left on the 0.8.0 default model chain while preserving explicit user model choices.
+- Claude Code's fast (`haiku`), subagent, and auto-mode safety check (`CLAUDE_CODE_AUTO_MODE_MODEL`) slots now all follow the primary chosen model unless `--fast-model <id>` is explicitly passed.
+- The local model catalog cache is now scoped per API key (keyed by a salted `scrypt` digest) and fails closed when offline or when a restricted organization catalog cannot be refreshed, preventing stale or cross-org model lists from leaking into launches.
+- The CLI reads `X-Aiand-Model-Policy: restricted` from the gateway to distinguish organization-restricted catalogs from unrestricted ones, and refreshes the Claude Code `/model` picker with the authenticated org catalog.
+- Honor managed `selfUpdate: false` policy by suppressing background update checks and cached update notices, while surfacing managed-policy read failures.
+- Enforce managed `baseUrl` endpoints for browser, device, and pasted-key sign-in while preserving existing endpoint selection when no managed URL is configured.
+- Apply managed base URLs to model catalog reads and resolved configuration output while preserving credential issuer binding.
+- Apply managed `baseUrl` overrides to `aiand run` inference and `aiand status` identity checks while preserving credential issuer binding.
+- A managed base URL now applies to agent setup (`aiand <agent> on`, `aiand init`), bare agent opens, Launcher sessions (`aiand run-agent`), and nested agent sign-in, and takes precedence over `--base-url`, as it already does for `login`, `run` and `models`. Without a managed URL, stored, environment, and `--base-url` precedence is unchanged.
+- Kept suitable Node on the existing npm sha512-plus-GitHub sha256 path and kept local-checkout and `AIAND_SOURCE` development installs dependent on their existing Node, npm, and git toolchain.
+- Add regression coverage proving that both `models --json` and the models table show only the signed-in organization's allowed catalog.
+- Resolve and validate session-launched agent models against the signed-in organization's catalog instead of the public model cache.
+- Resolve and validate permanent agent wiring from the signed-in model catalog, rejecting organization-disallowed explicit models before snapshots or configuration writes while retaining the seeded-cache fallback for unreachable gateways.
+- Clarify that the GitHub Copilot desktop app selects its provider/model per session, making `--model` advisory and limiting aiand's one-model request guarantee.
+- Versioned `aiand config --json` as schema `1` and documented its bilingual, extension-only JSON output contract, including explicit `null` for an unset model.
+- Documented the bilingual, extension-only config-file-location contract in English and Japanese, including directory precedence and the config and credential metadata paths.
+- Added schema version `1` to `aiand config path --json` and documented its bilingual, extension-only JSON output contract.
+- Versioned `config profiles --json` and froze its required profile-list fields as an extension-only JSON contract.
+- Added schema version `1` to `aiand config set model picked-model --json` and `aiand config use work --json` and documented their bilingual, extension-only JSON output contract.
+- Change empty or whitespace-only required key-prompt failures from exit 2 to exit 1, classifying them as usage errors rather than missing sign-ins. (Reference: `e493cc7`; thanks @fenilmodi00.)
+- Managed `telemetry: false` now omits optional `X-Aiand-Metrics` inference request metadata from `aiand run` and `aiand chat` without blocking inference or explicit `aiand usage` reads; the IT administrator guides document the direct CLI telemetry contract and unchanged Codex/Copilot safeguards.
+- Versioned successful browser/device login JSON reports and documented their bilingual, extension-only output contract.
+- Versioned the two no-op `aiand login --json` reports and documented their bilingual, extension-only JSON output contract.
+- Version complete and partial `logout --all --force --json` reports and freeze their documented, extension-only cleanup-result contract.
+- Versioned successful pasted-key login JSON reports and documented their bilingual, extension-only output contract.
+- Versioned single-profile logout JSON reports and documented their bilingual, extension-only output contract.
+- Added the stable numeric `version: 1` and bilingual JSON contracts to successful remote and cached-local `whoami --json` reports.
+- Versioned `logs --json` as a single schema `1` document and `logs --follow --json` as schema `1` NDJSON records, and documented their bilingual, extension-only JSON output contracts.
+- Versioned `models --json` as schema `1` with a `models` catalog array and documented its bilingual, extension-only JSON output contract.
+- Version the `run --json` and `run --no-stream --json` completion documents and freeze their documented fields in the 1.0 JSON output contract.
+- Versioned `usage --json` as schema `1` beside the unchanged top-level summary data, wrapped `usage --metrics --json` in a schema `1` `metrics` envelope (including for an empty list), and documented their bilingual, extension-only JSON output contracts.
+- Versioned direct `aiand <agent> off --json` results as schema `1` for every registered id and alias, and documented the extension-only schema and canonical agent id in the English and Japanese JSON output contracts.
+- Versioned successful `aiand <agent> on --json` results as schema `1` and documented their extension-only contract in English and Japanese, including canonical agent ids and string array elements.
+- Added `version: 1` to direct `<agent> status --json` results for every registered agent id and alias, and froze the shared status fields, nested model slots, and warnings in extension-only English and Japanese JSON output contracts.
+- Add literal `version: 1` to every result-valued `aiand init ... --json` document and document the shared init JSON envelope in the English and Japanese output contracts.
+- Add literal `version: 1` to successful `aiand restore <agent> --force --json` results and document the versioned restore contract, including canonical agent ids and optional snapshot paths, in English and Japanese.
+- Version the top-level `status --json` envelope and freeze its documented auth, agent-status, and managed-policy lock fields in the JSON output contract.
+- Document the `config` command's profile, base URL, JSON, and help flags in its help and the stable flag contract, with real CLI parsing coverage.
+- Documented and verified the versioned JSON success documents for `aiand config set api-url https://api.example.com --json` and `aiand config set auth-url https://auth.example.com --json` in English and Japanese.
+- Made the literal 1.0 CLI contract manifests extension-only with normalized runtime/README equality and in-memory mutation coverage, and documented exit-code/key stability through 2.0.
+- Documented the four managed-policy locations as stable in the English and Japanese location contracts while keeping policy schemas experimental, and added runtime-owner verification for each documented path.
+- Documented propagated child exit statuses in the English and Japanese exit-code references and added SIGHUP signal coverage for `run-agent`.
+- Extended stable flag contract tests to verify accepted spellings and value arity through the real CLI with isolated fixtures.
+- Share and test the OpenCode and Codex smoke request-log audits, including endpoint and per-row model validation.
+- Verify the selected Copilot CLI release before smoke inference and report its channel and version with isolated integration coverage for stable, latest, and next.
+- Audit every Copilot CLI smoke chat-completion request with the shared request-log validator, including auxiliary title/background and subagent requests.
+- Audit every Hermes smoke chat-completions request with the shared request-log validator.
+- `aiand claude on` and `aiand claude` set `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, so Claude Code sends no telemetry, feature-flag or update checks to Anthropic. It also turns off Claude Code's auto-updater, error reporting and `/bug`; an empty value of your own (`"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": ""`) keeps them and is left in place, and `off` removes what `on` wrote.
+- The Codex `aiand` profile sets `[analytics] enabled = false`, so Codex sends no product analytics to OpenAI even when an OpenAI sign-in is also present.
+- `aiand pi on`, `aiand run-agent pi` and `aiand jouzu on` set `enableInstallTelemetry: false`, so Pi and Jouzu do not report installs to pi.dev; a value of your own is left alone, and `off` removes only what `on` wrote.
+
+### Fixed
+
+- On macOS, `install.sh` printed every prebuilt-install error as blank spaces under a UTF-8 locale; it now prints the message, with control characters still replaced.
+- `aiand logout` no longer reports success while the OS keychain still holds the key. When the keychain will not delete it (for example while it is locked), `logout` strips the key from agent configs, keeps the sign-in, says where the key is, and exits 1; `logout --all` lists the profile and keeps its sign-in files for a retry. A keychain that simply has no such item, or that this machine cannot reach at all, is still a no-op.
+- `aiand logout` no longer says a profile "was not signed in" when its stored sign-in exists but cannot be read (a locked keychain). It exits 1 and removes nothing, so the key can still be revoked once the keychain is unlocked; `--keep-remote` forgets a non-keychain entry without revoking.
+- `aiand logout` no longer revokes or clears a sign-in that changed while it waited for confirmation or another aiand process (a login in another terminal): it exits 1 and keeps it. `aiand logout --all` likewise keeps and reports a sign-in stored while it ran.
+- Storing a key in the OS keychain now removes the copy an earlier fallback left in the encrypted key file, which a failed keychain read could otherwise bring back.
+- `aiand logout --all` checks again that the config directory is the one it verified before and after taking each profile's lock, so it never creates `locks/` in a directory swapped in while it ran. A name in `credentials.json` that no profile could have is kept and reported instead of being used as a lock file name, and profile names in its report are printed without terminal control sequences.
+- `aiand logout --json` escapes C1 and bidirectional control characters in its output, like every other `--json` command. `--json` output from every command now also escapes the left-to-right, right-to-left and Arabic letter marks. (Found in fenilmodi00's fork, `1caa982` and `df9f3de`; #167, thanks @fenilmodi00.)
+- Trust the operating system's certificate store for every request, not only when a proxy is set, so a network that inspects HTTPS with a company root installed in that store works with no variable set. A request that fails on an untrusted root says so in plain words, and `aiand status` reports it instead of a plain outage. `AIAND_SYSTEM_CA=0` stops aiand adding the store; trust set elsewhere (`NODE_EXTRA_CA_CERTS`, `--use-system-ca`) still applies. On Linux the store is the distribution's CA bundle, and the proxy relaunch omits `--use-system-ca` so `SSL_CERT_FILE` and `SSL_CERT_DIR` do not add roots the CLI trusts.
+- Pass the store on to the agents and `npm install -g` runs that aiand starts (`NODE_USE_SYSTEM_CA=1` on Windows and macOS, and `NODE_EXTRA_CA_CERTS` for roots Node lacks, for the agents that do not read the store themselves; on Linux an existing readable `NODE_EXTRA_CA_CERTS` PEM file is merged with the store's roots). `aiand <agent> on` for Pi, Oh My Pi and Jouzu names the setting when the gateway's certificate chains to a root only the store holds.
+- The installers' release download reads the store too, and every installer download names an untrusted root when it fails on one.
+- When application control refuses the installer's `aiand.cmd` launcher, the installer keeps the verified install and prints the command that runs aiand without it, instead of failing after the install was already in place.
+- A prebuilt `aiand.exe` or a per-user Node.js that application control will not start now stops the installer with a message naming the policy and what to do, and an agent executable Windows will not start makes `aiand` say so plainly instead of `spawn UNKNOWN`.
+- A key already in the Windows key store that Constrained Language Mode now blocks is reported as that policy, not as a key that could not be decrypted, and a read that failed while the profile's file server was out of reach says to try again once it is back.
+- A config folder used from two PCs at once (on a network share) is no longer unlocked from under a live holder on the other PC: the lock records the PC that holds it by a hash of the operating system's machine id (Windows MachineGuid, read with System32's reg.exe; macOS IOPlatformUUID; Linux /etc/machine-id) and its host name, and any lock that does not name this PC, including one written by an older aiand, is judged by its heartbeat alone. Upgrade every PC that shares a config folder together: an older aiand still judges every lock by its process id. The first run after upgrading can wait up to 60 seconds once, for a lock an older aiand left behind; on a machine with no readable machine id (such as a container without `/etc/machine-id`, or Windows when `reg.exe` fails), every lock falls back to the host name and is judged by its heartbeat alone, so any crashed holder costs that 60-second wait every time. PCs cloned from one disk image must each have their own machine id (on Linux, ship `/etc/machine-id` empty, as systemd requires).
+- Keep the Bash installer's launcher usable when an update between npm and prebuilt layouts is interrupted after the directory swap. Publish the launcher atomically before replacing an existing installation, preserve another checkout's launcher if first activation fails, and retain the previous Node path for rollback when Node leaves PATH. (#175, thanks @willbohn)
+- `aiand code` / `aiand opencode` on an already-wired OpenCode now refresh the ai& model map in `opencode.json` from the gateway (at most every 6 hours, waiting at most 3 seconds), so retired models such as `deepseek-ai/deepseek-v4.1-flash` leave the picker and new ones appear without re-running `aiand opencode on`. A default `model` / `small_model` the gateway no longer serves is named in a note with the command to switch it. A hand-edited `provider.aiand` block is left alone, and a failed refresh never blocks the open. If you run `opencode` directly rather than through `aiand`, run `aiand opencode on` once to refresh the map (#180, thanks @jethac and @islomjon-aiand).
+- `aiand run-agent` now enforces the same managed-policy agent and model allowlists as persistent `aiand <agent> on` and `aiand <agent>` launches.
+- Codex: `aiand codex on` and session launches now gate `features.statsig_gates = false` on installed Codex `>= 0.174` (omitting it on older releases that reject the key) and keep compatibility with Codex `0.177+`.
+- OpenCode: `aiand opencode` sets `OPENCODE_DISABLE_MODELS_FETCH=1` so sessions do not fetch external model lists at startup.
+- Hermes release-channel checks resolve the `latest` commit over HTTPS Git Smart HTTP (`info/refs`) without spawning a `git` subprocess.
+- Oh My Pi: `aiand omp` / `aiand run-agent omp` session overlays now disable `startup.checkUpdate` and six unauthenticated third-party startup discovery providers (including Alibaba DashScope) so launched sessions do not dial external endpoints outside ai&.
+- Live sandbox smoke script (`scripts/sbx-test.mjs`) now selects from the current non-Chinese tool-calling default chain, and the policy verification metaharness supports live real-binary verification across all 8 coding agents.
+- Re-resolve the active profile after nested managed sign-in so commands such as `aiand key export` accept credentials issued for the managed endpoint.
+- Bare opens of already-routed agents now enforce the managed base URL, restoring managed routing before model refresh or spawn when the baked endpoint changed and preserving credential issuer checks.
+- Serialize concurrent Pi and Jouzu configuration updates so mixed `on`, `off`, and re-`on --model` operations leave coherent managed files and AddedState.
+- `aiand pi off` and `aiand jouzu off` give up after two minutes, with a clear message and without changing any files, when another aiand run keeps holding that agent's config lock.
+- Use Claude Code's fail-closed Bash sandbox for supported `aiand claude` and `aiand run-agent claude` sessions, denying shell reads of launcher and stored credential files without allowing unsandboxed commands.
+- Exclude `AIAND_API_KEY` and `AIAND_SECRET_STORE_MASTER_KEY` from Codex shell/tool subprocess environments in permanent profiles and one-session launches, while keeping both available to Codex's `aiand key export` authentication.
+- Deny direct `aiand key export` shell commands in both `aiand copilot` and `aiand run-agent copilot` launches, while documenting that this launch-only command policy does not protect bare `copilot`, sandbox the OS, or prevent indirect invocation, other programs, or reads of the key-bearing `providers.json`.
+- Deny direct `aiand key export*` terminal commands in Hermes's persistent wiring and Launcher overlays while preserving existing approval rules, without treating command policy as an OS filesystem sandbox.
+- Prepend Oh My Pi's direct `aiand key export*` bash deny in persistent wiring and Launcher overlays, preserving existing patterns and removing on `off` only a rule aiand added; this approval policy is not an OS sandbox.
+- Deny `aiand key export*` shell commands in OpenCode's persistent and Launcher configs, alongside reads of the active session-key file, while preserving existing permission rules.
+- Require approval for OpenCode web fetches in persistent and Launcher configs, preserving an existing deny and restoring the original permission object on `off`.
+- Persistent Pi and Jouzu wiring and Pi Launcher overlays now load a packaged extension that denies direct `aiand key export*` Bash tool calls while preserving user-owned extension entries; this direct-command guard does not establish a filesystem credential boundary.
+- Refuse permanent Claude Code wiring when a current-repository `.claude/settings.json` or `.claude/settings.local.json` sets `env.ANTHROPIC_BASE_URL`, before snapshotting or writing user settings, so a project endpoint cannot receive the ai& session key. Document removal, the safer `aiand run-agent claude` launcher, and the trusted-endpoint-only `--force` escape.
+- Refuse permanent OpenCode wiring when a current-repository `opencode.json`, `opencode.jsonc`, `.opencode/opencode.json`, or `.opencode/opencode.jsonc` sets `provider.aiand.options.baseURL`, so a project endpoint cannot receive the ai& session key. Document removal, `aiand run-agent opencode`, and the trusted-endpoint-only `--force` escape.
+- Report an OpenCode endpoint edited after `on` as `changed outside aiand` in status, with the actual endpoint safely redacted and guidance to restore the endpoint aiand wrote.
+- Report an unreadable Claude Code `settings.json` as `unknown` in `aiand claude status`, with fix-or-move guidance instead of incorrectly reporting routing as off.
+- Validate Copilot open `--model` arguments against the signed-in organization's catalog, rejecting publicly visible models the organization disallows before any managed-file write or Copilot spawn.
+- Explain organization and API key model allowlist rejections with plain-language messages and actionable next steps instead of gateway-specific errors.
+- Reject malformed device-code responses, prevent in-flight credential rotations from overwriting fresh sign-ins, revoke the key such a rotation left behind when a sign-in replaces it, accept a loopback http verification URL, and escape terminal controls in login JSON output (#120, thanks @fenilmodi00).
+- Correct Claude Code Read deny rules for settings files to use filesystem-absolute POSIX paths and normalized Windows drive-letter paths.
+- Exit quietly when a downstream consumer closes stdout early, avoiding an unhandled `EPIPE` stack trace while preserving the command's selected exit status. (Reference: `54169ee`; thanks @fenilmodi00.)
+- Report a clear usage error when `AIAND_CONFIG_DIR` points to a file instead of a directory. (Reference: `dab04cf`; thanks @fenilmodi00.)
+- Report `Input required.` with `AIAND_API_KEY` guidance for empty input and non-TTY end-of-input, so empty input no longer masquerades as being signed out.
+- Option-only commands reject positional arguments before any command work instead of silently ignoring them. (Reference: `d58cb9a`; thanks @fenilmodi00.)
+- `aiand run` now includes streaming completion metrics in its footer and exposes the same cost, currency, and inference-time fields in default and `--no-stream` JSON output.
+- Suppress Node's experimental environment-proxy warning on CLI relaunches while preserving other warnings, and add an opt-in proxy configuration diagnostic with `AIAND_DEBUG=1`.
 
 ## [0.8.0] - 2026-11-20
 
