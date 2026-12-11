@@ -13,7 +13,21 @@ import {
   type OmpProviderOwnership,
   readOmpProviderBlock,
 } from "./provider.js";
-import { yamlRender } from "./yaml.js";
+import { type YamlValue, yamlRender } from "./yaml.js";
+
+/**
+ * Built-in OMP providers whose startup discovery probes external hosts without
+ * credentials (including Alibaba DashScope). Disabled inside the ephemeral
+ * `run-agent omp` overlay so a session aimed solely at ai& does not dial them.
+ */
+const OMP_UNAUTH_DISCOVERY_PROVIDERS = [
+  "alibaba-coding-plan",
+  "charm-hyper",
+  "commandcode",
+  "kilo",
+  "venice",
+  "zenmux",
+] as const;
 
 /** The agent config dir: ~/.omp/agent/, or $PI_CODING_AGENT_DIR when set. */
 function ompAgentDir(): string {
@@ -68,11 +82,12 @@ export async function ompSessionLaunch(input: SessionLaunchInput) {
       },
     }),
   };
-  const configText =
-    model === undefined
-      ? ""
-      : yamlRender({ modelRoles: { default: `${OMP_PROVIDER_ID}/${model}` } });
-  files["config.yml"] = withOmpKeyExportDeny(configText).text;
+  const overlayConfig: Record<string, YamlValue> = {
+    ...(model === undefined ? {} : { modelRoles: { default: `${OMP_PROVIDER_ID}/${model}` } }),
+    startup: { checkUpdate: false },
+    disabledProviders: [...OMP_UNAUTH_DISCOVERY_PROVIDERS],
+  };
+  files["config.yml"] = withOmpKeyExportDeny(yamlRender(overlayConfig)).text;
   const overlay = await createSessionOverlay("aiand-omp-", files);
   const args = model === undefined ? [] : ["--model", `${OMP_PROVIDER_ID}/${model}`];
   // Non-TTY stdin: ask for an explicit one-shot mode. A piped prompt must

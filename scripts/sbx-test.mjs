@@ -353,7 +353,7 @@ process.exit(Number(process.env.STUB_EXIT ?? 0));
 // catalog request fails fast against the closed loopback endpoint.
 function seedSmokeCatalogCache() {
   const models = [
-    ["zai-org/glm-5.3", "GLM 5.3", "zai-org", ["text", "tool_calling"], "0.60", "2.40"],
+    ["meta/muse-spark-open", "Muse Spark Open", "meta", ["text", "tool_calling"], "0.60", "2.40"],
     ["google/gemma-4-31b-it", "Gemma 4 31B", "google", ["text", "vision"], "0.20", "0.50"],
   ].map(([id, name, provider, capabilities, input, output]) => ({
     id,
@@ -434,17 +434,22 @@ function agentCatalogIds() {
 function modelId() {
   const models = loadCatalog();
   if (Array.isArray(models) && models.length > 0) {
+    const toolCapable = models.filter(
+      (m) => m.capabilities?.includes("tool_calling") || m.capabilities?.includes("tools"),
+    );
+    const pool = toolCapable.length > 0 ? toolCapable : models;
     for (const preferred of [
-      "zai-org/glm-5.3",
-      "moonshotai/kimi-k3",
-      "qwen/qwen3.8-27b",
+      "meta/muse-spark-open",
+      "amazon-fmr/ergo",
       "google/gemma-4-31b-it",
+      "openai/gpt-oss-120b",
+      "motif-technologies/motif-3",
     ]) {
-      if (models.some((m) => m.id === preferred)) return preferred;
+      if (pool.some((m) => m.id === preferred)) return preferred;
     }
-    return models[0].id;
+    return pool[0].id;
   }
-  return "zai-org/glm-5.3";
+  return "meta/muse-spark-open";
 }
 
 /* -------------------------------------------------------------------------- */

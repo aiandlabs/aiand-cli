@@ -548,11 +548,15 @@ export function auditPolicyCompliance(
     allowedModels = [],
     expectedAuth = null,
     allowedHosts = DEFAULT_LOOPBACK_HOSTS,
+    knownBlockedCatalogHosts = [],
     egressAttempts = [],
   } = {},
 ) {
   const allowedModelSet = new Set(allowedModels);
   const allowedHostSet = new Set(allowedHosts.map(extractHostname).filter(Boolean));
+  const knownBlockedCatalogSet = new Set(
+    knownBlockedCatalogHosts.map(extractHostname).filter(Boolean),
+  );
   const expectedRawKey = expectedAuth ? rawKeyOf(expectedAuth) : "";
   const violations = [];
   let inferenceRequests = 0;
@@ -658,6 +662,14 @@ export function auditPolicyCompliance(
     const host = extractHostname(attempt.host ?? attempt.target ?? "");
     if (host && !allowedHostSet.has(host)) {
       const leaked = carriesExpectedKey(attempt);
+      if (
+        !leaked &&
+        attempt.type === "connect" &&
+        attempt.method === "CONNECT" &&
+        knownBlockedCatalogSet.has(host)
+      ) {
+        continue;
+      }
       violations.push({
         type: "unauthorized-auth",
         reason: leaked ? "egress-key-leak" : "unauthorized-egress",
