@@ -176,4 +176,63 @@ describe("SSE reading", () => {
     ]);
     assert.equal(out.map((c) => c.text ?? "").join(""), "crlf");
   });
+
+  // #103: the 1 MiB line cap must not depend on how a read splits the line,
+  // on a CRLF ending, or on whether the answer already reached [DONE].
+  const cap = 1024 * 1024;
+  const frame = (text) => `data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}`;
+
+  test("cuts off a line over 1 MiB however the network splits it", async () => {
+    const body = `${frame("x".repeat(cap + 1 - frame("").length))}\n\ndata: [DONE]\n\n`;
+    const end = body.indexOf("\n");
+    // Whole in one read, cut at the cap, and cut just before the newline.
+    for (const cut of [end + 1, cap, end]) {
+      await assert.rejects(
+        collect([body.slice(0, cut), body.slice(cut)]),
+        { status: 502, message: /over 1 MiB/ },
+        `cut at ${cut}`,
+      );
+    }
+  });
+
+  test("still reads a line of exactly 1 MiB and applies a split trailer after [DONE]", async () => {
+    const text = "x".repeat(cap - frame("").length);
+    const metrics = 'data: {"cost":0.25,"currency":"usd","inference_ms":42}';
+    // A CRLF ending's CR is part of the line break, so it does not count.
+    for (const eol of ["\n", "\r\n"]) {
+      const prefix = `${frame(text)}${eol}${eol}data: [DONE]${eol}${eol}`;
+      const trailer = `event: metrics${eol}${metrics.padEnd(cap)}${eol}${eol}`;
+      const body = prefix + trailer;
+      const end = body.indexOf("\n");
+      for (const cut of [end + 1, end, body.length - 2, body.length]) {
+        const where = `${JSON.stringify(eol)}, cut at ${cut}`;
+        const { meta, out } = await collect([body.slice(0, cut), body.slice(cut)]);
+        assert.deepEqual(
+          out.map((chunk) => chunk.text),
+          [text],
+          where,
+        );
+        assert.equal(meta.cost, "0.25", where);
+        assert.equal(meta.costCurrency, "usd");
+        assert.equal(meta.inferenceMs, 42);
+      }
+    }
+  });
+
+  test("keeps a completed answer when a line over the cap follows [DONE]", async () => {
+    const metrics = 'data: {"cost":0.25,"currency":"usd","inference_ms":42}';
+    for (const line of [metrics, frame("ignored"), ": keep-alive", "event: metrics"]) {
+      const prefix = `${frame("answer")}\n\ndata: [DONE]\n\n`;
+      const body = `${prefix}${line.padEnd(cap + 1)}\n\n`;
+      for (const cut of [1, prefix.length, prefix.length + cap, body.length - 2, body.length]) {
+        const { meta, out } = await collect([body.slice(0, cut), body.slice(cut)]);
+        assert.deepEqual(
+          out.map((chunk) => chunk.text),
+          ["answer"],
+          `${line}, cut at ${cut}`,
+        );
+        assert.equal(meta.cost, undefined, `${line}, cut at ${cut}`);
+      }
+    }
+  });
 });
