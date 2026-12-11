@@ -3,7 +3,6 @@ import test, { describe } from "node:test";
 import { withEnv } from "./helpers.mjs";
 
 const { describeEmptyResponse } = await import("../dist/api/inference.js");
-const { ApiError } = await import("../dist/cli/errors.js");
 
 describe("describeEmptyResponse", () => {
   test("prefers the server's own reason when it sends one", () => {
@@ -178,6 +177,8 @@ describe("SSE reading", () => {
     assert.equal(out.map((c) => c.text ?? "").join(""), "crlf");
   });
 
+  // #103: the 1 MiB line cap must not depend on how a read splits the line,
+  // on a CRLF ending, or on whether the answer already reached [DONE].
   const cap = 1024 * 1024;
   const frame = (text) => `data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}`;
 
@@ -186,62 +187,52 @@ describe("SSE reading", () => {
     const end = body.indexOf("\n");
     // Whole in one read, cut at the cap, and cut just before the newline.
     for (const cut of [end + 1, cap, end]) {
-      const error = await collect([body.slice(0, cut), body.slice(cut)]).then(
-        () => assert.fail(`accepted with a cut at ${cut}`),
-        (e) => e,
+      await assert.rejects(
+        collect([body.slice(0, cut), body.slice(cut)]),
+        { status: 502, message: /over 1 MiB/ },
+        `cut at ${cut}`,
       );
-      assert.ok(error instanceof ApiError, `cut at ${cut}`);
-      assert.equal(error.status, 502);
-      assert.match(error.message, /over 1 MiB/);
     }
   });
 
-  test("still reads a line of exactly 1 MiB, however it is split", async () => {
+  test("still reads a line of exactly 1 MiB and applies a split trailer after [DONE]", async () => {
     const text = "x".repeat(cap - frame("").length);
-    const body = `${frame(text)}\n\ndata: [DONE]\n\n`;
-    const end = body.indexOf("\n");
-    for (const cut of [end + 1, end]) {
-      const { out } = await collect([body.slice(0, cut), body.slice(cut)]);
-      assert.equal(out[0].text, text, `cut at ${cut}`);
-    }
-  });
-
-  test("caps metrics and ignored lines after [DONE] across read boundaries", async () => {
     const metrics = 'data: {"cost":0.25,"currency":"usd","inference_ms":42}';
-    for (const line of [metrics, frame("ignored"), ": keep-alive", "event: metrics"]) {
-      const prefix = "data: [DONE]\n\nevent: metrics\n";
-      const body = `${prefix}${line.padEnd(cap + 1)}\n\n`;
-      for (const cut of [1, prefix.length, prefix.length + cap, body.length - 2, body.length]) {
-        await assert.rejects(collect([body.slice(0, cut), body.slice(cut)]), (error) => {
-          assert.ok(error instanceof ApiError, `${line}, cut at ${cut}`);
-          assert.equal(error.status, 502);
-          assert.match(error.message, /over 1 MiB/);
-          return true;
-        });
+    // A CRLF ending's CR is part of the line break, so it does not count.
+    for (const eol of ["\n", "\r\n"]) {
+      const prefix = `${frame(text)}${eol}${eol}data: [DONE]${eol}${eol}`;
+      const trailer = `event: metrics${eol}${metrics.padEnd(cap)}${eol}${eol}`;
+      const body = prefix + trailer;
+      const end = body.indexOf("\n");
+      for (const cut of [end + 1, end, body.length - 2, body.length]) {
+        const where = `${JSON.stringify(eol)}, cut at ${cut}`;
+        const { meta, out } = await collect([body.slice(0, cut), body.slice(cut)]);
+        assert.deepEqual(
+          out.map((chunk) => chunk.text),
+          [text],
+          where,
+        );
+        assert.equal(meta.cost, "0.25", where);
+        assert.equal(meta.costCurrency, "usd");
+        assert.equal(meta.inferenceMs, 42);
       }
     }
   });
 
-  test("accepts exact-cap post-[DONE] lines and applies the split metrics trailer", async () => {
+  test("keeps a completed answer when a line over the cap follows [DONE]", async () => {
     const metrics = 'data: {"cost":0.25,"currency":"usd","inference_ms":42}';
-    const prefix = `${frame("answer")}\n\ndata: [DONE]\n\n`;
-    const ignored = `${frame("ignored").padEnd(cap)}\n\n`;
-    const trailer = `event: metrics\n${metrics.padEnd(cap)}\n\n`;
-    const body = prefix + ignored + trailer;
-    for (const chunks of [
-      [body],
-      [prefix, ignored, trailer],
-      [prefix.slice(0, -4), prefix.slice(-4) + ignored.slice(0, cap), ignored.slice(cap), trailer],
-      [prefix + ignored, trailer.slice(0, -2), trailer.slice(-2)],
-    ]) {
-      const { meta, out } = await collect(chunks);
-      assert.deepEqual(
-        out.map((chunk) => chunk.text),
-        ["answer"],
-      );
-      assert.equal(meta.cost, "0.25");
-      assert.equal(meta.costCurrency, "usd");
-      assert.equal(meta.inferenceMs, 42);
+    for (const line of [metrics, frame("ignored"), ": keep-alive", "event: metrics"]) {
+      const prefix = `${frame("answer")}\n\ndata: [DONE]\n\n`;
+      const body = `${prefix}${line.padEnd(cap + 1)}\n\n`;
+      for (const cut of [1, prefix.length, prefix.length + cap, body.length - 2, body.length]) {
+        const { meta, out } = await collect([body.slice(0, cut), body.slice(cut)]);
+        assert.deepEqual(
+          out.map((chunk) => chunk.text),
+          ["answer"],
+          `${line}, cut at ${cut}`,
+        );
+        assert.equal(meta.cost, undefined, `${line}, cut at ${cut}`);
+      }
     }
   });
 });
