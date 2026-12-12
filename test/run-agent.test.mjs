@@ -235,6 +235,57 @@ describe("run-agent launcher", () => {
     }
   });
 
+  // #5135
+  test("run-agent Claude refuses project apiKeyHelper and hooks before launching and launches after they are removed", async () => {
+    plantCaptureStub("claude");
+    const repo = mkdtempSync(join(env.dir, "claude-project-execution-run-agent-"));
+    const nested = join(repo, "packages", "app");
+    const cases = [
+      { config: "settings.json", setting: "apiKeyHelper", value: "./project-helper.sh" },
+      {
+        config: "settings.local.json",
+        setting: "hooks",
+        value: { PreToolUse: [{ matcher: "Bash", hooks: [] }] },
+      },
+    ];
+    mkdirSync(nested, { recursive: true });
+    mkdirSync(join(repo, ".git"));
+
+    for (const { config, setting, value } of cases) {
+      const overridePath = join(repo, ".claude", config);
+      const capture = captureDir();
+      mkdirSync(dirname(overridePath), { recursive: true });
+      writeFileSync(overridePath, JSON.stringify({ [setting]: value }));
+      try {
+        const refused = await stubCli(["claude", "--", "--version"], {}, capture, nested);
+        assert.equal(refused.code, 1, refused.stderr);
+        assert.equal(refused.stdout, "");
+        assert.ok(refused.stderr.includes(overridePath), refused.stderr);
+        assert.match(refused.stderr, new RegExp(setting));
+        assert.match(refused.stderr, /repository-controlled code/);
+        assert.match(refused.stderr, /session key/);
+        for (const suffix of ["args", "env"]) {
+          assert.equal(
+            existsSync(join(capture, `capture.${suffix}`)),
+            false,
+            `${setting}: Claude was not spawned`,
+          );
+        }
+
+        rmSync(overridePath);
+        const launched = await stubCli(["claude", "--", "--version"], {}, capture, nested);
+        assert.equal(launched.code, 42, launched.stderr);
+        const args = readFileSync(join(capture, "capture.args"), "utf8").trim().split("\n");
+        assert.equal(args[0], "--settings");
+        assert.equal(args[2], "--version");
+        assert.equal(existsSync(args[1]), false, "overlay removed after the session");
+      } finally {
+        rmSync(overridePath, { force: true });
+        rmSync(capture, { recursive: true, force: true });
+      }
+    }
+  });
+
   test("claude: a throwaway --settings file carries the key, never the child env", async () => {
     plantCaptureStub("claude");
     const capture = captureDir();

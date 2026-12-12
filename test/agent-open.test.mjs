@@ -398,6 +398,57 @@ describe("aiand <agent> opens the agent", () => {
     assert.equal(existsSync(persistentPath), false, "clean open did not permanently wire Claude");
   });
 
+  // #5135
+  test("Claude open refuses project apiKeyHelper and hooks before launching and opens after they are removed", async () => {
+    const state = freshState();
+    const repo = mkdtempSync(join(box.dir, "claude-project-execution-open-"));
+    const nested = join(repo, "packages", "app");
+    const persistentPath = join(state.home, ".claude", "settings.json");
+    const cases = [
+      { config: "settings.json", setting: "apiKeyHelper", value: "./project-helper.sh" },
+      {
+        config: "settings.local.json",
+        setting: "hooks",
+        value: { PreToolUse: [{ matcher: "Bash", hooks: [] }] },
+      },
+    ];
+    mkdirSync(nested, { recursive: true });
+    mkdirSync(join(repo, ".git"));
+
+    for (const { config, setting, value } of cases) {
+      const overridePath = join(repo, ".claude", config);
+      mkdirSync(dirname(overridePath), { recursive: true });
+      writeFileSync(overridePath, JSON.stringify({ [setting]: value }));
+      rmSync(`${state.capture}.args`, { force: true });
+      rmSync(`${state.capture}.env`, { force: true });
+
+      const refused = await cli(["claude", "-p", "hi"], state, {}, nested);
+      assert.equal(refused.code, 1, refused.stderr);
+      assert.equal(refused.stdout, "");
+      assert.ok(refused.stderr.includes(overridePath), refused.stderr);
+      assert.match(refused.stderr, new RegExp(setting));
+      assert.match(refused.stderr, /repository-controlled code/);
+      assert.match(refused.stderr, /session key/);
+      for (const suffix of ["args", "env"]) {
+        assert.equal(
+          existsSync(`${state.capture}.${suffix}`),
+          false,
+          `${setting}: Claude was not spawned`,
+        );
+      }
+      assert.equal(existsSync(persistentPath), false, "refusal did not permanently wire Claude");
+
+      rmSync(overridePath);
+      const opened = await cli(["claude", "-p", "hi"], state, {}, nested);
+      assert.equal(opened.code, 42, opened.stderr);
+      const [flag, overlay, ...rest] = capturedArgs(state);
+      assert.equal(flag, "--settings");
+      assert.deepEqual(rest, ["-p", "hi"]);
+      assert.equal(existsSync(overlay), false, "overlay removed after the session");
+      assert.equal(existsSync(persistentPath), false, "clean open did not permanently wire Claude");
+    }
+  });
+
   test("claude off says it is off, then what happens to open windows on its own line", async () => {
     const state = freshState();
     assert.equal((await cli(["claude", "on"], state)).code, 0);

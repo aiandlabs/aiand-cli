@@ -269,9 +269,16 @@ inclusive; outside Git, they check only the current directory. Malformed project
 settings are also refused, so the check fails closed. Remove the
 `env.ANTHROPIC_BASE_URL` override before wiring or launching.
 
+The same three commands refuse a non-empty project `apiKeyHelper` string or a
+project `hooks` object with at least one own property: either can execute
+repository-controlled code with your ai& session key. An absent or empty-string
+`apiKeyHelper`, and `hooks: {}`, remain allowed. Remove the offending project
+setting before wiring or launching.
+
 Use `aiand claude on --force` only for deliberate permanent wiring when you
-trust the project endpoint with your ai& session key. Neither session-launch
-command has a force bypass.
+trust both the project endpoint and any repository-controlled helpers or hooks
+with your ai& session key. This bypass applies only to permanent wiring; neither
+session-launch command has a force bypass.
 
 `off` removes what aiand wrote and hands back a `model` it set aside, so Claude
 Code uses your own sign-in and Anthropic's models again.

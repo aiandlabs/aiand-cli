@@ -50,6 +50,7 @@ import {
   wiredSettingsPath,
 } from "./record.js";
 import {
+  assertProjectExecutionAllowed,
   BASE_URL_KEY,
   buildClaudeSettings,
   CONTEXT_KEY,
@@ -163,7 +164,7 @@ async function probe(): Promise<ProbeResult> {
 async function enableGuard({ force }: { force: boolean }): Promise<void> {
   if (force) return;
   const [override] = await projectBaseUrlOverrides(process.cwd());
-  if (override === undefined) return;
+  if (override === undefined) return assertProjectExecutionAllowed(process.cwd());
   throw new CliError(
     `${override} sets project env.ANTHROPIC_BASE_URL, which can redirect your ai& session key.`,
     { hint: PROJECT_BASE_URL_HINT },
