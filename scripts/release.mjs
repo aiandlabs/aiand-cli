@@ -154,6 +154,7 @@ export const PREBUILT_PLATFORMS = [
   ["linux-x64", "aiand-linux-x64"],
   ["linux-arm64", "aiand-linux-arm64"],
   ["win32-x64", "aiand-win32-x64.exe"],
+  ["win32-arm64", "aiand-win32-arm64.exe"],
 ];
 
 /** Validate a prebuilt release directory and return its assets and SHA256SUMS body. */
@@ -470,9 +471,9 @@ function printNextVersion() {
 
 // Capture stdout outside the staging directory. Shell redirection opens the
 // destination before this command can validate existing staging entries.
-function prebuiltSums(directory) {
-  if (!directory) fail("usage: release.mjs prebuilt-sums <directory>");
-  const { sha256sums } = prebuiltReleaseManifest(directory, readVersion());
+function prebuiltSums(directory, version = readVersion()) {
+  if (!directory) fail("usage: release.mjs prebuilt-sums <directory> [<version>]");
+  const { sha256sums } = prebuiltReleaseManifest(directory, version);
   process.stdout.write(sha256sums);
 }
 
@@ -485,7 +486,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     else if (command === "next-version") printNextVersion();
     else if (command === "dist-tag") console.log(stableDistTag(arg, other));
     else if (command === "is-newer") process.exitCode = compareVersions(arg, other) > 0 ? 0 : 1;
-    else if (command === "prebuilt-sums") prebuiltSums(arg);
+    else if (command === "prebuilt-sums") prebuiltSums(arg, other);
     else {
       fail(
         "usage: release.mjs <prepare <bump>|tag|notes <version>|next-version|dist-tag <version> [<npm latest>]|is-newer <a> <b>|prebuilt-sums <directory>>",

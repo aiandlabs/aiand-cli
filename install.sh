@@ -118,8 +118,8 @@ FROM_DIR=""
 SUMS_PIN="${AIAND_SUMS_SHA256:-}"
 INSTALL_DIR="${AIAND_DIR:-${HOME}/.aiand/cli}"
 MIN_NODE_MAJOR=22
-MIN_NODE_MINOR=0
-MIN_NODE_VERSION="${MIN_NODE_MAJOR}"
+MIN_NODE_MINOR=21
+MIN_NODE_VERSION="${MIN_NODE_MAJOR}.${MIN_NODE_MINOR}"
 INSTALL_NOTES=()
 STAGING_DIR=""
 DOWNLOAD_DIR=""
@@ -1215,7 +1215,10 @@ fetch_release_to_staging() {
   if [[ -n "${SUMS_PIN}" ]]; then
     args+=("--sums-sha256=${SUMS_PIN}")
   fi
-  if ! RELEASE_VERSION="$(node "${DOWNLOAD_DIR}/fetch-release.cjs" "${args[@]}")" || [[ -z "${RELEASE_VERSION}" ]]; then
+  local loopback_bypass="127.0.0.1,localhost,::1"
+  local eff_no_proxy="${NO_PROXY:+${NO_PROXY},}${loopback_bypass}"
+  local eff_no_proxy_lower="${no_proxy:+${no_proxy},}${loopback_bypass}"
+  if ! RELEASE_VERSION="$(NO_PROXY="${eff_no_proxy}" no_proxy="${eff_no_proxy_lower}" NODE_USE_ENV_PROXY=1 node --disable-warning=UNDICI-EHPA "${DOWNLOAD_DIR}/fetch-release.cjs" "${args[@]}")" || [[ -z "${RELEASE_VERSION}" ]]; then
     echo "error: no verified release was installed; the existing installation was left unchanged." >&2
     exit 1
   fi
@@ -1310,6 +1313,7 @@ prebuilt_asset_name() {
       ;;
     MINGW* | MSYS* | CYGWIN*)
       case "${arch}" in
+        arm64 | aarch64 | ARM64) printf '%s\n' 'aiand-win32-arm64.exe'; return 0 ;;
         x86_64 | amd64 | AMD64) printf '%s\n' 'aiand-win32-x64.exe'; return 0 ;;
       esac
       ;;

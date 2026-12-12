@@ -8,6 +8,7 @@ import {
   readFileSync,
   writeFileSync,
 } from "node:fs";
+import http from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import {
@@ -302,7 +303,7 @@ for (const [file, kind, skip] of HOSTS) {
         path: fixture.path,
       });
       assert.notEqual(local.status, 0);
-      assert.match(local.stderr, /Node\.js 22\+ is required/);
+      assert.match(local.stderr, /Node\.js 22\.21\+ is required/);
       assert.equal(existsSync(installDir(local.home)), false);
       assert.equal(
         JSON.parse(readFileSync(join(localCheckout, "package.json"), "utf8")).version,
@@ -317,10 +318,113 @@ for (const [file, kind, skip] of HOSTS) {
         path: fixture.path,
       });
       assert.notEqual(cloned.status, 0);
-      assert.match(cloned.stderr, /Node\.js 22\+ is required/);
+      assert.match(cloned.stderr, /Node\.js 22\.21\+ is required/);
       assert.equal(readFileSync(join(source, "local-work.txt"), "utf8"), "keep me\n");
       assert.equal(requestsSince(requestOffset).length, 0);
     } finally {
+      c.cleanup();
+    }
+  });
+
+  test(`${file} rejects Node 22.20 (below MIN_NODE_MINOR=21) and falls back to prebuilt`, {
+    skip,
+  }, async () => {
+    const c = caseDir();
+    try {
+      const version = nextVersion();
+      publishToDouble(double, version, { prebuilt: prebuiltFixtureBytes(version) });
+      const fixture = controlledNodePath(c.dir, "old", { version: "22.20.0" });
+      const requestOffset = double.requests.length;
+      const run = await runInstaller(kind, c.dir, {
+        env: { ...releaseEnv(version), ...fixture.env },
+        path: fixture.path,
+      });
+      assert.equal(run.status, 0, run.stderr);
+      assert.equal(packageAt(run.home).version, version);
+      assert.equal(existsSync(join(installDir(run.home), "dist", "index.js")), false);
+      assert.ok(!requestsSince(requestOffset).some((path) => path.startsWith("/npm/")));
+
+      const source = join(c.dir, "source-22-20");
+      mkdirSync(source, { recursive: true });
+      const dev = await runInstaller(kind, c.dir, {
+        env: { AIAND_SOURCE: source, ...fixture.env },
+        path: fixture.path,
+      });
+      assert.notEqual(dev.status, 0);
+      assert.match(dev.stderr, /Node\.js 22\.21\+ is required \(found 22\.20\.0\)/);
+    } finally {
+      c.cleanup();
+    }
+  });
+
+  test(`${file} keeps loopback fetches direct and routes non-loopback HTTPS through HTTPS_PROXY`, {
+    skip,
+  }, async () => {
+    const c = caseDir();
+    const proxied = [];
+    const sockets = new Set();
+    const proxy = http.createServer((req, res) => {
+      proxied.push(`HTTP ${req.url}`);
+      res.writeHead(502).end();
+    });
+    proxy.on("connect", (req, clientSocket) => {
+      proxied.push(`CONNECT ${req.url}`);
+      sockets.add(clientSocket);
+      clientSocket.on("close", () => sockets.delete(clientSocket));
+      clientSocket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+    });
+    await new Promise((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+    try {
+      const version = nextVersion();
+      publishToDouble(double, version);
+      const proxyUrl = `http://127.0.0.1:${proxy.address().port}`;
+      const direct = await runInstaller(kind, c.dir, {
+        env: {
+          ...releaseEnv(version),
+          HTTP_PROXY: proxyUrl,
+          http_proxy: proxyUrl,
+          HTTPS_PROXY: proxyUrl,
+          https_proxy: proxyUrl,
+          NO_PROXY: "",
+          no_proxy: "",
+          NODE_USE_ENV_PROXY: undefined,
+        },
+      });
+      assert.equal(direct.status, 0, direct.stderr);
+      assert.equal(packageAt(direct.home).version, version);
+      assert.equal(
+        proxied.length,
+        0,
+        `expected loopback fetches to bypass HTTP_PROXY, saw: ${proxied.join(", ")}`,
+      );
+
+      // Non-loopback HTTPS mirror fetches route through HTTPS_PROXY via NODE_USE_ENV_PROXY=1.
+      const c2 = caseDir();
+      try {
+        await runInstaller(kind, c2.dir, {
+          args: ["--mirror", "https://mirror.example.invalid/releases"],
+          env: {
+            AIAND_INSTALL_NPM_REGISTRY: `${double.base}/npm`,
+            AIAND_VERSION: version,
+            HTTPS_PROXY: proxyUrl,
+            https_proxy: proxyUrl,
+            NO_PROXY: "",
+            no_proxy: "",
+            NODE_OPTIONS: "",
+            NODE_USE_ENV_PROXY: undefined,
+          },
+        });
+      } finally {
+        c2.cleanup();
+      }
+      assert.ok(
+        proxied.includes("CONNECT mirror.example.invalid:443"),
+        `expected non-loopback HTTPS fetch to CONNECT via HTTPS_PROXY, saw: ${proxied.join(", ")}`,
+      );
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      proxy.closeAllConnections();
+      proxy.close();
       c.cleanup();
     }
   });
@@ -399,6 +503,33 @@ test("install.sh prebuilt_error drops every C0 and C1 byte under LC_ALL=C", {
     );
   }
   assert.match(run.stderr.toString("latin1"), /^error: Refusing .* lone X bad {2}Y Z\n$/);
+});
+
+test("install.sh and install.ps1 share MIN_NODE_MINOR=21, NODE_USE_ENV_PROXY=1, and win32-arm64 prebuilt selection", () => {
+  const shSource = readFileSync(join(ROOT, "install.sh"), "utf8");
+  const psSource = readFileSync(join(ROOT, "install.ps1"), "utf8");
+  assert.match(shSource, /^MIN_NODE_MAJOR=22\nMIN_NODE_MINOR=21$/m);
+  assert.match(psSource, /^\$MinNodeMajor = 22\n\$MinNodeMinor = 21$/m);
+  assert.match(shSource, /NODE_USE_ENV_PROXY=1 node .*fetch-release\.cjs/);
+  assert.match(psSource, /\$env:NODE_USE_ENV_PROXY = '1'/);
+  assert.match(
+    psSource,
+    /if \(\$windows -and \$architecture -eq 'arm64'\) \{ return 'aiand-win32-arm64\.exe' \}/,
+  );
+  if (HAS_BASH) {
+    const assetFn = shSource.match(/^prebuilt_asset_name\(\) \{\n[\s\S]*?\n\}\n/m)?.[0];
+    assert.ok(assetFn, "install.sh defines prebuilt_asset_name");
+    const run = spawnSync(
+      "bash",
+      [
+        "-c",
+        `uname() { if [ "$1" = "-s" ]; then echo MINGW64_NT-10.0; else echo ARM64; fi; }\n${assetFn}\nprebuilt_asset_name`,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(run.stdout.trim(), "aiand-win32-arm64.exe");
+  }
 });
 
 test("installer CONTROL patterns stay in sync across install.sh and install.ps1", () => {

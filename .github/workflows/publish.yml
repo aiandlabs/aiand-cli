@@ -236,6 +236,39 @@ jobs:
           pattern: packages-*
           path: ${{ runner.temp }}/packages
           merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: prebuilt-*
+          path: ${{ runner.temp }}/prebuilts
+      - name: Check the prebuilt artifacts match the packages job
+        run: |
+          set -euo pipefail
+          DIR="$RUNNER_TEMP/prebuilts"
+          bash .github/scripts/check-prebuilt.sh "$DIR/prebuilt-darwin-arm64" aiand-darwin-arm64 "$SHA256_DARWIN_ARM64"
+          bash .github/scripts/check-prebuilt.sh "$DIR/prebuilt-darwin-x64" aiand-darwin-x64 "$SHA256_DARWIN_X64"
+          bash .github/scripts/check-prebuilt.sh "$DIR/prebuilt-linux-x64" aiand-linux-x64 "$SHA256_LINUX_X64"
+          bash .github/scripts/check-prebuilt.sh "$DIR/prebuilt-linux-arm64" aiand-linux-arm64 "$SHA256_LINUX_ARM64"
+          bash .github/scripts/check-prebuilt.sh "$DIR/prebuilt-win32-x64" aiand-win32-x64.exe "$SHA256_WIN32_X64"
+          bash .github/scripts/check-prebuilt.sh "$DIR/prebuilt-win32-arm64" aiand-win32-arm64.exe "$SHA256_WIN32_ARM64"
+          EXTRA=()
+          while IFS= read -r -d '' entry; do
+            name="${entry#"$DIR"/}"
+            case "$name" in
+              prebuilt-darwin-arm64|prebuilt-darwin-x64|prebuilt-linux-x64|prebuilt-linux-arm64|prebuilt-win32-x64|prebuilt-win32-arm64) ;;
+              *) EXTRA+=("$name") ;;
+            esac
+          done < <(find "$DIR" -mindepth 1 -maxdepth 1 -print0)
+          if [ "${#EXTRA[@]}" -ne 0 ]; then
+            echo "::error::unexpected prebuilt artifacts:$(printf ' %q' "${EXTRA[@]}"). Nothing was published"
+            exit 1
+          fi
+        env:
+          SHA256_DARWIN_ARM64: ${{ needs.packages.outputs.sha256-darwin-arm64 }}
+          SHA256_DARWIN_X64: ${{ needs.packages.outputs.sha256-darwin-x64 }}
+          SHA256_LINUX_X64: ${{ needs.packages.outputs.sha256-linux-x64 }}
+          SHA256_LINUX_ARM64: ${{ needs.packages.outputs.sha256-linux-arm64 }}
+          SHA256_WIN32_X64: ${{ needs.packages.outputs.sha256-win32-x64 }}
+          SHA256_WIN32_ARM64: ${{ needs.packages.outputs.sha256-win32-arm64 }}
       # npm never lets a version be published twice. A version already on npm
       # (the build job made sure its GitHub release is not complete) means an
       # earlier run died after `npm publish`: this run resumes. It publishes
@@ -360,6 +393,37 @@ jobs:
           done
           (cd "$OUT" && sha256sum "${PACKAGES[@]}" >> SHA256SUMS)
           cat "$OUT/SHA256SUMS"
+      # The standalone prebuilt executables: copied into the release staging
+      # directory and hashed into canonical SHA256SUMS via release.mjs
+      # prebuilt-sums before anything is published to npm or bundled offline.
+      - name: Add the prebuilt executables to the release files
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          OUT="$RUNNER_TEMP/release"
+          PREBUILTS=(
+            "darwin-arm64:aiand-darwin-arm64"
+            "darwin-x64:aiand-darwin-x64"
+            "linux-x64:aiand-linux-x64"
+            "linux-arm64:aiand-linux-arm64"
+            "win32-x64:aiand-win32-x64.exe"
+            "win32-arm64:aiand-win32-arm64.exe"
+          )
+          : > "$RUNNER_TEMP/prebuilts.list"
+          for entry in "${PREBUILTS[@]}"; do
+            platform="${entry%%:*}"
+            name="${entry#*:}"
+            src="$RUNNER_TEMP/prebuilts/prebuilt-$platform/$name"
+            if [ ! -f "$src" ]; then
+              echo "::error::the packages job did not produce $name; nothing was published"
+              exit 1
+            fi
+            cp "$src" "$OUT/$name"
+            printf '%s\n' "$name" >> "$RUNNER_TEMP/prebuilts.list"
+          done
+          node scripts/release.mjs prebuilt-sums "$OUT" "$VERSION" > "$RUNNER_TEMP/SHA256SUMS.tmp"
+          mv "$RUNNER_TEMP/SHA256SUMS.tmp" "$OUT/SHA256SUMS"
+          cat "$OUT/SHA256SUMS"
       # npm authenticates this step over OIDC, through the trusted publisher
       # bound to this repository, publish.yml and the `release` environment.
       # No token is passed on purpose. This job already waits for the
@@ -449,6 +513,15 @@ jobs:
             ASSETS+=("$RUNNER_TEMP/release/$name")
             EXPECTED+=("$name")
           done < "$RUNNER_TEMP/packages.list"
+          if [ ! -s "$RUNNER_TEMP/prebuilts.list" ]; then
+            echo "::error::no prebuilt executables were staged. Nothing was published"
+            exit 1
+          fi
+          while IFS= read -r name; do
+            [ -n "$name" ] || continue
+            ASSETS+=("$RUNNER_TEMP/release/$name")
+            EXPECTED+=("$name")
+          done < "$RUNNER_TEMP/prebuilts.list"
           # Only the bundles SHA256SUMS.offline names, and that file: anything
           # else in the directory was not built by this run and is never attached.
           OFFLINE="$RUNNER_TEMP/offline"
@@ -460,7 +533,7 @@ jobs:
           while read -r _ name; do
             [ -n "$name" ] || continue
             # A whole-name match, so no "/" or ".." can lead outside the directory.
-            if ! [[ "$name" =~ ^aiand-offline-[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?-(darwin-arm64|darwin-x64|linux-x64|linux-arm64)\.tar\.gz$|^aiand-offline-[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?-win32-x64\.zip$ ]] || [[ "$name" == *..* ]]; then
+            if ! [[ "$name" =~ ^aiand-offline-[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?-(darwin-arm64|darwin-x64|linux-x64|linux-arm64)\.tar\.gz$|^aiand-offline-[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?-(win32-x64|win32-arm64)\.zip$ ]] || [[ "$name" == *..* ]]; then
               echo "::error::SHA256SUMS.offline names $(printf '%q' "$name"), which is not an offline bundle. Nothing was published"
               exit 1
             fi

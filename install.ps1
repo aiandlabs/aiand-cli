@@ -133,8 +133,8 @@ if ($env:AIAND_SOURCE -and $env:AIAND_SOURCE.Trim() -ne '') { $Source = $env:AIA
 if ($env:AIAND_DIR -and $env:AIAND_DIR.Trim() -ne '') { $InstallDir = $env:AIAND_DIR.Trim() } else { $InstallDir = (Join-Path (Join-Path $UserHome '.aiand') 'cli') }
 $BinDir = (Join-Path (Join-Path $UserHome '.local') 'bin')
 $MinNodeMajor = 22
-$MinNodeMinor = 0
-$MinNodeVersion = "$MinNodeMajor"
+$MinNodeMinor = 21
+$MinNodeVersion = "$MinNodeMajor.$MinNodeMinor"
 $OwnershipMarker = '.aiand-installer-owned'
 # Baked into every launcher install.ps1 (and install.sh) writes; its presence
 # is how uninstall and re-install tell ours from a foreign file.
@@ -1282,13 +1282,27 @@ function Fetch-ReleaseToStaging {
     if ($script:SumsPin -ne '') { $helperArgs += ('--sums-sha256=' + $script:SumsPin) }
     # Under redirection, 5.1 turns native stderr into error records, which
     # 'Stop' would throw on: collect both streams and replay stderr as text.
+    $hadNodeUseEnvProxy = Test-Path env:NODE_USE_ENV_PROXY
+    $prevNodeUseEnvProxy = $env:NODE_USE_ENV_PROXY
+    $hadNoProxy = Test-Path env:NO_PROXY
+    $prevNoProxy = $env:NO_PROXY
+    $hadNoProxyLower = Test-Path env:no_proxy
+    $prevNoProxyLower = $env:no_proxy
+    $loopbackBypass = '127.0.0.1,localhost,::1'
+    $env:NODE_USE_ENV_PROXY = '1'
+    $env:NO_PROXY = if ($prevNoProxy) { "$prevNoProxy,$loopbackBypass" } else { $loopbackBypass }
+    $env:no_proxy = if ($prevNoProxyLower) { "$prevNoProxyLower,$loopbackBypass" } else { $loopbackBypass }
     $ErrorActionPreference = 'Continue'
     $lines = @()
     $code = 1
-    try { $lines = @(& $nodeCmd @helperArgs 2>&1); $code = $LASTEXITCODE } catch {
+    try { $lines = @(& $nodeCmd --disable-warning=UNDICI-EHPA @helperArgs 2>&1); $code = $LASTEXITCODE } catch {
         $ErrorActionPreference = 'Stop'
         if (Test-AppControlBlock $_) { throw (Get-AppControlMessage -Program $nodeCmd) }
         throw
+    } finally {
+        if ($hadNodeUseEnvProxy) { $env:NODE_USE_ENV_PROXY = $prevNodeUseEnvProxy } else { Remove-Item env:NODE_USE_ENV_PROXY -ErrorAction SilentlyContinue }
+        if ($hadNoProxy) { $env:NO_PROXY = $prevNoProxy } else { Remove-Item env:NO_PROXY -ErrorAction SilentlyContinue }
+        if ($hadNoProxyLower) { $env:no_proxy = $prevNoProxyLower } else { Remove-Item env:no_proxy -ErrorAction SilentlyContinue }
     }
     $ErrorActionPreference = 'Stop'
     $version = ''
@@ -1321,11 +1335,13 @@ function Get-PrebuiltAssetName {
     }
     $architecture = ''
     try { $architecture = "$([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)".ToLowerInvariant() } catch {
-        if ($env:PROCESSOR_ARCHITECTURE) { $architecture = $env:PROCESSOR_ARCHITECTURE.ToLowerInvariant() }
+        if ($env:PROCESSOR_ARCHITEW6432) { $architecture = $env:PROCESSOR_ARCHITEW6432.ToLowerInvariant() }
+        elseif ($env:PROCESSOR_ARCHITECTURE) { $architecture = $env:PROCESSOR_ARCHITECTURE.ToLowerInvariant() }
     }
     if ($architecture -eq 'amd64' -or $architecture -eq 'x86_64') { $architecture = 'x64' }
     if ($architecture -eq 'aarch64') { $architecture = 'arm64' }
     if ($windows -and $architecture -eq 'x64') { return 'aiand-win32-x64.exe' }
+    if ($windows -and $architecture -eq 'arm64') { return 'aiand-win32-arm64.exe' }
     if ($mac -and $architecture -eq 'arm64') { return 'aiand-darwin-arm64' }
     if ($mac -and $architecture -eq 'x64') { return 'aiand-darwin-x64' }
     if ($linux -and $architecture -eq 'x64') { return 'aiand-linux-x64' }
