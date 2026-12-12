@@ -704,6 +704,129 @@ describe("managed catalog and config baseUrl", { concurrency: 1 }, () => {
   });
 });
 
+// #5138
+describe("managed org and identity baseUrl", { concurrency: 1 }, () => {
+  test("managed baseUrl wins for aiand orgs and whoami over stored, environment, and --base-url values through dist/index.js", async () => {
+    for (const kind of ["stored-only", "environment-only", "flag-only"]) {
+      const root = sandbox(`managed-org-identity-${kind}-`);
+      await withGatewayPair(root, async ({ managed, competing, managedLog, competingLog }) => {
+        const cli = windowsLoginCli({
+          root,
+          managedBaseUrl: `${managed.url}/`,
+          credential: { url: managed.url },
+        });
+        if (kind === "stored-only") seedStoredProfile(cli, competing.url);
+        const env =
+          kind === "environment-only"
+            ? { ...cli.env, AIAND_BASE_URL: competing.url, AIAND_AUTH_URL: competing.url }
+            : cli.env;
+        const endpointArgs = kind === "flag-only" ? ["--base-url", competing.url] : [];
+        const before = fixtureSnapshot(cli);
+
+        const orgs = await runCli(["orgs", "--json", ...endpointArgs], { env });
+        assert.equal(orgs.code, 0, orgs.stderr);
+        const orgList = JSON.parse(orgs.stdout);
+        assert.ok(Array.isArray(orgList));
+        assert.deepEqual(
+          orgList.map(({ id }) => id),
+          ["org_1"],
+        );
+        assert.deepEqual(
+          requests(managedLog).map(({ method, path, auth }) => ({ method, path, auth })),
+          [{ method: "GET", path: "/api/orgs", auth: `Bearer ${FAKE_API_KEY}` }],
+        );
+
+        const whoami = await runCli(["whoami", "--json", ...endpointArgs], { env });
+        assert.equal(whoami.code, 0, whoami.stderr);
+        const identity = JSON.parse(whoami.stdout);
+        assert.equal(identity.version, 1);
+        assert.equal(identity.user.email, "happy@example.com");
+        assert.equal(identity.api_url, managed.url);
+        assert.equal(identity.auth_url, managed.url);
+        assert.deepEqual(
+          requests(managedLog)
+            .slice(1)
+            .map(({ method, path, auth }) => ({ method, path, auth }))
+            .sort((a, b) => a.path.localeCompare(b.path)),
+          [
+            { method: "GET", path: "/api/orgs", auth: `Bearer ${FAKE_API_KEY}` },
+            { method: "GET", path: "/api/user", auth: `Bearer ${FAKE_API_KEY}` },
+          ],
+        );
+        assert.deepEqual(requests(competingLog), []);
+        assert.deepEqual(fixtureSnapshot(cli), before);
+      });
+    }
+  });
+
+  test("aiand orgs and whoami preserve credential issuer binding under managed baseUrl through dist/index.js", async () => {
+    const root = sandbox("managed-org-identity-binding-");
+    await withGatewayPair(root, async ({ managed, competing, managedLog, competingLog }) => {
+      const cli = windowsLoginCli({
+        root,
+        managedBaseUrl: managed.url,
+        credential: { url: competing.url },
+      });
+      const before = fixtureSnapshot(cli);
+      const expectedReason = `The key stored for profile "default" was issued for ${competing.url}; refusing to send it to ${managed.url}.`;
+
+      for (const args of [
+        ["orgs", "--json"],
+        ["whoami", "--json"],
+      ]) {
+        const result = await runCli(args, { env: cli.env });
+        assert.equal(result.code, 2, result.stderr);
+        assert.equal(result.stdout, "");
+        assert.ok(result.stderr.includes(expectedReason), result.stderr);
+        assert.deepEqual(requests(managedLog), []);
+        assert.deepEqual(requests(competingLog), []);
+        assert.deepEqual(fixtureSnapshot(cli), before);
+      }
+    });
+  });
+
+  test("absent baseUrl policy preserves explicit --base-url behavior for aiand orgs and whoami through dist/index.js", async () => {
+    const root = sandbox("unmanaged-org-identity-flag-");
+    await withGatewayPair(root, async ({ managed, competing, managedLog, competingLog }) => {
+      const cli = windowsLoginCli({ root, credential: { url: managed.url } });
+      seedStoredProfile(cli, competing.url);
+      const env = {
+        ...cli.env,
+        AIAND_BASE_URL: competing.url,
+        AIAND_AUTH_URL: undefined,
+      };
+      const endpointArgs = ["--base-url", managed.url];
+      const before = fixtureSnapshot(cli);
+
+      const orgs = await runCli(["orgs", "--json", ...endpointArgs], { env });
+      assert.equal(orgs.code, 0, orgs.stderr);
+      assert.ok(Array.isArray(JSON.parse(orgs.stdout)));
+      assert.deepEqual(
+        requests(managedLog).map(({ method, path, auth }) => ({ method, path, auth })),
+        [{ method: "GET", path: "/api/orgs", auth: `Bearer ${FAKE_API_KEY}` }],
+      );
+
+      const whoami = await runCli(["whoami", "--json", ...endpointArgs], { env });
+      assert.equal(whoami.code, 0, whoami.stderr);
+      const identity = JSON.parse(whoami.stdout);
+      assert.equal(identity.api_url, managed.url);
+      assert.equal(identity.auth_url, managed.url);
+      assert.deepEqual(
+        requests(managedLog)
+          .slice(1)
+          .map(({ method, path, auth }) => ({ method, path, auth }))
+          .sort((a, b) => a.path.localeCompare(b.path)),
+        [
+          { method: "GET", path: "/api/orgs", auth: `Bearer ${FAKE_API_KEY}` },
+          { method: "GET", path: "/api/user", auth: `Bearer ${FAKE_API_KEY}` },
+        ],
+      );
+      assert.deepEqual(requests(competingLog), []);
+      assert.deepEqual(fixtureSnapshot(cli), before);
+    });
+  });
+});
+
 function assertInferenceAndIdentityRequests(log, auth = `Bearer ${FAKE_API_KEY}`) {
   assert.deepEqual(
     requests(log)
