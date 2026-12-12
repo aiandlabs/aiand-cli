@@ -156,6 +156,23 @@ describe("logout --all --force --json, as install.sh reads it", () => {
     assert.deepEqual(installerVerdict(stdout), []);
   });
 
+  test("logout --all removes the key-scoped catalog cache and lets the purge proceed", async () => {
+    const box = seed({ default: { origin: "device", refresh: "rt-ok-1" } });
+    const scopedCache = join(box.cfg, "model-catalog-scoped.json");
+    writeFileSync(scopedCache, "{}\n");
+
+    const { code, stdout, stderr } = await cli(box, ["logout", "--all", "--force", "--json"]);
+    assert.equal(code, 0, stderr || stdout);
+    const report = JSON.parse(stdout);
+    assert.equal(report.complete, true, stdout);
+    assert.equal(report.config_dir.removed, true);
+    assert.deepEqual(report.config_dir.left, []);
+    assert.deepEqual(report.config_dir.kept, []);
+    assert.deepEqual(installerVerdict(stdout), []);
+    assert.equal(existsSync(scopedCache), false);
+    assert.equal(existsSync(box.cfg), false);
+  });
+
   test("a revoke the gateway refuses is named, and the exit code agrees", async () => {
     const box = seed({
       default: { origin: "device", refresh: "rt-ok-1" },

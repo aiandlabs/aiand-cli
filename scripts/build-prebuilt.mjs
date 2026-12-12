@@ -1,14 +1,55 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync, realpathSync } from "node:fs";
 import { chmod, copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { builtinModules } from "node:module";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { inject } from "postject";
 import { nodeSupportsEnvProxy } from "../dist/cli/proxy.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
+export const MACOS_ENTITLEMENTS = join(ROOT, "packaging", "macos", "entitlements.plist");
+
+function isOutsidePath(rel) {
+  return rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
+}
+
+function isAbsoluteExternalPath(value, root = ROOT) {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  if (trimmed === "") return false;
+  const isWinAbs = /^[A-Za-z]:[\\/]/.test(trimmed);
+  if (!isWinAbs && !isAbsolute(trimmed)) return false;
+  if (!isWinAbs) {
+    const resolvedRoot = resolve(root);
+    const resolvedVal = resolve(trimmed);
+    if (!isOutsidePath(relative(resolvedRoot, resolvedVal))) return false;
+    if (existsSync(resolvedVal) && existsSync(resolvedRoot)) {
+      if (!isOutsidePath(relative(realpathSync(resolvedRoot), realpathSync(resolvedVal)))) {
+        return false;
+      }
+    }
+  } else {
+    const resolvedWinRoot = /^[A-Za-z]:[\\/]/.test(root) ? root : resolve(root);
+    const normRoot = win32.normalize(resolvedWinRoot).toLowerCase().replace(/\\+$/, "");
+    const normVal = win32.normalize(trimmed).toLowerCase().replace(/\\+$/, "");
+    if (normVal === normRoot || normVal.startsWith(`${normRoot}\\`)) return false;
+  }
+  return true;
+}
+
+export function resolveMacOSEntitlements(env = process.env) {
+  const raw = env.AIAND_MACOS_ENTITLEMENTS;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (trimmed !== "" && isAbsoluteExternalPath(trimmed)) {
+      return trimmed;
+    }
+  }
+  return MACOS_ENTITLEMENTS;
+}
 const SEA_SENTINEL = "NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2";
 const NODE_BUILTINS = builtinModules.flatMap((name) =>
   name.startsWith("node:") ? [name] : [name, `node:${name}`],
@@ -59,25 +100,61 @@ export function macOSSigningFromEnv(env) {
       `Incomplete macOS signing configuration: missing or empty ${invalid.join(", ")}.`,
     );
   }
+  if (env.AIAND_MACOS_ENTITLEMENTS !== undefined) {
+    const entitlements = env.AIAND_MACOS_ENTITLEMENTS.trim();
+    if (entitlements === "") {
+      throw new Error("Incomplete macOS signing configuration: empty AIAND_MACOS_ENTITLEMENTS.");
+    }
+    if (isAbsoluteExternalPath(entitlements)) {
+      return { ...values, entitlements };
+    }
+  }
   return values;
 }
 
-const WINDOWS_SIGNING_ENV = [
-  ["certificateSha1", "AIAND_WINDOWS_SIGNING_CERTIFICATE_SHA1"],
-  ["timestampUrl", "AIAND_WINDOWS_SIGNING_TIMESTAMP_URL"],
+const WINDOWS_SIGNING_COMMON_ENV = [["timestampUrl", "AIAND_WINDOWS_SIGNING_TIMESTAMP_URL"]];
+const WINDOWS_SIGNING_CERT_ENV = [["certificateSha1", "AIAND_WINDOWS_SIGNING_CERTIFICATE_SHA1"]];
+const WINDOWS_SIGNING_TRUSTED_ENV = [
+  ["dlibPath", "AIAND_WINDOWS_SIGNING_DLIB"],
+  ["metadataPath", "AIAND_WINDOWS_SIGNING_METADATA_FILE"],
 ];
 
 export function windowsSigningFromEnv(env) {
-  const values = Object.fromEntries(WINDOWS_SIGNING_ENV.map(([field, name]) => [field, env[name]]));
-  if (Object.values(values).every((value) => value === undefined)) return null;
+  const allEntries = [
+    ...WINDOWS_SIGNING_CERT_ENV,
+    ...WINDOWS_SIGNING_TRUSTED_ENV,
+    ...WINDOWS_SIGNING_COMMON_ENV,
+  ];
+  if (allEntries.every(([, name]) => env[name] === undefined)) return null;
 
-  const invalid = WINDOWS_SIGNING_ENV.filter(
-    ([field]) => typeof values[field] !== "string" || values[field].trim() === "",
-  ).map(([, name]) => name);
+  const hasCert = WINDOWS_SIGNING_CERT_ENV.some(([, name]) => env[name] !== undefined);
+  const hasTrusted = WINDOWS_SIGNING_TRUSTED_ENV.some(([, name]) => env[name] !== undefined);
+  if (hasCert && hasTrusted) {
+    throw new Error(
+      "Ambiguous Windows signing configuration: set either AIAND_WINDOWS_SIGNING_CERTIFICATE_SHA1 or AIAND_WINDOWS_SIGNING_DLIB + AIAND_WINDOWS_SIGNING_METADATA_FILE, not both.",
+    );
+  }
+
+  const required = hasTrusted
+    ? [...WINDOWS_SIGNING_TRUSTED_ENV, ...WINDOWS_SIGNING_COMMON_ENV]
+    : [...WINDOWS_SIGNING_CERT_ENV, ...WINDOWS_SIGNING_COMMON_ENV];
+  const values = Object.fromEntries(required.map(([field, name]) => [field, env[name]]));
+  const invalid = required
+    .filter(([field]) => typeof values[field] !== "string" || values[field].trim() === "")
+    .map(([, name]) => name);
   if (invalid.length > 0) {
     throw new Error(
       `Incomplete Windows signing configuration: missing or empty ${invalid.join(", ")}.`,
     );
+  }
+  if (hasTrusted) {
+    for (const [field, name] of WINDOWS_SIGNING_TRUSTED_ENV) {
+      if (!isAbsoluteExternalPath(values[field])) {
+        throw new Error(
+          `Invalid Windows signing configuration: ${name} must be an absolute path outside the repository.`,
+        );
+      }
+    }
   }
   return values;
 }
@@ -86,15 +163,87 @@ function codesign(...args) {
   execFileSync("codesign", args, { stdio: "inherit" });
 }
 
+const WINDOWS_KITS_ROOT = "C:\\Program Files (x86)\\Windows Kits\\10\\bin";
+
+export function findWindowsKitTool(tool) {
+  const versions = existsSync(WINDOWS_KITS_ROOT)
+    ? readdirSync(WINDOWS_KITS_ROOT)
+        .filter((name) => /^10\.\d+\.\d+\.\d+$/.test(name))
+        .sort((a, b) => a.localeCompare(b, "en", { numeric: true }))
+    : [];
+  const host = process.arch === "arm64" ? "arm64" : "x64";
+  for (const version of versions.reverse()) {
+    for (const arch of [host, "x64", "x86"]) {
+      const candidate = join(WINDOWS_KITS_ROOT, version, arch, tool);
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  return null;
+}
+
+function runWindowsSignTool(args, exec = execFileSync, { platform = process.platform } = {}) {
+  const command = "signtool";
+  try {
+    exec(command, args, { stdio: "inherit" });
+    return command;
+  } catch (error) {
+    if (
+      platform === "win32" &&
+      error &&
+      typeof error === "object" &&
+      "code" in error &&
+      error.code === "ENOENT"
+    ) {
+      const sdkTool = findWindowsKitTool("signtool.exe");
+      if (sdkTool !== null) {
+        exec(sdkTool, args, { stdio: "inherit" });
+        return sdkTool;
+      }
+    }
+    throw error;
+  }
+}
+
+/**
+ * Strip the upstream Node.js Authenticode signature from a copied Windows
+ * binary before postject modifies its PE sections, avoiding a corrupt
+ * Authenticode header on unsigned or re-signed outputs.
+ */
+export function removeWindowsSignature(
+  artifact,
+  exec = execFileSync,
+  { required = false, env = process.env, platform = process.platform } = {},
+) {
+  try {
+    runWindowsSignTool(["remove", "/s", artifact], exec, { env, platform });
+    return true;
+  } catch (error) {
+    if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") {
+      if (required) throw error;
+      return false;
+    }
+    throw error;
+  }
+}
+
 export async function signMacOSPrebuilt(
   artifact,
-  { identity, notaryKeyPath, notaryKeyId, notaryIssuer },
+  { identity, notaryKeyPath, notaryKeyId, notaryIssuer, entitlements = MACOS_ENTITLEMENTS },
   exec = execFileSync,
 ) {
   const zip = `${artifact}.notary.zip`;
   const run = (command, args) => exec(command, args, { stdio: "inherit" });
   try {
-    run("codesign", ["--sign", identity, "--options", "runtime", "--timestamp", artifact]);
+    run("codesign", [
+      "--sign",
+      identity,
+      "--options",
+      "runtime",
+      "--timestamp",
+      "--entitlements",
+      entitlements,
+      artifact,
+    ]);
     run("ditto", ["-c", "-k", "--keepParent", artifact, zip]);
     run("xcrun", [
       "notarytool",
@@ -108,7 +257,8 @@ export async function signMacOSPrebuilt(
       notaryIssuer,
       "--wait",
     ]);
-    run("xcrun", ["stapler", "staple", artifact]);
+    // Bare Mach-O binaries cannot be stapled (xcrun stapler fails with error 73
+    // outside .pkg/.dmg/.app containers); .pkg stapling happens in build-packages.mjs.
     run("codesign", ["--verify", "--strict", artifact]);
     run("spctl", ["--assess", "--type", "execute", artifact]);
   } finally {
@@ -118,26 +268,32 @@ export async function signMacOSPrebuilt(
 
 export function signWindowsPrebuilt(
   artifact,
-  { certificateSha1, timestampUrl },
+  { certificateSha1, dlibPath, metadataPath, timestampUrl },
   exec = execFileSync,
+  { env = process.env, platform = process.platform } = {},
 ) {
-  exec(
-    "signtool",
-    [
-      "sign",
-      "/fd",
-      "SHA256",
-      "/sha1",
-      certificateSha1,
-      "/tr",
-      timestampUrl,
-      "/td",
-      "SHA256",
-      artifact,
-    ],
-    { stdio: "inherit" },
+  const hasSha1 = typeof certificateSha1 === "string" && certificateSha1.trim() !== "";
+  const hasDlib = typeof dlibPath === "string" && dlibPath.trim() !== "";
+  const hasMetadata = typeof metadataPath === "string" && metadataPath.trim() !== "";
+  if (hasSha1 && (hasDlib || hasMetadata)) {
+    throw new Error(
+      "Windows signing configuration cannot combine certificateSha1 with dlibPath/metadataPath.",
+    );
+  }
+  if (!hasSha1 && !(hasDlib && hasMetadata)) {
+    throw new Error(
+      "Windows signing configuration needs either certificateSha1 or both dlibPath and metadataPath.",
+    );
+  }
+  const methodArgs = hasSha1
+    ? ["/sha1", certificateSha1]
+    : ["/dlib", dlibPath, "/dmdf", metadataPath];
+  const tool = runWindowsSignTool(
+    ["sign", "/fd", "SHA256", ...methodArgs, "/tr", timestampUrl, "/td", "SHA256", artifact],
+    exec,
+    { env, platform },
   );
-  exec("signtool", ["verify", "/pa", "/all", "/v", artifact], { stdio: "inherit" });
+  exec(tool, ["verify", "/pa", "/all", "/v", artifact], { stdio: "inherit" });
 }
 
 /**
@@ -202,6 +358,9 @@ export async function buildPrebuilt(
     await copyFile(process.execPath, artifact);
     await chmod(artifact, 0o755);
     if (process.platform === "darwin") codesign("--remove-signature", artifact);
+    if (process.platform === "win32") {
+      removeWindowsSignature(artifact, execFileSync, { required: windowsSigning !== null });
+    }
 
     await inject(artifact, "NODE_SEA_BLOB", await readFile(blob), {
       sentinelFuse: SEA_SENTINEL,

@@ -415,29 +415,28 @@ test("agentOn fails closed when allowedModels leaves no served default", async (
   }
 });
 
-test("agentOn preserves native model setup under an empty allowedModels list", async () => {
-  const paths = sandbox("native-empty-allowlist-");
-  const adapter = makeFixture(paths.home, { id: FIXTURE_ID });
-  const enable = adapter.enable;
-  let enabledInput;
-  adapter.enable = async (input) => {
-    enabledInput = input;
-    return enable(input);
-  };
-  seedCatalogCache(paths.cfg);
+test("agentOn rejects native under every managed model allowlist, even when native is listed", async () => {
+  for (const allowedModels of [[], ["native"]]) {
+    const paths = sandbox("native-managed-allowlist-");
+    const { adapter, calls } = trackAdapter(makeFixture(paths.home, { id: FIXTURE_ID }));
 
-  const result = await withEnv(isolatedEnv(paths.home, paths.cfg, paths.copilotHome), () =>
-    agentOn(adapter, { model: "native" }, async () => policy(undefined, [])),
-  );
+    await withEnv(isolatedEnv(paths.home, paths.cfg, paths.copilotHome), () =>
+      assert.rejects(
+        agentOn(adapter, { model: "native" }, async () => policy(undefined, allowedModels)),
+        (error) => {
+          assert.ok(error instanceof CliError);
+          assert.equal(
+            error.message,
+            `Managed policy "${POLICY_SOURCE}" does not allow model "native" to be written.`,
+          );
+          return true;
+        },
+      ),
+    );
 
-  assert.equal(result.model, "native");
-  assert.equal(enabledInput.model, "native");
-  assert.equal(enabledInput.pinModel, false);
-  assert.deepEqual(enabledInput.catalog, []);
-  assert.deepEqual(JSON.parse(readFileSync(fixtureFile(paths.home, FIXTURE_ID), "utf8")), {
-    aiand: true,
-    model: "native",
-  });
+    assertNoAdapterWork(calls);
+    assertNoSetupWrites(paths);
+  }
 });
 
 test("aiand opencode on enforces allowedAgents through dist/index.js", async () => {
@@ -541,16 +540,44 @@ test("aiand run-agent --model enforces allowedModels through dist/index.js", asy
   assertNoSetupWrites(cli);
 });
 
+test("aiand opencode on and run-agent reject native under allowedModels through dist/index.js", async () => {
+  for (const allowedModels of [[], ["native"]]) {
+    for (const args of [
+      ["opencode", "on", "--model", "native"],
+      ["run-agent", "opencode", "--model", "native", "--", "--version"],
+    ]) {
+      const cli = windowsPolicyCli({ allowedAgents: ["opencode"], allowedModels });
+      const result = await runCli(args, { env: cli.env });
+
+      assert.equal(result.code, 1, result.stderr);
+      assert.equal(result.stdout, "");
+      assert.ok(
+        result.stderr.includes(
+          `Managed policy "${WINDOWS_MACHINE_POLICY_KEY}" does not allow model "native" to be written.`,
+        ),
+        result.stderr,
+      );
+      assert.doesNotMatch(result.stderr, /not installed|not logged in|not signed in/i);
+      assertNoSetupWrites(cli);
+    }
+  }
+});
+
 test("run-agent rejects disallowed passthrough --model, --fast-model, and empty allowedModels", async () => {
   const paths = sandbox("run-agent-policy-");
   const adapter = makeFixture(paths.home, { id: "run-agent-policy-fixture" });
   adapter.fastModelFlag = true;
   adapter.launchModelFlags = ["--model"];
-  adapter.sessionLaunch = async (input) => ({
-    env: {},
-    args: [input.model ?? ""],
-    cleanup: async () => {},
-  });
+  adapter.allowUnpinnedModel = true;
+  let sessionLaunchCalls = 0;
+  adapter.sessionLaunch = async (input) => {
+    sessionLaunchCalls += 1;
+    return {
+      env: {},
+      args: [input.model ?? ""],
+      cleanup: async () => {},
+    };
+  };
   registerAgent(adapter);
   seedCatalogCache(paths.cfg);
 
@@ -585,5 +612,22 @@ test("run-agent rejects disallowed passthrough --model, --fast-model, and empty 
         error.message ===
           `Managed policy "${POLICY_SOURCE}" does not allow any model in the signed-in catalog.`,
     );
+    assert.equal(sessionLaunchCalls, 0);
+
+    for (const allowedModels of [[], ["native"]]) {
+      for (const args of [
+        ["run-agent-policy-fixture", "--model", "native", "--", "--version"],
+        ["run-agent-policy-fixture", "--", "--model", "native"],
+      ]) {
+        await assert.rejects(
+          runAgentCommand(args, async () => policy(undefined, allowedModels)),
+          (error) =>
+            error instanceof CliError &&
+            error.message ===
+              `Managed policy "${POLICY_SOURCE}" does not allow model "native" to be written.`,
+        );
+        assert.equal(sessionLaunchCalls, 0);
+      }
+    }
   });
 });

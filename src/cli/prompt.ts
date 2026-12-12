@@ -225,7 +225,10 @@ export async function confirm(
   if (!interactive) return fallback;
 
   const hint = fallback ? "[Y/n] " : "[y/N] ";
-  const answer = (await readLineVisible(`${message} ${hint}`, options)).trim().toLowerCase();
+  const answer = (await readLineVisible(`${message} ${hint}`, options))
+    .normalize("NFKC")
+    .trim()
+    .toLowerCase();
   if (answer === "") return fallback;
   return answer === "y" || answer === "yes";
 }

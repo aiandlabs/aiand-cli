@@ -9,7 +9,7 @@
 // 2. With no policy, `aiand status --json --local` reports no locks.
 // 3. With the sample policy written to the machine location (HKLM on Windows,
 //    /Library/Managed Preferences on macOS), every setting is locked by it.
-// 4. With allowedAgents narrowed to one agent, setting up another is refused.
+// 4. With allowedAgents narrowed to one agent, opening another is refused.
 // 5. An unknown setting in the machine policy stops the CLI (fails closed).
 // 6. Codex on/status/off wires the SEA executable cleanly (MSIX uses the
 //    WindowsApps alias), and Pi/Jouzu on/off materialize and remove the guard.
@@ -305,10 +305,10 @@ async function main() {
 
     machinePolicy.clear();
     machinePolicy.write({ allowedAgents: ["opencode"] });
-    const refused = aiand(executable, home, ["codex", "on"]);
-    assert.notEqual(refused.status, 0, "codex on must be refused");
+    const refused = aiand(executable, home, ["codex", "--", "--version"]);
+    assert.notEqual(refused.status, 0, "codex open must be refused");
     assert.match(refused.stderr, /does not allow agent "codex"/);
-    console.log("ok: allowedAgents refuses an agent it does not list");
+    console.log("ok: allowedAgents refuses an open for an agent it does not list");
 
     machinePolicy.clear();
     machinePolicy.write({ notASetting: "x" });

@@ -11,6 +11,7 @@ import { bool, float, int, parse, str } from "../cli/args.js";
 import { CANCELLED_MESSAGE, CliError, EXIT } from "../cli/errors.js";
 import { err, out, safeLine, sanitizeForTerminal, streamWriter, style } from "../cli/output.js";
 import { resolveProfile } from "../config.js";
+import { readManagedPolicy } from "../policy.js";
 import { inferenceModel } from "./run.js";
 
 export const help = `${style.bold("aiand chat")} -- interactive conversation
@@ -67,10 +68,11 @@ export async function run(argv: string[]): Promise<void> {
     });
   }
 
+  const policy = await readManagedPolicy();
   const profile = resolveProfile(str(parsed, "profile"));
   const session = await openSession(profile);
 
-  let model = await inferenceModel(str(parsed, "model"), profile);
+  let model = await inferenceModel(str(parsed, "model"), profile, policy);
   let system = str(parsed, "system");
   const showReasoning = bool(parsed, "show-reasoning");
   const maxTokens = int(parsed, "max-tokens");
@@ -84,12 +86,17 @@ export async function run(argv: string[]): Promise<void> {
 
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   const prompt = () => style.cyan("> ");
+  rl.setPrompt(prompt());
+  const lines = rl[Symbol.asyncIterator]();
 
   try {
     for (;;) {
       let line: string;
       try {
-        line = (await rl.question(prompt())).trim();
+        rl.prompt();
+        const next = await lines.next();
+        if (next.done) break;
+        line = next.value.trim();
       } catch {
         break;
       }
@@ -118,8 +125,13 @@ export async function run(argv: string[]): Promise<void> {
             out(style.dim(`Model is ${safeLine(model)}.`));
             continue;
           }
-          model = argument;
-          out(style.dim(`Model set to ${safeLine(model)}.`));
+          try {
+            model = await inferenceModel(argument, profile, policy);
+            out(style.dim(`Model set to ${safeLine(model)}.`));
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            err(style.red(sanitizeForTerminal(message)));
+          }
           continue;
         }
         if (command === "system") {

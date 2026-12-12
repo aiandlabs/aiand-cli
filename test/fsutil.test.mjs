@@ -31,6 +31,7 @@ import {
 } from "../dist/filelock.js";
 import {
   configDir,
+  decodeWindowsToolOutput,
   makePrivateTempDir,
   ownerRestrictionFailedFor,
   PRIVATE_FILE_MODE,
@@ -737,6 +738,48 @@ describe("withFileLock", () => {
   });
 });
 
+describe("decodeWindowsToolOutput", () => {
+  test("decodes CP932 whoami and icacls bytes split inside multibyte characters", () => {
+    // CP932: "host\田中太郎","S-1-5-21-111-222-333-1001"\r\n. The first
+    // chunk ends after the first byte of 田.
+    const whoami = [
+      "22686f73745c93",
+      "63928691be9859222c22532d312d352d32312d3131312d3232322d3333332d31303031220d0a",
+    ].map((hex) => Buffer.from(hex, "hex"));
+    // CP932: C:\Users\田中太郎\aiand-秘密-キー plus an owner and another
+    // principal. It, too, is split between the two bytes of its first 田.
+    const icacls = [
+      "433a5c55736572735c93",
+      "63928691be98595c6169616e642d94e996a72d834c815b20484f53545c9363928691be98593a284f4929284349292846290d0a202020204255494c54494e5c55736572733a284f4929284349292846290d0a0d0a5375636365737366756c6c792070726f63657373656420312066696c65733b204661696c65642070726f63657373696e6720302066696c65730d0a",
+    ].map((hex) => Buffer.from(hex, "hex"));
+
+    const whoamiText = decodeWindowsToolOutput(whoami);
+    const icaclsText = decodeWindowsToolOutput(icacls);
+    assert.equal(whoamiText, '"host\\田中太郎","S-1-5-21-111-222-333-1001"\r\n');
+    assert.equal(
+      icaclsText,
+      "C:\\Users\\田中太郎\\aiand-秘密-キー HOST\\田中太郎:(OI)(CI)(F)\r\n" +
+        "    BUILTIN\\Users:(OI)(CI)(F)\r\n\r\n" +
+        "Successfully processed 1 files; Failed processing 0 files\r\n",
+    );
+    assert.ok(!whoamiText.includes("\uFFFD"));
+    assert.ok(!icaclsText.includes("\uFFFD"));
+  });
+
+  test("preserves valid UTF-8 and ASCII tool output", () => {
+    const utf8 = Buffer.from('"host\\太郎","S-1-5-32-545"\r\nC:\\Users\\田中\\カギ\r\n');
+    const split = utf8.indexOf(Buffer.from("田")) + 1;
+    assert.equal(
+      decodeWindowsToolOutput([utf8.subarray(0, split), utf8.subarray(split)]),
+      utf8.toString("utf8"),
+    );
+    assert.equal(
+      decodeWindowsToolOutput([Buffer.from("host\\me\r\n"), Buffer.from("plain ASCII")]),
+      "host\\me\r\nplain ASCII",
+    );
+  });
+});
+
 // Windows ignores 0600/0700, so key-holding paths get an owner-only DACL.
 // The tools are stubbed under a fake SystemRoot: the CLI spawns them by
 // absolute path, never through PATH (a cloned repo could plant one).
@@ -827,6 +870,55 @@ process.exit(path.includes("icacls-fails") || (path.includes("remove-fails") && 
       "/remove",
       "*S-1-5-32-545",
     ]);
+  });
+
+  test("accepts a CP932 owner and non-ASCII path without removing the owner", async () => {
+    const windowsPath = "C:\\Users\\田中太郎\\aiand-秘密-キー";
+    const principal = "host\\田中太郎";
+    const cp932Root = mkdtempSync(join(dir, "sysroot-cp932-"));
+    const cp932Log = join(cp932Root, "calls.log");
+    const readCalls = () =>
+      readFileSync(cp932Log, "utf8")
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+    const emit = (hex, split) => `
+const bytes = Buffer.from(${JSON.stringify(hex)}, "hex");
+process.stdout.write(bytes.subarray(0, ${split}));
+setImmediate(() => process.stdout.write(bytes.subarray(${split})));
+`;
+    plantWindowsTools(cp932Root, {
+      "System32/whoami.exe": `
+import { appendFileSync } from "node:fs";
+appendFileSync(process.env.AIAND_TEST_TOOL_LOG, JSON.stringify({ tool: "whoami", argv: process.argv.slice(2) }) + "\\n");
+${emit("22686f73745c9363928691be9859222c22532d312d352d32312d3131312d3232322d3333332d31303031220d0a", 7)}
+`,
+      "System32/icacls.exe": `
+import { appendFileSync } from "node:fs";
+const argv = process.argv.slice(2);
+appendFileSync(process.env.AIAND_TEST_TOOL_LOG, JSON.stringify({ tool: "icacls", argv }) + "\\n");
+if (argv.length === 1) {
+${emit("433a5c55736572735c9363928691be98595c6169616e642d94e996a72d834c815b20484f53545c9363928691be98593a284f4929284349292846290d0a202020204255494c54494e5c55736572733a284f4929284349292846290d0a0d0a5375636365737366756c6c792070726f63657373656420312066696c65733b204661696c65642070726f63657373696e6720302066696c65730d0a", 10)}
+}
+`,
+    });
+
+    const result = await withEnv({ SystemRoot: cp932Root, AIAND_TEST_TOOL_LOG: cp932Log }, () =>
+      asWin32(async () => {
+        resetOwnerRestriction();
+        const ok = await restrictToOwner(windowsPath, { dir: true });
+        return { ok, failed: ownerRestrictionFailedFor([windowsPath]) };
+      }),
+    );
+
+    assert.deepEqual(result, { ok: true, failed: false });
+    const seen = readCalls();
+    const grant = seen.find((call) => call.argv.includes("/grant:r"));
+    assert.deepEqual(grant.argv, [windowsPath, "/inheritance:r", "/grant:r", `*${SID}:(OI)(CI)F`]);
+    const removal = seen.find((call) => call.argv.includes("/remove"));
+    assert.deepEqual(removal.argv, [windowsPath, "/remove", "BUILTIN\\Users"]);
+    assert.ok(!removal.argv.some((arg) => arg.toLowerCase().includes(principal)));
   });
 
   test("a listing that shows the user by SID, in any case, is left alone", async () => {

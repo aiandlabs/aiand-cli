@@ -51,6 +51,8 @@ function sandbox(prefix) {
 function windowsLoginCli({
   root = sandbox("cli-"),
   managedBaseUrl,
+  allowedAgents,
+  allowedModels,
   machineFailure = false,
   malformedMachine = false,
   credential,
@@ -58,16 +60,29 @@ function windowsLoginCli({
   const home = join(root, "home");
   const cfg = join(root, "config");
   const sysroot = join(root, "sysroot");
+  const machineHasPolicy =
+    managedBaseUrl !== undefined || allowedAgents !== undefined || allowedModels !== undefined;
   const machineOutput = malformedMachine
     ? `\r\n${WINDOWS_MACHINE_POLICY_KEY}\r\n  malformed registry output\r\n`
-    : `\r\n${WINDOWS_MACHINE_POLICY_KEY}\r\n    baseUrl    REG_SZ    ${managedBaseUrl}\r\n`;
+    : [
+        "",
+        WINDOWS_MACHINE_POLICY_KEY,
+        ...(managedBaseUrl === undefined ? [] : [`    baseUrl    REG_SZ    ${managedBaseUrl}`]),
+        ...(allowedAgents === undefined
+          ? []
+          : [`    allowedAgents    REG_MULTI_SZ    ${allowedAgents.join("\\0")}`]),
+        ...(allowedModels === undefined
+          ? []
+          : [`    allowedModels    REG_MULTI_SZ    ${allowedModels.join("\\0")}`]),
+        "",
+      ].join("\r\n");
   plantWindowsTools(sysroot, {
     "System32/reg.exe": `
 const hive = process.argv[3];
 if (hive === ${JSON.stringify(WINDOWS_USER_POLICY_KEY)}) process.exit(1);
 if (hive === ${JSON.stringify(WINDOWS_MACHINE_POLICY_KEY)}) {
   if (${JSON.stringify(machineFailure)}) process.exit(2);
-  if (${JSON.stringify(managedBaseUrl === undefined)}) process.exit(1);
+  if (${JSON.stringify(!machineHasPolicy)}) process.exit(1);
   process.stdout.write(${JSON.stringify(machineOutput)});
   process.exit(0);
 }
@@ -1471,6 +1486,147 @@ describe("managed already-routed bare agent baseUrl", { concurrency: 1 }, () => 
         assert.deepEqual(readFileSync(opencodeConfigPath(cli)), before.config);
         assert.deepEqual(directorySnapshot(cli.cfg), before.cfg);
         assertNoAgentInvocation(cli);
+      });
+    }
+  });
+});
+
+describe("managed already-routed agent allowlists", { concurrency: 1 }, () => {
+  test("an already-routed aiand opencode open enforces allowedAgents before refresh or spawn through dist/index.js", async () => {
+    const root = sandbox("managed-routed-open-allowed-agent-");
+    await withGatewayPair(root, async ({ managed, managedLog, competingLog }) => {
+      let cli = windowsAgentCli({
+        root,
+        managedBaseUrl: managed.url,
+        allowedAgents: ["opencode"],
+        credential: { url: managed.url },
+      });
+      const enabled = await runCli(["opencode", "on", "--json"], { env: cli.env });
+      assert.equal(enabled.code, 0, enabled.stderr);
+
+      cli = windowsAgentCli({
+        root,
+        managedBaseUrl: managed.url,
+        allowedAgents: ["codex"],
+      });
+      const configPath = opencodeConfigPath(cli);
+      const before = {
+        config: readFileSync(configPath),
+        cfg: directorySnapshot(cli.cfg),
+      };
+      writeFileSync(managedLog, "");
+      writeFileSync(competingLog, "");
+
+      const opened = await runCli(["opencode", "--", "--version"], { env: cli.env });
+
+      assert.equal(opened.code, 1, opened.stderr);
+      assert.equal(opened.stdout, "");
+      assert.ok(
+        opened.stderr.includes(
+          `Managed policy "${WINDOWS_MACHINE_POLICY_KEY}" does not allow agent "opencode" to be set up.`,
+        ),
+        opened.stderr,
+      );
+      assert.deepEqual(requests(managedLog), []);
+      assert.deepEqual(requests(competingLog), []);
+      assert.deepEqual(readFileSync(configPath), before.config);
+      assert.deepEqual(directorySnapshot(cli.cfg), before.cfg);
+      assertNoAgentInvocation(cli);
+    });
+  });
+
+  test("an already-routed aiand opencode open rejects disallowed passthrough models before refresh or spawn through dist/index.js", async () => {
+    const root = sandbox("managed-routed-open-disallowed-model-");
+    await withGatewayPair(root, async ({ managed, managedLog, competingLog }) => {
+      let cli = windowsAgentCli({
+        root,
+        managedBaseUrl: managed.url,
+        allowedAgents: ["opencode"],
+        allowedModels: ["zai-org/glm-5.3"],
+        credential: { url: managed.url },
+      });
+      const enabled = await runCli(["opencode", "on", "--json"], { env: cli.env });
+      assert.equal(enabled.code, 0, enabled.stderr);
+
+      cli = windowsAgentCli({
+        root,
+        managedBaseUrl: managed.url,
+        allowedAgents: ["opencode"],
+        allowedModels: ["zai-org/glm-5.3", "native"],
+      });
+      const configPath = opencodeConfigPath(cli);
+      const before = {
+        config: readFileSync(configPath),
+        cfg: directorySnapshot(cli.cfg),
+      };
+      writeFileSync(managedLog, "");
+      writeFileSync(competingLog, "");
+
+      for (const { args, model } of [
+        { args: ["--model", "other/model"], model: "other/model" },
+        { args: ["--model=other/model"], model: "other/model" },
+        { args: ["-m", "other/model"], model: "other/model" },
+        { args: ["--model", "aiand/other/model"], model: "other/model" },
+        { args: ["--model", "native"], model: "native" },
+      ]) {
+        const opened = await runCli(["opencode", "--", ...args], { env: cli.env });
+
+        assert.equal(opened.code, 1, `${args.join(" ")}: ${opened.stderr}`);
+        assert.equal(opened.stdout, "");
+        assert.ok(
+          opened.stderr.includes(
+            `Managed policy "${WINDOWS_MACHINE_POLICY_KEY}" does not allow model "${model}" to be written.`,
+          ),
+          `${args.join(" ")}: ${opened.stderr}`,
+        );
+        assert.deepEqual(requests(managedLog), [], args.join(" "));
+        assert.deepEqual(requests(competingLog), [], args.join(" "));
+        assert.deepEqual(readFileSync(configPath), before.config, args.join(" "));
+        assert.deepEqual(directorySnapshot(cli.cfg), before.cfg, args.join(" "));
+        assertNoAgentInvocation(cli);
+      }
+    });
+  });
+
+  test("an already-routed aiand opencode open preserves allowed and unmanaged passthrough models through dist/index.js", async () => {
+    for (const { kind, allowedModels, model } of [
+      {
+        kind: "allowed",
+        allowedModels: ["zai-org/glm-5.3"],
+        model: "aiand/zai-org/glm-5.3",
+      },
+      { kind: "unmanaged", allowedModels: undefined, model: "native" },
+    ]) {
+      const root = sandbox(`managed-routed-open-${kind}-model-`);
+      await withGatewayPair(root, async ({ managed }) => {
+        let cli = windowsAgentCli({
+          root,
+          managedBaseUrl: managed.url,
+          allowedAgents: ["opencode"],
+          allowedModels,
+          credential: { url: managed.url },
+        });
+        const enabled = await runCli(["opencode", "on", "--json"], { env: cli.env });
+        assert.equal(enabled.code, 0, `${kind}: ${enabled.stderr}`);
+
+        cli = windowsAgentCli({
+          root,
+          managedBaseUrl: managed.url,
+          allowedAgents: ["opencode"],
+          allowedModels,
+        });
+        const configPath = opencodeConfigPath(cli);
+        const before = {
+          config: readFileSync(configPath),
+          cfg: directorySnapshot(cli.cfg),
+        };
+
+        const opened = await runCli(["opencode", "--", "--model", model], { env: cli.env });
+
+        assert.equal(opened.code, 0, `${kind}: ${opened.stderr}`);
+        assert.deepEqual(capturedAgentArgs(cli), ["--model", model], kind);
+        assert.deepEqual(readFileSync(configPath), before.config, kind);
+        assert.deepEqual(directorySnapshot(cli.cfg), before.cfg, kind);
       });
     }
   });

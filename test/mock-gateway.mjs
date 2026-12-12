@@ -23,6 +23,8 @@
 //   /stub/vision-catalog/* /v1/models serves one vision + one text-only model.
 //   /stub/org-allowlist-catalog/* signed-in /v1/models serves only the org-allowed
 //                        model; unsigned responses also include the preferred default.
+//   /stub/catalog-timeout/* /v1/models answers after 3.5 s; /v1/api.json is immediate
+//                        and carries public-only models.
 //   /stub/hostile/*      chat completions carry HOSTILE_TEXT / HOSTILE_REASONING
 //                        (OSC 52, OSC 0); streamed, each escape is split across
 //                        SSE events. Identity, orgs and the logs error body
@@ -697,10 +699,12 @@ function handle(req, res) {
   }
 
   if (rest === "/v1/api.json") {
+    const catalog =
+      scenario === "catalog-timeout" ? [catalogModel("public-only/model")] : SIGNED_IN_CATALOG;
     return reply(res, 200, {
       opencode: {
         models: Object.fromEntries(
-          SIGNED_IN_CATALOG.map((model) => [
+          catalog.map((model) => [
             model.id,
             {
               id: model.id,
@@ -729,10 +733,14 @@ function handle(req, res) {
       });
     }
     const signedIn = typeof req.headers.authorization === "string";
-    return reply(res, 200, {
-      object: "list",
-      data: signedIn ? SIGNED_IN_CATALOG : CATALOG,
-    });
+    const data = signedIn ? SIGNED_IN_CATALOG : CATALOG;
+    if (scenario === "catalog-timeout") {
+      setTimeout(() => {
+        if (!res.destroyed) reply(res, 200, { object: "list", data });
+      }, 3500);
+      return;
+    }
+    return reply(res, 200, { object: "list", data });
   }
 
   if (rest === "/v1/chat/completions" && req.method === "POST") {

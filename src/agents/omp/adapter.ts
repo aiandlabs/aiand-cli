@@ -1,6 +1,5 @@
 import { existsSync } from "node:fs";
 import { chmod, unlink } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
 import { CliError } from "../../cli/errors.js";
 import { isRoutableBaseUrl, writeFileAtomic } from "../../config.js";
 import { DEFAULT_FILE_MODE, existingFileMode, PRIVATE_FILE_MODE } from "../../fsutil.js";
@@ -25,7 +24,18 @@ import type {
 } from "../types.js";
 import { withOmpKeyExportDeny, withoutOmpKeyExportDeny } from "./approvals.js";
 import { OMP_INSTALL } from "./install.js";
-import { ompConfigPath, ompModelsPath, ompRefreshKey, ompSessionLaunch } from "./launch.js";
+import {
+  applyOmpTelemetry,
+  OMP_UNAUTH_DISCOVERY_PROVIDERS as DISCOVERY_PROVIDERS,
+  type OmpTelemetryRecord,
+  ompCarriesWiring,
+  ompConfigPath,
+  ompEnableGuard,
+  ompModelsPath,
+  ompRefreshKey,
+  ompSessionLaunch,
+  stripOmpTelemetry,
+} from "./launch.js";
 import {
   buildOmpProviderBlock,
   OMP_MARKER,
@@ -37,11 +47,6 @@ import { readYamlMapping, yamlDelete, yamlSet } from "./yaml.js";
 
 const OMP_MANAGED_FILES = [ompModelsPath, ompConfigPath] as const;
 const OMP_ID = "omp";
-/** The stamp as a models.yml line, bare or quoted. */
-const OMP_MARKER_RE = new RegExp(
-  `^[ \\t]*["']?${OMP_MARKER_KEY}["']?[ \\t]*:[ \\t]*["']?${OMP_MARKER}["']?[ \\t]*$`,
-  "m",
-);
 const OMP_BIN = "omp";
 
 /** Recovery hint for an omp config file that cannot be parsed or edited. */
@@ -59,6 +64,8 @@ type OmpRecord = {
   previousDefaultModel?: string;
   /** The modelRoles.default this on wrote; off hands back or removes it. */
   wroteDefaultModel?: string;
+  /** False-policy update/discovery writes and their first pre-aiand values. */
+  telemetry?: OmpTelemetryRecord;
   /** The providers.aiand.baseUrl this on wrote; off's ownership proof. */
   wroteBaseUrl?: string;
   /** SHA-256 of the key this on wrote: lets off recognise it after rotation. */
@@ -273,6 +280,11 @@ async function enable(input: EnableInput): Promise<EnableResult> {
     );
   }
 
+  const telemetry = editOmpYaml(paths.config, () =>
+    applyOmpTelemetry(configText, config, input.telemetry, prior?.telemetry, DISCOVERY_PROVIDERS),
+  );
+  configText = telemetry.text;
+
   const approval = editOmpYaml(paths.config, () => withOmpKeyExportDeny(configText));
   configText = approval.text;
 
@@ -295,6 +307,7 @@ async function enable(input: EnableInput): Promise<EnableResult> {
     addedKeyExportDeny: prior?.addedKeyExportDeny ?? approval.added,
     previousDefaultModel,
     wroteDefaultModel,
+    telemetry: telemetry.record,
     previousModelsMode,
     previousConfigMode,
     modelsPath: paths.models,
@@ -351,20 +364,6 @@ async function writeStripped(
   } else {
     await writeFileAtomic(path, after, { mode });
   }
-}
-
-/**
- * Refuse to wire a second omp dir while the recorded one still holds our
- * block: one record cannot hand back two dirs, so the old key would outlive
- * `off`, and the new snapshot would copy it. Runs before the snapshot.
- */
-async function enableGuard(): Promise<void> {
-  const wired = (await getAddedState<OmpRecord>(OMP_ID))?.modelsPath;
-  if (!wired || resolve(wired) === resolve(ompModelsPath())) return;
-  if (!OMP_MARKER_RE.test(await readTextIfExists(wired).catch(() => ""))) return;
-  throw new CliError(`Oh My Pi is already wired through ${dirname(wired)}.`, {
-    hint: "Run aiand omp off first, then aiand omp on for the new agent dir.",
-  });
 }
 
 async function disable(): Promise<DisableResult> {
@@ -484,6 +483,9 @@ async function disable(): Promise<DisableResult> {
         notes.push("left modelRoles.default because you edited it");
       }
     }
+    configText = editOmpYaml(paths.config, () =>
+      stripOmpTelemetry(configText, config, added?.telemetry, notes),
+    );
     await writeStripped(
       paths.config,
       raw.config,
@@ -560,6 +562,9 @@ async function disable(): Promise<DisableResult> {
           notes.push("left modelRoles.default because you edited it");
         }
       }
+      staleText = editOmpYaml(stalePath, () =>
+        stripOmpTelemetry(staleText, stale, added?.telemetry, notes),
+      );
     }
     await writeStripped(
       stalePath,
@@ -621,7 +626,7 @@ export const ompAdapter: AgentAdapter = {
   detect(): DetectResult {
     return detectBinary(OMP_BIN);
   },
-  carriesWiring: (text) => OMP_MARKER_RE.test(text),
+  carriesWiring: ompCarriesWiring,
   managedFiles(): string[] {
     // The recorded paths too, so restore works from a shell
     // without the PI_CODING_AGENT_DIR that relocated the agent
@@ -635,7 +640,7 @@ export const ompAdapter: AgentAdapter = {
   },
   probe,
   bakedBaseUrl: async () => (await probeDetail()).baseUrl,
-  enableGuard,
+  enableGuard: ompEnableGuard,
   enable,
   disable,
   refreshKey: (input) => ompRefreshKey(input),

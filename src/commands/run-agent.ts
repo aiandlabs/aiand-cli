@@ -233,9 +233,7 @@ export async function run(
 
   if (split.fastModel !== undefined) assertFastModelFlag(adapter);
 
-  if (split.model !== undefined && split.model !== "native") {
-    assertModelAllowedByPolicy(policy, split.model);
-  }
+  if (split.model !== undefined) assertModelAllowedByPolicy(policy, split.model);
   if (split.fastModel !== undefined) assertModelAllowedByPolicy(policy, split.fastModel);
 
   // Detect before resolving a session: a missing binary exits 127 with an
@@ -266,9 +264,9 @@ export async function run(
   // as "leave the model unpinned"; every other adapter keeps the ordinary
   // catalog-membership error for it.
   const unpinned = models.model === "native" && adapter.allowUnpinnedModel === true;
-  if (models.model !== undefined && !unpinned) {
+  if (models.model !== undefined) {
     assertModelAllowedByPolicy(policy, models.model);
-    validateAllowedCatalogModel(servedCatalog, models.model);
+    if (!unpinned) validateAllowedCatalogModel(servedCatalog, models.model);
   } else if (
     models.model === undefined &&
     policy.settings.allowedModels !== undefined &&
