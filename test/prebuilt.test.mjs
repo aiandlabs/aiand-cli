@@ -2,11 +2,14 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import {
+  chmodSync,
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -14,6 +17,8 @@ import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import test, { after, before, beforeEach } from "node:test";
+import { pathToFileURL } from "node:url";
+import { PI_GUARD_CONFIG_FILE } from "../dist/agents/pi/guard-path.js";
 import {
   buildPrebuilt,
   findWindowsKitTool,
@@ -26,7 +31,7 @@ import {
   signWindowsPrebuilt,
   windowsSigningFromEnv,
 } from "../scripts/build-prebuilt.mjs";
-import { cliEnv, FAKE_API_KEY } from "./helpers.mjs";
+import { assertMode, cliEnv, FAKE_API_KEY, hermeticPath } from "./helpers.mjs";
 import { child, findAll, parseXml } from "./xml.mjs";
 
 const CHILD_TIMEOUT_MS = 30_000;
@@ -193,7 +198,21 @@ before(async () => {
     res.writeHead(req.url === "/v1/models" ? 200 : 404, {
       "Content-Type": "application/json",
     });
-    res.end(JSON.stringify(req.url === "/v1/models" ? { data: [] } : { error: "stub error" }));
+    res.end(
+      JSON.stringify(
+        req.url === "/v1/models"
+          ? {
+              data: [
+                {
+                  id: "zai-org/glm-5.3",
+                  capabilities: ["tools"],
+                  reasoning_efforts: ["high"],
+                },
+              ],
+            }
+          : { error: "stub error" },
+      ),
+    );
     req.resume();
   });
 
@@ -213,20 +232,39 @@ after(async () => {
   rmSync(root, { recursive: true, force: true });
 });
 
-test("seaConfiguration bakes proxy and system CA startup flags without NODE_OPTIONS", () => {
+test("seaConfiguration embeds pi-guard.mjs and omits --use-system-ca on Linux only", () => {
   const main = join(root, "main.cjs");
   const output = join(root, "sea.blob");
   const embeddedPackage = join(root, "package.json");
-  assert.deepEqual(seaConfiguration(main, output, embeddedPackage), {
-    main,
-    output,
-    assets: { "package.json": embeddedPackage },
-    disableExperimentalSEAWarning: true,
-    useCodeCache: false,
-    useSnapshot: false,
-    execArgv: ["--use-env-proxy", "--use-system-ca"],
-    execArgvExtension: "none",
-  });
+  const embeddedGuard = join(root, "guard.js");
+  for (const platform of ["darwin", "win32"]) {
+    assert.deepEqual(
+      seaConfiguration(main, output, embeddedPackage, { piGuard: embeddedGuard, platform }),
+      {
+        main,
+        output,
+        assets: { "package.json": embeddedPackage, "pi-guard.mjs": embeddedGuard },
+        disableExperimentalSEAWarning: true,
+        useCodeCache: false,
+        useSnapshot: false,
+        execArgv: ["--use-env-proxy", "--use-system-ca"],
+        execArgvExtension: "none",
+      },
+    );
+  }
+  assert.deepEqual(
+    seaConfiguration(main, output, embeddedPackage, { piGuard: embeddedGuard, platform: "linux" }),
+    {
+      main,
+      output,
+      assets: { "package.json": embeddedPackage, "pi-guard.mjs": embeddedGuard },
+      disableExperimentalSEAWarning: true,
+      useCodeCache: false,
+      useSnapshot: false,
+      execArgv: ["--use-env-proxy"],
+      execArgvExtension: "none",
+    },
+  );
 });
 
 test("macOSSigningFromEnv returns null without release signing configuration", () => {
@@ -746,4 +784,130 @@ test("the prebuilt executable uses HTTP_PROXY without Node on PATH or proxy star
     requestedUrls.includes(`${apiUrl}/v1/models`),
     `proxy did not record the models request: ${JSON.stringify(requestedUrls)}`,
   );
+});
+
+function makeAgentStubs(dir, capturePath) {
+  mkdirSync(dir, { recursive: true });
+  for (const name of ["codex", "pi", "jouzu"]) {
+    if (process.platform === "win32") {
+      const body =
+        name === "codex"
+          ? `@echo off\r\nif "%~1"=="--version" (echo codex-cli 0.177.0 & exit /b 0)\r\necho %*>"${capturePath}"\r\n`
+          : "@echo off\r\necho stub 1.0.0\r\n";
+      writeFileSync(join(dir, `${name}.cmd`), body);
+    } else {
+      const bin = join(dir, name);
+      const body =
+        name === "codex"
+          ? `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "codex-cli 0.177.0"; exit 0; fi\nprintf '%s\\n' "$@" > "${capturePath}"\n`
+          : "#!/bin/sh\necho 'stub 1.0.0'\n";
+      writeFileSync(bin, body);
+      chmodSync(bin, 0o755);
+    }
+  }
+  const sysDirs = process.platform === "win32" ? [] : ["/usr/bin", "/bin"];
+  return hermeticPath(dir, ...sysDirs);
+}
+
+test("the prebuilt executable wires codex on/status/off and run-agent codex without index.js", async () => {
+  const stubDir = join(root, "codex-stub-bin");
+  const capturePath = join(root, "codex-argv.txt");
+  const env = artifactEnv({
+    PATH: makeAgentStubs(stubDir, capturePath),
+    AIAND_ALLOW_KEY_TO: apiUrl,
+  });
+  const on = await runArtifact(["codex", "on", "--model", "zai-org/glm-5.3"], env);
+  assert.equal(on.code, 0, on.stderr || on.stdout);
+
+  const profilePath = join(home, ".codex", "aiand.config.toml");
+  const profile = readFileSync(profilePath, "utf8");
+  const expectedArtifact = realpathSync(artifact);
+  assert.match(
+    profile,
+    new RegExp(
+      `^command = ${JSON.stringify(expectedArtifact).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`,
+      "m",
+    ),
+  );
+  assert.match(
+    profile,
+    new RegExp(
+      `^args = \\["key", "export", "--for", ${JSON.stringify(apiUrl).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\]$`,
+      "m",
+    ),
+  );
+  assert.doesNotMatch(profile, /index\.js/);
+
+  // Executing the baked auth command directly prints the API key.
+  const exported = await runArtifact(["key", "export", "--for", apiUrl], env);
+  assert.equal(exported.code, 0, exported.stderr || exported.stdout);
+  assert.equal(exported.stdout.trim(), FAKE_API_KEY);
+
+  const status = await runArtifact(["codex", "status", "--json"], env);
+  assert.equal(status.code, 0, status.stderr || status.stdout);
+  assert.equal(JSON.parse(status.stdout).state, "on");
+
+  const off = await runArtifact(["codex", "off"], env);
+  assert.equal(off.code, 0, off.stderr || off.stdout);
+  assert.equal(existsSync(profilePath), false);
+
+  // run-agent codex passes the SEA executable directly with no stray argv[1].
+  const launch = await runArtifact(["run-agent", "codex", "--model", "zai-org/glm-5.3"], env);
+  assert.equal(launch.code, 0, launch.stderr || launch.stdout);
+  const captured = readFileSync(capturePath, "utf8");
+  assert.ok(
+    captured.includes(`command = ${JSON.stringify(expectedArtifact)}`),
+    `expected SEA artifact path in run-agent overrides:\n${captured}`,
+  );
+  assert.ok(
+    captured.includes('args = ["key", "export",'),
+    `expected clean args without run-agent or index.js:\n${captured}`,
+  );
+  assert.equal(captured.includes("index.js"), false, captured);
+});
+
+test("the prebuilt executable materializes the pi/jouzu guard asset under configDir and strips it on off", async () => {
+  const jouzuHome = join(home, "jouzu-home");
+  const stubDir = join(root, "pi-stub-bin");
+  const env = artifactEnv({
+    JOUZU_HOME: jouzuHome,
+    AIAND_ALLOW_KEY_TO: apiUrl,
+    PATH: makeAgentStubs(stubDir, join(root, "unused-argv.txt")),
+  });
+  const expectedGuard = join(config, PI_GUARD_CONFIG_FILE);
+
+  for (const [agent, settingsPath] of [
+    ["pi", join(home, ".pi", "agent", "settings.json")],
+    ["jouzu", join(jouzuHome, "agent", "settings.json")],
+  ]) {
+    const on = await runArtifact([agent, "on", "--model", "zai-org/glm-5.3"], env);
+    assert.equal(on.code, 0, on.stderr || on.stdout);
+    assert.equal(existsSync(expectedGuard), true, `${agent} materialized ${expectedGuard}`);
+    assertMode(expectedGuard, 0o600);
+    const settings = JSON.parse(readFileSync(settingsPath, "utf8"));
+    assert.ok(
+      Array.isArray(settings.extensions) && settings.extensions.includes(expectedGuard),
+      `${agent} settings.json did not register ${expectedGuard}: ${JSON.stringify(settings)}`,
+    );
+
+    const mod = await import(`${pathToFileURL(expectedGuard).href}?agent=${agent}&t=${Date.now()}`);
+    let handler;
+    mod.default({
+      on(event, registered) {
+        assert.equal(event, "tool_call");
+        handler = registered;
+      },
+    });
+    assert.equal(
+      (await handler({ toolName: "bash", input: { command: "aiand key export" } }))?.block,
+      true,
+    );
+
+    const off = await runArtifact([agent, "off"], env);
+    assert.equal(off.code, 0, off.stderr || off.stdout);
+    if (existsSync(settingsPath)) {
+      const afterOff = JSON.parse(readFileSync(settingsPath, "utf8"));
+      assert.equal(afterOff.extensions?.includes(expectedGuard) ?? false, false);
+    }
+  }
 });

@@ -125,33 +125,80 @@ function showHelp(topicHelp?: string): void {
 export function updateInstallHint(opts?: {
   platform?: NodeJS.Platform;
   launched?: string;
+  execPath?: string;
+  sea?: boolean;
   aiandDir?: string | undefined;
   home?: string;
 }): string {
   const platform = opts?.platform ?? process.platform;
-  const launched = opts?.launched ?? process.argv[1] ?? "";
-  const root = installerRoot(launched, opts?.aiandDir ?? process.env.AIAND_DIR);
+  const sea = opts?.sea ?? isSea();
+  const launched =
+    opts?.launched ?? (sea ? (opts?.execPath ?? process.execPath) : (process.argv[1] ?? ""));
+  const home = stripTrailingSlashes(opts?.home ?? homedir());
+  const root = installerRoot(
+    launched,
+    opts?.aiandDir ?? process.env.AIAND_DIR,
+    sea,
+    platform,
+    home,
+  );
   if (root === undefined) return "npm install -g @aiand/cli@latest";
   if (platform === "win32") {
     return `powershell -NoProfile -ExecutionPolicy Bypass -File "${root}\\install.ps1" update`;
   }
-  const home = (opts?.home ?? homedir()).replace(/\/+$/, "");
   const script =
     root === `${home}/.aiand/cli` ? "~/.aiand/cli/install.sh" : shellQuote(`${root}/install.sh`);
   return `bash ${script} update`;
 }
 
 /** The installer's install directory this CLI runs from, or undefined for
- * any other install (npm, a dev checkout). */
-function installerRoot(launched: string, aiandDir: string | undefined): string | undefined {
+ * any other install (npm, a dev checkout, a standalone prebuilt binary). */
+function installerRoot(
+  launched: string,
+  aiandDir: string | undefined,
+  sea: boolean,
+  platform: NodeJS.Platform,
+  home: string,
+): string | undefined {
   const normalized = launched.replace(/\\/g, "/");
-  const entry = "/dist/index.js";
-  if (!normalized.endsWith(entry)) return undefined;
+  const normalizedCheck = platform === "win32" ? normalized.toLowerCase() : normalized;
+  const entries = sea
+    ? platform === "win32"
+      ? ["/aiand.exe", "/aiand"]
+      : ["/aiand"]
+    : ["/dist/index.js"];
+  const entry = entries.find((candidate) => normalizedCheck.endsWith(candidate));
+  if (entry === undefined) return undefined;
   const root = launched.slice(0, launched.length - entry.length);
-  const normalizedRoot = normalized.slice(0, normalized.length - entry.length);
-  if (normalizedRoot.includes("/.aiand/")) return root;
-  const dir = aiandDir?.replace(/\\/g, "/").replace(/\/+$/, "");
-  return dir && normalizedRoot === dir ? root : undefined;
+  const normalizedRoot = normalizedCheck.slice(0, normalizedCheck.length - entry.length);
+  if (sea) {
+    const homeNorm = home.replace(/\\/g, "/");
+    const homeCheck = platform === "win32" ? homeNorm.toLowerCase() : homeNorm;
+    if (normalizedRoot === `${homeCheck}/.aiand/cli`) return root;
+    try {
+      const realHomeNorm = stripTrailingSlashes(realpathSync(home)).replace(/\\/g, "/");
+      const realHomeCheck = platform === "win32" ? realHomeNorm.toLowerCase() : realHomeNorm;
+      if (normalizedRoot === `${realHomeCheck}/.aiand/cli`) return root;
+    } catch {}
+    if (
+      platform === "win32" &&
+      !/^[a-z]:\//.test(homeCheck) &&
+      /^[a-z]:\/users\/[^/]+\/\.aiand\/cli$/.test(normalizedRoot)
+    ) {
+      return root;
+    }
+  } else if (normalizedRoot.includes("/.aiand/")) {
+    return root;
+  }
+  const dir = aiandDir ? stripTrailingSlashes(aiandDir).replace(/\\/g, "/") : undefined;
+  const dirCheck = platform === "win32" ? dir?.toLowerCase() : dir;
+  return dirCheck && normalizedRoot === dirCheck ? root : undefined;
+}
+
+function stripTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && (value[end - 1] === "/" || value[end - 1] === "\\")) end -= 1;
+  return value.slice(0, end);
 }
 
 function shellQuote(value: string): string {
