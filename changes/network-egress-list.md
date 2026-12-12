@@ -6,4 +6,4 @@
 
 - `aiand claude on` and `aiand claude` set `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, so Claude Code sends no telemetry, feature-flag or update checks to Anthropic. It also turns off Claude Code's auto-updater, error reporting and `/bug`; an empty value of your own (`"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": ""`) keeps them and is left in place, and `off` removes what `on` wrote.
 - The Codex `aiand` profile sets `[analytics] enabled = false`, so Codex sends no product analytics to OpenAI even when an OpenAI sign-in is also present.
-- `aiand pi on` and `aiand jouzu on` set `enableInstallTelemetry: false` when unset, so Pi and Jouzu do not report installs to pi.dev; a value of your own is left alone, and `off` removes only what `on` wrote. `aiand run-agent pi` always writes `enableInstallTelemetry: false` into its throwaway session overlay without reading or modifying `~/.pi/agent/settings.json`.
+- `aiand pi on`, `aiand run-agent pi` and `aiand jouzu on` set `enableInstallTelemetry: false`, so Pi and Jouzu do not report installs to pi.dev; a value of your own is left alone, and `off` removes only what `on` wrote.

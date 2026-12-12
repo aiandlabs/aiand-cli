@@ -342,8 +342,10 @@ level is high.
 `on` also sets `enableInstallTelemetry: false`, so Pi does not report installs
 and upgrades to pi.dev; a value of your own is left as it is, and `off` removes
 only the `false` it wrote. `aiand run-agent pi` always writes
-`enableInstallTelemetry: false` into its throwaway session overlay without
-reading or modifying `~/.pi/agent/settings.json`.
+`enableInstallTelemetry: false` into its temporary session overlay. It does not
+modify `~/.pi/agent/settings.json` or inherit `enableInstallTelemetry` from it.
+If `PI_CODING_AGENT_SESSION_DIR` is unset or empty, the launcher reads Pi's user
+settings and the project's `.pi/settings.json` to resolve `sessionDir`.
 
 Pi's config root moves wholesale with `PI_CODING_AGENT_DIR`.
 

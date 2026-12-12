@@ -1,3 +1,3 @@
 ### Fixed
 
-- Show each `redirect` host's `via` origin in the generated English and Japanese IT administrator network guides, include Codex's `[analytics] enabled = false` setting in the guide's Codex safeguard summary, and clarify that `aiand run-agent pi` writes `enableInstallTelemetry: false` in its throwaway overlay rather than reading `~/.pi/agent/settings.json`. (#233, follow-up to #170, thanks @willbohn)
+- Show each `redirect` host's `via` origin in the generated English and Japanese IT administrator network guides and include `[analytics] enabled = false` in the Codex safeguard summary. Clarify that `aiand run-agent pi` sets `enableInstallTelemetry: false` in its throwaway session overlay without modifying `~/.pi/agent/settings.json` or inheriting `enableInstallTelemetry` from it. The launcher can still read Pi's user settings to find the session directory. (#233, follow-up to #170, thanks @willbohn)
