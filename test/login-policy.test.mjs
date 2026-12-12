@@ -1850,6 +1850,132 @@ describe("managed already-routed bare agent baseUrl", { concurrency: 1 }, () => 
   });
 });
 
+// #5140
+describe("managed login rebake policy", { concurrency: 1 }, () => {
+  const REBAKE_KEY = "sk-new-rebake";
+
+  async function enableOpencode(root, managed) {
+    const cli = windowsAgentCli({
+      root,
+      managedBaseUrl: managed.url,
+      credential: { url: managed.url },
+    });
+    const enabled = await runCli(["opencode", "on", "--json"], { env: cli.env });
+    assert.equal(enabled.code, 0, enabled.stderr);
+    return cli;
+  }
+
+  async function loginWithTightenedPolicy(root, policy, managedLog, competingLog) {
+    const cli = windowsAgentCli({ root, ...policy });
+    const before = readFileSync(opencodeConfigPath(cli));
+    writeFileSync(managedLog, "");
+    writeFileSync(competingLog, "");
+
+    const result = await runCli(["login", "--with-token", "--force"], {
+      env: cli.env,
+      input: `${REBAKE_KEY}\n`,
+    });
+
+    const plaintext = JSON.parse(readFileSync(join(cli.cfg, "credentials-plaintext.json"), "utf8"));
+    assert.equal(JSON.parse(plaintext.default).access_token, REBAKE_KEY);
+    assert.deepEqual(requests(competingLog), []);
+    for (const key of [FAKE_API_KEY, REBAKE_KEY]) {
+      assert.equal(result.stdout.includes(key), false, "stdout did not print a raw key");
+      assert.equal(result.stderr.includes(key), false, "stderr did not print a raw key");
+    }
+    return { cli, result, before };
+  }
+
+  test("aiand login --with-token does not rebake agents or models excluded by managed policy through dist/index.js", async () => {
+    for (const kind of ["allowedAgents", "allowedModels"]) {
+      const root = sandbox(`managed-login-rebake-${kind}-`);
+      await withGatewayPair(root, async ({ managed, managedLog, competingLog }) => {
+        const wiredCli = await enableOpencode(root, managed);
+        const configured = JSON.parse(readFileSync(opencodeConfigPath(wiredCli), "utf8"));
+        assert.equal(configured.provider.aiand.options.apiKey, FAKE_API_KEY);
+        assert.equal(configured.model, "aiand/meta/muse-spark-open");
+
+        const { cli, result, before } = await loginWithTightenedPolicy(
+          root,
+          {
+            managedBaseUrl: managed.url,
+            allowedAgents: kind === "allowedAgents" ? ["codex"] : ["opencode"],
+            ...(kind === "allowedModels" ? { allowedModels: ["zai-org/glm-5.3"] } : {}),
+          },
+          managedLog,
+          competingLog,
+        );
+
+        assert.equal(result.code, 0, `${kind}: ${result.stderr}`);
+        assert.match(result.stderr, /\[opencode\]/, kind);
+        assert.match(result.stderr, /Managed policy/, kind);
+        assert.match(result.stderr, /aiand sync/, kind);
+        assert.doesNotMatch(result.stderr, /\[opencode\] Key refreshed\./, kind);
+        assert.deepEqual(readFileSync(opencodeConfigPath(cli)), before, kind);
+        const after = JSON.parse(readFileSync(opencodeConfigPath(cli), "utf8"));
+        assert.equal(after.provider.aiand.options.apiKey, FAKE_API_KEY, kind);
+      });
+    }
+  });
+
+  test("aiand login --with-token rebakes a compliant OpenCode key through dist/index.js", async () => {
+    const root = sandbox("managed-login-rebake-compliant-");
+    await withGatewayPair(root, async ({ managed, managedLog, competingLog }) => {
+      const wiredCli = await enableOpencode(root, managed);
+      const configPath = opencodeConfigPath(wiredCli);
+      const configured = JSON.parse(readFileSync(configPath, "utf8"));
+      const slots = [configured.model, configured.small_model]
+        .filter((value) => typeof value === "string" && value.startsWith("aiand/"))
+        .map((value) => value.slice("aiand/".length));
+      const picker = Object.keys(configured.provider.aiand.models);
+      const allowedModels = [...new Set([...slots, ...picker])];
+      assert.ok(slots.every((model) => allowedModels.includes(model)));
+      assert.ok(picker.every((model) => allowedModels.includes(model)));
+
+      const { result, before } = await loginWithTightenedPolicy(
+        root,
+        {
+          managedBaseUrl: managed.url,
+          allowedAgents: ["opencode"],
+          allowedModels,
+        },
+        managedLog,
+        competingLog,
+      );
+
+      assert.equal(result.code, 0, result.stderr);
+      assert.match(result.stderr, /\[opencode\] Key refreshed\./);
+      const afterText = readFileSync(configPath, "utf8");
+      assert.equal(
+        afterText,
+        before.toString("utf8").replace(JSON.stringify(FAKE_API_KEY), JSON.stringify(REBAKE_KEY)),
+        "only the key literal changed",
+      );
+      const after = JSON.parse(afterText);
+      assert.equal(after.provider.aiand.options.apiKey, REBAKE_KEY);
+      assert.deepEqual(after.model, configured.model);
+      assert.deepEqual(after.small_model, configured.small_model);
+      assert.deepEqual(after.provider.aiand.models, configured.provider.aiand.models);
+      assert.deepEqual(
+        requests(managedLog)
+          .map(({ method, path, auth }) => ({ method, path, auth }))
+          .sort((a, b) => a.path.localeCompare(b.path)),
+        [
+          { method: "GET", path: "/api/orgs", auth: `Bearer ${REBAKE_KEY}` },
+          { method: "GET", path: "/api/user", auth: `Bearer ${REBAKE_KEY}` },
+          { method: "GET", path: "/v1/models", auth: `Bearer ${REBAKE_KEY}` },
+        ],
+        "compliance used only the fresh key's signed-in catalog on the managed gateway",
+      );
+      assert.equal(
+        requests(managedLog).some(({ path }) => path === "/v1/api.json"),
+        false,
+      );
+      assert.deepEqual(requests(competingLog), []);
+    });
+  });
+});
+
 describe("managed already-routed agent allowlists", { concurrency: 1 }, () => {
   test("an already-routed aiand opencode open enforces allowedAgents before refresh or spawn through dist/index.js", async () => {
     const root = sandbox("managed-routed-open-allowed-agent-");
