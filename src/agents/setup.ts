@@ -175,7 +175,7 @@ export function assertAgentAllowedByPolicy(adapter: AgentAdapter, policy: Loaded
 
 export function assertModelAllowedByPolicy(policy: LoadedPolicy, model: string): void {
   const allowedModels = policy.settings.allowedModels;
-  if (allowedModels === undefined || allowedModels.includes(model)) return;
+  if (allowedModels === undefined || (model !== "native" && allowedModels.includes(model))) return;
   throw new CliError(
     `Managed policy "${policy.sources.allowedModels}" does not allow model "${model}" to be written.`,
   );
@@ -210,9 +210,7 @@ export async function agentOn(
 
   if (opts.fastModel !== undefined) assertFastModelFlag(adapter);
 
-  if (opts.model !== undefined && opts.model !== "native") {
-    assertModelAllowedByPolicy(policy, opts.model);
-  }
+  if (opts.model !== undefined) assertModelAllowedByPolicy(policy, opts.model);
   if (opts.fastModel !== undefined) assertModelAllowedByPolicy(policy, opts.fastModel);
 
   // Detect before resolving a session: a missing binary exits 127 with an
@@ -262,7 +260,7 @@ export async function agentOn(
     }
     model = resolveDefault(catalog, profile.model);
   }
-  if (model !== "native") assertModelAllowedByPolicy(policy, model);
+  assertModelAllowedByPolicy(policy, model);
   if (opts.fastModel !== undefined) {
     validateAllowedCatalogModel(servedCatalog, opts.fastModel, "--fast-model");
   }
