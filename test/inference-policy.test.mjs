@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import test, { describe } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -41,7 +41,7 @@ function sandbox(prefix) {
   return mkdtempSync(join(box.dir, prefix));
 }
 
-function windowsInferenceCli({ root, baseUrl, policy = "absent", tty = false }) {
+function windowsInferenceCli({ root, baseUrl, policy = "absent", allowedModels, tty = false }) {
   const home = join(root, "home");
   const cfg = join(root, "config");
   const sysroot = join(root, "sysroot");
@@ -50,14 +50,20 @@ function windowsInferenceCli({ root, baseUrl, policy = "absent", tty = false }) 
 
   const registryType = policy === "wrong-type" ? "REG_SZ" : "REG_DWORD";
   const registryValue = policy === "true" ? "0x1" : "0x0";
-  const machineOutput = `\r\n${WINDOWS_MACHINE_POLICY_KEY}\r\n    telemetry    ${registryType}    ${registryValue}\r\n`;
+  const values = [
+    ...(policy === "absent" ? [] : [`    telemetry    ${registryType}    ${registryValue}`]),
+    ...(allowedModels === undefined
+      ? []
+      : [`    allowedModels    REG_MULTI_SZ    ${allowedModels.join("\\0")}`]),
+  ];
+  const machineOutput = `\r\n${WINDOWS_MACHINE_POLICY_KEY}\r\n${values.join("\r\n")}\r\n`;
   plantWindowsTools(sysroot, {
     "System32/reg.exe": `
 const hive = process.argv[3];
 if (hive === ${JSON.stringify(WINDOWS_USER_POLICY_KEY)}) process.exit(1);
 if (hive === ${JSON.stringify(WINDOWS_MACHINE_POLICY_KEY)}) {
   if (${JSON.stringify(policy === "unreadable")}) process.exit(2);
-  if (${JSON.stringify(policy === "absent")}) process.exit(1);
+  if (${JSON.stringify(policy === "absent" && allowedModels === undefined)}) process.exit(1);
   process.stdout.write(${JSON.stringify(machineOutput)});
   process.exit(0);
 }
@@ -261,6 +267,224 @@ describe("managed telemetry inference policy through dist/index.js", { concurren
       } finally {
         await gateway.stop();
       }
+    }
+  });
+});
+
+describe("managed allowedModels inference policy through dist/index.js", { concurrency: 1 }, () => {
+  test("managed allowedModels permits only listed aiand run models and rejects native through dist/index.js", async () => {
+    const root = sandbox("allowed-models-run-explicit-");
+    const log = join(root, "gateway.log");
+    const gateway = await startMockGateway({ args: ["--log", log] });
+    try {
+      const cli = windowsInferenceCli({
+        root,
+        baseUrl: `${gateway.url}/stub/run-metrics`,
+        allowedModels: ["m/run-metrics", "native"],
+      });
+
+      const allowed = await runInference(cli.env);
+      assert.equal(allowed.code, 0, allowed.stderr);
+
+      for (const model of ["other/model", "native"]) {
+        const rejected = await runCli(["run", "--no-stream", "-m", model, "hi"], {
+          env: cli.env,
+          stdin: "ignore",
+        });
+        assert.equal(rejected.code, 1, rejected.stderr);
+        assert.ok(
+          rejected.stderr.includes(
+            `Managed policy "${WINDOWS_MACHINE_POLICY_KEY}" does not allow model "${model}" to be written.`,
+          ),
+          rejected.stderr,
+        );
+      }
+
+      assert.deepEqual(
+        completionRequests(log).map((request) => request.model),
+        ["m/run-metrics"],
+      );
+    } finally {
+      await gateway.stop();
+    }
+  });
+
+  test("managed allowedModels rejects a native configured-profile fallback when the catalog is unreachable through dist/index.js", async () => {
+    const root = sandbox("allowed-models-native-offline-");
+    const log = join(root, "gateway.log");
+    const gateway = await startMockGateway({ args: ["--log", log] });
+    try {
+      for (const command of ["run", "chat"]) {
+        const commandRoot = sandbox(`allowed-models-native-offline-${command}-`);
+        const cli = windowsInferenceCli({
+          root: commandRoot,
+          baseUrl: `${gateway.url}/stub/catalog-down`,
+          allowedModels: ["native"],
+          tty: command === "chat",
+        });
+        writeFileSync(
+          join(commandRoot, "config", "config.json"),
+          `${JSON.stringify({
+            profile: "default",
+            profiles: { default: { model: "native" } },
+          })}\n`,
+        );
+
+        const result =
+          command === "run"
+            ? await runCli(["run", "--no-stream", "--json", "hi"], {
+                env: cli.env,
+                stdin: "ignore",
+              })
+            : await runCli(["chat"], {
+                env: cli.env,
+                input: "hi\n/exit\n",
+              });
+        assert.equal(result.code, 1, result.stderr);
+        assert.ok(
+          result.stderr.includes(
+            `Managed policy "${WINDOWS_MACHINE_POLICY_KEY}" does not allow model "native" to be written.`,
+          ),
+          result.stderr,
+        );
+      }
+      assert.deepEqual(completionRequests(log), []);
+    } finally {
+      await gateway.stop();
+    }
+  });
+
+  test("managed allowedModels constrains default model resolution for aiand run and chat through dist/index.js", async () => {
+    const root = sandbox("allowed-models-default-");
+    const log = join(root, "gateway.log");
+    const gateway = await startMockGateway({ args: ["--log", log] });
+    try {
+      const runCliFixture = windowsInferenceCli({
+        root,
+        baseUrl: `${gateway.url}/stub/run-metrics`,
+        allowedModels: ["zai-org/glm-5.3"],
+      });
+      const run = await runCli(["run", "--no-stream", "--json", "hi"], {
+        env: runCliFixture.env,
+        stdin: "ignore",
+      });
+      assert.equal(run.code, 0, run.stderr);
+      assert.equal(JSON.parse(run.stdout).model, "zai-org/glm-5.3");
+
+      const chatCliFixture = windowsInferenceCli({
+        root,
+        baseUrl: `${gateway.url}/stub/run-metrics`,
+        allowedModels: ["zai-org/glm-5.3"],
+        tty: true,
+      });
+      const chat = await runCli(["chat"], {
+        env: chatCliFixture.env,
+        input: "hi\n/exit\n",
+      });
+      assert.equal(chat.code, 0, chat.stderr);
+      assert.match(chat.stdout, /ai& chat -- model zai-org\/glm-5\.3\./);
+      assert.doesNotMatch(chat.stdout, /model meta\/muse-spark-open/);
+      assert.deepEqual(
+        completionRequests(log).map((request) => request.model),
+        ["zai-org/glm-5.3", "zai-org/glm-5.3"],
+      );
+    } finally {
+      await gateway.stop();
+    }
+
+    for (const { label, allowedModels } of [
+      { label: "empty", allowedModels: [] },
+      { label: "no-match", allowedModels: ["not/in-catalog"] },
+    ]) {
+      const root = sandbox(`allowed-models-${label}-default-`);
+      const log = join(root, "gateway.log");
+      const gateway = await startMockGateway({ args: ["--log", log] });
+      try {
+        const expectedError = `Managed policy "${WINDOWS_MACHINE_POLICY_KEY}" does not allow any model in the signed-in catalog.`;
+        const runCliFixture = windowsInferenceCli({
+          root,
+          baseUrl: gateway.url,
+          allowedModels,
+        });
+        const run = await runCli(["run", "--no-stream", "--json", "hi"], {
+          env: runCliFixture.env,
+          stdin: "ignore",
+        });
+        assert.equal(run.code, 1, run.stderr);
+        assert.ok(run.stderr.includes(expectedError), run.stderr);
+
+        const chatCliFixture = windowsInferenceCli({
+          root,
+          baseUrl: `${gateway.url}/stub/run-metrics`,
+          allowedModels,
+          tty: true,
+        });
+        const chat = await runCli(["chat"], {
+          env: chatCliFixture.env,
+          input: "hi\n/exit\n",
+        });
+        assert.equal(chat.code, 1, chat.stderr);
+        assert.ok(chat.stderr.includes(expectedError), chat.stderr);
+        assert.deepEqual(completionRequests(log), []);
+      } finally {
+        await gateway.stop();
+      }
+    }
+  });
+
+  test("managed allowedModels rejects aiand chat -m and /model changes without sending or switching through dist/index.js", async () => {
+    const root = sandbox("allowed-models-chat-model-");
+    const log = join(root, "gateway.log");
+    const gateway = await startMockGateway({ args: ["--log", log] });
+    try {
+      const rejectedCli = windowsInferenceCli({
+        root,
+        baseUrl: `${gateway.url}/stub/run-metrics`,
+        allowedModels: ["m/run-metrics", "native"],
+        tty: true,
+      });
+      const rejected = await runCli(["chat", "-m", "other/model"], {
+        env: rejectedCli.env,
+        input: "hi\n/exit\n",
+      });
+      assert.equal(rejected.code, 1, rejected.stderr);
+      assert.ok(
+        rejected.stderr.includes(
+          `Managed policy "${WINDOWS_MACHINE_POLICY_KEY}" does not allow model "other/model" to be written.`,
+        ),
+        rejected.stderr,
+      );
+      assert.deepEqual(completionRequests(log), []);
+
+      const sessionRoot = sandbox("allowed-models-chat-session-");
+      const sessionCli = windowsInferenceCli({
+        root: sessionRoot,
+        baseUrl: `${gateway.url}/stub/run-metrics`,
+        allowedModels: ["m/run-metrics", "native"],
+        tty: true,
+      });
+      const session = await runCli(["chat", "-m", "m/run-metrics"], {
+        env: sessionCli.env,
+        input: "/model other/model\n/model native\n/model\nafter rejections\n/exit\n",
+      });
+      assert.equal(session.code, 0, session.stderr);
+      for (const model of ["other/model", "native"]) {
+        assert.ok(
+          session.stderr.includes(
+            `Managed policy "${WINDOWS_MACHINE_POLICY_KEY}" does not allow model "${model}" to be written.`,
+          ),
+          session.stderr,
+        );
+      }
+      assert.match(session.stdout, /Model is m\/run-metrics\./);
+      assert.doesNotMatch(session.stdout, /Model set to (?:other\/model|native)\./);
+      assert.match(session.stdout, /Bye\. 7 in \/ 2 out this session\./);
+      const completions = completionRequests(log);
+      assert.equal(completions.length, 1);
+      assert.equal(completions[0].model, "m/run-metrics");
+      assert.equal(completions[0].prompt, "after rejections");
+    } finally {
+      await gateway.stop();
     }
   });
 });
