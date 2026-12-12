@@ -17,6 +17,8 @@ import {
   agentOff,
   agentOn,
   agentStatus,
+  assertAgentAllowedByPolicy,
+  assertModelAllowedByPolicy,
   requireSignedInCatalog,
   resolveSignedInCatalog,
 } from "../agents/setup.js";
@@ -172,6 +174,28 @@ async function runOpen(
   const profile = str(target, "profile");
   const retarget = profile !== undefined || str(target, "base-url") !== undefined;
   const policy = await readManagedPolicy();
+  assertAgentAllowedByPolicy(adapter, policy);
+  const [namedModel] = takeFlagValues(
+    passthrough,
+    adapter.launchModelFlags ?? ["--model"],
+  ).values.slice(-1);
+  if (namedModel !== undefined) {
+    const model = namedModel.startsWith("aiand/") ? namedModel.slice("aiand/".length) : namedModel;
+    const modelPolicy =
+      model === "native" && policy.settings.allowedModels !== undefined
+        ? {
+            ...policy,
+            settings: {
+              ...policy.settings,
+              // Native never proves that the agent's own default is allowlisted.
+              allowedModels: policy.settings.allowedModels.filter(
+                (allowed) => allowed !== "native",
+              ),
+            },
+          }
+        : policy;
+    assertModelAllowedByPolicy(modelPolicy, model);
+  }
   const verbosity = resolveVerbosity({
     flagQuiet: bool(target, "quiet"),
     flagVerbose: bool(target, "verbose"),
@@ -309,8 +333,6 @@ async function runOpen(
       } else {
         printNotes((await adapter.refreshModels?.({ catalog: ctx.allowedCatalog })) ?? []);
       }
-    } else {
-      printNotes((await adapter.refreshModels?.()) ?? []);
     }
   }
   if (adapter.configOnly) {

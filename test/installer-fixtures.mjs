@@ -564,6 +564,8 @@ export function runInstaller(
     ...process.env,
     HOME: home,
     USERPROFILE: home,
+    // npm test supplies its own cache; keep npm pack inside this fixture too.
+    npm_config_cache: join(home, ".npm"),
     AIAND_NO_MODIFY_PATH: "1",
     AIAND_NO_BROWSER: "1",
     ...env,

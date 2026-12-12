@@ -50,6 +50,16 @@ const DIRECT_SECRET_STORE_FILES = new Set([
   "credentials-plaintext.json",
 ]);
 
+/** whoami.exe and icacls.exe use CP932 on Japanese Windows, not the CLI's UTF-8. */
+export function decodeWindowsToolOutput(chunks: readonly Uint8Array[]): string {
+  const bytes = Buffer.concat(chunks);
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return new TextDecoder("shift_jis").decode(bytes);
+  }
+}
+
 /**
  * Run a helper tool with stdin piped and stdout captured. A secret, when
  * there is one, rides `input` only: argv and the environment are readable by
@@ -58,7 +68,11 @@ const DIRECT_SECRET_STORE_FILES = new Set([
 export async function runTool(
   cmd: string,
   args: string[],
-  options: { input?: string; timeoutMs: number },
+  options: {
+    input?: string;
+    timeoutMs: number;
+    decodeOutput?: (chunks: readonly Uint8Array[]) => string;
+  },
 ): Promise<{ code: number | null; stdout: string; stderr: string }> {
   const { promise, resolve, reject } = Promise.withResolvers<{
     code: number | null;
@@ -73,13 +87,16 @@ export async function runTool(
   // Not spawn's own `timeout`: its timer outlives a spawn that fails with
   // ENOENT and holds the process open for the full timeout.
   const timer = setTimeout(() => child.kill("SIGKILL"), options.timeoutMs);
-  let stdout = "";
-  let stderr = "";
+  const decodeOutput =
+    options.decodeOutput ??
+    ((chunks: readonly Uint8Array[]) => Buffer.concat(chunks).toString("utf8"));
+  const stdout: Uint8Array[] = [];
+  const stderr: Uint8Array[] = [];
   child.stdout.on("data", (chunk: Buffer) => {
-    stdout += chunk.toString("utf8");
+    stdout.push(chunk);
   });
   child.stderr.on("data", (chunk: Buffer) => {
-    stderr += chunk.toString("utf8");
+    stderr.push(chunk);
   });
   child.on("error", (error) => {
     clearTimeout(timer);
@@ -87,7 +104,7 @@ export async function runTool(
   });
   child.on("close", (code) => {
     clearTimeout(timer);
-    resolve({ code, stdout, stderr });
+    resolve({ code, stdout: decodeOutput(stdout), stderr: decodeOutput(stderr) });
   });
   // A fast-exiting tool (broken dbus, PATH shim) closes stdin before the write
   // lands: without this listener that EPIPE is an unhandled crash, not a
@@ -138,7 +155,7 @@ function currentUser(): Promise<WindowsUser | null> {
   ownerPrincipal ??= runTool(
     windowsSystemTool("whoami.exe", process.env),
     ["/user", "/fo", "csv", "/nh"],
-    { timeoutMs: WINDOWS_TOOL_TIMEOUT_MS },
+    { timeoutMs: WINDOWS_TOOL_TIMEOUT_MS, decodeOutput: decodeWindowsToolOutput },
   )
     .then((result) => {
       if (result.code !== 0) return undefined;
@@ -209,7 +226,11 @@ export async function restrictToOwner(
     const user = await currentUser();
     if (!user) throw new Error("the current user is unknown");
     const icacls = windowsSystemTool("icacls.exe", process.env);
-    const run = (args: string[]) => runTool(icacls, args, { timeoutMs: WINDOWS_TOOL_TIMEOUT_MS });
+    const run = (args: string[]) =>
+      runTool(icacls, args, {
+        timeoutMs: WINDOWS_TOOL_TIMEOUT_MS,
+        decodeOutput: decodeWindowsToolOutput,
+      });
     const granted = await run([
       path,
       "/inheritance:r",

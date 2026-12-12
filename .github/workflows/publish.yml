@@ -598,10 +598,14 @@ jobs:
     if: github.ref_type == 'branch'
     runs-on: ubuntu-latest # trusted publishing does not support self-hosted runners
     timeout-minutes: 25
+    # Least privilege: isolate npm OIDC publishing (which installs npm@11) from
+    # GitHub Release writes. This job never holds `contents: write`.
     permissions:
-      contents: write # move the rolling `next` GitHub prerelease
+      contents: read
       id-token: write # OIDC for trusted publishing, and npm provenance
     environment: next
+    outputs:
+      skipped: ${{ steps.publish.outputs.skip }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -611,7 +615,7 @@ jobs:
           node-version: 22.23.4
       # See the stable job: npm 10 cannot publish over OIDC.
       - name: Install an npm that speaks OIDC
-        run: npm install -g npm@11.20.0
+        run: npm install -g --ignore-scripts npm@11.20.0
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: npm-tarball
@@ -663,7 +667,7 @@ jobs:
             GOT="$(npm view "@aiand/cli@$VERSION" dist.integrity 2>/dev/null || true)"
             if [ "$GOT" = "$WANT" ]; then exit 0; fi
             if [ -n "$GOT" ]; then
-              echo "::error::npm holds a different tarball ($GOT) for @aiand/cli@$VERSION than the build job packed ($WANT); the next release on GitHub was left as it was"
+              echo "::error::npm holds a different tarball ($GOT) for @aiand/cli@$VERSION than the build job packed ($WANT)"
               exit 1
             fi
             if [ "$ELAPSED" -ge 600 ]; then break; fi
@@ -671,22 +675,46 @@ jobs:
             ELAPSED=$((ELAPSED + DELAY))
             DELAY=$((DELAY * 2 > 60 ? 60 : DELAY * 2))
           done
-          echo "::error::npm lists nothing for @aiand/cli@$VERSION after ${ELAPSED}s; the next release on GitHub was left as it was. Re-run this job"
+          echo "::error::npm lists nothing for @aiand/cli@$VERSION after ${ELAPSED}s. Re-run this job"
           exit 1
         env:
           VERSION: ${{ needs.build.outputs.version }}
           SHA512: ${{ needs.build.outputs.sha512 }}
+
+  # Separated from `publish-next` so the OIDC/npm-install job never holds
+  # `contents: write`, while still updating the rolling `next` prerelease's
+  # SHA256SUMS required by `install.sh --channel next`.
+  publish-next-manifest:
+    needs: [build, publish-next]
+    if: github.ref_type == 'branch' && needs.publish-next.outputs.skipped != '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # move the rolling `next` GitHub prerelease only
+    environment: next
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-tarball
+          path: ${{ runner.temp }}/build
+      - name: Check the artifact is the build job's tarball
+        run: bash .github/scripts/check-artifact.sh "$RUNNER_TEMP/build" "$TGZ" "$SHA256" "$SHA512"
+        env:
+          TGZ: ${{ needs.build.outputs.tarball }}
+          SHA256: ${{ needs.build.outputs.sha256 }}
+          SHA512: ${{ needs.build.outputs.sha512 }}
       # `install.sh --channel next` reads releases/download/next/SHA256SUMS
       # and requires npm's tarball to match it, the same two-party check as a
-      # stable install. So the `next` prerelease on GitHub carries one
-      # SHA256SUMS naming the build npm calls `next`, and its tag follows main.
-      # It is updated only after npm serves these bytes, and only while npm's
-      # next is this build. A prerelease is never `releases/latest`.
+      # stable install. Updated only after npm serves these bytes, and only
+      # while npm's `next` dist-tag points to this build.
       - name: Point the next prerelease at this build
-        if: steps.publish.outputs.skip != '1'
         run: |
           set -euo pipefail
-          NEXT="$(npm view @aiand/cli@next version 2>/dev/null || true)"
+          NEXT="$(curl -fsSL https://registry.npmjs.org/%40aiand%2Fcli/next | jq -r '.version // empty' || true)"
           if [ "$NEXT" != "$VERSION" ]; then
             echo "::notice::npm's next is ${NEXT:-unset}, not $VERSION: leaving the next prerelease as it is"
             exit 0

@@ -852,16 +852,19 @@ async function faults() {
   sh(
     `mkdir -p /work/sessW/.claude && echo '{"model":"sonnet","env":{"ANTHROPIC_BASE_URL":"https://api.anthropic.com"}}' > /work/sessW/.claude/settings.json`,
   );
+  const f7RequestCount = requests().filter((r) => r.path.endsWith("/v1/messages")).length;
   open("W", `${AIAND} claude`);
-  const w1 = await ask("W", "W1");
+  const wRefused = await waitScreen("W", /project env\.ANTHROPIC_BASE_URL/);
+  const wOutput = screen("W");
+  const f7Requests = requests()
+    .filter((r) => r.path.endsWith("/v1/messages"))
+    .slice(f7RequestCount);
   check(
     "F7",
-    "project settings routing elsewhere: aiand claude still reaches ai&",
-    w1?.label === "aiand" && CATALOG.includes(w1?.model),
-    route(w1),
+    "project settings routing elsewhere: aiand claude refuses before launch and sends no Claude request",
+    wRefused && wOutput.includes("/work/sessW/.claude/settings.json") && f7Requests.length === 0,
+    { refused: wRefused, claudeRequests: f7Requests.length },
   );
-  type("W", "/exit");
-  await sleep(1500);
 
   sh(
     `mkdir -p /etc/claude-code && echo '{"env":{"ANTHROPIC_BASE_URL":"https://api.anthropic.com"}}' > /etc/claude-code/managed-settings.json`,

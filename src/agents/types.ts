@@ -23,6 +23,9 @@ export type EnableInput = {
   profileName: string; // the aiand profile, for adapters that ask aiand for the key themselves
   catalog: Model[]; // live /v1/models
   baseUrl: string; // API origin (api.json fetches)
+  /** Only explicit false requests nonessential-telemetry/discovery suppression.
+   * Absent or true must never relax protections the agent already applies. */
+  telemetry?: boolean;
 };
 
 export type ModelSlots = {

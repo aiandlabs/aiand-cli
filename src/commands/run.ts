@@ -1,6 +1,7 @@
 import { EOL } from "node:os";
 
-import { resolveEffectiveModel } from "../agents/catalog.js";
+import { getCatalog, resolveDefault, resolveEffectiveModel } from "../agents/catalog.js";
+import { assertModelAllowedByPolicy, catalogAllowedByPolicy } from "../agents/setup.js";
 import { openSession, type Session } from "../api/client.js";
 import {
   type ChatMeta,
@@ -51,18 +52,51 @@ when your account supports it; the choice is reported in the footer.`;
  * Model for one inference call (run and chat): --model as-is, else the live
  * catalog's pick. When the catalog is unreachable a configured profile model
  * still sends; never fall back to gateway `auto`, which is not a catalog id
- * and 400s when automatic selection is off.
+ * and 400s when automatic selection is off. A managed allowlist constrains
+ * both explicit models and catalog defaults, including the offline fallback.
  */
 export async function inferenceModel(
   requested: string | undefined,
   profile: ResolvedProfile,
+  policy: LoadedPolicy,
 ): Promise<string> {
+  const allowedModels = policy.settings.allowedModels;
+  if (allowedModels === undefined) {
+    try {
+      return await resolveEffectiveModel(requested, profile.apiUrl, profile.model);
+    } catch (error) {
+      if (requested || !profile.model) throw error;
+      return profile.model;
+    }
+  }
+
+  const modelPolicy = {
+    ...policy,
+    settings: {
+      ...policy.settings,
+      // Native never proves that the unpinned model is allowlisted.
+      allowedModels: allowedModels.filter((allowed) => allowed !== "native"),
+    },
+  };
+  if (requested !== undefined) {
+    assertModelAllowedByPolicy(modelPolicy, requested);
+    return requested;
+  }
+
+  let catalog: ReturnType<typeof catalogAllowedByPolicy>;
   try {
-    return await resolveEffectiveModel(requested, profile.apiUrl, profile.model);
+    catalog = catalogAllowedByPolicy(await getCatalog(profile.apiUrl), modelPolicy);
   } catch (error) {
-    if (requested || !profile.model) throw error;
+    if (!profile.model || !allowedModels.includes(profile.model)) throw error;
+    assertModelAllowedByPolicy(modelPolicy, profile.model);
     return profile.model;
   }
+  if (catalog.length === 0) {
+    throw new CliError(
+      `Managed policy "${policy.sources.allowedModels}" does not allow any model in the signed-in catalog.`,
+    );
+  }
+  return resolveDefault(catalog, profile.model);
 }
 
 export async function run(
@@ -83,7 +117,8 @@ export async function run(
   });
   if (bool(parsed, "help")) return out(help);
 
-  const profile = await resolveProfileWithPolicy(str(parsed, "profile"), readPolicy);
+  const policy = await readPolicy();
+  const profile = await resolveProfileWithPolicy(str(parsed, "profile"), async () => policy);
   const prompt = await buildPrompt(parsed.positionals);
   const session = await openSession(profile);
 
@@ -92,7 +127,7 @@ export async function run(
   if (system) messages.push({ role: "system", content: system });
   messages.push({ role: "user", content: prompt });
 
-  const model = await inferenceModel(str(parsed, "model"), profile);
+  const model = await inferenceModel(str(parsed, "model"), profile, policy);
 
   const body: ChatRequest = {
     model,

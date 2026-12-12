@@ -250,8 +250,16 @@ next command runs.
 | OS | Location | Precedence |
 | --- | --- | --- |
 | Windows | `HKLM\Software\Policies\aiand\cli`, then `HKCU\Software\Policies\aiand\cli` | Machine wins over user, setting by setting. |
-| macOS | `/Library/Managed Preferences/com.aiand.cli.plist` (domain `com.aiand.cli`), delivered by a device-scope configuration profile | Must be a regular file owned by root. |
+| macOS | User: `/Library/Managed Preferences/<username>/com.aiand.cli.plist`; device: `/Library/Managed Preferences/com.aiand.cli.plist` (domain `com.aiand.cli`) | Device wins over user, setting by setting. Each file must be a regular file owned by root. |
 | Linux | `/etc/aiand/policy.json` | Must be a regular file owned by root. |
+
+In the macOS user path, `<username>` is replaced with the effective OS
+account's username, not an environment variable or a home-directory basename.
+The CLI reads the user plist first and the device plist second. When both
+contain a setting, the device value and source path win, including an explicit
+`false` or an empty list. Settings present in only one file survive with that
+file's path as their source, so `aiand status` and `locks` identify the exact
+plist responsible for each lock.
 
 ### Group Policy
 
@@ -320,8 +328,10 @@ manage, and replace the sample model id. Then:
 - **Other MDMs**: any custom profile or custom settings payload for the
   `com.aiand.cli` domain, at device (computer) level.
 
-User-scope profiles land outside the location the CLI reads, so they have no
-effect.
+For user-scope managed preferences, deliver the same `com.aiand.cli` domain to
+the user plist above. The shipped `.mobileconfig` remains a device-scope
+profile for the existing device plist; these instructions do not add a
+User-scope mobileconfig.
 
 ### Linux
 

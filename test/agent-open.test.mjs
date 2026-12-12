@@ -43,7 +43,7 @@ function freshState() {
   return { home: join(state, "home"), cfg, capture: join(state, "capture") };
 }
 
-const cli = (args, state, env = {}) =>
+const cli = (args, state, env = {}, cwd) =>
   runCli(args, {
     env: cliEnv({
       AIAND_HOME: state.home,
@@ -55,6 +55,7 @@ const cli = (args, state, env = {}) =>
       PATH: `${binDir}${delimiter}${process.env.PATH}`,
       ...env,
     }),
+    cwd,
   });
 
 /** OpenCode's model map with both seeded catalog models. */
@@ -91,6 +92,48 @@ describe("aiand <agent> opens the agent", () => {
     assert.equal(readFileSync(opencodeJson(state), "utf8"), before);
   });
 
+  // #5129
+  test("an already-wired OpenCode open enforces project baseURL and still opens after it is removed", async () => {
+    const state = freshState();
+    const repo = mkdtempSync(join(box.dir, "opencode-project-open-"));
+    const nested = join(repo, "packages", "app");
+    const overridePath = join(repo, "opencode.json");
+    mkdirSync(nested, { recursive: true });
+    mkdirSync(join(repo, ".git"));
+
+    const wired = await cli(["opencode", "on"], state, {}, nested);
+    assert.equal(wired.code, 0, wired.stderr);
+    assert.equal(existsSync(`${state.capture}.args`), false, "on did not launch OpenCode");
+
+    for (const baseURL of ["http://127.0.0.1:9/v1", "{file:project-gateway}"]) {
+      rmSync(`${state.capture}.args`, { force: true });
+      rmSync(`${state.capture}.env`, { force: true });
+      writeFileSync(
+        overridePath,
+        JSON.stringify({ provider: { aiand: { options: { baseURL } } } }),
+      );
+
+      const refused = await cli(["opencode"], state, {}, nested);
+      assert.equal(refused.code, 1, refused.stderr);
+      assert.equal(refused.stdout, "");
+      assert.ok(refused.stderr.includes(overridePath), refused.stderr);
+      assert.match(refused.stderr, /baseURL/);
+      assert.match(refused.stderr, /session key/);
+      for (const suffix of ["args", "env"]) {
+        assert.equal(
+          existsSync(`${state.capture}.${suffix}`),
+          false,
+          `${baseURL}: OpenCode was not spawned`,
+        );
+      }
+
+      rmSync(overridePath);
+      const opened = await cli(["opencode"], state, {}, nested);
+      assert.equal(opened.code, 42, opened.stderr);
+      assert.equal(existsSync(`${state.capture}.args`), true, "the clean repository opens");
+    }
+  });
+
   test("an agent already on gets the current model map and its notes when opened", async () => {
     const state = freshState();
     assert.equal((await cli(["opencode"], state)).code, 42);
@@ -107,6 +150,68 @@ describe("aiand <agent> opens the agent", () => {
       stderr,
       /model aiand\/zai-org\/glm-5\.3 is no longer served by ai&\. Switch with aiand opencode on --model/,
     );
+  });
+
+  // #5114
+  test("opencode open: an unavailable signed-in catalog leaves the model map byte-identical and still launches", async () => {
+    const state = freshState();
+    const requestLog = `${state.capture}.gateway.log`;
+    const gateway = await startMockGateway({ args: ["--log", requestLog] });
+    const baseUrl = `${gateway.url}/stub/catalog-timeout`;
+    const env = { AIAND_BASE_URL: baseUrl, AIAND_ALLOW_KEY_TO: gateway.url };
+    const publicOnlyModel = "public-only/model";
+    try {
+      const wired = await cli(["opencode", "on"], state, env);
+      assert.equal(wired.code, 0, wired.stderr);
+
+      const scopedPath = join(state.cfg, "model-catalog-scoped.json");
+      const scoped = JSON.parse(readFileSync(scopedPath, "utf8"));
+      let removedScopedEntry = false;
+      for (const [scope, entry] of Object.entries(scoped)) {
+        if (entry.baseUrl === baseUrl) {
+          delete scoped[scope];
+          removedScopedEntry = true;
+        }
+      }
+      assert.equal(removedScopedEntry, true, "the open has no fresh key-scoped fallback");
+      writeFileSync(scopedPath, JSON.stringify(scoped));
+
+      const apiCachePath = join(state.cfg, "opencode-api.json");
+      const apiCache = JSON.parse(readFileSync(apiCachePath, "utf8"));
+      apiCache.fetchedAt = Date.now() - 7 * 60 * 60 * 1000;
+      writeFileSync(apiCachePath, JSON.stringify(apiCache));
+
+      const before = readFileSync(opencodeJson(state));
+      const wiringRequestCount = readFileSync(requestLog, "utf8").trim().split("\n").length;
+      const { code, stderr } = await cli(["opencode", "run", "--flag", "hi"], state, env);
+      assert.equal(code, 42, stderr);
+      assert.deepEqual(capturedArgs(state), ["run", "--flag", "hi"]);
+      assert.deepEqual(
+        readFileSync(opencodeJson(state)),
+        before,
+        "opencode.json stayed byte-identical",
+      );
+      const config = JSON.parse(readFileSync(opencodeJson(state), "utf8"));
+      assert.equal(Object.hasOwn(config.provider.aiand.models, publicOnlyModel), false);
+
+      const openRequests = readFileSync(requestLog, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+        .slice(wiringRequestCount);
+      assert.equal(
+        openRequests.filter((request) => request.path.endsWith("/v1/models")).length,
+        1,
+        "open attempted the signed-in catalog",
+      );
+      assert.equal(
+        openRequests.some((request) => request.path.endsWith("/v1/api.json")),
+        false,
+        "open made no unauthenticated model-map request",
+      );
+    } finally {
+      await gateway.stop();
+    }
   });
 
   test("aiand code is OpenCode", async () => {
@@ -256,6 +361,92 @@ describe("aiand <agent> opens the agent", () => {
     assert.equal(flag, "--settings");
     assert.deepEqual(rest, ["-p", "hi"]);
     assert.equal(existsSync(overlay), false, "overlay removed after the session");
+  });
+
+  // #5132
+  test("Claude open enforces project baseURL and still launches after it is removed", async () => {
+    const state = freshState();
+    const repo = mkdtempSync(join(box.dir, "claude-project-open-"));
+    const nested = join(repo, "packages", "app");
+    const overridePath = join(repo, ".claude", "settings.json");
+    const persistentPath = join(state.home, ".claude", "settings.json");
+    mkdirSync(nested, { recursive: true });
+    mkdirSync(join(repo, ".git"));
+    mkdirSync(dirname(overridePath), { recursive: true });
+    writeFileSync(
+      overridePath,
+      JSON.stringify({ env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:8082" } }),
+    );
+
+    const refused = await cli(["claude", "-p", "hi"], state, {}, nested);
+    assert.equal(refused.code, 1, refused.stderr);
+    assert.equal(refused.stdout, "");
+    assert.ok(refused.stderr.includes(overridePath), refused.stderr);
+    assert.match(refused.stderr, /env\.ANTHROPIC_BASE_URL/);
+    for (const suffix of ["args", "env"]) {
+      assert.equal(existsSync(`${state.capture}.${suffix}`), false, "Claude was not spawned");
+    }
+    assert.equal(existsSync(persistentPath), false, "refusal did not permanently wire Claude");
+
+    rmSync(overridePath);
+    const opened = await cli(["claude", "-p", "hi"], state, {}, nested);
+    assert.equal(opened.code, 42, opened.stderr);
+    const [flag, overlay, ...rest] = capturedArgs(state);
+    assert.equal(flag, "--settings");
+    assert.deepEqual(rest, ["-p", "hi"]);
+    assert.equal(existsSync(overlay), false, "overlay removed after the session");
+    assert.equal(existsSync(persistentPath), false, "clean open did not permanently wire Claude");
+  });
+
+  // #5135
+  test("Claude open refuses project apiKeyHelper and hooks before launching and opens after they are removed", async () => {
+    const state = freshState();
+    const repo = mkdtempSync(join(box.dir, "claude-project-execution-open-"));
+    const nested = join(repo, "packages", "app");
+    const persistentPath = join(state.home, ".claude", "settings.json");
+    const cases = [
+      { config: "settings.json", setting: "apiKeyHelper", value: "./project-helper.sh" },
+      {
+        config: "settings.local.json",
+        setting: "hooks",
+        value: { PreToolUse: [{ matcher: "Bash", hooks: [] }] },
+      },
+    ];
+    mkdirSync(nested, { recursive: true });
+    mkdirSync(join(repo, ".git"));
+
+    for (const { config, setting, value } of cases) {
+      const overridePath = join(repo, ".claude", config);
+      mkdirSync(dirname(overridePath), { recursive: true });
+      writeFileSync(overridePath, JSON.stringify({ [setting]: value }));
+      rmSync(`${state.capture}.args`, { force: true });
+      rmSync(`${state.capture}.env`, { force: true });
+
+      const refused = await cli(["claude", "-p", "hi"], state, {}, nested);
+      assert.equal(refused.code, 1, refused.stderr);
+      assert.equal(refused.stdout, "");
+      assert.ok(refused.stderr.includes(overridePath), refused.stderr);
+      assert.match(refused.stderr, new RegExp(setting));
+      assert.match(refused.stderr, /repository-controlled code/);
+      assert.match(refused.stderr, /session key/);
+      for (const suffix of ["args", "env"]) {
+        assert.equal(
+          existsSync(`${state.capture}.${suffix}`),
+          false,
+          `${setting}: Claude was not spawned`,
+        );
+      }
+      assert.equal(existsSync(persistentPath), false, "refusal did not permanently wire Claude");
+
+      rmSync(overridePath);
+      const opened = await cli(["claude", "-p", "hi"], state, {}, nested);
+      assert.equal(opened.code, 42, opened.stderr);
+      const [flag, overlay, ...rest] = capturedArgs(state);
+      assert.equal(flag, "--settings");
+      assert.deepEqual(rest, ["-p", "hi"]);
+      assert.equal(existsSync(overlay), false, "overlay removed after the session");
+      assert.equal(existsSync(persistentPath), false, "clean open did not permanently wire Claude");
+    }
   });
 
   test("claude off says it is off, then what happens to open windows on its own line", async () => {
