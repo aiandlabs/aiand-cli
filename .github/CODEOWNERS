@@ -1,13 +1,21 @@
-# Changes to these paths need a review from one of the owners below, once
-# code-owner review is required on main. Everything else merges on green CI.
+# Changes to these paths need a review from an independent code owner below,
+# enforced by the protected-paths check (and GitHub CODEOWNERS when enabled).
 
-/src/auth/              @jethac @aiand-atul @islomjon-aiand
-/src/config.ts          @jethac @aiand-atul @islomjon-aiand
-/src/config-files.ts    @jethac @aiand-atul @islomjon-aiand
-/src/secrets.ts          @jethac @aiand-atul @islomjon-aiand
-/install.sh             @jethac @aiand-atul @islomjon-aiand
-/install.ps1            @jethac @aiand-atul @islomjon-aiand
-/package.json           @jethac @aiand-atul @islomjon-aiand
-/package-lock.json      @jethac @aiand-atul @islomjon-aiand
-/scripts/release.mjs    @jethac @aiand-atul @islomjon-aiand
-/.github/               @jethac @aiand-atul @islomjon-aiand
+/src/auth/                   @jethac @aiand-atul @islomjon-aiand
+/src/config.ts               @jethac @aiand-atul @islomjon-aiand
+/src/config-files.ts         @jethac @aiand-atul @islomjon-aiand
+/src/policy.ts               @jethac @aiand-atul @islomjon-aiand
+/src/secrets.ts              @jethac @aiand-atul @islomjon-aiand
+/src/secrets-file.ts         @jethac @aiand-atul @islomjon-aiand
+/src/net/                    @jethac @aiand-atul @islomjon-aiand
+/src/agents/                 @jethac @aiand-atul @islomjon-aiand
+/install.sh                  @jethac @aiand-atul @islomjon-aiand
+/install.ps1                 @jethac @aiand-atul @islomjon-aiand
+/package.json                @jethac @aiand-atul @islomjon-aiand
+/package-lock.json           @jethac @aiand-atul @islomjon-aiand
+/packaging/                  @jethac @aiand-atul @islomjon-aiand
+/scripts/release.mjs         @jethac @aiand-atul @islomjon-aiand
+/scripts/offline-bundle.mjs  @jethac @aiand-atul @islomjon-aiand
+/scripts/build-packages.mjs  @jethac @aiand-atul @islomjon-aiand
+/scripts/build-prebuilt.mjs  @jethac @aiand-atul @islomjon-aiand
+/.github/                    @jethac @aiand-atul @islomjon-aiand
