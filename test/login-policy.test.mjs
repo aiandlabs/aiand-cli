@@ -827,6 +827,140 @@ describe("managed org and identity baseUrl", { concurrency: 1 }, () => {
   });
 });
 
+// #5139
+describe("managed reporting baseUrl", { concurrency: 1 }, () => {
+  test("managed baseUrl wins for aiand logs, usage, and analytics over stored, environment, and --base-url values through dist/index.js", async () => {
+    for (const kind of ["stored-only", "environment-only", "flag-only"]) {
+      const root = sandbox(`managed-reporting-${kind}-`);
+      await withGatewayPair(root, async ({ managed, competing, managedLog, competingLog }) => {
+        const cli = windowsLoginCli({
+          root,
+          managedBaseUrl: `${managed.url}/`,
+          credential: { url: managed.url },
+        });
+        if (kind === "stored-only") seedStoredProfile(cli, competing.url);
+        const env =
+          kind === "environment-only"
+            ? { ...cli.env, AIAND_BASE_URL: competing.url, AIAND_AUTH_URL: competing.url }
+            : cli.env;
+        const endpointArgs = kind === "flag-only" ? ["--base-url", competing.url] : [];
+        const before = fixtureSnapshot(cli);
+
+        for (const { args, document } of [
+          { args: ["logs", "--json"], document: { version: 1, logs: [] } },
+          {
+            args: ["usage", "--metrics", "--json"],
+            document: { version: 1, metrics: [] },
+          },
+          {
+            args: ["analytics", "--metrics", "--json"],
+            document: { version: 1, metrics: [] },
+          },
+        ]) {
+          const result = await runCli([...args, ...endpointArgs], { env });
+          assert.equal(result.code, 0, `${kind}: ${result.stderr}`);
+          assert.deepEqual(JSON.parse(result.stdout), document, kind);
+          assert.equal(result.stderr, "", kind);
+        }
+
+        assert.deepEqual(
+          requests(managedLog).map(({ method, path, auth }) => ({ method, path, auth })),
+          [
+            { method: "GET", path: "/logs", auth: `Bearer ${FAKE_API_KEY}` },
+            { method: "GET", path: "/analytics/metrics", auth: `Bearer ${FAKE_API_KEY}` },
+            { method: "GET", path: "/analytics/metrics", auth: `Bearer ${FAKE_API_KEY}` },
+          ],
+          kind,
+        );
+        assert.deepEqual(requests(competingLog), [], kind);
+        assert.deepEqual(fixtureSnapshot(cli), before, kind);
+      });
+    }
+  });
+
+  test("aiand logs and usage preserve credential and AIAND_ALLOW_KEY_TO issuer binding under managed baseUrl through dist/index.js", async () => {
+    for (const kind of ["stored-credential", "environment-key"]) {
+      const root = sandbox(`managed-reporting-binding-${kind}-`);
+      await withGatewayPair(root, async ({ managed, competing, managedLog, competingLog }) => {
+        const cli = windowsLoginCli({
+          root,
+          managedBaseUrl: managed.url,
+          credential: {
+            url: kind === "stored-credential" ? competing.url : managed.url,
+            ...(kind === "stored-credential" ? { refreshToken: "rt-competing" } : {}),
+          },
+        });
+        seedStoredProfile(cli, competing.url);
+        const env =
+          kind === "environment-key"
+            ? {
+                ...cli.env,
+                AIAND_API_KEY: FAKE_API_KEY,
+                AIAND_ALLOW_KEY_TO: competing.url,
+              }
+            : cli.env;
+        const before = fixtureSnapshot(cli);
+        const expectedReason =
+          kind === "stored-credential"
+            ? `The key stored for profile "default" was issued for ${competing.url}; refusing to send it to ${managed.url}.`
+            : `Refusing to send AIAND_API_KEY to ${managed.url}: the environment key is bound to its allowed origin.`;
+
+        for (const args of [
+          ["logs", "--json"],
+          ["usage", "--metrics", "--json"],
+        ]) {
+          const result = await runCli(args, { env });
+          assert.equal(result.code, 2, `${kind}: ${result.stderr}`);
+          assert.equal(result.stdout, "", kind);
+          assert.ok(result.stderr.includes(expectedReason), `${kind}: ${result.stderr}`);
+          assert.equal(result.stderr.includes(FAKE_API_KEY), false, kind);
+          assert.equal(result.stdout.includes(FAKE_API_KEY), false, kind);
+          assert.equal(result.stderr.includes("rt-competing"), false, kind);
+          assert.equal(result.stdout.includes("rt-competing"), false, kind);
+          assert.deepEqual(requests(managedLog), [], kind);
+          assert.deepEqual(requests(competingLog), [], kind);
+          assert.deepEqual(fixtureSnapshot(cli), before, kind);
+        }
+      });
+    }
+  });
+
+  test("absent baseUrl policy preserves explicit --base-url behavior for aiand logs and usage through dist/index.js", async () => {
+    const root = sandbox("unmanaged-reporting-flag-");
+    await withGatewayPair(root, async ({ managed, competing, managedLog, competingLog }) => {
+      const cli = windowsLoginCli({ root, credential: { url: managed.url } });
+      seedStoredProfile(cli, competing.url);
+      const env = {
+        ...cli.env,
+        AIAND_BASE_URL: competing.url,
+        AIAND_AUTH_URL: undefined,
+      };
+      const endpointArgs = ["--base-url", managed.url];
+      const before = fixtureSnapshot(cli);
+
+      const logs = await runCli(["logs", "--json", ...endpointArgs], { env });
+      assert.equal(logs.code, 0, logs.stderr);
+      assert.deepEqual(JSON.parse(logs.stdout), { version: 1, logs: [] });
+      assert.equal(logs.stderr, "");
+
+      const usage = await runCli(["usage", "--metrics", "--json", ...endpointArgs], { env });
+      assert.equal(usage.code, 0, usage.stderr);
+      assert.deepEqual(JSON.parse(usage.stdout), { version: 1, metrics: [] });
+      assert.equal(usage.stderr, "");
+
+      assert.deepEqual(
+        requests(managedLog).map(({ method, path, auth }) => ({ method, path, auth })),
+        [
+          { method: "GET", path: "/logs", auth: `Bearer ${FAKE_API_KEY}` },
+          { method: "GET", path: "/analytics/metrics", auth: `Bearer ${FAKE_API_KEY}` },
+        ],
+      );
+      assert.deepEqual(requests(competingLog), []);
+      assert.deepEqual(fixtureSnapshot(cli), before);
+    });
+  });
+});
+
 function assertInferenceAndIdentityRequests(log, auth = `Bearer ${FAKE_API_KEY}`) {
   assert.deepEqual(
     requests(log)
