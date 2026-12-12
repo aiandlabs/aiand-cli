@@ -8,7 +8,7 @@ import { openSession } from "../api/client.js";
 import { bool, oneOf, parse, str } from "../cli/args.js";
 import { CliError } from "../cli/errors.js";
 import { delta, json, num, out, safeLine, sparkline, style, styled, table } from "../cli/output.js";
-import { resolveProfile } from "../config.js";
+import { resolveProfileWithPolicy } from "../endpoint-policy.js";
 
 export const help = `${style.bold("aiand usage")} -- request and token usage for your org
 
@@ -36,7 +36,8 @@ export async function run(argv: string[]): Promise<void> {
     });
   }
 
-  const session = await openSession(resolveProfile(str(parsed, "profile")));
+  const profile = await resolveProfileWithPolicy(str(parsed, "profile"));
+  const session = await openSession(profile);
   const range = oneOf(parsed, "range", ANALYTICS_RANGES, "7days");
 
   if (bool(parsed, "metrics")) {
