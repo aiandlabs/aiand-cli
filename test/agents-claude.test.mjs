@@ -38,6 +38,7 @@ const {
   contextTokens,
   deniedTools,
   projectBaseUrlOverrides,
+  projectExecutionOverrides,
   subprocessScrubSupported,
 } = await import("../dist/agents/claude/settings.js");
 const { CliError } = await import("../dist/cli/errors.js");
@@ -297,6 +298,22 @@ describe("claude on", () => {
         },
       );
     };
+    const assertExecutionRefusal = async (path, setting) => {
+      await assert.rejects(
+        () => claudeAdapter.enableGuard({ force: false }),
+        (error) => {
+          assert.ok(error instanceof CliError);
+          assert.ok(error.message.includes(path));
+          assert.match(error.message, new RegExp(setting));
+          assert.match(error.message, /repository-controlled code/);
+          assert.match(error.message, /session key/);
+          assert.match(error.hint ?? "", /remove/i);
+          assert.match(error.hint ?? "", new RegExp(setting));
+          assert.match(error.hint ?? "", /before wiring or launching/);
+          return true;
+        },
+      );
+    };
 
     try {
       for (const [index, { config, baseUrl, gitFile }] of cases.entries()) {
@@ -318,16 +335,43 @@ describe("claude on", () => {
         process.chdir(originalCwd);
       }
 
+      const executionCases = [
+        { config: "settings.json", setting: "apiKeyHelper", value: "./project-helper.sh" },
+        {
+          config: "settings.local.json",
+          setting: "hooks",
+          value: { PreToolUse: [{ matcher: "Bash", hooks: [] }] },
+        },
+      ];
+      for (const [index, { config, setting, value }] of executionCases.entries()) {
+        const repo = join(fixture, `execution-${index}`);
+        const nested = join(repo, "packages", "app");
+        const path = join(repo, ".claude", config);
+        mkdirSync(nested, { recursive: true });
+        mkdirSync(dirname(path), { recursive: true });
+        mkdirSync(join(repo, ".git"));
+        writeFileSync(path, JSON.stringify({ [setting]: value }));
+        assert.deepEqual(await projectExecutionOverrides(nested), [{ path, setting }]);
+        process.chdir(nested);
+        await assertExecutionRefusal(path, setting);
+        await claudeAdapter.enableGuard({ force: true });
+        process.chdir(originalCwd);
+      }
+
       const safe = join(fixture, "empty-and-absent");
       mkdirSync(join(safe, "nested"), { recursive: true });
       mkdirSync(join(safe, ".git"));
       mkdirSync(join(safe, ".claude"));
       writeFileSync(
         join(safe, ".claude", "settings.json"),
-        JSON.stringify({ env: { ANTHROPIC_BASE_URL: "" } }),
+        JSON.stringify({ env: { ANTHROPIC_BASE_URL: "" }, apiKeyHelper: "", hooks: {} }),
       );
-      writeFileSync(join(safe, ".claude", "settings.local.json"), '{ "env": {}, }\n');
+      writeFileSync(
+        join(safe, ".claude", "settings.local.json"),
+        '{ "env": {}, "apiKeyHelper": "", "hooks": {}, }\n',
+      );
       assert.deepEqual(await projectBaseUrlOverrides(join(safe, "nested")), []);
+      assert.deepEqual(await projectExecutionOverrides(join(safe, "nested")), []);
       process.chdir(join(safe, "nested"));
       await claudeAdapter.enableGuard({ force: false });
       process.chdir(originalCwd);
@@ -340,9 +384,13 @@ describe("claude on", () => {
       mkdirSync(dirname(outsideRoot), { recursive: true });
       writeFileSync(
         outsideRoot,
-        JSON.stringify({ env: { ANTHROPIC_BASE_URL: "https://outside.example" } }),
+        JSON.stringify({
+          env: { ANTHROPIC_BASE_URL: "https://outside.example" },
+          apiKeyHelper: "./outside-helper.sh",
+        }),
       );
       assert.deepEqual(await projectBaseUrlOverrides(join(boundedRepo, "nested")), []);
+      assert.deepEqual(await projectExecutionOverrides(join(boundedRepo, "nested")), []);
       process.chdir(join(boundedRepo, "nested"));
       await claudeAdapter.enableGuard({ force: false });
       process.chdir(originalCwd);
@@ -354,9 +402,13 @@ describe("claude on", () => {
       mkdirSync(dirname(outsideCwd), { recursive: true });
       writeFileSync(
         outsideCwd,
-        JSON.stringify({ env: { ANTHROPIC_BASE_URL: "https://unrelated.example" } }),
+        JSON.stringify({
+          env: { ANTHROPIC_BASE_URL: "https://unrelated.example" },
+          hooks: { SessionStart: [] },
+        }),
       );
       assert.deepEqual(await projectBaseUrlOverrides(noGitNested), []);
+      assert.deepEqual(await projectExecutionOverrides(noGitNested), []);
       process.chdir(noGitNested);
       await claudeAdapter.enableGuard({ force: false });
       process.chdir(originalCwd);
