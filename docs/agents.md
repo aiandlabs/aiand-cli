@@ -368,9 +368,13 @@ publish stays hidden. Pi's own default is medium. When medium is not in the
 model's list, Pi moves up to the next level it does publish. On
 `google/gemma-4-31b-it` that level is high.
 
-`on` and `aiand run-agent pi` also set `enableInstallTelemetry: false`, so Pi
-does not report installs and upgrades to pi.dev; a value of your own is left
-as it is, and `off` removes only the `false` it wrote.
+`on` also sets `enableInstallTelemetry: false`, so Pi does not report installs
+and upgrades to pi.dev; a value of your own is left as it is, and `off` removes
+only the `false` it wrote. `aiand run-agent pi` always writes
+`enableInstallTelemetry: false` into its temporary session overlay. It does not
+modify `~/.pi/agent/settings.json` or inherit `enableInstallTelemetry` from it.
+If `PI_CODING_AGENT_SESSION_DIR` is unset or empty, the launcher reads Pi's user
+settings and the project's `.pi/settings.json` to resolve `sessionDir`.
 
 Pi's config root moves wholesale with `PI_CODING_AGENT_DIR`.
 

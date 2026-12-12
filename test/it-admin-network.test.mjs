@@ -79,7 +79,12 @@ test("both IT administrator guides document the CLI telemetry contract and manag
     for (const text of telemetryContract) {
       assert.ok(guide.includes(text), `${locale} guide must document: ${text}`);
     }
-    for (const name of ["statsig_gates = false", 'metrics_exporter = "none"']) {
+    // #233
+    for (const name of [
+      "statsig_gates = false",
+      'metrics_exporter = "none"',
+      "[analytics] enabled = false",
+    ]) {
       assert.ok(guide.includes(name), `${locale} guide must preserve the Codex safeguard ${name}`);
     }
   }
@@ -98,11 +103,61 @@ test("the guides list every host in the JSON, with its purpose in that language"
         assert.ok(row.includes(entry.disable[locale]), `${locale}: ${entry.host} disable`);
       if (entry.source)
         assert.ok(row.includes(`(${entry.source})`), `${locale}: ${entry.host} source`);
+      // #233
+      if (entry.contact === "redirect" && entry.via) {
+        assert.ok(row.includes(`\`${entry.via}\``), `${locale}: ${entry.host} via ${entry.via}`);
+      }
     }
     for (const component of LIST.components) {
       assert.ok(guide.includes(`### ${component.name[locale]}\n`), `${locale}: ${component.id}`);
     }
   }
+});
+
+// #233
+test("redirect rows render their via host once without duplicating an explicit mention", () => {
+  const synthetic = {
+    components: [{ id: "demo", name: { en: "Demo", ja: "デモ" } }],
+    hosts: [
+      {
+        host: "target.example",
+        component: "demo",
+        required: true,
+        contact: "redirect",
+        via: "origin.example",
+        purpose: { en: "Served after redirect.", ja: "リダイレクト後に配信。" },
+      },
+      {
+        host: "already.example",
+        component: "demo",
+        required: false,
+        contact: "redirect",
+        via: "origin.example",
+        purpose: {
+          en: "Served after redirect from `origin.example`.",
+          ja: "`origin.example` からのリダイレクト後に配信。",
+        },
+      },
+    ],
+  };
+  const enTable = renderEgressTable("en", synthetic, "demo");
+  assert.ok(enTable.includes("Served after redirect. (via `origin.example`)"), enTable);
+  assert.equal(
+    enTable
+      .split("\n")
+      .find((line) => line.includes("`already.example`"))
+      ?.split("`origin.example`").length,
+    2,
+  );
+  const jaTable = renderEgressTable("ja", synthetic, "demo");
+  assert.ok(jaTable.includes("リダイレクト後に配信。 (`origin.example` 経由)"), jaTable);
+  assert.equal(
+    jaTable
+      .split("\n")
+      .find((line) => line.includes("`already.example`"))
+      ?.split("`origin.example`").length,
+    2,
+  );
 });
 
 test("the copy-paste list holds the CLI's required hosts", () => {

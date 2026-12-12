@@ -138,7 +138,7 @@ aiand run-agent pi       # または: 1 回の Pi セッションを ai& で実�
 
 Pi は、各モデルが公開している推論レベルを選択肢として表示します。モデルが公開していないレベルは表示されません。Pi 自身の既定は medium です。medium がモデルの一覧にない場合、Pi はモデルが公開している次のレベルに上げます。`google/gemma-4-31b-it` では、それは high です。
 
-`on` と `aiand run-agent pi` は `enableInstallTelemetry: false` も設定するため、Pi はインストールとアップグレードを pi.dev に報告しません。ご自身で設定した値はそのまま残り、`off` は aiand が書き込んだ `false` だけを削除します。
+`on` は `enableInstallTelemetry: false` も設定するため、Pi はインストールとアップグレードを pi.dev に報告しません。ご自身で設定した値はそのまま残り、`off` は aiand が書き込んだ `false` だけを削除します。`aiand run-agent pi` は、使い捨てのセッションオーバーレイに常に `enableInstallTelemetry: false` を書き込みます。`~/.pi/agent/settings.json` は変更せず、そこから `enableInstallTelemetry` を引き継ぐこともありません。`PI_CODING_AGENT_SESSION_DIR` が未設定または空の場合、ランチャーは Pi のユーザー設定とプロジェクトの `.pi/settings.json` を読み取り、セッションの保存先 `sessionDir` を決めます。
 
 Pi の設定のルートは、`PI_CODING_AGENT_DIR` でまとめて移動できます。
 
