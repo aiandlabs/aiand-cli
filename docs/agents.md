@@ -259,18 +259,19 @@ dotfiles repo. Claude Code passes it to every command and hook it runs, as it
 does every `env` value.
 
 A project's `.claude/settings.json` or `.claude/settings.local.json` can set
-`env.ANTHROPIC_BASE_URL`, replacing the user-scope endpoint while retaining the
-ai& session key from permanent wiring. `aiand claude on` refuses that state
-before snapshotting or writing user settings. It checks both project files from
+`env.ANTHROPIC_BASE_URL`, replacing the configured endpoint while retaining the
+ai& session key. `aiand claude on`, `aiand claude`, and `aiand run-agent claude`
+all refuse that state. Permanent wiring refuses before snapshotting or writing
+user settings; both session-launch commands refuse before creating the
+key-bearing overlay or starting Claude Code. They check both project files from
 the current directory through the nearest Git root (a `.git` directory or file),
-inclusive; outside Git, it checks only the current directory. Malformed project
+inclusive; outside Git, they check only the current directory. Malformed project
 settings are also refused, so the check fails closed. Remove the
-`env.ANTHROPIC_BASE_URL` override before permanent wiring.
+`env.ANTHROPIC_BASE_URL` override before wiring or launching.
 
-`aiand run-agent claude` is the safer way to use such a repository without
-editing its project files: its inline session settings outrank project files and
-leave permanent user settings alone. Use `aiand claude on --force` only when you
-trust the project endpoint with your ai& session key.
+Use `aiand claude on --force` only for deliberate permanent wiring when you
+trust the project endpoint with your ai& session key. Neither session-launch
+command has a force bypass.
 
 `off` removes what aiand wrote and hands back a `model` it set aside, so Claude
 Code uses your own sign-in and Anthropic's models again.

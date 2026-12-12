@@ -193,6 +193,48 @@ describe("run-agent launcher", () => {
     }
   });
 
+  // #5132
+  test("run-agent Claude enforces project baseURL and still launches after it is removed", async () => {
+    plantCaptureStub("claude");
+    const repo = mkdtempSync(join(env.dir, "claude-project-run-agent-"));
+    const nested = join(repo, "packages", "app");
+    const overridePath = join(repo, ".claude", "settings.json");
+    const capture = captureDir();
+    mkdirSync(nested, { recursive: true });
+    mkdirSync(join(repo, ".git"));
+    mkdirSync(dirname(overridePath), { recursive: true });
+    writeFileSync(
+      overridePath,
+      JSON.stringify({ env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:8082" } }),
+    );
+
+    try {
+      const refused = await stubCli(["claude", "--", "--version"], {}, capture, nested);
+      assert.equal(refused.code, 1, refused.stderr);
+      assert.equal(refused.stdout, "");
+      assert.ok(refused.stderr.includes(overridePath), refused.stderr);
+      assert.match(refused.stderr, /env\.ANTHROPIC_BASE_URL/);
+      for (const suffix of ["args", "env"]) {
+        assert.equal(
+          existsSync(join(capture, `capture.${suffix}`)),
+          false,
+          "Claude was not spawned",
+        );
+      }
+
+      rmSync(overridePath);
+      const launched = await stubCli(["claude", "--", "--version"], {}, capture, nested);
+      assert.equal(launched.code, 42, launched.stderr);
+      const args = readFileSync(join(capture, "capture.args"), "utf8").trim().split("\n");
+      assert.equal(args[0], "--settings");
+      assert.equal(args[2], "--version");
+      assert.equal(existsSync(args[1]), false, "overlay removed after the session");
+    } finally {
+      rmSync(overridePath, { force: true });
+      rmSync(capture, { recursive: true, force: true });
+    }
+  });
+
   test("claude: a throwaway --settings file carries the key, never the child env", async () => {
     plantCaptureStub("claude");
     const capture = captureDir();

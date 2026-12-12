@@ -410,7 +410,7 @@ const PROJECT_SETTINGS_PATHS = [
   join(".claude", "settings.local.json"),
 ];
 export const PROJECT_BASE_URL_HINT =
-  "Remove the project env.ANTHROPIC_BASE_URL override before permanent wiring, or use `aiand run-agent claude` instead. Use `aiand claude on --force` only when you trust the project endpoint with that key.";
+  "Remove the project env.ANTHROPIC_BASE_URL override before wiring or launching Claude Code on ai&. Use `aiand claude on --force` only when you trust the project endpoint with that key.";
 
 /** Project overrides through the nearest Git root, or only cwd outside Git; bad files fail closed. */
 export async function projectBaseUrlOverrides(cwd: string): Promise<string[]> {
