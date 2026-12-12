@@ -883,6 +883,108 @@ describe("managed inference and status baseUrl", { concurrency: 1 }, () => {
   });
 });
 
+const CHAT_GATEWAY_PATH = "/stub/run-metrics-none";
+
+function assertSuccessfulInteractiveChat(result, log) {
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout, /ai& chat -- model zai-org\/glm-5\.3\./);
+  assert.ok(result.stdout.includes("Metrics answer"), `${result.stdout}\n${result.stderr}`);
+  assert.deepEqual(
+    requests(log).map(({ method, path, model, prompt, auth }) => ({
+      method,
+      path,
+      model,
+      prompt,
+      auth,
+    })),
+    [
+      {
+        method: "POST",
+        path: `${CHAT_GATEWAY_PATH}/v1/chat/completions`,
+        model: "zai-org/glm-5.3",
+        prompt: "hi",
+        auth: `Bearer ${FAKE_API_KEY}`,
+      },
+    ],
+  );
+}
+
+// #5136
+describe("managed interactive chat baseUrl", { concurrency: 1 }, () => {
+  test("managed baseUrl wins for aiand chat over stored, environment, and --base-url values through dist/index.js", async () => {
+    for (const kind of ["stored-only", "environment-only", "flag-only"]) {
+      const root = sandbox(`managed-chat-${kind}-`);
+      await withGatewayPair(root, async ({ managed, competing, managedLog, competingLog }) => {
+        const cli = windowsLoginCli({
+          root,
+          managedBaseUrl: `${managed.url}${CHAT_GATEWAY_PATH}/`,
+          credential: { url: `${managed.url}${CHAT_GATEWAY_PATH}` },
+        });
+        if (kind === "stored-only") {
+          seedStoredProfile(cli, `${competing.url}${CHAT_GATEWAY_PATH}`);
+        }
+        const env = {
+          ...cli.env,
+          AIAND_TEST_FAKE_TTY_STDIN: "1",
+          NODE_OPTIONS: [cli.env.NODE_OPTIONS, FAKE_TTY_PRELOAD].filter(Boolean).join(" "),
+          ...(kind === "environment-only"
+            ? {
+                AIAND_BASE_URL: `${competing.url}${CHAT_GATEWAY_PATH}`,
+                AIAND_AUTH_URL: `${competing.url}${CHAT_GATEWAY_PATH}`,
+              }
+            : {}),
+        };
+        const endpointArgs =
+          kind === "flag-only" ? ["--base-url", `${competing.url}${CHAT_GATEWAY_PATH}`] : [];
+        const before = fixtureSnapshot(cli);
+
+        const result = await runCli(["chat", "-m", "zai-org/glm-5.3", ...endpointArgs], {
+          env,
+          input: "hi\n/exit\n",
+        });
+
+        assertSuccessfulInteractiveChat(result, managedLog);
+        assert.deepEqual(requests(competingLog), []);
+        assert.deepEqual(fixtureSnapshot(cli), before);
+      });
+    }
+  });
+
+  test("absent baseUrl policy preserves aiand chat --base-url behavior through dist/index.js", async () => {
+    const root = sandbox("unmanaged-chat-flag-over-environment-");
+    const selectedLog = join(root, "selected-gateway.log");
+    const competingLog = join(root, "competing-gateway.log");
+    const selected = await startMockGateway({ args: ["--log", selectedLog] });
+    const competing = await startMockGateway({ args: ["--log", competingLog] });
+    try {
+      const cli = windowsLoginCli({
+        root,
+        credential: { url: `${selected.url}${CHAT_GATEWAY_PATH}` },
+      });
+      seedStoredProfile(cli, `${competing.url}${CHAT_GATEWAY_PATH}`);
+      const env = {
+        ...cli.env,
+        AIAND_BASE_URL: `${competing.url}${CHAT_GATEWAY_PATH}`,
+        AIAND_TEST_FAKE_TTY_STDIN: "1",
+        NODE_OPTIONS: [cli.env.NODE_OPTIONS, FAKE_TTY_PRELOAD].filter(Boolean).join(" "),
+      };
+      const before = fixtureSnapshot(cli);
+
+      const result = await runCli(
+        ["chat", "-m", "zai-org/glm-5.3", "--base-url", `${selected.url}${CHAT_GATEWAY_PATH}`],
+        { env, input: "hi\n/exit\n" },
+      );
+
+      assertSuccessfulInteractiveChat(result, selectedLog);
+      assert.deepEqual(requests(competingLog), []);
+      assert.deepEqual(fixtureSnapshot(cli), before);
+    } finally {
+      await competing.stop();
+      await selected.stop();
+    }
+  });
+});
+
 // #5074
 describe("managed agent and Launcher baseUrl", { concurrency: 1 }, () => {
   test("managed baseUrl wins for aiand opencode on and run-agent over stored, environment, and --base-url values through dist/index.js", async () => {
