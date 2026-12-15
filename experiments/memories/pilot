@@ -57,7 +57,7 @@ case "${1:-help}" in
     ;;
   claude|opencode) provider; agent="$1"; shift; exec "$agent" "$@";;
   status) curl -fsS --max-time 5 "http://127.0.0.1:$port/health";;
-  dashboard) uvx hindsight-embed@1.3.2 -p aiand-pilot ui start --port 19177 --hostname 127.0.0.1 && echo 'Open http://127.0.0.1:19177';;
+  dashboard) HINDSIGHT_EMBED_CP_VERSION=1.3.1 uvx hindsight-embed@1.3.2 -p aiand-pilot ui start --port 19177 --hostname 127.0.0.1 && echo 'Open http://127.0.0.1:19177';;
   off)
     [ -d "$runtime" ] || exit 0
     node "$runtime/installer.js" uninstall claude-code opencode
