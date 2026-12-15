@@ -1,17 +1,32 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
 import { beforeEach, describe, test } from "node:test";
+import { pathToFileURL } from "node:url";
 import {
   CLOSED_URL,
+  captureStdio,
   catalogModel,
+  cliEnv,
+  FAKE_API_KEY,
   FakeInput,
   FakeOutput,
   harnessEnv,
   hermeticPath,
   plantStub,
+  plantWindowsTools,
   runCli,
   seedCatalogCache,
+  systemRootEnv,
   waitForListener,
   withFetch,
   withTestEnv,
@@ -61,6 +76,126 @@ const NON_CHINESE = ALL_MODELS.filter((m) => m.id === MUSE || m.id === ERGO);
 const EMPTY_POLICY = { settings: {}, sources: {} };
 
 const claudeSettingsPath = () => join(process.env.CLAUDE_CONFIG_DIR, "settings.json");
+const SYNC_POLICY_USER_KEY = "HKCU\\Software\\Policies\\aiand\\cli";
+const SYNC_POLICY_MACHINE_KEY = "HKLM\\Software\\Policies\\aiand\\cli";
+
+function bytesUnder(root) {
+  const files = {};
+  if (!existsSync(root)) return files;
+  const walk = (dir, prefix = "") => {
+    const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+      a.name.localeCompare(b.name),
+    );
+    for (const entry of entries) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) walk(path, `${prefix}${entry.name}/`);
+      else if (entry.isFile()) {
+        files[`${prefix}${entry.name}`] = readFileSync(path).toString("base64");
+      }
+    }
+  };
+  walk(root);
+  return files;
+}
+
+function managedBytes(fixture) {
+  return {
+    home: bytesUnder(fixture.home),
+    config: bytesUnder(fixture.cfg),
+    claude: bytesUnder(fixture.claudeHome),
+  };
+}
+
+function managedSyncCli(language = "en") {
+  const root = mkdtempSync(join(process.env.AIAND_HOME, "allowed-agents-sync-"));
+  const home = join(root, "home");
+  const cfg = join(root, "config");
+  const claudeHome = join(root, "claude");
+  const bin = join(root, "bin");
+  const sysroot = join(root, "sysroot");
+  const policyFile = join(root, "allowed-agents.json");
+  mkdirSync(home, { recursive: true });
+  mkdirSync(claudeHome, { recursive: true });
+  plantStub(bin, "claude");
+  const setAllowedAgents = (allowedAgents) => {
+    writeFileSync(policyFile, JSON.stringify({ allowedAgents }));
+  };
+  setAllowedAgents(["claude", "opencode"]);
+  plantWindowsTools(sysroot, {
+    "System32/reg.exe": `
+const { readFileSync } = await import("node:fs");
+const hive = process.argv[3];
+if (hive === ${JSON.stringify(SYNC_POLICY_USER_KEY)}) process.exit(1);
+if (hive === ${JSON.stringify(SYNC_POLICY_MACHINE_KEY)}) {
+  const { allowedAgents } = JSON.parse(readFileSync(process.env.AIAND_TEST_ALLOWED_AGENTS_FILE, "utf8"));
+  process.stdout.write("\\r\\n" + ${JSON.stringify(SYNC_POLICY_MACHINE_KEY)} + "\\r\\n    allowedAgents    REG_MULTI_SZ    " + allowedAgents.join("\\\\0") + "\\r\\n");
+  process.exit(0);
+}
+process.exit(2);
+`,
+  });
+  const policyPlatformPreload = `--import=${
+    pathToFileURL(join(import.meta.dirname, "fake-platform.mjs")).href
+  }`;
+  const env = cliEnv({
+    AIAND_HOME: home,
+    AIAND_CONFIG_DIR: cfg,
+    CLAUDE_CONFIG_DIR: claudeHome,
+    COPILOT_HOME: join(home, ".copilot"),
+    HOME: home,
+    USERPROFILE: home,
+    AIAND_API_KEY: FAKE_API_KEY,
+    AIAND_ALLOW_KEY_TO: CLOSED_URL,
+    AIAND_AUTH_URL: CLOSED_URL,
+    AIAND_BASE_URL: CLOSED_URL,
+    AIAND_CLAUDE_RELOAD_MS: "0",
+    AIAND_KEY_STORAGE: "plaintext",
+    AIAND_LANG: language,
+    AIAND_PROFILE: undefined,
+    AIAND_TEST_ALLOW_NETWORK: undefined,
+    AIAND_TEST_ALLOWED_AGENTS_FILE: policyFile,
+    AIAND_TEST_PLATFORM: undefined,
+    AIAND_TEST_POLICY_PLATFORM: "win32",
+    NODE_OPTIONS: [process.env.NODE_OPTIONS, policyPlatformPreload].filter(Boolean).join(" "),
+    NO_COLOR: "1",
+    PATH: hermeticPath(bin, dirname(process.execPath), "/usr/bin", "/bin"),
+    ...systemRootEnv(sysroot),
+  });
+  seedCatalogCache(cfg, { models: ALL_MODELS, apiKey: FAKE_API_KEY });
+  return { root, home, cfg, claudeHome, env, setAllowedAgents };
+}
+
+async function wireManagedClaude(fixture) {
+  const settingsPath = join(fixture.claudeHome, "settings.json");
+  const userSettings = {
+    theme: "dark",
+    env: { USER_OWNED_SETTING: "keep-me" },
+    permissions: { allow: ["Read"] },
+  };
+  writeFileSync(settingsPath, `${JSON.stringify(userSettings, null, 2)}\n`);
+  const on = await runCli(["claude", "on", "--model", ERGO], {
+    env: fixture.env,
+    stdin: "ignore",
+  });
+  assert.equal(on.code, 0, on.stderr);
+  return userSettings;
+}
+
+async function runSyncJson(argv, loadedPolicy) {
+  const captured = captureStdio();
+  process.exitCode = 0;
+  try {
+    await runSync([...argv, "--json"], { readPolicy: async () => loadedPolicy });
+    return {
+      code: process.exitCode ?? 0,
+      report: JSON.parse(captured.log.out.join("")),
+      stderr: captured.log.err.join(""),
+    };
+  } finally {
+    captured.restore();
+    process.exitCode = 0;
+  }
+}
 
 beforeEach(() => {
   rmSync(process.env.AIAND_CONFIG_DIR, { recursive: true, force: true });
@@ -679,6 +814,136 @@ describe("aiand sync and status compliance CLI", () => {
     assert.equal(readFileSync(providersPath).equals(stableBytes), true);
   });
 
+  test("sync turns off a clean wired agent removed from allowedAgents", async () => {
+    const fixture = managedSyncCli();
+    const userSettings = await wireManagedClaude(fixture);
+    const allowedCheck = await runCli(["sync", "--check", "--json"], {
+      env: fixture.env,
+      stdin: "ignore",
+    });
+    assert.equal(allowedCheck.code, 0, allowedCheck.stderr);
+    assert.equal(JSON.parse(allowedCheck.stdout).agents[0].action, "verified");
+
+    fixture.setAllowedAgents(["opencode"]);
+    const before = managedBytes(fixture);
+    const check = await runCli(["sync", "--check", "--json"], {
+      env: fixture.env,
+      stdin: "ignore",
+    });
+    assert.equal(check.code, 1, check.stderr);
+    const checkReport = JSON.parse(check.stdout);
+    assert.equal(checkReport.version, 1);
+    assert.equal(checkReport.compliant, false);
+    assert.equal(checkReport.agents[0].agent, "claude");
+    assert.equal(checkReport.agents[0].action, "would-turn-off");
+    assert.equal(checkReport.agents[0].compliance.state, "verified");
+    assert.deepEqual(managedBytes(fixture), before);
+
+    const dry = await runCli(["sync", "--dry-run", "--json"], {
+      env: fixture.env,
+      stdin: "ignore",
+    });
+    assert.equal(dry.code, 0, dry.stderr);
+    const dryReport = JSON.parse(dry.stdout);
+    assert.equal(dryReport.version, 1);
+    assert.equal(dryReport.compliant, false);
+    assert.equal(dryReport.agents[0].action, "would-turn-off");
+    assert.deepEqual(managedBytes(fixture), before);
+
+    const synced = await runCli(["sync", "--yes", "--json"], {
+      env: fixture.env,
+      stdin: "ignore",
+    });
+    assert.equal(synced.code, 0, synced.stderr);
+    const syncedReport = JSON.parse(synced.stdout);
+    assert.equal(syncedReport.version, 1);
+    assert.equal(syncedReport.compliant, true);
+    assert.equal(syncedReport.agents[0].agent, "claude");
+    assert.equal(syncedReport.agents[0].action, "turned-off");
+    assert.equal(
+      JSON.parse(readFileSync(join(fixture.claudeHome, "settings.json"), "utf8")).theme,
+      "dark",
+    );
+    assert.deepEqual(
+      JSON.parse(readFileSync(join(fixture.claudeHome, "settings.json"), "utf8")),
+      userSettings,
+    );
+    assert.equal(
+      JSON.parse(readFileSync(join(fixture.cfg, "wired.json"), "utf8")).claude,
+      undefined,
+    );
+    assert.equal(existsSync(join(fixture.cfg, "snapshots", "claude", "added.json")), false);
+    assert.equal(
+      JSON.parse(readFileSync(join(fixture.cfg, "snapshots", "claude", "latest.json"), "utf8"))
+        .added,
+      undefined,
+    );
+
+    const status = await runCli(["claude", "status", "--json"], {
+      env: fixture.env,
+      stdin: "ignore",
+    });
+    assert.equal(status.code, 0, status.stderr);
+    assert.equal(JSON.parse(status.stdout).state, "off");
+    const deniedCheck = await runCli(["sync", "--check", "--json"], {
+      env: fixture.env,
+      stdin: "ignore",
+    });
+    assert.equal(deniedCheck.code, 0, deniedCheck.stderr);
+    assert.deepEqual(JSON.parse(deniedCheck.stdout).agents, []);
+  });
+
+  test("sync prints allowedAgents teardown output in English and Japanese", async () => {
+    const copy = {
+      en: {
+        label: "would-turn-off",
+        preview:
+          "Claude Code is no longer allowed by managed policy; sync would turn off its ai& wiring.",
+        synced: "Claude Code turned off because managed policy no longer allows it.",
+        generic: /would-update|picker updated|All .* slots verified/,
+      },
+      ja: {
+        label: "オフ予定",
+        preview:
+          "Claude Code は管理ポリシーで許可されていないため、同期すると ai& 連携がオフになります。",
+        synced: "Claude Code は管理ポリシーで許可されなくなったため、ai& 連携をオフにしました。",
+        generic: /更新予定|ピッカーを更新|確認しました/,
+      },
+    };
+    for (const language of ["en", "ja"]) {
+      const fixture = managedSyncCli(language);
+      await wireManagedClaude(fixture);
+      fixture.setAllowedAgents([]);
+      const before = managedBytes(fixture);
+      const preview = await runCli(["sync", "--dry-run"], {
+        env: fixture.env,
+        stdin: "ignore",
+      });
+      assert.equal(preview.code, 0, preview.stderr);
+      const previewOutput = `${preview.stdout}${preview.stderr}`;
+      assert.ok(previewOutput.includes(copy[language].label), previewOutput);
+      assert.ok(previewOutput.includes(copy[language].preview), previewOutput);
+      assert.doesNotMatch(previewOutput, copy[language].generic);
+      assert.deepEqual(managedBytes(fixture), before);
+
+      const jsonPreview = await runCli(["sync", "--dry-run", "--json"], {
+        env: fixture.env,
+        stdin: "ignore",
+      });
+      assert.equal(jsonPreview.code, 0, jsonPreview.stderr);
+      assert.equal(JSON.parse(jsonPreview.stdout).agents[0].action, "would-turn-off");
+      assert.deepEqual(managedBytes(fixture), before);
+
+      const synced = await runCli(["sync", "--yes"], {
+        env: fixture.env,
+        stdin: "ignore",
+      });
+      assert.equal(synced.code, 0, synced.stderr);
+      assert.ok(synced.stdout.includes(copy[language].synced), synced.stdout);
+      assert.doesNotMatch(`${synced.stdout}${synced.stderr}`, copy[language].generic);
+    }
+  });
+
   test("runSync in-process covers help, no-wired, check, dry-run, picker-prune, yes, interactive, and errors", async () => {
     const bin = join(box.dir, "bin-sync");
     plantStub(bin, "claude");
@@ -686,68 +951,100 @@ describe("aiand sync and status compliance CLI", () => {
     process.env.PATH = `${bin}:${prevPath}`;
     try {
       await runSync(["--help"]);
-      await assert.rejects(() => runSync(["not-an-agent"]), /Unknown agent/);
-
-      // No wired agents:
-      seedCatalogCache(process.env.AIAND_CONFIG_DIR, {
-        baseUrl: CLOSED_URL,
-        models: NON_CHINESE,
-        apiKey: process.env.AIAND_API_KEY,
-      });
-      await runSync(["claude"], { readPolicy: async () => EMPTY_POLICY });
-
-      // Picker-only drift -> pruned cleanly:
-      await claudeAdapter.enable({
-        apiKey: process.env.AIAND_API_KEY,
-        model: ERGO,
-        pinModel: true,
-        catalog: ALL_MODELS,
-        baseUrl: CLOSED_URL,
-      });
-      await runSync(["claude", "--check", "--verbose"], { readPolicy: async () => EMPTY_POLICY });
-      assert.equal(process.exitCode, 1);
-      process.exitCode = 0;
-
-      await runSync(["claude", "--verbose"], { readPolicy: async () => EMPTY_POLICY });
-      // Already verified now:
-      await runSync(["claude"], { readPolicy: async () => EMPTY_POLICY });
-
-      // Active slot drift -> dry-run, then interactive confirm, then explicit --model:
-      const settings = JSON.parse(readFileSync(claudeSettingsPath(), "utf8"));
-      settings.env.CLAUDE_CODE_SUBAGENT_MODEL = KIMI;
-      writeFileSync(claudeSettingsPath(), JSON.stringify(settings, null, 2));
-      await runSync(["claude", "--dry-run"], { readPolicy: async () => EMPTY_POLICY });
-
-      const syncIn = new FakeInput();
-      const syncPending = runSync(["claude"], {
-        readPolicy: async () => EMPTY_POLICY,
-        io: { interactive: true, input: syncIn, output: new FakeOutput() },
-      });
-      await waitForListener(syncIn);
-      syncIn.send("\r");
-      await syncPending;
-
-      // Pin another allowed model via --model + --verbose:
-      await runSync(["claude", "--model", MUSE, "--verbose"], {
-        readPolicy: async () => EMPTY_POLICY,
-      });
-      assert.equal(
-        JSON.parse(readFileSync(claudeSettingsPath(), "utf8")).env.ANTHROPIC_DEFAULT_SONNET_MODEL,
-        MUSE,
+      await assert.rejects(
+        () => runSync(["not-an-agent"], { readPolicy: async () => EMPTY_POLICY }),
+        /Unknown agent/,
       );
 
-      // Non-interactive without --yes fails cleanly (sets exitCode 1):
-      const drifted = JSON.parse(readFileSync(claudeSettingsPath(), "utf8"));
-      drifted.env.CLAUDE_CODE_SUBAGENT_MODEL = KIMI;
-      writeFileSync(claudeSettingsPath(), JSON.stringify(drifted, null, 2));
-      await runSync(["claude"], {
-        readPolicy: async () => EMPTY_POLICY,
-        io: { interactive: false, output: new FakeOutput() },
-      });
-      assert.equal(process.exitCode, 1);
-      process.exitCode = 0;
+      for (const allowedAgents of [undefined, ["claude"]]) {
+        const loadedPolicy =
+          allowedAgents === undefined
+            ? EMPTY_POLICY
+            : {
+                settings: { allowedAgents },
+                sources: { allowedAgents: "/etc/aiand/policy.json" },
+              };
+        for (const dir of [
+          process.env.AIAND_CONFIG_DIR,
+          process.env.CLAUDE_CONFIG_DIR,
+          process.env.AIAND_HOME,
+        ]) {
+          rmSync(dir, { recursive: true, force: true });
+          mkdirSync(dir, { recursive: true });
+        }
+
+        // No wired agents produce no entry under either policy shape.
+        seedCatalogCache(process.env.AIAND_CONFIG_DIR, {
+          baseUrl: CLOSED_URL,
+          models: NON_CHINESE,
+          apiKey: process.env.AIAND_API_KEY,
+        });
+        const noWired = await runSyncJson(["claude"], loadedPolicy);
+        assert.equal(noWired.code, 0, noWired.stderr);
+        assert.deepEqual(noWired.report.agents, []);
+
+        // Picker-only drift -> pruned cleanly, then verified:
+        await claudeAdapter.enable({
+          apiKey: process.env.AIAND_API_KEY,
+          model: ERGO,
+          pinModel: true,
+          catalog: ALL_MODELS,
+          baseUrl: CLOSED_URL,
+        });
+        await runSync(["claude", "--check", "--verbose"], {
+          readPolicy: async () => loadedPolicy,
+        });
+        assert.equal(process.exitCode, 1);
+        process.exitCode = 0;
+
+        const pruned = await runSyncJson(["claude", "--verbose"], loadedPolicy);
+        assert.equal(pruned.code, 0, pruned.stderr);
+        assert.equal(pruned.report.agents[0].action, "picker-pruned");
+        const verified = await runSyncJson(["claude", "--check"], loadedPolicy);
+        assert.equal(verified.code, 0, verified.stderr);
+        assert.equal(verified.report.agents[0].action, "verified");
+
+        // Active slot drift -> dry-run, then interactive confirm, then explicit --model:
+        const settings = JSON.parse(readFileSync(claudeSettingsPath(), "utf8"));
+        settings.env.CLAUDE_CODE_SUBAGENT_MODEL = KIMI;
+        writeFileSync(claudeSettingsPath(), JSON.stringify(settings, null, 2));
+        const dry = await runSyncJson(["claude", "--dry-run"], loadedPolicy);
+        assert.equal(dry.code, 0, dry.stderr);
+        assert.equal(dry.report.compliant, false);
+        assert.equal(dry.report.agents[0].action, "would-update");
+
+        const syncIn = new FakeInput();
+        const syncPending = runSync(["claude"], {
+          readPolicy: async () => loadedPolicy,
+          io: { interactive: true, input: syncIn, output: new FakeOutput() },
+        });
+        await waitForListener(syncIn);
+        syncIn.send("\r");
+        await syncPending;
+
+        // Pin another allowed model via --model + --verbose:
+        const updated = await runSyncJson(["claude", "--model", MUSE, "--verbose"], loadedPolicy);
+        assert.equal(updated.code, 0, updated.stderr);
+        assert.equal(updated.report.agents[0].action, "updated");
+        assert.equal(
+          JSON.parse(readFileSync(claudeSettingsPath(), "utf8")).env.ANTHROPIC_DEFAULT_SONNET_MODEL,
+          MUSE,
+        );
+
+        // Non-interactive without --yes fails cleanly (sets exitCode 1):
+        const drifted = JSON.parse(readFileSync(claudeSettingsPath(), "utf8"));
+        drifted.env.CLAUDE_CODE_SUBAGENT_MODEL = KIMI;
+        writeFileSync(claudeSettingsPath(), JSON.stringify(drifted, null, 2));
+        await runSync(["claude"], {
+          readPolicy: async () => loadedPolicy,
+          io: { interactive: false, output: new FakeOutput() },
+        });
+        assert.equal(process.exitCode, 1);
+        process.exitCode = 0;
+      }
     } finally {
       process.env.PATH = prevPath;
+      process.exitCode = 0;
     }
   });
 
