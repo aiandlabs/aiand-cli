@@ -159,9 +159,11 @@ export const jouzuAdapter: AgentAdapter = {
   managedFiles: jouzu.managedFiles,
   probe: jouzu.probe,
   bakedBaseUrl: jouzu.bakedBaseUrl,
+  inspectPicker: jouzu.inspectPicker,
   enableGuard: jouzu.enableGuard,
   enable: jouzu.enable,
   disable: jouzu.disable,
+  refreshModels: jouzu.refreshModels,
   refreshKey: jouzu.refreshKey,
   // No sessionLaunch: Jouzu derives its agent dir from JOUZU_HOME, which
   // also moves its sessions, state and first-run setup, so a throwaway

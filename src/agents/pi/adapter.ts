@@ -53,9 +53,11 @@ export const piAdapter: AgentAdapter = {
   managedFiles: pi.managedFiles,
   probe: pi.probe,
   bakedBaseUrl: pi.bakedBaseUrl,
+  inspectPicker: pi.inspectPicker,
   enableGuard: pi.enableGuard,
   enable: pi.enable,
   disable: pi.disable,
+  refreshModels: pi.refreshModels,
   refreshKey: pi.refreshKey,
   async sessionLaunch(input: SessionLaunchInput) {
     // Works with no prior `on`: a throwaway overlay becomes
