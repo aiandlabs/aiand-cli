@@ -108,6 +108,9 @@ export type AgentAdapter = {
   aliases?: string[];
   detect(): DetectResult; // which/where probe
   managedFiles(): string[]; // absolute paths this adapter touches
+  /** Absolute paths additive to managedFiles(), consumed only by logoutAll()'s post-cleanup known-key scan. */
+  // Never used for snapshot creation or restore --force.
+  keyScanFiles?(): string[];
   carriesWiring?(text: string): boolean; // a managed file's text holds our marker
   // ^ Such a file is never snapshotted: it is not a pre-aiand state. Keys are
   // checked separately, so an adapter without a marker leaves this out.
