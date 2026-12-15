@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Run the pilot in its own agent home. The current directory is the memory bank.
+set -eu
+pilot_home="${AIAND_MEMORY_PILOT_HOME:-$HOME/.aiand-memory-pilot}"
+case "$pilot_home" in /*) ;; *) echo 'Use an absolute pilot home.' >&2; exit 2;; esac
+if [ "$pilot_home" = "$HOME" ]; then echo 'Choose a separate pilot home.' >&2; exit 2; fi
+# Keep the real tool locations available after isolating user configuration.
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+export UV_CACHE_DIR="${UV_CACHE_DIR:-$HOME/.cache/uv}"
+export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+umask 077
+mkdir -p "$pilot_home"
+export HOME="$pilot_home" XDG_CONFIG_HOME="$pilot_home/.config" XDG_DATA_HOME="$pilot_home/.local/share"
+export XDG_STATE_HOME="$pilot_home/.local/state" XDG_CACHE_HOME="$pilot_home/.cache"
+export CLAUDE_CONFIG_DIR="$HOME/.claude" OPENCODE_CONFIG_DIR="$XDG_CONFIG_HOME/opencode"
+unset OPENCODE_CONFIG OPENCODE_CONFIG_CONTENT
+export HINDSIGHT_CONFIG="$HOME/.hindsight/coding-agent.json"
+port=9177
+runtime="$HOME/.hindsight/coding-agents/dist"
+usage() { echo 'pilot agents | on [--agents claude,opencode] | claude | opencode | status | dashboard | off'; }
+installed() { command -v "$1" >/dev/null 2>&1; }
+provider() {
+  : "${AIAND_API_KEY:?Export your ai& API key for this pilot}"
+  : "${AIAND_MEMORY_MODEL:?Export an ai& model ID approved for this workload}"
+  export HINDSIGHT_API_LLM_PROVIDER=openai HINDSIGHT_API_LLM_BASE_URL=https://api.aiand.com/v1
+  export HINDSIGHT_API_LLM_MODEL="$AIAND_MEMORY_MODEL" HINDSIGHT_API_LLM_API_KEY="$AIAND_API_KEY"
+}
+case "${1:-help}" in
+  agents) for a in claude opencode; do if installed "$a"; then echo "$a: installed"; else echo "$a: missing"; fi; done;;
+  on)
+    provider
+    targets=()
+    selection=all
+    if [ "$#" -ne 1 ]; then
+      if [ "$#" -ne 3 ] || [ "$2" != --agents ]; then usage; exit 2; fi
+      selection="$3"
+    fi
+    case "$selection" in all|claude|opencode|claude,opencode|opencode,claude) ;; *) usage; exit 2;; esac
+    for a in claude opencode; do
+      if [[ "$selection" == all || ",$selection," == *",$a,"* ]]; then
+        if ! installed "$a"; then
+          if [[ "$selection" == all ]]; then continue; fi
+          echo "Missing $a" >&2; exit 1
+        fi
+        if [[ "$a" == claude ]]; then targets+=(claude-code); else targets+=(opencode); fi
+      fi
+    done
+    if [ "${#targets[@]}" -eq 0 ]; then echo 'Install Claude Code or OpenCode first.' >&2; exit 1; fi
+    command -v uvx >/dev/null || { echo 'Install uv first.' >&2; exit 1; }
+    mkdir -p "$HOME/.hindsight"
+    if [ ! -f "$HINDSIGHT_CONFIG" ]; then
+      echo '{"serverMode":"daemon","apiPort":9177,"daemonProfile":"aiand-pilot","embedVersion":"1.3.2","autoInject":"recall","recallOptions":{"types":null},"autoUpdate":false}' > "$HINDSIGHT_CONFIG"
+    fi
+    npx --yes @vectorize-io/hindsight-coding-agents@0.9.1 install "${targets[@]}" --server daemon
+    node "$runtime/daemon-start.js"
+    curl -fsS --max-time 5 "http://127.0.0.1:$port/health"
+    ;;
+  claude|opencode) provider; agent="$1"; shift; exec "$agent" "$@";;
+  status) curl -fsS --max-time 5 "http://127.0.0.1:$port/health";;
+  dashboard) uvx hindsight-embed@1.3.2 -p aiand-pilot ui start --port 19177 --hostname 127.0.0.1 && echo 'Open http://127.0.0.1:19177';;
+  off)
+    [ -d "$runtime" ] || exit 0
+    node "$runtime/installer.js" uninstall claude-code opencode
+    uvx hindsight-embed@1.3.2 -p aiand-pilot ui stop --port 19177 || true
+    uvx hindsight-embed@1.3.2 -p aiand-pilot daemon stop
+    ;;
+  help|--help|-h) usage;;
+  *) usage; exit 2;;
+esac
