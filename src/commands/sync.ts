@@ -17,6 +17,7 @@ import {
 } from "../agents/drift-ui.js";
 import { AGENTS, findAgent } from "../agents/registry.js";
 import {
+  agentOff,
   assertAgentAllowedByPolicy,
   assertModelAllowedByPolicy,
   requireSignedInCatalog,
@@ -26,7 +27,7 @@ import { applyManagedEndpoint, requireSessionKey } from "../auth/session.js";
 import { bool, parse, str } from "../cli/args.js";
 import { CliError, EXIT } from "../cli/errors.js";
 import { isJa, msg } from "../cli/i18n.js";
-import { err, json, out, safeLine, style, table } from "../cli/output.js";
+import { err, json, out, printNotes, safeLine, style, table } from "../cli/output.js";
 import { isInteractive } from "../cli/prompt.js";
 import { resolveVerbosity } from "../cli/verbosity.js";
 import { resolveProfile } from "../config.js";
@@ -51,8 +52,10 @@ Options
   -h, --help              show this help
 
 Inspects wired coding agents against your organization's signed-in model
-catalog and any managed policy, prunes disallowed picker entries, and
-updates blocked or retired model slots with confirmation.`;
+catalog and any managed policy. Wired agents removed from managed
+allowedAgents are turned off automatically (previews stay read-only);
+disallowed picker entries are pruned and blocked or retired model slots
+are updated with confirmation.`;
 
 export function syncHelp(): string {
   if (!isJa()) return help;
@@ -75,11 +78,21 @@ export function syncHelp(): string {
       --lang <en|ja>      表示言語を指定（en または ja）
   -h, --help              ヘルプを表示
 
-サインイン中の組織カタログおよび管理ポリシーと設定済みエージェントを照合し、
-未許可のピッカー項目を削除してブロック済み・廃止済みスロットを更新します。`;
+サインイン中の組織カタログおよび管理ポリシーと設定済みエージェントを照合します。
+管理ポリシーの allowedAgents から削除された設定済みエージェントは自動的に
+オフにします（プレビューは読み取り専用）。未許可のピッカー項目を削除し、
+ブロック済み・廃止済みスロットは確認のうえ更新します。`;
 }
 
-type SyncAction = "verified" | "picker-pruned" | "updated" | "would-update" | "drifted" | "skipped";
+type SyncAction =
+  | "verified"
+  | "picker-pruned"
+  | "updated"
+  | "would-update"
+  | "drifted"
+  | "skipped"
+  | "turned-off"
+  | "would-turn-off";
 
 type SyncEntry = {
   agent: string;
@@ -87,6 +100,7 @@ type SyncEntry = {
   model?: string;
   compliance: AgentCompliance;
   warnings?: string[];
+  note?: string;
   error?: string;
 };
 
@@ -177,6 +191,42 @@ export async function run(
   for (const adapter of adapters) {
     const compliance = await inspectAgentCompliance(adapter, ctx);
     if (!compliance) continue;
+
+    const allowedAgents = policy.settings.allowedAgents;
+    if (allowedAgents !== undefined && !allowedAgents.includes(adapter.id)) {
+      anyDrifted = true;
+      if (checkOnly || dryRun) {
+        entries.push({
+          agent: adapter.id,
+          action: "would-turn-off",
+          model: compliance.primaryModel ?? undefined,
+          compliance,
+        });
+        continue;
+      }
+
+      try {
+        const result = await agentOff(adapter, { force });
+        entries.push({
+          agent: adapter.id,
+          action: "turned-off",
+          model: compliance.primaryModel ?? undefined,
+          compliance,
+          ...(result.note !== undefined ? { note: result.note } : {}),
+          ...(result.warnings?.length ? { warnings: result.warnings } : {}),
+        });
+      } catch (error) {
+        anyFailed = true;
+        entries.push({
+          agent: adapter.id,
+          action: "drifted",
+          model: compliance.primaryModel ?? undefined,
+          compliance,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      continue;
+    }
 
     const needsActiveUpdate =
       compliance.blockedSlots.length > 0 ||
@@ -319,6 +369,7 @@ export async function run(
   if (checkOnly || dryRun) {
     const actionLabel = (action: SyncAction): string => {
       if (action === "verified") return style.green(msg("verified", "確認済み"));
+      if (action === "would-turn-off") return style.yellow(msg("would-turn-off", "オフ予定"));
       if (action === "would-update") return style.yellow(msg("would-update", "更新予定"));
       if (action === "drifted") return style.yellow(msg("drifted", "要同期"));
       return style.yellow(action);
@@ -334,6 +385,17 @@ export async function run(
     for (const entry of entries) {
       if (entry.action === "verified") continue;
       const adapter = findAgent(entry.agent)!;
+      if (entry.action === "would-turn-off") {
+        err(
+          style.yellow(
+            msg(
+              `${adapter.label} is no longer allowed by managed policy; sync would turn off its ai& wiring.`,
+              `${adapter.label} は管理ポリシーで許可されていないため、同期すると ai& 連携がオフになります。`,
+            ),
+          ),
+        );
+        continue;
+      }
       if (entry.compliance.blockedSlots.length > 0) {
         for (const line of formatDriftNotice(adapter, entry.compliance, verbosity)) err(line);
       } else if (verbosity === "verbose" && entry.compliance.prunedPickerModels.length > 0) {
@@ -366,6 +428,21 @@ export async function run(
     const adapter = findAgent(entry.agent)!;
     if (entry.error) {
       err(style.red(`[${entry.agent}] ${safeLine(entry.error)}`));
+      continue;
+    }
+    if (entry.action === "turned-off") {
+      if (verbosity !== "quiet") {
+        out(
+          style.green(
+            msg(
+              `✓ ${adapter.label} turned off because managed policy no longer allows it.`,
+              `✓ ${adapter.label} は管理ポリシーで許可されなくなったため、ai& 連携をオフにしました。`,
+            ),
+          ),
+        );
+      }
+      if (entry.note !== undefined) out(style.dim(safeLine(entry.note)));
+      printNotes(entry.warnings ?? []);
       continue;
     }
     if (entry.action === "verified") {

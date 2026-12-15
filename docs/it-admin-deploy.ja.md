@@ -220,7 +220,7 @@ allowedAgents  HKLM\Software\Policies\aiand\cli
 | --- | --- | --- | --- |
 | `baseUrl` | `REG_SZ` | 文字列 | サインインと API 呼び出しに使う ai& API のエンドポイント（例: `https://api.aiand.com`）。https を使い、`/v1` は付けません。 |
 | `allowedModels` | `REG_MULTI_SZ` | 文字列の配列 | `aiand <agent> on` がコーディングエージェントの設定に書き込めるモデル ID。空のリストではどのモデルも選べません。 |
-| `allowedAgents` | `REG_MULTI_SZ` | 文字列の配列 | 設定できるコーディングエージェント（`aiand <agent> on`、`aiand init`、エージェントを開く操作）: `opencode`、`claude`、`codex`、`pi`、`omp`、`copilot`、`copilot-app`、`hermes`、`jouzu`。空のリストではどのエージェントも設定できません。エージェントをオフにする操作と `aiand status` は引き続き使えます。 |
+| `allowedAgents` | `REG_MULTI_SZ` | 文字列の配列 | 設定できるコーディングエージェント（`aiand <agent> on`、`aiand init`、エージェントを開く操作）: `opencode`、`claude`、`codex`、`pi`、`omp`、`copilot`、`copilot-app`、`hermes`、`jouzu`。空のリストではどのエージェントも設定できず、同期時に残っている設定済み配線をすべてオフにします。ID を削除した場合も、次の `aiand sync` でそのエージェントの配線をオフにします。明示的なオフ操作と `aiand status` は引き続き使えます。 |
 | `telemetry` | `REG_DWORD` の `0` または `1` | 真偽値 | `0`／`false` で、`aiand run` と `aiand chat` からオプションの `X-Aiand-Metrics` 推論リクエストメタデータを省略します（CLI には独立したテレメトリ送信機能はありません）。 |
 | `selfUpdate` | `REG_DWORD` の `0` または `1` | 真偽値 | `0`／`false` で更新の通知をオフにします。新しいバージョンは IT が配布します。 |
 | `downloadMirror` | `REG_SZ` | 文字列 | `install.sh` と `install.ps1` がリリースファイルをダウンロードする `https://` のベース URL（例: `https://artifactory.example.com/artifactory/github-aiand-cli/releases`）。認証情報・クエリ・フラグメントは使えません。 |
@@ -233,6 +233,14 @@ allowedAgents  HKLM\Software\Policies\aiand\cli
 `aiand status` は、上の設定を指定した時点で固定済みとして表示します。CLI は
 9 つすべての設定を適用し、`install.sh` と `install.ps1` も同じ管理者所有の
 場所から `downloadMirror` を直接読み込みます。
+
+### `allowedAgents` からエージェントを削除する
+
+`allowedAgents` からエージェント ID を削除すると、新規設定が拒否されるだけでなく、次の `aiand sync` で既存の ai& 配線も解除されます。同期は、ピッカーの削除やモデル調整より先に、許可されなくなった設定済みエージェントを自動的にオフにします。`--yes`、対話確認、代替モデルは不要です。空のリストでは、設定済みの全エージェントが対象です。解除は所有権を認識した減算方式で、明示的な `aiand <agent> off` と同じ処理を呼び出します。スナップショットを復元するのではなく、無関係なユーザー所有設定を残します。
+
+`aiand sync --check` と `aiand sync --dry-run` は、このライフサイクルでは読み取り専用で、`would-turn-off` の操作をプレビューします。チェックは許可されない配線があるため非ゼロ終了し、ドライランはゼロ終了で `compliant: false` を報告します。実際の同期で解除に成功すると `turned-off` を報告します。エージェントが解除を拒否または失敗した場合は、エージェントごとのエラーを表示し、ほかのエージェントの処理を継続して、実際の同期は `compliant: false` で非ゼロ終了します。`--force` はエージェントの通常の終了ガードへ渡され、アプリの終了ガードだけを回避できます。`--force` なしでガードが拒否した場合は何も書き込みません。
+
+明示的な `aiand <agent> off` と `aiand <agent> status` は、エージェント削除後やリストが空になった後を含め、どのエージェント許可リストでも引き続き利用できます。
 
 ### 誤ったポリシーでは CLI は動作しません
 
