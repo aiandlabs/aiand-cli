@@ -25,7 +25,29 @@ A bare `on` selects both installed candidates. For one host, pass `--agents clau
 
 1. In the same shell, cd to your throwaway repo and run `"$pilot" claude`. Explain a decision with an unusual detail, for example that a staging retry delay is 37 seconds because its worker is rate limited. Ask Claude to record it in Hindsight, then exit.
 2. Run `"$pilot" opencode` in the same repo. Ask what retry delay was chosen and why, without restating it. Observe whether the answer arrives automatically. If it misses, ask it to search Hindsight explicitly and record the difference.
-3. Run `"$pilot" dashboard` and open the printed URL. Check the bank, the stored decision, and model activity. Close pilot agent sessions and run `"$pilot" off` to disconnect the integrations and stop the services. The pilot directory retains your memories.
+3. Compare OpenCode’s answer with the memory in the dashboard below. A saved fact confirms capture. OpenCode using it in a fresh session confirms the handoff.
+
+## Open the dashboard
+
+After setup, run this from the root of the PR checkout, including from a new terminal:
+
+```sh
+./experiments/memories/pilot dashboard
+```
+
+Open [the pilot dashboard](http://127.0.0.1:19177) in your browser. Select the bank for your throwaway repository, open **Memories**, and look for the decision you gave Claude. Extraction happens in the background, so refresh after a short wait if you just ended the session.
+
+The dashboard reads from the pilot API on port 9177. Both pilot agents use that backend when you launch them through the wrapper in the same repo. If the page will not load, run the dashboard command again and check the API with `./experiments/memories/pilot status`.
+
+## Stop the pilot
+
+Close your pilot agent sessions, then run this from the root of the checkout:
+
+```sh
+./experiments/memories/pilot off
+```
+
+This disconnects the pilot integrations and stops the local API and dashboard. Your pilot memories remain in the pilot directory.
 
 ## Decide whether to continue
 
