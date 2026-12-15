@@ -6,6 +6,7 @@ import { createPiFamily, PI_MARKER, PI_MARKER_KEY } from "./family.js";
 import { PI_KEY_EXPORT_GUARD_PATH } from "./guard.js";
 import { PI_INSTALL_TELEMETRY_KEY, PI_PROVIDER_ID } from "./ownership.js";
 import { piAgentDir, piSessionDir } from "./paths.js";
+import { assertProjectPiConfigAllowed } from "./project.js";
 import { buildPiProvider, piBaseUrl } from "./provider.js";
 
 const PI_ID = "pi";
@@ -28,6 +29,13 @@ const PI_INSTALL = {
   command: `npm install -g --ignore-scripts @earendil-works/pi-coding-agent@${PI_VERSION}`,
   url: "https://pi.dev",
 };
+
+async function enableGuard({ force }: { force: boolean }): Promise<void> {
+  if (!force) await assertProjectPiConfigAllowed(process.cwd());
+  // --force is only the project-config exception: an already-wired moved
+  // config dir still has to be handed back before another one can be wired.
+  await pi.enableGuard();
+}
 
 export const piAdapter: AgentAdapter = {
   id: PI_ID,
@@ -53,11 +61,17 @@ export const piAdapter: AgentAdapter = {
   managedFiles: pi.managedFiles,
   probe: pi.probe,
   bakedBaseUrl: pi.bakedBaseUrl,
-  enableGuard: pi.enableGuard,
+  enableGuard,
   enable: pi.enable,
   disable: pi.disable,
   refreshKey: pi.refreshKey,
+  async openExtras() {
+    // An already-wired bare open does not pass through agentOn's enableGuard.
+    await assertProjectPiConfigAllowed(process.cwd());
+    return {};
+  },
   async sessionLaunch(input: SessionLaunchInput) {
+    await assertProjectPiConfigAllowed(process.cwd());
     // Works with no prior `on`: a throwaway overlay becomes
     // PI_CODING_AGENT_DIR holding only a generated models.json (the same
     // provider block `on` writes), auth.json with the session key, and a

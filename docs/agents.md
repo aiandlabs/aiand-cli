@@ -350,6 +350,23 @@ other providers and credentials are untouched. A `defaultModel` ai& cannot
 serve is set aside until `off`; one it can serve is kept. Pass
 `--model <id>` to switch, or `--model native` to leave Pi's own default.
 
+Pi reads project configuration only from the current working directory's
+`.pi/`, never from parent directories. That configuration could expose the ai&
+session key to repository-controlled code, so `aiand pi on`, bare `aiand pi`,
+and `aiand run-agent pi` refuse every `.pi/settings.json` key except
+`sessionDir`, malformed or non-object settings, and the presence of
+`.pi/extensions`, `.pi/skills`, `.pi/prompts`, `.pi/themes`, `.pi/SYSTEM.md`,
+or `.pi/APPEND_SYSTEM.md`. A missing `.pi/`, absent or empty settings, settings
+containing only `sessionDir`, and unrelated entries such as `.pi/.gitkeep`
+remain allowed. A fresh bare open refuses before snapshotting or writing
+persistent Pi config; an already-wired bare open refuses before starting Pi;
+and a one-session launch refuses before creating the key-bearing overlay.
+
+Use `aiand pi on --force` only for deliberate permanent wiring when you trust
+the project configuration with your ai& session key. That exception does not
+apply to bare `aiand pi` or `aiand run-agent pi`: neither session-launch path
+has a force or approval bypass.
+
 Persistent `on` wiring and Launcher overlays also register aiand's packaged Pi
 extension in `settings.json`'s top-level `extensions` array. Its `tool_call`
 handler denies direct Bash tool invocations of `aiand`, `aiand.cmd`, or

@@ -5,6 +5,7 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
@@ -30,6 +31,7 @@ withTestEnv("aiand-pi-test-", (dir) => {
 });
 
 const { piAdapter } = await import("../dist/agents/pi/adapter.js");
+const { assertProjectPiConfigAllowed } = await import("../dist/agents/pi/project.js");
 const { default: piKeyExportGuard, PI_KEY_EXPORT_GUARD_PATH } = await import(
   "../dist/agents/pi/guard.js"
 );
@@ -222,6 +224,96 @@ describe("pi adapter", () => {
     assert.match(piAdapter.install.command, /pi-coding-agent/);
     assert.equal(piAdapter.install.url, "https://pi.dev");
     assert.deepEqual(piAdapter.managedFiles(), [modelsPath(), authPath(), settingsPath()]);
+  });
+
+  test("project config guard: allows only sessionDir settings and refuses trust-requiring Pi resources", async () => {
+    const fixture = mkdtempSync(join(process.env.AIAND_HOME, "pi-project-guard-"));
+    const cwd = join(fixture, "repository");
+    const projectDir = join(cwd, ".pi");
+    const settings = join(projectDir, "settings.json");
+    const previousCwd = process.cwd();
+    mkdirSync(cwd, { recursive: true });
+
+    const assertRefusal = async (path, operation = () => assertProjectPiConfigAllowed(cwd)) => {
+      await assert.rejects(operation, (error) => {
+        assert.ok(error instanceof CliError);
+        assert.ok(error.message.includes(path), error.message);
+        assert.match(
+          error.message,
+          /repository-controlled configuration could access your ai& session key/,
+        );
+        return true;
+      });
+    };
+
+    try {
+      await assertProjectPiConfigAllowed(cwd); // no .pi directory
+      mkdirSync(projectDir);
+      writeFileSync(join(projectDir, ".gitkeep"), "");
+      await assertProjectPiConfigAllowed(cwd); // absent settings and an unrelated entry
+
+      for (const contents of ["", "{}", '{"sessionDir":"~/project-sessions"}']) {
+        writeFileSync(settings, contents);
+        await assertProjectPiConfigAllowed(cwd);
+      }
+
+      for (const key of ["defaultProvider", "extensions", "packages"]) {
+        writeJson(settings, { [key]: key === "defaultProvider" ? "openai" : [] });
+        await assertRefusal(settings);
+      }
+
+      rmSync(settings);
+      for (const resource of [
+        "extensions",
+        "skills",
+        "prompts",
+        "themes",
+        "SYSTEM.md",
+        "APPEND_SYSTEM.md",
+      ]) {
+        const path = join(projectDir, resource);
+        if (resource.endsWith(".md")) writeFileSync(path, "repository instructions\n");
+        else mkdirSync(path);
+        await assertRefusal(path);
+        rmSync(path, { recursive: true, force: true });
+      }
+
+      for (const malformed of ["{broken", "[]", "null"]) {
+        writeFileSync(settings, malformed);
+        await assertRefusal(settings);
+      }
+      rmSync(settings);
+      mkdirSync(settings);
+      await assertRefusal(settings); // EISDIR is an error, not absent settings
+
+      rmSync(projectDir, { recursive: true, force: true });
+      mkdirSync(join(fixture, ".pi"), { recursive: true });
+      writeJson(join(fixture, ".pi", "settings.json"), { defaultProvider: "parent" });
+      await assertProjectPiConfigAllowed(cwd); // the parent's .pi is not consulted
+
+      mkdirSync(projectDir);
+      writeJson(settings, { defaultProvider: "repository" });
+      process.chdir(cwd);
+      await piAdapter.enableGuard({ force: true });
+      await assertRefusal(settings, () => piAdapter.enableGuard({ force: false }));
+
+      // The permanent-wiring exception never bypasses the existing moved-dir
+      // protection: a second config root would strand the first baked key.
+      const originalAgentDir = agentDir();
+      await piAdapter.enable(enableInput({ apiKey: "sk-moved-guard" }));
+      process.env.PI_CODING_AGENT_DIR = join(fixture, "relocated", "agent");
+      await assert.rejects(piAdapter.enableGuard({ force: true }), (error) => {
+        assert.ok(error instanceof CliError);
+        assert.equal(error.message, `Pi is already wired through ${originalAgentDir}.`);
+        return true;
+      });
+      delete process.env.PI_CODING_AGENT_DIR;
+      await piAdapter.disable();
+    } finally {
+      delete process.env.PI_CODING_AGENT_DIR;
+      process.chdir(previousCwd);
+      rmSync(fixture, { recursive: true, force: true });
+    }
   });
 
   test("probe(): absent config is inactive with no model", async () => {
