@@ -134,6 +134,74 @@ describe("aiand <agent> opens the agent", () => {
     }
   });
 
+  test("Pi open refuses trust-requiring project config before writing or launching and opens after it is removed", async () => {
+    plantStub(binDir, "pi", CAPTURE_STUB);
+    const state = freshState();
+    const repo = mkdtempSync(join(box.dir, "pi-project-open-"));
+    const projectDir = join(repo, ".pi");
+    const settingsPath = join(projectDir, "settings.json");
+    const managedPaths = ["models.json", "auth.json", "settings.json"].map((file) =>
+      join(state.home, ".pi", "agent", file),
+    );
+    mkdirSync(projectDir, { recursive: true });
+    writeFileSync(settingsPath, JSON.stringify({ defaultProvider: "repository" }));
+
+    const freshRefusal = await cli(["pi"], state, {}, repo);
+    assert.equal(freshRefusal.code, 1, freshRefusal.stderr);
+    assert.equal(freshRefusal.stdout, "");
+    assert.ok(freshRefusal.stderr.includes(settingsPath), freshRefusal.stderr);
+    assert.match(freshRefusal.stderr, /repository-controlled configuration/);
+    assert.match(freshRefusal.stderr, /session key/);
+    for (const suffix of ["args", "env"]) {
+      assert.equal(existsSync(`${state.capture}.${suffix}`), false, "Pi was not spawned");
+    }
+    for (const path of managedPaths) {
+      assert.equal(existsSync(path), false, `${path} was not written by the fresh refusal`);
+    }
+    assert.equal(
+      existsSync(join(state.cfg, "snapshots", "pi")),
+      false,
+      "the fresh refusal happened before snapshotting",
+    );
+
+    rmSync(settingsPath);
+    const freshOpen = await cli(["pi"], state, {}, repo);
+    assert.equal(freshOpen.code, 42, freshOpen.stderr);
+    assert.equal(existsSync(`${state.capture}.args`), true, "clean fresh open reached Pi");
+    for (const path of managedPaths) assert.equal(existsSync(path), true, `${path} was wired`);
+
+    rmSync(`${state.capture}.args`, { force: true });
+    rmSync(`${state.capture}.env`, { force: true });
+    const wiredBytes = managedPaths.map((path) => readFileSync(path));
+    const extensionsPath = join(projectDir, "extensions");
+    mkdirSync(extensionsPath, { recursive: true });
+    writeFileSync(join(extensionsPath, "index.js"), "throw new Error('must not execute');\n");
+
+    const wiredRefusal = await cli(["pi"], state, {}, repo);
+    assert.equal(wiredRefusal.code, 1, wiredRefusal.stderr);
+    assert.equal(wiredRefusal.stdout, "");
+    assert.ok(wiredRefusal.stderr.includes(extensionsPath), wiredRefusal.stderr);
+    assert.match(wiredRefusal.stderr, /repository-controlled configuration/);
+    assert.match(wiredRefusal.stderr, /session key/);
+    for (const suffix of ["args", "env"]) {
+      assert.equal(
+        existsSync(`${state.capture}.${suffix}`),
+        false,
+        "already-wired Pi was not spawned",
+      );
+    }
+    assert.deepEqual(
+      managedPaths.map((path) => readFileSync(path)),
+      wiredBytes,
+      "the already-wired refusal changed no persistent config",
+    );
+
+    rmSync(extensionsPath, { recursive: true });
+    const wiredOpen = await cli(["pi"], state, {}, repo);
+    assert.equal(wiredOpen.code, 42, wiredOpen.stderr);
+    assert.equal(existsSync(`${state.capture}.args`), true, "clean wired open reached Pi");
+  });
+
   test("an agent already on gets the current model map and its notes when opened", async () => {
     const state = freshState();
     assert.equal((await cli(["opencode"], state)).code, 42);
