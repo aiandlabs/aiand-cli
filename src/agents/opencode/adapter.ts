@@ -12,7 +12,6 @@ import {
   asObject,
   jsoncDelete,
   jsoncSet,
-  jsoncSpliceObject,
   notValidJsonError,
   parseJsonc,
   readTextIfExists,
@@ -295,7 +294,7 @@ async function enable(input: EnableInput): Promise<EnableResult> {
     text = jsoncSet(text, ["provider", OPENCODE_PROVIDER_ID], providerBlock);
   }
   if (!isDeepStrictEqual(existingPermission, nextPermission)) {
-    text = jsoncSpliceObject(text, ["permission"], existingPermission, nextPermission);
+    text = jsoncSet(text, ["permission"], nextPermission);
   }
 
   const existingModel = typeof current.model === "string" ? current.model : "";
@@ -498,13 +497,11 @@ export const opencodeAdapter: AgentAdapter = {
 
       if (added?.permission !== undefined) {
         if (isDeepStrictEqual(asObject(live.permission), added.permission)) {
-          text = jsoncSpliceObject(
-            text,
-            ["permission"],
-            asObject(live.permission),
-            added.previousPermission,
-            true,
-          );
+          if (added.previousPermission !== undefined) {
+            text = jsoncSet(text, ["permission"], added.previousPermission);
+          } else {
+            text = jsoncDelete(text, ["permission"]);
+          }
         } else {
           notes.push("left permission because you edited it");
         }

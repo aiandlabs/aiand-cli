@@ -1,7 +1,6 @@
 import { existsSync } from "node:fs";
 import { readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
-import { isDeepStrictEqual } from "node:util";
 
 import { CliError } from "../cli/errors.js";
 import { writeFileAtomic } from "../config.js";
@@ -95,12 +94,10 @@ export function parseJsonc(text: string): unknown {
       continue;
     }
     if (char === "/" && next === "/") {
-      out += " "; // Comments are whitespace; never fuse the tokens around them.
-      while (i < text.length && text[i] !== "\n" && text[i] !== "\r") i++;
+      while (i < text.length && text[i] !== "\n") i++;
       continue;
     }
     if (char === "/" && next === "*") {
-      out += " ";
       i += 2;
       while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) i++;
       if (i >= text.length) {
@@ -122,7 +119,7 @@ export function parseJsonc(text: string): unknown {
           continue;
         }
         if (c === "/" && n === "/") {
-          while (j < text.length && text[j] !== "\n" && text[j] !== "\r") j++;
+          while (j < text.length && text[j] !== "\n") j++;
           continue;
         }
         if (c === "/" && n === "*") {
@@ -170,7 +167,7 @@ function skipTrivia(text: string, i: number): number {
       continue;
     }
     if (char === "/" && next === "/") {
-      while (i < text.length && text[i] !== "\n" && text[i] !== "\r") i++;
+      while (i < text.length && text[i] !== "\n") i++;
       continue;
     }
     if (char === "/" && next === "*") {
@@ -347,7 +344,7 @@ export function jsoncSet(text: string, path: string[], value: unknown): string {
     }
 
     const { parentStart, parentEnd, parent, prop } = locate(text, path);
-    const key = JSON.stringify(path[path.length - 1]!);
+    const key = path[path.length - 1]!;
     const indent = indentOf(text, parentStart);
     const rendered = renderValue(value, indent);
     if (prop) {
@@ -355,8 +352,7 @@ export function jsoncSet(text: string, path: string[], value: unknown): string {
     }
     const close = parentEnd - 1;
     if (parent.size === 0) {
-      const anchor = parentStart + 1;
-      return `${text.slice(0, anchor)}\n${indent}${key}: ${rendered}${text.slice(anchor)}`;
+      return `${text.slice(0, close)}\n${indent}"${key}": ${rendered}\n${text.slice(close)}`;
     }
     // Preserve trailing-comma style so delete can drop just our line. Anchor
     // after the last value (or its trailing comma) so the comma stays on the
@@ -367,10 +363,10 @@ export function jsoncSet(text: string, path: string[], value: unknown): string {
       // The file ends its last property with a comma: our line takes one too,
       // so jsoncDelete drops just our line via commaAfter.
       const anchor = last.commaAfter + 1;
-      return `${text.slice(0, anchor)}\n${indent}${key}: ${rendered},${text.slice(anchor)}`;
+      return `${text.slice(0, anchor)}\n${indent}"${key}": ${rendered},${text.slice(anchor)}`;
     }
     const anchor = last?.valueEnd ?? close;
-    return `${text.slice(0, anchor)},\n${indent}${key}: ${rendered}${text.slice(anchor)}`;
+    return `${text.slice(0, anchor)},\n${indent}"${key}": ${rendered}${text.slice(anchor)}`;
   });
 }
 
@@ -403,27 +399,6 @@ export function jsoncDelete(text: string, path: string[]): string {
     }
     return text.slice(0, from) + text.slice(prop.valueEnd);
   });
-}
-
-/** Splice only changed object leaves. Reverse the edit order to undo insertions byte-identically. */
-export function jsoncSpliceObject(
-  text: string,
-  path: string[],
-  before: unknown,
-  after: unknown,
-  reverse = false,
-): string {
-  if (isDeepStrictEqual(before, after)) return text;
-  if (before === undefined) return jsoncSet(text, path, after);
-  if (after === undefined) return jsoncDelete(text, path);
-  const oldObject = asObject(before);
-  const newObject = asObject(after);
-  if (oldObject === undefined || newObject === undefined) return jsoncSet(text, path, after);
-  const keys = [...new Set([...Object.keys(oldObject), ...Object.keys(newObject)])];
-  for (const key of reverse ? keys.reverse() : keys) {
-    text = jsoncSpliceObject(text, [...path, key], oldObject[key], newObject[key], reverse);
-  }
-  return text;
 }
 
 /**
