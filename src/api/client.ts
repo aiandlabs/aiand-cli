@@ -63,11 +63,7 @@ export type Session = {
   credential: LoadedCredential | null;
 };
 
-/**
- * AIAND_API_KEY, trimmed and checked. Whitespace-only is unset; a key with an
- * inner line break (two lines of a grepped .env) is refused here, before
- * Headers would echo it whole in its rejection.
- */
+/** Trim and validate AIAND_API_KEY before it can reach a header. */
 export function envApiKey(): string | undefined {
   const key = process.env.AIAND_API_KEY?.trim() || undefined;
   if (key !== undefined && !isValidKeyShape(key)) {
@@ -177,13 +173,7 @@ async function pinBinding(name: string, credential: LoadedCredential): Promise<L
   return { ...credential, bound_to };
 }
 
-/**
- * Refuse to send a stored credential anywhere but where it was issued. One
- * pasted `--base-url` would otherwise hand the key, and on a 401 the refresh
- * token, to that host, and the rotated pair it answers with would replace
- * the real one. AIAND_API_KEY never reaches here: openSession applies its
- * separate origin allowlist instead.
- */
+/** Stored credentials never cross their recorded endpoint bindings. */
 export function assertBoundTo(profile: ResolvedProfile, credential: LoadedCredential): void {
   const bound = storedBinding(credential);
   const wanted = bindingFor(profile);
@@ -318,10 +308,7 @@ async function refresh(
       expires_at: nowSeconds() + tokens.expires_in,
     };
     await saveCredential(profile.name, next);
-    // Rebake: agents wired with the rotated key get the new one, or they would
-    // keep a key that expires (or is revoked) while the CLI moves on. Only those
-    // wired for this credential's own API origin, and only where the config still
-    // holds exactly the key it replaced.
+    // Rebake agents this credential wired, replacing only its key for its own API origin.
     const { printRebakeNotes, rebakeForBinding } = await import("../agents/rebake.js");
     printRebakeNotes(
       await rebakeForBinding(next.access_token, profile.name, binding, {
@@ -419,27 +406,41 @@ export function gatewayNotJsonError(response: Response, detail: string): ApiErro
   );
 }
 
-/**
- * Parse a 2xx body as JSON. A gateway (or middlebox) answering 200 with
- * HTML/text is a gateway failure: report it as a 502 ApiError so `status`
- * files it under unreachable instead of crashing on a raw SyntaxError.
- */
+const SUCCESSFUL_JSON_MAX_BYTES = 8 * 1024 * 1024;
+
+/** Bound successful bodies at 8 MiB; response doubles without a stream still use text. */
+async function readSuccessfulJsonText(response: Response): Promise<string> {
+  if (!response.body) return response.body === null ? "" : response.text();
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (total <= SUCCESSFUL_JSON_MAX_BYTES) {
+      const { done, value } = await reader.read();
+      if (done) return new TextDecoder().decode(Buffer.concat(chunks));
+      total += value.byteLength;
+      if (total <= SUCCESSFUL_JSON_MAX_BYTES) chunks.push(value);
+    }
+  } catch (cause) {
+    if (cause instanceof Error && cause.name === "AbortError") throw cancelled();
+    throw gatewayNotJsonError(response, "could not read the complete successful JSON body");
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  throw gatewayNotJsonError(response, "successful JSON body exceeded 8 MiB");
+}
+
+/** Map a 2xx non-JSON gateway body to a neutral 502 without V8's source snippets. */
 export async function parseJsonResponse<T>(response: Response): Promise<T> {
-  const text = await response.text();
+  const text = await readSuccessfulJsonText(response);
   try {
     return JSON.parse(text) as T;
-  } catch (cause) {
-    throw gatewayNotJsonError(response, cause instanceof Error ? cause.message : String(cause));
+  } catch {
+    throw gatewayNotJsonError(response, "could not parse the successful JSON body");
   }
 }
 
-/**
- * A sessionless request with no Authorization header — the auth flow's
- * device endpoints (start/poll/rotate/revoke) and paste-key validation live
- * here. Network failures surface as ApiError with the same "Could not reach"
- * framing as every other request; the raw Response is returned so callers
- * can branch on status/error bodies before unwrapping.
- */
+/** Make a sessionless request, leaving response status handling to the caller. */
 export async function publicRequest(url: string, init: RequestInit = {}): Promise<Response> {
   const { headers, ...rest } = init;
   assertSendableAuth(headers);
@@ -460,9 +461,7 @@ async function fetchOrFail(url: string, init: RequestInit): Promise<Response> {
   let response: Response;
   ensureSystemCertificates();
   try {
-    // A 307/308 resends the body, and fetch keeps Authorization on a
-    // same-origin hop, so a request carrying a key, refresh token, device
-    // code or PKCE verifier never follows a redirect: it reports one.
+    // Credential-bearing redirects fail rather than replaying secrets to another origin.
     guarded = carriesSecret(init);
     response = await fetch(url, guarded ? { ...init, redirect: "manual" } : init);
   } catch (cause) {
@@ -528,8 +527,7 @@ function redirectRefused(url: string, response: Response): CliError {
   );
 }
 
-/** Error bodies are read this far and no further: a hostile or broken
- * endpoint can stream forever, and only the first lines are ever shown. */
+/** Read only a bounded prefix of untrusted error bodies for summaries. */
 const ERROR_BODY_MAX_BYTES = 64 * 1024;
 const ERROR_MESSAGE_MAX_CHARS = 500;
 
