@@ -1398,8 +1398,11 @@ Windows proxy settings (including a PAC file from Group Policy, and automatic
 detection through WPAD), the macOS proxy settings, or GNOME's on Linux. Set
 `AIAND_PROXY_PAC` to a PAC URL (or `auto` for WPAD) on any other system. A
 proxy that asks for your Windows sign-in (NTLM or Kerberos) gets it without a
-password prompt; on macOS and Linux a Kerberos ticket is used. For a proxy that
-wants a user name and password, set `AIAND_PROXY_USERNAME` and
+password prompt; on macOS and Linux a Kerberos ticket is used. Proxies named by
+a PAC discovered through WPAD over unauthenticated HTTP get no automatic
+sign-in; sign-in behavior for explicitly configured proxies and PAC files is
+unchanged. For a proxy that wants a user name and password, set
+`AIAND_PROXY_USERNAME` and
 `AIAND_PROXY_PASSWORD`. `AIAND_SYSTEM_PROXY=0` turns this off. Open a coding
 agent with `aiand <agent>` on such a network, so its requests go the same way.
 

@@ -198,7 +198,7 @@ export class ProxySessions {
         const names = [...new Set(offered.map((c) => c.scheme))].join(", ") || "none";
         const why =
           (proxy.trust ?? "full") === "none"
-            ? `; it was named by an automatically found PAC file and is outside this network's domain, so aiand does not sign in to it`
+            ? `; its automatically discovered PAC file is not trusted for proxy sign-in, so aiand does not sign in to it`
             : "";
         throw new TunnelError(
           `the proxy ${name} asks for sign-in aiand cannot give (offered: ${names})${why}`,
