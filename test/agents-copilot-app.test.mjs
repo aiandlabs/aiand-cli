@@ -244,17 +244,19 @@ describe("copilot-app adapter", () => {
     }
   });
 
-  test("enable(): --model warns the app keeps its own pick; native stays quiet", async () => {
+  test("enable(): an app without app_state says to pick the model; native says nothing of it", async () => {
     createAppDb();
     const pinned = await copilotAppAdapter.enable(enableInput({ pinModel: true }));
     assert.ok(
       pinned.warnings.some((w) =>
-        /The app keeps its own model pick: choose zai-org\/glm-5\.3 in its model menu\./.test(w),
+        /start on Copilot Fusion.*pick zai-org\/glm-5\.3 under ai& in its model menu/.test(w),
       ),
+      pinned.warnings.join("\n"),
     );
-    assert.equal(pinned.warnings.length, 2, "the sign-in warning always rides along");
+    assert.equal(pinned.warnings.length, 2, "the Copilot access reminder always rides along");
     const native = await copilotAppAdapter.enable(enableInput({ model: "native" }));
     assert.equal(native.warnings.length, 1);
+    assert.match(native.warnings[0], /needs Copilot access.*Copilot Free is enough/);
   });
 
   test("enable(): a re-on reuses the provider id and replaces model rows", async () => {
@@ -563,6 +565,348 @@ describe("copilot-app adapter", () => {
         );
       }
     }
+  });
+});
+
+// New sessions start on the app's selected model, and the app needs Copilot
+// access (Free is enough) even when every request goes to ai&.
+describe("copilot-app default model and Copilot access", () => {
+  const SELECTED = "copilot-selected-model";
+  const selected = () => rows(`SELECT value FROM app_state WHERE key = '${SELECTED}'`)[0]?.value;
+
+  /** The live app's (1.4.x) app_state and accounts columns, on top of createAppDb(). */
+  function addLiveAppTables({ selection, account, accounts, tokenTrap = false } = {}) {
+    const db = new DatabaseSync(dbPath());
+    db.exec(`
+      CREATE TABLE app_state (
+        key TEXT PRIMARY KEY NOT NULL,
+        value TEXT NOT NULL,
+        updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+      );
+      ALTER TABLE accounts ADD COLUMN login TEXT NOT NULL DEFAULT '';
+      ALTER TABLE accounts ADD COLUMN is_default INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE accounts ADD COLUMN kind TEXT NOT NULL DEFAULT 'github';
+      ALTER TABLE accounts ADD COLUMN settings_json TEXT NOT NULL DEFAULT '{}';
+    `);
+    if (!tokenTrap) db.exec("ALTER TABLE accounts ADD COLUMN access_token TEXT;");
+    if (selection !== undefined) {
+      db.prepare("INSERT INTO app_state (key, value) VALUES (?, ?)").run(SELECTED, selection);
+    }
+    const all = account ? [{ ...account, isDefault: true }] : (accounts ?? []);
+    all.forEach((a, i) => {
+      db.prepare(
+        "INSERT INTO accounts (id, login, is_default, kind, settings_json) VALUES (?, ?, ?, ?, ?)",
+      ).run(
+        `acct-${i}`,
+        a.login,
+        a.isDefault ? 1 : 0,
+        a.kind ?? "github",
+        JSON.stringify(a.settings),
+      );
+      if (!tokenTrap) {
+        db.prepare("UPDATE accounts SET access_token = 'gho_secret' WHERE id = ?").run(`acct-${i}`);
+      }
+    });
+    // A token column that fails whenever it is read: any query that touches
+    // it (SELECT * included) errors, so access reads as unknown, not none.
+    if (tokenTrap) {
+      db.exec(
+        "ALTER TABLE accounts ADD COLUMN access_token TEXT GENERATED ALWAYS AS (json_extract('{', '$')) VIRTUAL;",
+      );
+    }
+    db.close();
+  }
+  const setSelection = (value) => {
+    const db = new DatabaseSync(dbPath());
+    db.prepare("UPDATE app_state SET value = ? WHERE key = ?").run(value, SELECTED);
+    db.close();
+  };
+  const dropProvider = (id) => {
+    const db = new DatabaseSync(dbPath());
+    db.prepare("DELETE FROM provider_models WHERE provider_id = ?").run(id);
+    db.prepare("DELETE FROM model_providers WHERE id = ?").run(id);
+    db.close();
+  };
+  const withAccess = { login: "octo", settings: { copilotAccess: true, copilotAppEnabled: true } };
+  const noAccess = { login: "octo", settings: { copilotAccess: false, copilotAppEnabled: false } };
+  const GET_ACCESS =
+    "Turn on Copilot Free (https://github.com/settings/copilot) or get a Copilot seat, then reopen the app.";
+  /** Characters a terminal or a JSON viewer may act on, as the R5/R11 rules list them. */
+  const UNSAFE =
+    /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]|\u{e0000}|[\u{e0001}-\u{e007f}]/u;
+
+  test("on makes the ai& model the default for new sessions; off puts the old pick back", async () => {
+    createAppDb();
+    addLiveAppTables({ selection: "auto", account: withAccess });
+    const result = await copilotAppAdapter.enable(enableInput());
+    const id = ourProviders()[0].id;
+    assert.equal(selected(), `${id}/zai-org/glm-5.3`);
+    assert.deepEqual(result.warnings, [
+      "New sessions in the GitHub Copilot app start on zai-org/glm-5.3; sessions you already have keep their model.",
+    ]);
+    assert.deepEqual(await copilotAppAdapter.probe(), { active: true, model: "zai-org/glm-5.3" });
+
+    // A re-on with another model moves the default, and off still restores the first pick.
+    await copilotAppAdapter.enable(enableInput({ model: "qwen/qwen3.8-27b", pinModel: true }));
+    assert.equal(selected(), `${id}/qwen/qwen3.8-27b`);
+    await copilotAppAdapter.disable();
+    assert.equal(selected(), "auto");
+  });
+
+  test("off removes the selection when the app had none, and leaves one the user changed", async () => {
+    createAppDb();
+    addLiveAppTables({ account: withAccess });
+    await copilotAppAdapter.enable(enableInput());
+    await copilotAppAdapter.disable();
+    assert.equal(selected(), undefined);
+
+    await copilotAppAdapter.enable(enableInput());
+    setSelection("auto");
+    assert.deepEqual(await copilotAppAdapter.probe(), { active: true, model: null });
+    const off = await copilotAppAdapter.disable();
+    assert.equal(selected(), "auto", "the user's own pick stays");
+    assert.deepEqual(off.notes, [
+      "left the model the GitHub Copilot app starts new sessions on, because you picked it after aiand copilot-app on",
+    ]);
+  });
+
+  test("a pick made between two ons is the one off puts back", async () => {
+    createAppDb();
+    addLiveAppTables({ selection: "auto", account: withAccess });
+    await copilotAppAdapter.enable(enableInput());
+    setSelection("github/gpt-x");
+    await copilotAppAdapter.enable(enableInput());
+    await copilotAppAdapter.disable();
+    assert.equal(selected(), "github/gpt-x");
+  });
+
+  test("a re-on that finds the selection still ours keeps the first pick for off", async () => {
+    createAppDb();
+    addLiveAppTables({ selection: "auto", account: withAccess });
+    await copilotAppAdapter.enable(enableInput());
+    await copilotAppAdapter.enable(enableInput({ model: "qwen/qwen3.8-27b", pinModel: true }));
+    await copilotAppAdapter.disable();
+    assert.equal(selected(), "auto");
+  });
+
+  test("on, the app removes our provider, on again, off: the original pick comes back", async () => {
+    createAppDb();
+    addLiveAppTables({ selection: "auto", account: withAccess });
+    await copilotAppAdapter.enable(enableInput());
+    const first = ourProviders()[0].id;
+    dropProvider(first);
+    // The selection still names the removed row: it is ours, not a user pick.
+    assert.equal(selected(), `${first}/zai-org/glm-5.3`);
+    await copilotAppAdapter.enable(enableInput());
+    const second = ourProviders()[0].id;
+    assert.notEqual(second, first, "a removed row is replaced by a new one");
+    assert.equal(selected(), `${second}/zai-org/glm-5.3`);
+    const off = await copilotAppAdapter.disable();
+    assert.equal(selected(), "auto", "not the dead selection naming the removed row");
+    assert.equal(off.notes, undefined);
+  });
+
+  test("a record from another COPILOT_HOME never hands its pick to this database", async () => {
+    createAppDb();
+    addLiveAppTables({ selection: "auto", account: withAccess });
+    await copilotAppAdapter.enable(enableInput());
+    const other = join(process.env.AIAND_HOME, "other-copilot-home");
+    rmSync(other, { recursive: true, force: true });
+    mkdirSync(other, { recursive: true });
+    await withEnv({ COPILOT_HOME: other }, async () => {
+      createAppDb();
+      addLiveAppTables({ selection: "other/pick", account: withAccess });
+      await copilotAppAdapter.enable(enableInput());
+      await copilotAppAdapter.disable();
+      assert.equal(selected(), "other/pick");
+    });
+  });
+
+  test("off hands the pick back even when the app already removed our row", async () => {
+    createAppDb();
+    addLiveAppTables({ selection: "auto", account: withAccess });
+    await copilotAppAdapter.enable(enableInput());
+    const id = ourProviders()[0].id;
+    dropProvider(id);
+    assert.equal(selected(), `${id}/zai-org/glm-5.3`);
+    assert.equal((await copilotAppAdapter.disable()).stripped, true);
+    assert.equal(selected(), "auto");
+  });
+
+  test("off clears a stale selection of ours even with the record gone", async () => {
+    createAppDb();
+    addLiveAppTables({ selection: "auto", account: withAccess });
+    await copilotAppAdapter.enable(enableInput());
+    rmSync(join(process.env.AIAND_CONFIG_DIR, "snapshots", "copilot-app"), {
+      recursive: true,
+      force: true,
+    });
+    assert.equal((await copilotAppAdapter.disable()).stripped, true);
+    assert.equal(selected(), undefined, "no record names the old pick; the app falls back itself");
+  });
+
+  test("native leaves the app's selection alone", async () => {
+    createAppDb();
+    addLiveAppTables({ selection: "auto", account: withAccess });
+    await copilotAppAdapter.enable(enableInput({ model: "native" }));
+    assert.equal(selected(), "auto");
+  });
+
+  test("a model with no row of ours is never made the selection", async () => {
+    createAppDb();
+    addLiveAppTables({ selection: "auto", account: withAccess });
+    const result = await copilotAppAdapter.enable(enableInput({ model: "not/in-catalog" }));
+    assert.equal(selected(), "auto");
+    assert.ok(result.warnings.some((w) => /start on Copilot Fusion/.test(w)));
+  });
+
+  test("an account with no Copilot access: on and status say so, and that Free is enough", async () => {
+    createAppDb();
+    addLiveAppTables({ account: noAccess });
+    const warning = `When the GitHub Copilot app last checked, its GitHub account (octo) had no Copilot access, so it will not start a session, even on ai&. ${GET_ACCESS}`;
+    const result = await copilotAppAdapter.enable(enableInput());
+    assert.ok(result.warnings.includes(warning), result.warnings.join("\n"));
+    const probe = await copilotAppAdapter.probe();
+    assert.equal(probe.active, true);
+    assert.deepEqual(probe.warnings, [warning]);
+  });
+
+  test("an app with no GitHub account signed in: on and status say to sign in", async () => {
+    createAppDb();
+    addLiveAppTables();
+    const result = await copilotAppAdapter.enable(enableInput());
+    assert.ok(
+      result.warnings.some((w) =>
+        /^No GitHub account is signed in to the GitHub Copilot app/.test(w),
+      ),
+    );
+    assert.match(
+      (await copilotAppAdapter.probe()).warnings[0],
+      /No GitHub account is signed in.*Copilot Free is enough/,
+    );
+  });
+
+  test("status stays quiet about access while off, and the token column never shows", async () => {
+    createAppDb();
+    addLiveAppTables({ account: noAccess });
+    assert.deepEqual(await copilotAppAdapter.probe(), { active: false, model: null });
+    await copilotAppAdapter.enable(enableInput());
+    const out = JSON.stringify([
+      await copilotAppAdapter.probe(),
+      await copilotAppAdapter.disable(),
+    ]);
+    assert.doesNotMatch(out, /gho_secret/);
+  });
+
+  test("access is read without ever touching the token column", async () => {
+    createAppDb();
+    addLiveAppTables({ account: noAccess, tokenTrap: true });
+    const result = await copilotAppAdapter.enable(enableInput());
+    // Reading access_token throws, which would read as unknown access.
+    assert.ok(result.warnings.some((w) => /\(octo\) had no Copilot access/.test(w)));
+    assert.match((await copilotAppAdapter.probe()).warnings[0], /\(octo\) had no Copilot access/);
+  });
+
+  test("a GitHub Enterprise Server account counts as signed in", async () => {
+    createAppDb();
+    addLiveAppTables({ accounts: [{ ...noAccess, kind: "github_enterprise_server" }] });
+    await copilotAppAdapter.enable(enableInput());
+    assert.match((await copilotAppAdapter.probe()).warnings[0], /\(octo\) had no Copilot access/);
+  });
+
+  test("several accounts: the app picks one per project, so only some lacking access is softer", async () => {
+    createAppDb();
+    addLiveAppTables({
+      accounts: [
+        { login: "work", settings: { copilotAppEnabled: true }, isDefault: true },
+        { login: "home", settings: { copilotAppEnabled: false } },
+      ],
+    });
+    const warning = `When the GitHub Copilot app last checked, one of its GitHub accounts (home) had no Copilot access. The app picks an account for each project, and a project that uses one without access will not start a session, even on ai&. ${GET_ACCESS}`;
+    const result = await copilotAppAdapter.enable(enableInput());
+    assert.ok(result.warnings.includes(warning), result.warnings.join("\n"));
+    assert.deepEqual((await copilotAppAdapter.probe()).warnings, [warning]);
+  });
+
+  test("several accounts, none with access: on and status say none of them has it", async () => {
+    createAppDb();
+    addLiveAppTables({
+      accounts: [
+        { login: "work", settings: { copilotAppEnabled: false }, isDefault: true },
+        { login: "home", settings: { copilotAppEnabled: false } },
+      ],
+    });
+    await copilotAppAdapter.enable(enableInput());
+    assert.match(
+      (await copilotAppAdapter.probe()).warnings[0],
+      /^When the GitHub Copilot app last checked, none of its GitHub accounts \(work, home\) had Copilot access/,
+    );
+  });
+
+  test("an unparsable account row reads as unknown access, never a failure", async () => {
+    createAppDb();
+    addLiveAppTables();
+    const db = new DatabaseSync(dbPath());
+    db.exec(
+      "INSERT INTO accounts (id, login, is_default, kind, settings_json) VALUES ('a', 'octo', 1, 'github', '{not json')",
+    );
+    db.close();
+    const result = await copilotAppAdapter.enable(enableInput());
+    assert.ok(result.warnings.some((w) => /needs Copilot access.*Copilot Free is enough/.test(w)));
+    assert.equal((await copilotAppAdapter.probe()).warnings, undefined);
+  });
+
+  test("Japanese: on and status speak the active locale", async () => {
+    createAppDb();
+    addLiveAppTables({ account: noAccess });
+    await withEnv({ AIAND_LANG: "ja" }, async () => {
+      const result = await copilotAppAdapter.enable(enableInput());
+      assert.match(result.warnings[0], /新しいセッションは zai-org\/glm-5\.3 で始まります/);
+      assert.match(result.warnings[1], /\(octo\)には Copilot のアクセス権がありませんでした/);
+      assert.match((await copilotAppAdapter.probe()).warnings[0], /Copilot Free/);
+    });
+  });
+
+  // Strings read from data.db never reach a warning, a note or `model` with
+  // bytes a terminal or a JSON viewer could act on.
+  for (const [label, login] of [
+    ["C1, DEL, ESC and bidi", "evil\x9b2J\x7f\x1b]52;c;test\x07\u202emalicious"],
+    ["U+2028, U+2029 and a tag character", "evil\u2028line\u2029\u{e0000}end"],
+  ]) {
+    test(`a hostile login (${label}) is never quoted in on or status`, async () => {
+      createAppDb();
+      addLiveAppTables({ accounts: [{ login, settings: { copilotAppEnabled: false } }] });
+      const result = await copilotAppAdapter.enable(enableInput());
+      const probe = await copilotAppAdapter.probe();
+      const text = JSON.stringify([result, probe]);
+      assert.doesNotMatch(text, UNSAFE);
+      assert.doesNotMatch(text, /evil/);
+      assert.ok(
+        probe.warnings[0].startsWith(
+          "When the GitHub Copilot app last checked, its GitHub account had no Copilot access",
+        ),
+        probe.warnings[0],
+      );
+    });
+  }
+
+  test("a hostile selection is never reported as the model, and off never quotes it", async () => {
+    createAppDb();
+    addLiveAppTables({ selection: "auto", account: withAccess });
+    await copilotAppAdapter.enable(enableInput());
+    const id = ourProviders()[0].id;
+    const hostile = "evil\x9b2J\x7f\x1b]52;c;payload\x07\u202emalicious\u2028\u{e0000}";
+    setSelection(`${id}/${hostile}`);
+    assert.deepEqual(await copilotAppAdapter.probe(), { active: true, model: null });
+    // A plain id that `on` never wrote is not reported either.
+    setSelection(`${id}/plain/unlisted`);
+    assert.equal((await copilotAppAdapter.probe()).model, null);
+    // The user's own pick (which could be anything) stays, unquoted.
+    setSelection(`other/${hostile}`);
+    const off = await copilotAppAdapter.disable();
+    assert.doesNotMatch(JSON.stringify(off), UNSAFE);
+    assert.doesNotMatch(JSON.stringify(off), /evil/);
+    assert.equal(selected(), `other/${hostile}`);
   });
 });
 

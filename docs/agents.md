@@ -463,17 +463,34 @@ The desktop app takes the same wiring through its own provider store, and
 nothing else. `aiand copilot-app on` writes an `aiand-`-prefixed provider row
 and one model row per catalog model into `~/.copilot/data.db` (or
 `$COPILOT_HOME/data.db`); the app has to have created that database, so open it
-once first. The app still requires GitHub sign-in even when a BYOK chat uses
-ai&.
+once first.
 
-`aiand copilot-app on --model <id>` is advisory only: it neither persists a
-default nor pins the app's requests to that model. The app keeps its own
-provider/model pick per session, so you must select the ai& model in its model
-menu. This per-session selection is the exception to aiand's chosen-model
-request guarantee. Requests from sessions left on GitHub Copilot or another
-provider continue to that provider and model rather than ai&. aiand therefore
-cannot promise that every desktop-app request, including auxiliary/background
-traffic, uses one chosen ai& model.
+The app needs a GitHub account with Copilot access, even when every request
+goes to ai&: without it, the app stops at "You need an active GitHub Copilot
+subscription" and will not start a session. Copilot Free is enough: turn it on
+at <https://github.com/settings/copilot>, then reopen the app. `on` and `status`
+read the access the app cached for each signed-in account (github.com and
+GitHub Enterprise Server) when it last ran, and say when one has none or when
+no account is signed in; they never read the app's tokens and make no network
+call. The app picks an account for each project, so when only some accounts
+lack access, only projects using one of them are affected.
+
+`on` makes the ai& model (the profile default, or `--model <id>`) the one the
+app's new sessions start on, by setting the app's selected model in the same
+transaction as the provider rows; `status` shows it. Sessions you already have
+keep their own model, and you can still pick another provider or model in any
+session. `off` puts back the model the app had selected before `on`, unless you
+picked a different one since, in which case it leaves yours and says so.
+`--model native` leaves the app's selection alone. An older app with no
+selected-model store starts new sessions on Copilot Fusion (GitHub's own
+model): `on` says so, and you pick the ai& model in the app's model menu before
+you send.
+
+The app keeps its provider and model pick per session, which makes it the
+exception to aiand's chosen-model request guarantee. Requests from a session
+you switch to GitHub Copilot or another provider go to that provider and model
+rather than ai&, so aiand cannot promise that every desktop-app request,
+including auxiliary or background traffic, uses one chosen ai& model.
 
 Quit the app before `on` or `off`, since it rewrites the database as it exits
 and would clobber the change; `--force` goes ahead anyway. The app is a GUI, so
