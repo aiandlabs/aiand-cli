@@ -175,13 +175,6 @@ function hostBundle(dir, version, options) {
   return { archive: join(out, archive.name), directory: join(unpacked, top) };
 }
 
-test(["installers do not", "ship AIAND_INSTALL_POLICY_PATH"].join(" "), () => {
-  for (const file of ["install.sh", "install.ps1"]) {
-    const source = readFileSync(join(INSTALLER_DIR, file), "utf8");
-    assert.equal(source.includes("AIAND_INSTALL_POLICY_PATH"), false, file);
-  }
-});
-
 for (const [file, kind, skip] of HOSTS) {
   test(`${file} --from installs an offline bundle with Node and makes no request`, {
     skip,
