@@ -753,9 +753,13 @@ async function enospcAttempt(control, selection) {
   );
 
   const destination = control.journal[selection.writeIndex].destination;
+  const cachedModelWarning =
+    control.spec.id === "opencode" && control.verb === "on"
+      ? "OpenCode model map unreachable; using the last cached map.\n"
+      : "";
   assert.equal(
     running.stderr().trim(),
-    `Cannot write ${destination}: no space left on device.`,
+    `${cachedModelWarning}Cannot write ${destination}: no space left on device.`,
     `${context}: concise disk-full diagnostic without a stack`,
   );
   assert.doesNotMatch(running.stderr(), /Unexpected error:|^\s+at\s/m, context);
@@ -764,7 +768,11 @@ async function enospcAttempt(control, selection) {
   const observed = inspectTree(control.root);
   assertAgentAgrees(control, report, observed, selection);
   // Unlike an interrupted child, an ENOSPC failure must clean up even its selected temp file.
-  assertFileGenerations(control, selection, observed);
+  assert.deepEqual(
+    assertFileGenerations(control, selection, observed),
+    [],
+    `${context}: ENOSPC left staging or lock artifacts`,
+  );
   // Fresh children inherit only the ordinary fixture environment, never the injected child's preload.
   await ordinary(paths, control.spec, control.verb);
 }
@@ -837,16 +845,18 @@ describe("every observed interruption has a complete-file and status oracle", ()
 test("ENOSPC during temporary-file writes preserves the old target and removes staging files", {
   timeout: 480_000,
 }, async () => {
-  for (const verb of ["on", "off"]) {
-    const control = await recordControl(caseRoot(`codex-enospc-${verb}`), CODEX_SPEC, verb);
-    for (const entry of control.journal) {
-      await enospcAttempt(control, {
-        seed: 0,
-        verb,
-        writeIndex: entry.writeIndex,
-        boundary: "write",
-        mode: "enospc",
-      });
+  for (const spec of [CODEX_SPEC, OPENCODE_SPEC]) {
+    for (const verb of ["on", "off"]) {
+      const control = await recordControl(caseRoot(`${spec.id}-enospc-${verb}`), spec, verb);
+      for (const entry of control.journal) {
+        await enospcAttempt(control, {
+          seed: 0,
+          verb,
+          writeIndex: entry.writeIndex,
+          boundary: "write",
+          mode: "enospc",
+        });
+      }
     }
   }
 });
