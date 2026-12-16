@@ -1,14 +1,15 @@
 import { type SpawnSyncOptionsWithStringEncoding, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { chmod, lstat } from "node:fs/promises";
-import { dirname } from "node:path";
+import { chmod, lstat, realpath } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import type { Model } from "../../api/models.js";
 import { systemToolEnv } from "../../cli/spawn-env.js";
 import { findWindowsExecutable, type PathLookup } from "../../cli/win-spawn.js";
 import { PRIVATE_FILE_MODE, restrictToOwner } from "../../fsutil.js";
+import { gitWorkTreeFor } from "../managed-file.js";
 
 /**
  * SQLite access to the Copilot desktop app's provider store in data.db.
@@ -279,9 +280,26 @@ export async function replaceCopilotAppModels(
   providerId: string,
   models: readonly CopilotAppModel[],
 ): Promise<void> {
-  const [database, directory] = await Promise.all([lstat(dbPath), lstat(dirname(dbPath))]);
-  if (!database.isFile() || !directory.isDirectory()) {
+  const parent = resolve(dirname(dbPath));
+  const expectedParent =
+    process.platform === "darwin" && /^\/(?:var|tmp)(?:\/|$)/.test(parent)
+      ? `/private${parent}`
+      : parent;
+  const [database, directory, realParent] = await Promise.all([
+    lstat(dbPath),
+    lstat(parent),
+    realpath(parent),
+  ]);
+  if (
+    !database.isFile() ||
+    database.nlink !== 1 ||
+    !directory.isDirectory() ||
+    (realParent !== parent && realParent !== expectedParent)
+  ) {
     throw new Error("The Copilot app's provider database is not a regular file.");
+  }
+  if ((await gitWorkTreeFor(dbPath)) !== null) {
+    throw new Error("The Copilot app's provider database is inside a git work tree.");
   }
   await execCopilotSql(dbPath, copilotModelReplacement(providerId, models));
 }
@@ -333,32 +351,35 @@ function desiredPickerRows(catalog: readonly Model[]): PickerRow[] {
     .sort((a, b) => a.model_id.localeCompare(b.model_id));
 }
 
-/** Validate and compare stable picked values without coercing corrupt SQLite values. */
+/** Compare stable picked values; only read-only reporting may skip metadata validation. */
 export function compareCopilotAppModels(
   rows: Record<string, string | number | null>[],
   catalog: readonly Model[],
+  validateMetadata = true,
 ): { disallowedModels: string[]; stale: boolean } {
-  const current: PickerRow[] = rows
+  const identified = rows
     .map((row) => {
       const modelId = stringColumn(row, "model_id");
       if (!modelId?.trim()) {
         throw new Error("The owned Copilot app model has a malformed model_id value.");
       }
-      return {
-        model_id: modelId,
-        wire_model: stringColumn(row, "wire_model", true),
-        display_name: stringColumn(row, "display_name")!,
-        max_prompt_tokens: numberColumn(row, "max_prompt_tokens"),
-        max_output_tokens: numberColumn(row, "max_output_tokens"),
-        wire_api_override: stringColumn(row, "wire_api_override", true),
-        supported_reasoning_efforts: stringColumn(row, "supported_reasoning_efforts", true),
-      };
+      return { row, modelId };
     })
-    .sort((a, b) => a.model_id.localeCompare(b.model_id));
+    .sort((a, b) => a.modelId.localeCompare(b.modelId));
   const allowed = new Set(catalog.map((model) => model.id));
-  const disallowedModels = current
-    .filter((row) => !allowed.has(row.model_id))
-    .map((row) => row.model_id);
+  const disallowedModels = identified
+    .filter(({ modelId }) => !allowed.has(modelId))
+    .map(({ modelId }) => modelId);
+  if (!validateMetadata && disallowedModels.length > 0) return { disallowedModels, stale: true };
+  const current: PickerRow[] = identified.map(({ row, modelId }) => ({
+    model_id: modelId,
+    wire_model: stringColumn(row, "wire_model", true),
+    display_name: stringColumn(row, "display_name")!,
+    max_prompt_tokens: numberColumn(row, "max_prompt_tokens"),
+    max_output_tokens: numberColumn(row, "max_output_tokens"),
+    wire_api_override: stringColumn(row, "wire_api_override", true),
+    supported_reasoning_efforts: stringColumn(row, "supported_reasoning_efforts", true),
+  }));
   const desired = desiredPickerRows(catalog);
   return {
     disallowedModels,

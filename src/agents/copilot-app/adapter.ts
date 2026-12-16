@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { Model } from "../../api/models.js";
 import { CliError } from "../../cli/errors.js";
+import { safeLine } from "../../cli/output.js";
 import { systemToolEnv } from "../../cli/spawn-env.js";
 import { windowsSystemTool } from "../../cli/win-spawn.js";
 import { agentHome, DEFAULT_BASE_URL, isRoutableBaseUrl, trimSlash } from "../../config.js";
@@ -44,9 +45,9 @@ const COPILOT_APP_PROVIDER_NAME = "ai&";
 
 /**
  * What enable() recorded so off can tell its rows from the user's. The
- * provider row id is the only per-row ownership proof: the `aiand-`
- * prefix is a naming convention, not a marker, so a user-made `aiand-`
- * row must never be deleted as ours.
+ * provider row id selects the row, whose shape must still match ours:
+ * the `aiand-` prefix is a naming convention, not a marker, so a
+ * user-made `aiand-` row must never be deleted as ours.
  */
 type CopilotAppRecord = {
   /** The model_providers row id `on` wrote (and reuses on re-on). */
@@ -202,9 +203,9 @@ type AppProviderRow = {
 };
 
 /**
- * The row `on` wrote, identified by the record's id when one exists;
- * with no record (state dir wiped), only a row shaped exactly like ours
- * counts — the same shape `off` deletes by (`rowShapeMatchesOurs`):
+ * The row `on` wrote. A recorded id must match a row that still has our
+ * shape; with no record (state dir wiped), only a row shaped exactly like
+ * ours counts — the same shape `off` deletes by (`rowShapeMatchesOurs`):
  * name `ai&` + `authKind: "none"` + `wireApi: "completions"` + routable
  * `baseUrl`. Sharing that predicate keeps status and off agreed: a row
  * `off` would refuse to strip must never read active. The
@@ -244,11 +245,14 @@ function rowLooksOurs(
   row: Record<string, string | number | null>,
   recordedId: string | undefined,
 ): boolean {
-  if (String(row.id) === recordedId) return true;
-  if (recordedId !== undefined || row.name !== COPILOT_APP_PROVIDER_NAME) return false;
+  const matchesRecordedId = String(row.id) === recordedId;
+  if ((!matchesRecordedId && recordedId !== undefined) || row.name !== COPILOT_APP_PROVIDER_NAME) {
+    return false;
+  }
   try {
     return rowShapeMatchesOurs(row);
-  } catch {
+  } catch (error) {
+    if (matchesRecordedId) throw error;
     // An unparsable settings_json cannot be proven ours: never mint a
     // second row beside it, and never delete what we cannot prove.
     return false;
@@ -320,22 +324,30 @@ async function probe(): Promise<ProbeResult> {
   return { active, model };
 }
 
-async function ownedPickerInspection(allowedCatalog: readonly Model[]) {
+async function ownedPickerInspection(allowedCatalog: readonly Model[], validateMetadata = true) {
   const recordedId = (await getAddedState<CopilotAppRecord>(COPILOT_APP_ID))?.providerId;
   if (!recordedId) return undefined;
   const provider = await findAppProvider(recordedId, { strictSchema: true });
   if (!provider) return undefined;
   const rows = await readCopilotAppModels(copilotDataDbPath(), provider.id);
-  return { providerId: provider.id, ...compareCopilotAppModels(rows, allowedCatalog) };
+  return {
+    providerId: provider.id,
+    ...compareCopilotAppModels(rows, allowedCatalog, validateMetadata),
+  };
 }
 
 async function inspectPicker(
   allowedCatalog: readonly Model[],
 ): Promise<{ disallowedModels: string[]; stale: boolean } | undefined> {
   try {
-    const inspection = await ownedPickerInspection(allowedCatalog);
+    // Report known policy drift even when another column is corrupt; writes
+    // still require every stored value to pass validation.
+    const inspection = await ownedPickerInspection(allowedCatalog, false);
     if (!inspection) return undefined;
-    return { disallowedModels: inspection.disallowedModels, stale: inspection.stale };
+    return {
+      disallowedModels: inspection.disallowedModels.map(safeLine),
+      stale: inspection.stale,
+    };
   } catch {
     // Unreadable or malformed owned state is unknown, never a safe picker prune.
     return undefined;
@@ -421,8 +433,8 @@ async function enable(input: EnableInput): Promise<EnableResult> {
 
 /**
  * True when a row's settings look like what `on` writes: our settings
- * shape with a routable baseUrl. Used only when no record exists to
- * name the row id — the shape is the last durable proof available.
+ * shape with a routable baseUrl. Recorded rows must retain this shape;
+ * without a record, it is the last durable proof available.
  */
 function rowShapeMatchesOurs(row: Record<string, string | number | null>): boolean {
   const settings = parseAppRowSettings(row);
@@ -435,10 +447,9 @@ function rowShapeMatchesOurs(row: Record<string, string | number | null>): boole
 }
 
 /**
- * off removes exactly the row `on` created. The recorded row id is
- * the ownership proof: the `aiand-` prefix is only a
- * naming convention, so a user-made `aiand-` row is never collateral
- * damage.
+ * off removes exactly the row `on` created. The recorded row id must
+ * still name a row of our shape: the `aiand-` prefix is only a naming
+ * convention, so a user-made `aiand-` row is never collateral damage.
  */
 async function disable(): Promise<DisableResult> {
   const dbPath = copilotDataDbPath();
@@ -451,18 +462,12 @@ async function disable(): Promise<DisableResult> {
     if (prefixRows.length === 0) return { stripped: false };
     const added = await getAddedState<CopilotAppRecord>(COPILOT_APP_ID);
     const recordedId = added?.providerId;
-    // The `aiand-` prefix is a naming convention, not a proof: a row is
-    // ours only when the record names it, or — with no record (state dir
-    // wiped) — when it is shaped exactly like what `on` writes. A lone
-    // user-made `aiand-` row is therefore never collateral damage, the
-    // same way a foreign block is refused, never overwritten.
-    const ours = prefixRows.filter(
-      (row) =>
-        String(row.id) === recordedId ||
-        (recordedId === undefined &&
-          row.name === COPILOT_APP_PROVIDER_NAME &&
-          rowShapeMatchesOurs(row)),
-    );
+    // The `aiand-` prefix is a naming convention, not a proof: a recorded
+    // row must retain our shape, or — with no record (state dir wiped) —
+    // the shape is the only proof available. A lone user-made `aiand-`
+    // row is therefore never collateral damage, the same way a foreign
+    // block is refused, never overwritten.
+    const ours = prefixRows.filter((row) => rowLooksOurs(row, recordedId));
     if (ours.length === 0) return { stripped: false };
     // Two unclaimed rows of our exact shape are ambiguous — no record
     // names one, so none is deleted, resolving ambiguity in the user's
