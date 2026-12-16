@@ -1,0 +1,596 @@
+import assert from "node:assert/strict";
+import { execFile, spawn } from "node:child_process";
+import { mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { basename, join, relative, sep } from "node:path";
+import test, { describe } from "node:test";
+import { pathToFileURL } from "node:url";
+import {
+  BIN,
+  CLOSED_URL,
+  cliEnv,
+  FAKE_API_KEY,
+  hermeticPath,
+  plantStub,
+  runCli,
+  seedCatalogCache,
+  withTestEnv,
+  writeConfigMarker,
+} from "./helpers.mjs";
+
+const DEFAULT_SEED_COUNT = 8;
+const BOUNDARIES = ["open", "write", "sync", "before-rename", "after-rename"];
+const PRELOAD = pathToFileURL(join(import.meta.dirname, "interrupted-write-preload.mjs")).href;
+const KILL_TIMEOUT_MS = 15_000;
+const STATUS_ARGS = ["status", "--local", "--json"];
+const STAMP = "2000-01-02T03-04-05.006Z";
+const CREATED_AT = "2000-01-02T03:04:05.006Z";
+const PREEXISTING_PROFILE = `# The user's Codex settings, retained by both verbs.
+approval_policy = "never"
+
+[mcp_servers.docs]
+command = "docs-mcp"
+args = ["--local"]
+`;
+const USER_NOTES = Buffer.from("Codex notes that aiand does not manage.\n", "utf8");
+const SENTINEL = Buffer.from([0, 255, 1, 254, 2, 253, 10, 13, 0]);
+
+const scratch = withTestEnv("aiand-interrupted-write-", () => {});
+let fixedAssets;
+
+function normalized(root, path) {
+  return relative(root, path).split(sep).join("/");
+}
+
+function pathsFor(root) {
+  const home = join(root, "home");
+  const config = join(root, "config");
+  const codexHome = join(home, ".codex");
+  const profile = join(codexHome, "aiand.config.toml");
+  const snapshot = join(config, "snapshots", "codex");
+  return {
+    root,
+    home,
+    config,
+    bin: join(root, "bin"),
+    codexHome,
+    profile,
+    notes: join(codexHome, "user-notes.txt"),
+    sentinel: join(root, "unrelated-sentinel.bin"),
+    snapshot,
+    stampedCopy: join(snapshot, STAMP),
+    added: join(snapshot, "added.json"),
+    wired: join(config, "wired.json"),
+  };
+}
+
+function environment(paths) {
+  return cliEnv({
+    HOME: paths.home,
+    USERPROFILE: paths.home,
+    AIAND_HOME: paths.home,
+    AIAND_CONFIG_DIR: paths.config,
+    AIAND_AGENT_SESSION: undefined,
+    AIAND_PROFILE: undefined,
+    AIAND_API_KEY: FAKE_API_KEY,
+    AIAND_ALLOW_KEY_TO: CLOSED_URL,
+    AIAND_BASE_URL: CLOSED_URL,
+    AIAND_AUTH_URL: CLOSED_URL,
+    AIAND_KEY_STORAGE: "plaintext",
+    AIAND_TEST_INTERRUPT_WRITE: undefined,
+    CODEX_HOME: undefined,
+    CI: "1",
+    CLAUDECODE: undefined,
+    OPENCODE: undefined,
+    PATH: hermeticPath(paths.bin, "/usr/bin", "/bin"),
+  });
+}
+
+function loadFixedAssets() {
+  if (fixedAssets) return fixedAssets;
+  const dir = join(scratch.dir, "fixed-assets");
+  mkdirSync(dir, { recursive: true });
+  writeConfigMarker(dir);
+  seedCatalogCache(dir, { baseUrl: CLOSED_URL, apiKey: FAKE_API_KEY });
+  fixedAssets = Object.fromEntries(
+    [
+      ".aiand-config",
+      "config.json",
+      "model-catalog.json",
+      "model-catalog-scoped.json",
+      "opencode-api.json",
+    ].map((name) => [name, readFileSync(join(dir, name))]),
+  );
+  return fixedAssets;
+}
+
+/** The same flattened filename that agents/snapshot.ts gives a managed path. */
+function snapshotCopyName(file) {
+  return (
+    file
+      .replace(/^[a-zA-Z]:/, "")
+      .split(/[\\/]/)
+      .filter(Boolean)
+      .join("__") || "file"
+  );
+}
+
+function commandFor(verb) {
+  return verb === "on" ? ["codex", "on", "--force", "--json"] : ["codex", "off", "--json"];
+}
+
+async function ordinary(paths, verb) {
+  const result = await runCli(commandFor(verb), {
+    env: environment(paths),
+    timeoutMs: KILL_TIMEOUT_MS,
+  });
+  assert.equal(result.code, 0, `${verb} control failed: ${result.stderr}\n${result.stdout}`);
+  assert.doesNotThrow(
+    () => JSON.parse(result.stdout),
+    `${verb} control did not emit complete JSON`,
+  );
+  return result;
+}
+
+async function resetFixture(root, verb) {
+  const paths = pathsFor(root);
+  rmSync(root, { recursive: true, force: true });
+  mkdirSync(paths.codexHome, { recursive: true });
+  mkdirSync(paths.stampedCopy, { recursive: true });
+  plantStub(paths.bin, "codex", "printf 'codex-cli 0.174.0\\n'");
+  for (const [name, bytes] of Object.entries(loadFixedAssets())) {
+    writeFileSync(join(paths.config, name), bytes);
+  }
+  writeFileSync(paths.profile, PREEXISTING_PROFILE);
+  writeFileSync(paths.notes, USER_NOTES);
+  writeFileSync(paths.sentinel, SENTINEL);
+  const backupPath = join(paths.stampedCopy, snapshotCopyName(paths.profile));
+  writeFileSync(backupPath, PREEXISTING_PROFILE);
+  writeFileSync(
+    join(paths.snapshot, "latest.json"),
+    `${JSON.stringify(
+      {
+        createdAt: CREATED_AT,
+        files: [{ path: paths.profile, backupPath, existed: true }],
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  if (verb === "off") await ordinary(paths, "on");
+  return paths;
+}
+
+function caseRoot(name) {
+  const root = join(scratch.dir, name);
+  mkdirSync(root, { recursive: true });
+  return realpathSync(root);
+}
+
+function inspectTree(root) {
+  const files = new Map();
+  const directories = new Set();
+  const walk = (dir) => {
+    const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+      a.name.localeCompare(b.name),
+    );
+    for (const entry of entries) {
+      const path = join(dir, entry.name);
+      const key = normalized(root, path);
+      if (entry.isDirectory()) {
+        directories.add(key);
+        walk(path);
+      } else {
+        files.set(key, readFileSync(path));
+      }
+    }
+  };
+  walk(root);
+  return { files, directories };
+}
+
+function sameBytes(actual, expected) {
+  if (actual === undefined || expected === undefined) return actual === expected;
+  return actual.equals(expected);
+}
+
+function assertGeneration(actual, expected, context) {
+  assert.ok(
+    sameBytes(actual, expected),
+    `${context}: expected ${expected === undefined ? "absence" : `${expected.length} exact bytes`}, got ${actual === undefined ? "absence" : `${actual.length} bytes (${actual.toString("hex")})`}`,
+  );
+}
+
+function selectionContext(paths, control, selection) {
+  const entry = control.journal[selection.writeIndex];
+  const file = entry ? normalized(paths.root, entry.destination) : "<journal unavailable>";
+  return `seed=${selection.seed} verb=${selection.verb} file=${file} writeIndex=${selection.writeIndex} boundary=${selection.boundary}`;
+}
+
+function launchInstrumented(paths, selection) {
+  const env = environment(paths);
+  env.NODE_OPTIONS = [process.env.NODE_OPTIONS, `--import=${PRELOAD}`].filter(Boolean).join(" ");
+  env.AIAND_TEST_INTERRUPT_WRITE = JSON.stringify(selection);
+  const child = spawn(process.execPath, [BIN, ...commandFor(selection.verb)], {
+    env,
+    detached: process.platform !== "win32",
+    stdio: ["ignore", "pipe", "pipe", "ipc"],
+  });
+  const messages = [];
+  let stdout = "";
+  let stderr = "";
+  child.stdout.on("data", (chunk) => (stdout += chunk));
+  child.stderr.on("data", (chunk) => (stderr += chunk));
+  child.on("message", (message) => messages.push(message));
+  const closed = new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", (code, signal) => resolve({ code, signal }));
+  });
+  return { child, messages, closed, stdout: () => stdout, stderr: () => stderr };
+}
+
+async function waitForBoundary(running, control, selection) {
+  const context = selectionContext(pathsFor(control.root), control, selection);
+  const matches = (message) =>
+    message?.kind === "boundary" &&
+    message.seed === selection.seed &&
+    message.verb === selection.verb &&
+    message.writeIndex === selection.writeIndex &&
+    message.boundary === selection.boundary;
+  const already = running.messages.find(matches);
+  if (already) return already;
+  let timer;
+  try {
+    return await Promise.race([
+      new Promise((resolve) => {
+        const onMessage = (message) => {
+          if (!matches(message)) return;
+          running.child.off("message", onMessage);
+          resolve(message);
+        };
+        running.child.on("message", onMessage);
+        running.closed.then(() => {
+          running.child.off("message", onMessage);
+        });
+      }),
+      new Promise((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`${context}: selected boundary was not observed`)),
+          KILL_TIMEOUT_MS,
+        );
+      }),
+    ]);
+  } catch (error) {
+    throw new Error(
+      `${context}: kill never reached its selected boundary; IPC=${JSON.stringify(running.messages)}; stderr=${running.stderr()}`,
+      { cause: error },
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function finishControl(running, verb) {
+  let timer;
+  try {
+    const result = await Promise.race([
+      running.closed,
+      new Promise((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`${verb} instrumented control timed out`)),
+          KILL_TIMEOUT_MS,
+        );
+      }),
+    ]);
+    assert.equal(
+      result.code,
+      0,
+      `${verb} instrumented control failed: ${running.stderr()}\n${running.stdout()}`,
+    );
+    assert.doesNotThrow(() => JSON.parse(running.stdout()));
+  } catch (error) {
+    await killTree(running).catch(() => {});
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function killTree(running) {
+  const { child } = running;
+  assert.ok(child.pid, "the instrumented CLI has a pid");
+  if (process.platform === "win32") {
+    await new Promise((resolve, reject) => {
+      execFile("taskkill", ["/PID", String(child.pid), "/T", "/F"], (error) => {
+        if (error) reject(error);
+        else resolve();
+      });
+    });
+  } else {
+    process.kill(-child.pid, "SIGKILL");
+  }
+  const result = await running.closed;
+  if (process.platform !== "win32") {
+    const deadline = Date.now() + 2_000;
+    for (;;) {
+      let alive = true;
+      try {
+        process.kill(-child.pid, 0);
+      } catch (error) {
+        if (error.code === "ESRCH") alive = false;
+        else throw error;
+      }
+      if (!alive) break;
+      if (Date.now() > deadline) throw new Error("a fixture descendant survived SIGKILL");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
+  return result;
+}
+
+async function localStatus(paths, context) {
+  const result = await runCli(STATUS_ARGS, { env: environment(paths), timeoutMs: KILL_TIMEOUT_MS });
+  assert.equal(result.code, 0, `${context}: status failed: ${result.stderr}\n${result.stdout}`);
+  let report;
+  try {
+    report = JSON.parse(result.stdout);
+  } catch (error) {
+    throw new Error(`${context}: status did not return parseable complete JSON: ${result.stdout}`, {
+      cause: error,
+    });
+  }
+  assert.equal(report.auth?.signed_in, true, `${context}: status auth.signed_in`);
+  assert.equal(report.auth?.source, "AIAND_API_KEY", `${context}: status auth.source`);
+  assert.ok(
+    report.agents?.some((agent) => agent.agent === "codex"),
+    `${context}: Codex status row`,
+  );
+  return report;
+}
+
+function decodeJournal(paths, messages) {
+  const renames = messages
+    .filter((message) => message?.kind === "rename")
+    .sort((a, b) => a.writeIndex - b.writeIndex);
+  assert.ok(renames.length > 0, "the instrumented control observed atomic renames");
+  renames.forEach((entry, index) => {
+    assert.equal(entry.writeIndex, index, "contiguous write order");
+  });
+  return renames.map((entry) => ({
+    ...entry,
+    key: normalized(paths.root, entry.destination),
+    oldBytes: entry.oldBytes === null ? undefined : Buffer.from(entry.oldBytes, "base64"),
+    newBytes: Buffer.from(entry.newBytes, "base64"),
+  }));
+}
+
+function expectedGenerations(control, selection) {
+  const expected = new Map(control.starting.files);
+  const atomic = new Set(control.journal.map((entry) => entry.key));
+  for (const entry of control.journal) {
+    if (entry.writeIndex < selection.writeIndex) expected.set(entry.key, entry.newBytes);
+    else if (entry.writeIndex === selection.writeIndex) {
+      expected.set(
+        entry.key,
+        selection.boundary === "after-rename" && selection.mode !== "direct-chunk"
+          ? entry.newBytes
+          : entry.oldBytes,
+      );
+    } else expected.set(entry.key, entry.oldBytes);
+  }
+  for (const key of new Set([...control.starting.files.keys(), ...control.final.files.keys()])) {
+    if (atomic.has(key)) continue;
+    if (key === normalized(control.root, control.paths.added) && control.verb === "off") {
+      // clearAddedState removes added.json immediately before its latest.json write.
+      const latestIndex = control.journal.findIndex(
+        (entry) => basename(entry.key) === "latest.json",
+      );
+      expected.set(
+        key,
+        selection.writeIndex >= latestIndex
+          ? control.final.files.get(key)
+          : control.starting.files.get(key),
+      );
+    } else {
+      // Pre-existing user content, the fixed snapshot copy, caches, marker/config,
+      // binaries and the sentinel are never legitimate command generations.
+      expected.set(key, control.starting.files.get(key));
+    }
+  }
+  return expected;
+}
+
+function isAtomicTemp(key) {
+  return /^\.\d+-[0-9a-f]{12}\.tmp$/.test(basename(key));
+}
+
+function isKnownLockOrStaging(key) {
+  return (
+    key.startsWith("config/locks/") ||
+    /^(?:credentials|secret-store)\.lock(?:\.steal)?$/.test(basename(key))
+  );
+}
+
+function assertFileGenerations(control, selection, observed, selectedEvent) {
+  const context = selectionContext(control.paths, control, selection);
+  const expected = expectedGenerations(control, selection);
+  const selectedTemp = selectedEvent?.tempPath
+    ? normalized(control.root, selectedEvent.tempPath)
+    : undefined;
+  const artifacts = [];
+  for (const [key, bytes] of observed.files) {
+    if (isAtomicTemp(key)) {
+      assert.equal(
+        key,
+        selectedTemp,
+        `${context}: unrelated atomic temp residue ${key}; expected only ${selectedTemp ?? "none"}`,
+      );
+      artifacts.push(key);
+      continue;
+    }
+    if (!expected.has(key) && isKnownLockOrStaging(key)) {
+      artifacts.push(key);
+      continue;
+    }
+    assert.ok(expected.has(key), `${context}: unexpected final path ${key}`);
+    assertGeneration(bytes, expected.get(key), `${context}; observed=${key}`);
+  }
+  for (const [key, bytes] of expected) {
+    if (!observed.files.has(key)) {
+      assertGeneration(undefined, bytes, `${context}; observed=${key}`);
+    }
+  }
+  for (const key of observed.directories) {
+    assert.ok(
+      control.starting.directories.has(key) || control.final.directories.has(key),
+      `${context}: unexpected final directory ${key}`,
+    );
+  }
+  return artifacts;
+}
+
+function assertCodexAgrees(control, report, observed, selection) {
+  const context = selectionContext(control.paths, control, selection);
+  const profile = observed.files.get(normalized(control.root, control.paths.profile));
+  const routed = control.journal.find(
+    (entry) => entry.key === normalized(control.root, control.paths.profile),
+  );
+  assert.ok(routed, `${context}: control has a managed Codex generation`);
+  const routedBytes = control.verb === "on" ? routed.newBytes : routed.oldBytes;
+  const expectedState = sameBytes(profile, routedBytes) ? "on" : "off";
+  const actual = report.agents.find((agent) => agent.agent === "codex");
+  assert.equal(
+    actual.state,
+    expectedState,
+    `${context}: Codex state versus complete routed generation`,
+  );
+}
+
+async function recordControl(root, verb) {
+  const paths = await resetFixture(root, verb);
+  const starting = inspectTree(root);
+  const selection = { seed: 0, verb, writeIndex: 0, boundary: "open", mode: "record" };
+  const running = launchInstrumented(paths, selection);
+  await finishControl(running, verb);
+  const report = await localStatus(paths, `${verb} uninterrupted control`);
+  const final = inspectTree(root);
+  const journal = decodeJournal(paths, running.messages);
+  for (const entry of journal) {
+    for (const boundary of BOUNDARIES) {
+      assert.ok(
+        running.messages.some(
+          (message) =>
+            message?.kind === "boundary" &&
+            message.writeIndex === entry.writeIndex &&
+            message.boundary === boundary,
+        ),
+        `${verb} control write ${entry.writeIndex} observed ${boundary}`,
+      );
+    }
+  }
+  const control = { root, verb, paths, starting, final, journal };
+  const accepted = {
+    seed: 0,
+    verb,
+    writeIndex: journal.length - 1,
+    boundary: "after-rename",
+    mode: "hold",
+  };
+  assertFileGenerations(control, accepted, final, journal.at(-1));
+  assertCodexAgrees(control, report, final, accepted);
+  return control;
+}
+
+async function killAttempt(control, selection) {
+  const paths = await resetFixture(control.root, control.verb);
+  const starting = inspectTree(control.root);
+  const context = selectionContext(paths, control, selection);
+  for (const [key, bytes] of control.starting.files) {
+    assertGeneration(starting.files.get(key), bytes, `${context}: reset fixture ${key}`);
+  }
+  const running = launchInstrumented(paths, selection);
+  let selectedEvent;
+  try {
+    selectedEvent = await waitForBoundary(running, control, selection);
+  } catch (error) {
+    await killTree(running).catch(() => {});
+    throw error;
+  }
+  assert.equal(selectedEvent.writeIndex, selection.writeIndex, `${context}: exact write fired`);
+  assert.equal(selectedEvent.boundary, selection.boundary, `${context}: exact boundary fired`);
+  assert.equal(selectedEvent.seed, selection.seed, `${context}: exact seed fired`);
+  assert.equal(selectedEvent.verb, selection.verb, `${context}: exact verb fired`);
+  try {
+    await killTree(running);
+  } catch (error) {
+    throw new Error(`${context}: could not kill the complete fixture process tree`, {
+      cause: error,
+    });
+  }
+  const report = await localStatus(paths, context);
+  const observed = inspectTree(control.root);
+  assertCodexAgrees(control, report, observed, selection);
+  return { observed, selectedEvent, report };
+}
+
+describe("seeded kills during agent on/off leave only complete file generations", () => {
+  for (const verb of ["on", "off"]) {
+    test(`codex ${verb} preserves exact file generations at eight seeded boundaries`, {
+      timeout: 240_000,
+    }, async () => {
+      const control = await recordControl(caseRoot(`codex-${verb}`), verb);
+      for (let seed = 0; seed < DEFAULT_SEED_COUNT; seed++) {
+        const selection = {
+          seed,
+          verb,
+          writeIndex: seed % control.journal.length,
+          boundary: BOUNDARIES[seed % BOUNDARIES.length],
+          mode: "hold",
+        };
+        const { observed, selectedEvent } = await killAttempt(control, selection);
+        assertFileGenerations(control, selection, observed, selectedEvent);
+      }
+    });
+  }
+});
+
+describe("every observed interruption has a complete-file and status oracle", () => {
+  test("a chunked direct target replacement fails the seeded oracle while the unmodified control passes", {
+    timeout: 240_000,
+  }, async () => {
+    const control = await recordControl(caseRoot("codex-direct-chunk"), "on");
+    const accepted = {
+      seed: 0,
+      verb: "on",
+      writeIndex: control.journal.length - 1,
+      boundary: "after-rename",
+      mode: "record",
+    };
+    assert.doesNotThrow(() =>
+      assertFileGenerations(control, accepted, control.final, control.journal.at(-1)),
+    );
+    let rejected = 0;
+    for (let seed = 0; seed < DEFAULT_SEED_COUNT; seed++) {
+      const selection = {
+        seed,
+        verb: "on",
+        writeIndex: seed % control.journal.length,
+        boundary: "before-rename",
+        mode: "direct-chunk",
+      };
+      const { observed, selectedEvent } = await killAttempt(control, selection);
+      assert.equal(selectedEvent.mutated, true, "the child made the isolated direct write");
+      assert.throws(
+        () => assertFileGenerations(control, selection, observed, selectedEvent),
+        (error) => {
+          assert.equal(error.code, "ERR_ASSERTION");
+          assert.match(error.message, new RegExp(`seed=${seed} verb=on`));
+          assert.match(error.message, /writeIndex=\d+ boundary=before-rename/);
+          rejected++;
+          return true;
+        },
+        "a one-byte non-atomic target generation must fail the byte oracle",
+      );
+    }
+    assert.ok(rejected >= 1, "at least one of the unchanged eight seeds rejected direct chunking");
+  });
+});
