@@ -1,5 +1,5 @@
 import { ApiError, CliError, EXIT, loginCancelled } from "../cli/errors.js";
-import { isValidKeyShape } from "../cli/redact.js";
+import { isValidKeyShape, redactSecrets } from "../cli/redact.js";
 import { isLoopbackHost } from "../config.js";
 import { SECOND_MS } from "../time.js";
 import { parseJsonResponse, publicRequest, readBoundedText } from "./client.js";
@@ -262,7 +262,9 @@ export async function pollForToken(
       default:
         throw new ApiError(
           response.status,
-          (body.error_description || body.error || "Device login failed.").slice(0, 500),
+          redactSecrets(
+            (body.error_description || body.error || "Device login failed.").slice(0, 500),
+          ),
           { hint: "Run `aiand login` again." },
         );
     }
