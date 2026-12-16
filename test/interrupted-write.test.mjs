@@ -60,9 +60,42 @@ const PREEXISTING_CLAUDE = `{
   }
 }
 `;
+const PREEXISTING_PI_MODELS = `{
+  // Keep the user's providers and their comments.
+  "providers": {
+    "openai": {
+      "name": "OpenAI",
+      "baseUrl": "https://api.openai.com/v1"
+    },
+    "sibling": {
+      "name": "Sibling",
+      "baseUrl": "https://sibling.invalid/v1"
+    }
+  }
+}
+`;
+const PREEXISTING_PI_AUTH = `{
+  // Keep both pre-existing credentials.
+  "openai": {
+    "type": "api_key",
+    "key": "sk-user-openai"
+  },
+  "sibling": {
+    "type": "api_key",
+    "key": "sk-user-sibling"
+  }
+}
+`;
+const PREEXISTING_PI_SETTINGS = `{
+  // Keep the user's settings, including this JSONC comment.
+  "theme": "dark",
+  "defaultProvider": "openai"
+}
+`;
 const USER_NOTES = Buffer.from("Codex notes that aiand does not manage.\n", "utf8");
 const OPENCODE_USER_NOTES = Buffer.from("OpenCode notes that aiand does not manage.\n", "utf8");
 const CLAUDE_USER_NOTES = Buffer.from("Claude Code notes that aiand does not manage.\n", "utf8");
+const PI_USER_NOTES = Buffer.from("Pi notes that aiand does not manage.\n", "utf8");
 const SENTINEL = Buffer.from([0, 255, 1, 254, 2, 253, 10, 13, 0]);
 const CODEX_SPEC = {
   id: "codex",
@@ -91,7 +124,19 @@ const CLAUDE_SPEC = {
   notes: CLAUDE_USER_NOTES,
   stub: "printf 'claude 2.1.312\\n'",
 };
-const SPECS = [CODEX_SPEC, OPENCODE_SPEC, CLAUDE_SPEC];
+const PI_SPEC = {
+  id: "pi",
+  label: "Pi",
+  managedHome: [".pi", "agent"],
+  managedFiles: [
+    { name: "models.json", preexisting: PREEXISTING_PI_MODELS },
+    { name: "auth.json", preexisting: PREEXISTING_PI_AUTH },
+    { name: "settings.json", preexisting: PREEXISTING_PI_SETTINGS },
+  ],
+  notes: PI_USER_NOTES,
+  stub: "printf 'pi 0.87.1\\n'",
+};
+const SPECS = [CODEX_SPEC, OPENCODE_SPEC, CLAUDE_SPEC, PI_SPEC];
 
 const scratch = withTestEnv("aiand-interrupted-write-", () => {});
 let fixedAssets;
@@ -104,8 +149,18 @@ function pathsFor(root, spec) {
   const home = join(root, "home");
   const config = join(root, "config");
   const managedHome = join(home, ...spec.managedHome);
-  const profile = join(managedHome, spec.managedFile);
   const snapshot = join(config, "snapshots", spec.id);
+  const stampedCopy = join(snapshot, STAMP);
+  const managedFiles = (
+    spec.managedFiles ?? [{ name: spec.managedFile, preexisting: spec.preexisting }]
+  ).map((file) => {
+    const path = join(managedHome, file.name);
+    return {
+      ...file,
+      path,
+      backupPath: join(stampedCopy, snapshotCopyName(path)),
+    };
+  });
   return {
     root,
     spec,
@@ -113,11 +168,13 @@ function pathsFor(root, spec) {
     config,
     bin: join(root, "bin"),
     managedHome,
-    profile,
+    managedFiles,
+    // Pi lists models.json first: it is the routing generation status observes.
+    profile: managedFiles[0].path,
     notes: join(managedHome, "user-notes.txt"),
     sentinel: join(root, "unrelated-sentinel.bin"),
     snapshot,
-    stampedCopy: join(snapshot, STAMP),
+    stampedCopy,
     added: join(snapshot, "added.json"),
     wired: join(config, "wired.json"),
   };
@@ -143,6 +200,8 @@ function environment(paths) {
     CI: "1",
     CLAUDECODE: undefined,
     OPENCODE: undefined,
+    PI_CODING_AGENT_DIR: undefined,
+    PI_CODING_AGENT_SESSION_DIR: undefined,
     PATH: hermeticPath(paths.bin, "/usr/bin", "/bin"),
   });
 }
@@ -207,17 +266,22 @@ async function resetFixture(root, spec, verb) {
   for (const [name, bytes] of Object.entries(loadFixedAssets())) {
     writeFileSync(join(paths.config, name), bytes);
   }
-  writeFileSync(paths.profile, spec.preexisting);
+  for (const file of paths.managedFiles) {
+    writeFileSync(file.path, file.preexisting);
+    writeFileSync(file.backupPath, file.preexisting);
+  }
   writeFileSync(paths.notes, spec.notes);
   writeFileSync(paths.sentinel, SENTINEL);
-  const backupPath = join(paths.stampedCopy, snapshotCopyName(paths.profile));
-  writeFileSync(backupPath, spec.preexisting);
   writeFileSync(
     join(paths.snapshot, "latest.json"),
     `${JSON.stringify(
       {
         createdAt: CREATED_AT,
-        files: [{ path: paths.profile, backupPath, existed: true }],
+        files: paths.managedFiles.map((file) => ({
+          path: file.path,
+          backupPath: file.backupPath,
+          existed: true,
+        })),
       },
       null,
       2,
@@ -597,6 +661,15 @@ async function recordControl(root, spec, verb) {
       Buffer.from(spec.preexisting),
       "Claude Code uninterrupted off restores exact pre-existing bytes",
     );
+  }
+  if (spec.id === "pi" && verb === "off") {
+    for (const file of paths.managedFiles) {
+      assertGeneration(
+        final.files.get(normalized(root, file.path)),
+        Buffer.from(file.preexisting),
+        `Pi uninterrupted off restores exact pre-existing ${file.name} bytes`,
+      );
+    }
   }
   return control;
 }
