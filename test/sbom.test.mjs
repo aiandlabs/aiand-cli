@@ -2,7 +2,7 @@
 // materials. The npm call is stubbed with fixed documents, except for the one
 // test that runs the real `npm sbom` against this checkout's lockfile.
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -116,6 +116,27 @@ test("the real npm sbom of this checkout passes: no runtime components, a hashed
     const runtime = JSON.parse(readFileSync(join(dir, names[0]), "utf8"));
     assert.equal(runtime.metadata.component.name, pkg.name);
     assert.deepEqual(runtime.components ?? [], []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a version that is not x.y.z never becomes a file name", () => {
+  for (const version of ["1.2.3/../../evil", "../1.2.3", "1.2.3\\..\\x", "1.2", "", 7]) {
+    assert.throws(() => sbomNames(version), /is not x\.y\.z/, String(version));
+  }
+  assert.equal(sbomNames("1.2.3-rc.1").runtime, "aiand-cli-1.2.3-rc.1.sbom.cdx.json");
+});
+
+test("writeSboms writes nothing when package.json's version is not x.y.z", () => {
+  const dir = mkdtempSync(join(tmpdir(), "aiand-sbom-version-"));
+  try {
+    writeFileSync(
+      join(dir, "package.json"),
+      JSON.stringify({ ...PKG, version: "1.2.3/../../evil" }),
+    );
+    assert.throws(() => writeSboms(dir, join(dir, "out"), () => doc()), /is not x\.y\.z/);
+    assert.deepEqual(readdirSync(dir), ["package.json"]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

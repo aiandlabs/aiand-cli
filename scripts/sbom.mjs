@@ -20,8 +20,15 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
+// The version becomes part of two file names, and publish.yml copies and
+// attaches whatever those names point at, so only a plain x.y.z[-pre] is taken.
+const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/;
+
 /** The two documents a release carries, by file name. */
 export function sbomNames(version) {
+  if (typeof version !== "string" || !VERSION.test(version)) {
+    throw new Error(`package.json version ${JSON.stringify(version)} is not x.y.z`);
+  }
   return {
     runtime: `aiand-cli-${version}.sbom.cdx.json`,
     toolchain: `aiand-cli-${version}.toolchain.sbom.cdx.json`,
