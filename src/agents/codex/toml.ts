@@ -70,18 +70,33 @@ export function logicalLines(text: string): string[] {
 }
 
 const HEADER = /^\s*\[\[?\s*([^\],=]+?)\s*\]\]?\s*(?:#.*)?\s*$/;
+const KEY_TOKEN = String.raw`(?:[A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*')`;
+const KEY_EXPRESSION = new RegExp(String.raw`^\s*${KEY_TOKEN}(?:\s*\.\s*${KEY_TOKEN})*\s*$`);
+
+function keyParts(raw: string): string[] | null {
+  if (!KEY_EXPRESSION.test(raw)) return null;
+  return raw.match(new RegExp(KEY_TOKEN, "g"))!.map((part) => {
+    if (part.startsWith('"')) return JSON.parse(part) as string;
+    if (part.startsWith("'")) return part.slice(1, -1);
+    return part;
+  });
+}
+
+const canonicalName = (raw: string): string => keyParts(raw)?.map(renderKey).join(".") ?? raw;
 
 export function splitSections(text: string): TomlSection[] {
   const sections: TomlSection[] = [{ name: "", text: "" }];
   for (const line of logicalLines(text)) {
     const header = HEADER.exec(line);
-    if (header) sections.push({ name: header[1]!.replace(/\s*\.\s*/g, "."), text: "" });
+    if (header) sections.push({ name: canonicalName(header[1]!), text: "" });
     sections.at(-1)!.text += line;
   }
   return sections;
 }
 
-const KEY_VALUE = /^\s*([A-Za-z0-9_-]+)\s*=\s*(.+?)\s*$/;
+const KEY_VALUE = new RegExp(
+  String.raw`^\s*(${KEY_TOKEN}(?:\s*\.\s*${KEY_TOKEN})*)\s*=\s*([\s\S]+?)\s*$`,
+);
 const OWN_VALUE = /^("(?:[^"\\]|\\.)*"|\[(?:"(?:[^"\\]|\\.)*"|[^\]"])*\]|true|false)\s*(?:#.*)?$/;
 
 export function readKeys(sections: TomlSection[]): Record<string, Record<string, unknown>> {
@@ -92,11 +107,22 @@ export function readKeys(sections: TomlSection[]): Record<string, Record<string,
       const pair = KEY_VALUE.exec(line);
       if (!pair) continue;
       const raw = pair[2]!;
+      let value: unknown;
       try {
-        table[pair[1]!] = JSON.parse(OWN_VALUE.exec(raw)?.[1] ?? raw);
+        value = JSON.parse(OWN_VALUE.exec(raw)?.[1] ?? raw);
       } catch {
-        table[pair[1]!] = raw;
+        value = raw;
       }
+      const parts = keyParts(pair[1]!)!;
+      let target = table;
+      for (const part of parts.slice(0, -1)) {
+        const current = target[part];
+        if (typeof current !== "object" || current === null || Array.isArray(current)) {
+          target[part] = {};
+        }
+        target = target[part] as Record<string, unknown>;
+      }
+      target[parts.at(-1)!] = value;
     }
     keys[section.name] = { ...keys[section.name], ...table };
   }
