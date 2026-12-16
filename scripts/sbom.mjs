@@ -47,7 +47,9 @@ export function finishSbom(raw, pkg, { runtime }) {
   const root = doc.metadata?.component;
   if (!root || typeof root !== "object") throw new Error("the document names no root component");
   const ref = `${pkg.name}@${pkg.version}`;
-  const purl = `pkg:npm/${encodeURIComponent(pkg.name).replace("%2F", "/")}@${pkg.version}`;
+  // purl spec: a scope's leading "@" is percent-encoded, the "/" after it is not.
+  const purlName = pkg.name.startsWith("@") ? `%40${pkg.name.slice(1)}` : pkg.name;
+  const purl = `pkg:npm/${purlName}@${pkg.version}`;
   if (root["bom-ref"] !== ref) {
     throw new Error(`the root component is ${root["bom-ref"]}, expected ${ref}`);
   }
