@@ -444,6 +444,7 @@ describe("claude on", () => {
     assert.equal(env.AIAND_MANAGED, "1");
     assert.equal(env.CLAUDE_CODE_ATTRIBUTION_HEADER, "0");
     assert.equal(env.CLAUDE_CODE_DISABLE_1M_CONTEXT, "1");
+    assert.equal(env.SLASH_COMMAND_TOOL_CHAR_BUDGET, "30000");
     for (const key of ["BEDROCK", "VERTEX", "FOUNDRY"]) {
       assert.equal(env[`CLAUDE_CODE_USE_${key}`], "0", key);
     }
@@ -850,6 +851,7 @@ describe("claude context parity", () => {
         const { env } = JSON.parse(readFileSync(launch.args[1], "utf8"));
         assert.equal(env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, String(model.context_window));
         assert.equal(env.CLAUDE_CODE_DISABLE_1M_CONTEXT, "1");
+        assert.equal(env.SLASH_COMMAND_TOOL_CHAR_BUDGET, "30000");
       } finally {
         await launch.cleanup();
       }
@@ -866,18 +868,27 @@ describe("claude context parity", () => {
     seed({ env: { AIAND_MANAGED: "1", CLAUDE_CODE_MAX_CONTEXT_TOKENS: "200000" } });
     await claudeAdapter.enable(enableInput());
     assert.equal(readSettings().env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, "1048576");
+    assert.equal(readSettings().env.SLASH_COMMAND_TOOL_CHAR_BUDGET, "30000");
     await claudeAdapter.disable();
     assert.equal(readSettings().env?.CLAUDE_CODE_MAX_CONTEXT_TOKENS, undefined);
+    assert.equal(readSettings().env?.SLASH_COMMAND_TOOL_CHAR_BUDGET, undefined);
   });
 
-  test("off restores a user's previous context hint after repeated on", async () => {
-    seed({ env: { CLAUDE_CODE_MAX_CONTEXT_TOKENS: "64000", CLAUDE_CODE_DISABLE_1M_CONTEXT: "0" } });
+  test("off restores a user's previous context hint and skill budget after repeated on", async () => {
+    seed({
+      env: {
+        CLAUDE_CODE_MAX_CONTEXT_TOKENS: "64000",
+        CLAUDE_CODE_DISABLE_1M_CONTEXT: "0",
+        SLASH_COMMAND_TOOL_CHAR_BUDGET: "12000",
+      },
+    });
     await claudeAdapter.enable(enableInput());
     await claudeAdapter.enable(enableInput({ model: FAST, pinModel: true }));
     assert.equal(readSettings().env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, "262144");
     await claudeAdapter.disable();
     assert.equal(readSettings().env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, "64000");
     assert.equal(readSettings().env.CLAUDE_CODE_DISABLE_1M_CONTEXT, "0");
+    assert.equal(readSettings().env.SLASH_COMMAND_TOOL_CHAR_BUDGET, "12000");
   });
 
   for (const window of [undefined, null, 0, -1, NaN, Infinity, 1.5, "1000000"]) {
@@ -894,6 +905,8 @@ describe("claude context parity", () => {
         settingsPath: settingsPath(),
       });
       assert.equal(settings.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, "");
+      // Claude Code then assumes 200k, a 6,000-char skill list; the budget holds without a window.
+      assert.equal(settings.env.SLASH_COMMAND_TOOL_CHAR_BUDGET, "30000");
       seed({ env: { CLAUDE_CODE_MAX_CONTEXT_TOKENS: "200000" } });
       await claudeAdapter.enable(enableInput({ catalog: invalid }));
       assert.equal(readSettings().env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, "");
@@ -1545,6 +1558,7 @@ describe("claude sessionLaunch", () => {
     assert.equal(settings.env.ANTHROPIC_BASE_URL, "https://api.aiand.com");
     assert.equal(settings.env.CLAUDE_CODE_ATTRIBUTION_HEADER, "0");
     assert.equal(settings.env.CLAUDE_CODE_DISABLE_1M_CONTEXT, "1");
+    assert.equal(settings.env.SLASH_COMMAND_TOOL_CHAR_BUDGET, "30000");
     // No telemetry, feature-flag or update traffic to Anthropic; WebFetch's check stays.
     assert.equal(settings.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, "1");
     assert.equal(settings.skipWebFetchPreflight, undefined);

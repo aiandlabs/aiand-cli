@@ -205,6 +205,14 @@ What else `on` changes:
   may keep its built-in window for model ids it recognizes as Claude models;
   see its
   [context override rules](https://code.claude.com/docs/en/model-config#which-ids-claude_code_max_context_tokens-applies-to).
+  For a window above 200k, Claude Code notes at start that
+  `CLAUDE_CODE_DISABLE_1M_CONTEXT` is set but its 200K limit isn't enforced;
+  that is expected, since the catalog window applies instead.
+- **Skill list.** `SLASH_COMMAND_TOOL_CHAR_BUDGET=30000` gives Claude Code's
+  skill list the room it gives Anthropic's own 1M models. Otherwise Claude
+  Code sizes the list at 1% of the context window (6,000 characters at 200k),
+  and past that lists your skills by name only, without the descriptions it
+  uses to pick them.
 - **Attribution header.** It is turned off, since ai& would otherwise pass it
   to the model as prompt text.
 - **`/model`.** It lists every ai& model. Claude Code only discovers gateway
