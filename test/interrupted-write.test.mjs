@@ -92,10 +92,26 @@ const PREEXISTING_PI_SETTINGS = `{
   "defaultProvider": "openai"
 }
 `;
+const PREEXISTING_OMP_MODELS = `# Keep the user's providers and credentials, including these comments.
+providers:
+  openai:
+    name: OpenAI
+    baseUrl: https://api.openai.com/v1
+    apiKey: sk-user-openai # retained credential
+`;
+const PREEXISTING_OMP_CONFIG = `# Keep the user's default model and bash rules.
+modelRoles:
+  default: anthropic/claude-haiku-4-5 # retained default
+bash: # user shell policy
+  patterns:
+    - match: "echo *"
+      approval: prompt
+`;
 const USER_NOTES = Buffer.from("Codex notes that aiand does not manage.\n", "utf8");
 const OPENCODE_USER_NOTES = Buffer.from("OpenCode notes that aiand does not manage.\n", "utf8");
 const CLAUDE_USER_NOTES = Buffer.from("Claude Code notes that aiand does not manage.\n", "utf8");
 const PI_USER_NOTES = Buffer.from("Pi notes that aiand does not manage.\n", "utf8");
+const OMP_USER_NOTES = Buffer.from("Oh My Pi notes that aiand does not manage.\n", "utf8");
 const SENTINEL = Buffer.from([0, 255, 1, 254, 2, 253, 10, 13, 0]);
 const CODEX_SPEC = {
   id: "codex",
@@ -136,7 +152,18 @@ const PI_SPEC = {
   notes: PI_USER_NOTES,
   stub: "printf 'pi 0.87.1\\n'",
 };
-const SPECS = [CODEX_SPEC, OPENCODE_SPEC, CLAUDE_SPEC, PI_SPEC];
+const OMP_SPEC = {
+  id: "omp",
+  label: "Oh My Pi",
+  managedHome: [".omp", "agent"],
+  managedFiles: [
+    { name: "models.yml", preexisting: PREEXISTING_OMP_MODELS },
+    { name: "config.yml", preexisting: PREEXISTING_OMP_CONFIG },
+  ],
+  notes: OMP_USER_NOTES,
+  stub: "printf 'omp 18.4.4\\n'",
+};
+const SPECS = [CODEX_SPEC, OPENCODE_SPEC, CLAUDE_SPEC, PI_SPEC, OMP_SPEC];
 
 const scratch = withTestEnv("aiand-interrupted-write-", () => {});
 let fixedAssets;
@@ -199,9 +226,12 @@ function environment(paths) {
     CODEX_HOME: undefined,
     CI: "1",
     CLAUDECODE: undefined,
+    OMP_PROFILE: undefined,
     OPENCODE: undefined,
     PI_CODING_AGENT_DIR: undefined,
     PI_CODING_AGENT_SESSION_DIR: undefined,
+    PI_CONFIG_DIR: undefined,
+    XDG_DATA_HOME: undefined,
     PATH: hermeticPath(paths.bin, "/usr/bin", "/bin"),
   });
 }
@@ -277,6 +307,9 @@ async function resetFixture(root, spec, verb) {
     `${JSON.stringify(
       {
         createdAt: CREATED_AT,
+        // Keep custom-gateway OMP routing recognizable after models.yml publishes
+        // and before this on's added.json replaces the prior publication record.
+        ...(spec.id === "omp" ? { added: { wroteBaseUrl: `${CLOSED_URL}/v1` } } : {}),
         files: paths.managedFiles.map((file) => ({
           path: file.path,
           backupPath: file.backupPath,
@@ -668,6 +701,15 @@ async function recordControl(root, spec, verb) {
         final.files.get(normalized(root, file.path)),
         Buffer.from(file.preexisting),
         `Pi uninterrupted off restores exact pre-existing ${file.name} bytes`,
+      );
+    }
+  }
+  if (spec.id === "omp" && verb === "off") {
+    for (const file of paths.managedFiles) {
+      assertGeneration(
+        final.files.get(normalized(root, file.path)),
+        Buffer.from(file.preexisting),
+        `Oh My Pi uninterrupted off restores exact pre-existing ${file.name} bytes`,
       );
     }
   }
