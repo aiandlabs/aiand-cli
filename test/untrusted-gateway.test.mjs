@@ -124,10 +124,14 @@ const JSON_FAILURE_SCENARIOS = [
 ];
 const JSON_FAILURE_MARKER = "fixture-body-must-not-leak";
 
-async function runJsonScenario(scenario, args, tag, { withKey = false } = {}) {
+async function runJsonScenario(
+  scenario,
+  args,
+  tag,
+  { withKey = false, timeoutMs, gatewayUrl } = {},
+) {
   const dir = mkdtempSync(join(sandbox.dir, `${tag}-`));
-  let outcome;
-  await withMockGateway(async ({ url }) => {
+  const execute = async (url) => {
     const baseUrl = scenario === "happy" ? url : `${url}/stub/${scenario}`;
     const result = await runCli(args, {
       env: childEnv(
@@ -136,8 +140,14 @@ async function runJsonScenario(scenario, args, tag, { withKey = false } = {}) {
         withKey ? { AIAND_API_KEY: FAKE_API_KEY, AIAND_ALLOW_KEY_TO: new URL(baseUrl).origin } : {},
       ),
       stdin: "ignore",
+      timeoutMs,
     });
-    outcome = { dir, result };
+    return { dir, result };
+  };
+  if (gatewayUrl !== undefined) return execute(gatewayUrl);
+  let outcome;
+  await withMockGateway(async ({ url }) => {
+    outcome = await execute(url);
   });
   return outcome;
 }
@@ -164,7 +174,7 @@ function assertNeutralBadGateway(result, label) {
   );
   assert.doesNotMatch(
     output,
-    /Unexpected error:|SyntaxError|TypeError|AbortError|fetch failed|other side closed|terminated/i,
+    /Unexpected error:|SyntaxError|TypeError|TimeoutError|AbortError|fetch failed|other side closed|terminated/i,
     `${label}: a raw parse or body-read exception escaped`,
   );
   assert.equal(output.includes(JSON_FAILURE_MARKER), false, `${label}: response contents leaked`);
@@ -260,6 +270,63 @@ describe("bounded successful JSON gateway bodies", () => {
     assertNoFakeKey(run.result, "valid run");
     assert.equal(run.result.code, 0, run.result.stderr);
     assert.equal(run.result.stdout, "echo:meta/muse-spark-open\n");
+  });
+
+  test("slow JSON and SSE replies terminate within the test deadline", async () => {
+    await withMockGateway(async ({ url }) => {
+      const common = { gatewayUrl: url, timeoutMs: 45_000 };
+      const [models, nonStreaming, streaming, status] = await Promise.all([
+        runJsonScenario("json-stalled", ["models", "--json"], "json-stalled-models", common),
+        runJsonScenario(
+          "json-stalled",
+          ["run", "--no-stream", "-m", "openai/gpt-5", "hi"],
+          "json-stalled-completion",
+          { ...common, withKey: true },
+        ),
+        runJsonScenario(
+          "sse-stalled",
+          ["run", "--json", "-m", "openai/gpt-5", "hi"],
+          "sse-stalled-completion",
+          { ...common, withKey: true },
+        ),
+        runJsonScenario("json-stalled", ["status", "--json"], "json-stalled-status", {
+          ...common,
+          withKey: true,
+        }),
+      ]);
+
+      for (const [outcome, label] of [
+        [models, "stalled JSON models"],
+        [nonStreaming, "stalled JSON completion"],
+        [streaming, "stalled SSE completion"],
+      ]) {
+        assertNeutralBadGateway(outcome.result, label);
+      }
+      for (const name of ["model-catalog.json", "model-catalog-scoped.json"]) {
+        assert.equal(
+          existsSync(join(models.dir, "config", name)),
+          false,
+          `stalled JSON models: ${name} must not be left behind`,
+        );
+      }
+
+      assertNoFakeKey(status.result, "stalled JSON status");
+      const statusOutput = `${status.result.stdout}${status.result.stderr}`;
+      assert.equal(status.result.code, 0, `stalled JSON status: ${statusOutput}`);
+      assert.doesNotMatch(
+        statusOutput,
+        /Unexpected error:|SyntaxError|TypeError|TimeoutError|AbortError|fetch failed|other side closed|terminated/i,
+        "stalled JSON status: a raw body-read exception escaped",
+      );
+      assert.equal(
+        statusOutput.includes(JSON_FAILURE_MARKER),
+        false,
+        "stalled JSON status: response contents leaked",
+      );
+      const report = JSON.parse(status.result.stdout);
+      assert.equal(report.auth.signed_in, false);
+      assert.equal(report.auth.reachable, false);
+    });
   });
 });
 
