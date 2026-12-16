@@ -1,7 +1,8 @@
 import { type SpawnSyncOptionsWithStringEncoding, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { chmod } from "node:fs/promises";
+import { chmod, lstat } from "node:fs/promises";
+import { dirname } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import type { Model } from "../../api/models.js";
@@ -278,6 +279,10 @@ export async function replaceCopilotAppModels(
   providerId: string,
   models: readonly CopilotAppModel[],
 ): Promise<void> {
+  const [database, directory] = await Promise.all([lstat(dbPath), lstat(dirname(dbPath))]);
+  if (!database.isFile() || !directory.isDirectory()) {
+    throw new Error("The Copilot app's provider database is not a regular file.");
+  }
   await execCopilotSql(dbPath, copilotModelReplacement(providerId, models));
 }
 

@@ -322,7 +322,8 @@ async function probe(): Promise<ProbeResult> {
 
 async function ownedPickerInspection(allowedCatalog: readonly Model[]) {
   const recordedId = (await getAddedState<CopilotAppRecord>(COPILOT_APP_ID))?.providerId;
-  const provider = await findAppProvider(recordedId, { strictSchema: recordedId !== undefined });
+  if (!recordedId) return undefined;
+  const provider = await findAppProvider(recordedId, { strictSchema: true });
   if (!provider) return undefined;
   const rows = await readCopilotAppModels(copilotDataDbPath(), provider.id);
   return { providerId: provider.id, ...compareCopilotAppModels(rows, allowedCatalog) };
