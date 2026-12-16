@@ -16,8 +16,12 @@ import {
   enableInput as baseEnableInput,
   catalogModel,
   cliEnv,
+  FAKE_API_KEY,
+  hermeticPath,
+  plantStub,
   runCli,
   withFetch,
+  withMockGateway,
   withTestEnv,
 } from "./helpers.mjs";
 
@@ -2605,5 +2609,91 @@ describe("opencode snapshot round-trip", () => {
     assert.equal(restored, true);
     assert.equal(readFileSync(configPath(), "utf8"), original);
     assert.equal(await hasSnapshot("opencode"), false);
+  });
+});
+
+describe("opencode real CLI JSONC integration", () => {
+  // Known defect: `on` replaces the whole pre-existing permission object,
+  // dropping this fixture's inline comment before `off` can restore its bytes.
+  test.todo("aiand opencode on/off preserve user JSONC through dist/index.js", async () => {
+    const root = join(home(), "isolated-cli-jsonc");
+    const isolatedHome = join(root, "home");
+    const isolatedConfig = join(root, "config");
+    const stubBin = join(root, "bin");
+    const cwd = join(root, "cwd");
+    const file = join(isolatedHome, ".config", "opencode", "opencode.json");
+    rmSync(root, { recursive: true, force: true });
+    mkdirSync(dirname(file), { recursive: true });
+    mkdirSync(isolatedConfig, { recursive: true });
+    mkdirSync(cwd, { recursive: true });
+    plantStub(stubBin, "opencode");
+
+    const original = `{
+  // The user's model must stay unpinned.
+  "model": "sibling/user\\"model",
+  "provider": {
+    // A sibling provider is user-owned too.
+    "sibling": {
+      "npm": "@ai-sdk/openai-compatible",
+      "options": {
+        "baseURL": "https://user.invalid/v1",
+        "apiKey": "sibling-not-a-real-key",
+      },
+    },
+  },
+  "permission": {
+    // Keep this comment inside the user's permission object.
+    "edit": "ask",
+    "read": { "/notes/**": "allow" },
+  },
+  "escaped": "quote: \\" slash: \\\\ // ,} /* not a comment */",
+  "theme": "dark",
+}
+`;
+    writeFileSync(file, original);
+
+    await withMockGateway(async ({ url }) => {
+      const env = cliEnv({
+        AIAND_HOME: isolatedHome,
+        HOME: isolatedHome,
+        USERPROFILE: isolatedHome,
+        AIAND_CONFIG_DIR: isolatedConfig,
+        AIAND_BASE_URL: url,
+        AIAND_AUTH_URL: url,
+        AIAND_ALLOW_KEY_TO: url,
+        AIAND_API_KEY: FAKE_API_KEY,
+        PATH: hermeticPath(stubBin, "/usr/bin", "/bin"),
+        NO_COLOR: "1",
+      });
+
+      const on = await runCli(["opencode", "on"], { env, cwd });
+      assert.equal(on.code, 0, on.stderr);
+      const routedText = readFileSync(file, "utf8");
+      const routed = parseJsonc(routedText);
+      assert.equal(routed.model, 'sibling/user"model');
+      assert.ok(routed.provider.aiand);
+      assert.equal(routed.provider.aiand.options.apiKey, FAKE_API_KEY);
+      assert.equal(routed.provider.aiand.options.baseURL, `${url}/v1`);
+      assert.deepEqual(routed.provider.sibling, {
+        npm: "@ai-sdk/openai-compatible",
+        options: { baseURL: "https://user.invalid/v1", apiKey: "sibling-not-a-real-key" },
+      });
+      assert.equal(routed.permission.edit, "ask");
+      assert.equal(routed.permission.read["/notes/**"], "allow");
+      assert.equal(routed.escaped, 'quote: " slash: \\ // ,} /* not a comment */');
+      assert.equal(routed.theme, "dark");
+      for (const comment of [
+        "The user's model must stay unpinned.",
+        "A sibling provider is user-owned too.",
+        "Keep this comment inside the user's permission object.",
+      ]) {
+        assert.ok(routedText.includes(comment), `lost comment: ${comment}`);
+      }
+
+      const off = await runCli(["opencode", "off"], { env, cwd });
+      assert.equal(off.code, 0, off.stderr);
+      assert.equal(readFileSync(file, "utf8"), original);
+      assert.equal(parseJsonc(readFileSync(file, "utf8")).provider.aiand, undefined);
+    });
   });
 });
