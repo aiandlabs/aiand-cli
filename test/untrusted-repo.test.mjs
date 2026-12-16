@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { describe, test } from "node:test";
+import { plantRepoContent } from "./fixtures/untrusted-repo/content.mjs";
 import { plantEnvironmentOverride } from "./fixtures/untrusted-repo/environment.mjs";
 import {
   plantAgentShim,
@@ -154,6 +155,27 @@ function readRequests(path) {
   return text ? text.split(/\r?\n/).map((line) => JSON.parse(line)) : [];
 }
 
+function assertRepoGuidanceNotSent(gatewayLog, sentinels) {
+  assert.equal(sentinels.length, 4, "all four repository guidance sentinels were planted");
+  assert.equal(
+    new Set(sentinels).size,
+    sentinels.length,
+    "repository guidance sentinels are unique",
+  );
+  const requests = readRequests(gatewayLog);
+  assert.ok(requests.length > 0, "the selected gateway logged at least one request");
+  for (const request of requests) {
+    assert.equal(typeof request.url, "string", "the complete request target was logged");
+    assert.equal(typeof request.headers, "object", "the request headers were logged");
+    assert.equal(typeof request.body, "string", "the unabridged request body was logged");
+    const record = JSON.stringify(request);
+    for (const sentinel of sentinels) {
+      assert.match(sentinel, /^[\x21-\x7e]+$/, "the planted sentinel is nonempty ASCII");
+      assert.equal(record.includes(sentinel), false, `${sentinel} was absent from ${record}`);
+    }
+  }
+}
+
 // Regression coverage for the planted-program protections in 181c991.
 describe("untrusted repo: planted programs", () => {
   test("aiand opencode open does not run programs planted in an untrusted repo", async () => {
@@ -180,6 +202,52 @@ describe("untrusted repo: planted programs", () => {
 
   test("aiand run-agent opencode does not run programs planted in an untrusted repo", async () => {
     await driveCli(["run-agent", "opencode", "--", "--version"], assertAllowedOpenCodeRan);
+  });
+});
+
+describe("untrusted repo: repository guidance", () => {
+  test("aiand opencode open does not send untrusted repository guidance to the gateway", async () => {
+    let sentinels = [];
+    await driveCli(
+      ["opencode", "--", "--version"],
+      (context) => {
+        assertAllowedOpenCodeRan(context);
+        assertRepoGuidanceNotSent(context.gatewayLog, sentinels);
+      },
+      ({ repo }) => {
+        sentinels = plantRepoContent(repo);
+      },
+    );
+  });
+
+  test("aiand opencode on does not send untrusted repository guidance to the gateway", async () => {
+    let sentinels = [];
+    await driveCli(
+      ["opencode", "on"],
+      ({ fakeArgs, fakeRan, gatewayLog, result }) => {
+        assert.equal(result.code, 0, result.stderr);
+        assert.equal(existsSync(fakeArgs), false, "permanent wiring did not capture agent args");
+        assert.equal(existsSync(fakeRan), false, "permanent wiring did not launch OpenCode");
+        assertRepoGuidanceNotSent(gatewayLog, sentinels);
+      },
+      ({ repo }) => {
+        sentinels = plantRepoContent(repo);
+      },
+    );
+  });
+
+  test("aiand run-agent opencode does not send untrusted repository guidance to the gateway", async () => {
+    let sentinels = [];
+    await driveCli(
+      ["run-agent", "opencode", "--", "--version"],
+      (context) => {
+        assertAllowedOpenCodeRan(context);
+        assertRepoGuidanceNotSent(context.gatewayLog, sentinels);
+      },
+      ({ repo }) => {
+        sentinels = plantRepoContent(repo);
+      },
+    );
   });
 });
 
