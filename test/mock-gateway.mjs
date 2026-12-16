@@ -37,7 +37,8 @@
 //                        and carries public-only models.
 //   /stub/json-oversized/* /v1/models and non-streaming completions answer with
 //                        finite valid JSON larger than 8 MiB.
-//   /stub/json-clean-truncated/* the same endpoints cleanly end a JSON prefix.
+//   /stub/json-clean-truncated/* /api/user, /auth/device/code, /v1/models and
+//                        non-streaming completions cleanly end a JSON prefix.
 //   /stub/json-transport-truncated/* the same endpoints declare more bytes than
 //                        they supply before closing the socket.
 //   /stub/json-stalled/* identity, catalog and non-streaming completion bodies
@@ -804,7 +805,14 @@ function handle(req, res) {
 
   if (rest === "/api/user" || rest === "/api/orgs") {
     const isUser = rest === "/api/user";
-    if (scenario === "json-stalled" && replyJsonFailure(res, scenario, false)) return;
+    if (
+      (scenario === "json-stalled" ||
+        (isUser &&
+          (scenario === "json-clean-truncated" || scenario === "json-transport-truncated"))) &&
+      replyJsonFailure(res, scenario, false)
+    ) {
+      return;
+    }
     if (scenario === "429") return reply429(res);
     if (scenario === "401") return reply401(res);
     if (scenario === "401-then-200") {
@@ -823,6 +831,12 @@ function handle(req, res) {
   if (rest === "/auth/device/code" && req.method === "POST") {
     handleBody(req, () => {
       if (res.writableEnded) return;
+      if (
+        (scenario === "json-clean-truncated" || scenario === "json-transport-truncated") &&
+        replyJsonFailure(res, scenario, false)
+      ) {
+        return;
+      }
       reply(res, 200, {
         device_code: reflection ? REFLECTED_DEVICE_CANARY : "dc-mock-device",
         user_code: "BCDF-GHJK",

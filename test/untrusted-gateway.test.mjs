@@ -144,7 +144,7 @@ async function runJsonScenario(
   scenario,
   args,
   tag,
-  { withKey = false, timeoutMs, gatewayUrl } = {},
+  { withKey = false, timeoutMs, gatewayUrl, input } = {},
 ) {
   const dir = mkdtempSync(join(sandbox.dir, `${tag}-`));
   const execute = async (url) => {
@@ -155,7 +155,8 @@ async function runJsonScenario(
         baseUrl,
         withKey ? { AIAND_API_KEY: FAKE_API_KEY, AIAND_ALLOW_KEY_TO: new URL(baseUrl).origin } : {},
       ),
-      stdin: "ignore",
+      input,
+      stdin: input === undefined ? "ignore" : "pipe",
       timeoutMs,
     });
     return { dir, result };
@@ -225,6 +226,38 @@ describe("bounded successful JSON gateway bodies", () => {
           `${runLabel}: ${name} must not be left behind`,
         );
       }
+    }
+  });
+
+  test("pasted and device login reject invalid JSON without storing credentials", async () => {
+    for (const scenario of ["json-clean-truncated", "json-transport-truncated"]) {
+      const pastedLabel = `${scenario} login --with-token`;
+      const pasted = await runJsonScenario(
+        scenario,
+        ["login", "--with-token"],
+        `${scenario}-login-with-token`,
+        { input: `${FAKE_API_KEY}\n`, timeoutMs: 45_000 },
+      );
+      assertNeutralBadGateway(pasted.result, pastedLabel);
+      assert.deepEqual(
+        readdirSync(pasted.dir),
+        [],
+        `${pastedLabel}: failed sign-in created files in the fresh CLI-owned tree`,
+      );
+
+      const deviceLabel = `${scenario} device login --json`;
+      const device = await runJsonScenario(
+        scenario,
+        ["login", "--json"],
+        `${scenario}-device-login`,
+        { timeoutMs: 45_000 },
+      );
+      assertNeutralBadGateway(device.result, deviceLabel);
+      assert.deepEqual(
+        readdirSync(device.dir),
+        [],
+        `${deviceLabel}: failed sign-in created files in the fresh CLI-owned tree`,
+      );
     }
   });
 
