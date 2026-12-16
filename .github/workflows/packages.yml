@@ -84,13 +84,6 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run build
       - run: node scripts/build-prebuilt.mjs .scratch/prebuilt
-      - name: Check the prebuilt executable
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $version = (node -p "require('./package.json').version").Trim()
-          $actual = (& ".scratch/prebuilt/aiand-win32-${{ matrix.arch }}.exe" --version).Trim()
-          if ($actual -ne $version) { throw "prebuilt --version is '$actual', expected '$version'" }
       - name: Build the MSI and the MSIX
         shell: pwsh
         run: |
@@ -105,6 +98,7 @@ jobs:
       # msiexec as Intune, Configuration Manager and Group Policy software
       # installation run it: per machine, silent, no restart.
       - name: Install, check and remove the MSI
+        timeout-minutes: 10
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -165,6 +159,13 @@ jobs:
           Remove-AppxPackage -Package $package.PackageFullName
           if (Get-AppxPackage -Name 'aiand.cli') { throw 'Remove-AppxPackage left aiand.cli' }
           Write-Output "MSIX install, policy and removal: ok"
+      - name: Check the prebuilt executable
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (node -p "require('./package.json').version").Trim()
+          $actual = (& ".scratch/prebuilt/aiand-win32-${{ matrix.arch }}.exe" --version).Trim()
+          if ($actual -ne $version) { throw "prebuilt --version is '$actual', expected '$version'" }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: prebuilt-win32-${{ matrix.arch }}
