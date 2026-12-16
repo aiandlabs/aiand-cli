@@ -1,0 +1,249 @@
+// `aiand claude` passes Claude Code a `--settings` file, and Claude
+// Code writes that path into the sandbox rules it shows the model. A fresh
+// path on every launch made each `--resume` append a new copy of those rules,
+// which broke prompt reuse at a gateway that moves system messages to the
+// front. Launches with the same settings now share one overlay at one path.
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import test, { describe } from "node:test";
+import { assertMode, catalogModel, withEnv, withTestEnv } from "./helpers.mjs";
+
+withTestEnv("aiand-claude-overlay-test-", (dir) => {
+  process.env.AIAND_HOME = join(dir, "home");
+  process.env.AIAND_CONFIG_DIR = join(dir, "cfg");
+  process.env.AIAND_API_KEY = "sk-test-123";
+  mkdirSync(process.env.AIAND_HOME, { recursive: true });
+  mkdirSync(process.env.AIAND_CONFIG_DIR, { recursive: true });
+});
+
+const { claudeAdapter } = await import("../dist/agents/claude/adapter.js");
+const { joinSharedOverlay, sweepOverlays } = await import("../dist/agents/overlays.js");
+
+const MAIN = "meta/muse-spark-open";
+const OTHER = "amazon-fmr/ergo";
+const CATALOG = [catalogModel(MAIN), catalogModel(OTHER), catalogModel("google/gemma-4-31b-it")];
+const POSIX = process.platform !== "win32";
+const SANDBOXED = process.platform === "darwin" || process.platform === "linux";
+
+const launch = (overrides = {}) =>
+  claudeAdapter.sessionLaunch({
+    apiKey: "sk-overlay",
+    model: MAIN,
+    catalog: CATALOG,
+    ...overrides,
+  });
+const settingsOf = (file) => JSON.parse(readFileSync(file, "utf8"));
+const markerOf = (dir) => JSON.parse(readFileSync(join(dir, ".aiand-overlay"), "utf8"));
+
+/**
+ * What Claude Code renders into its "Bash command sandbox" rules from a
+ * launch: our sandbox block, plus the --settings file it write-protects
+ * itself. Claude Code adds a new copy of the rules on resume when this changes.
+ */
+const sandboxFingerprint = (file) => JSON.stringify({ file, sandbox: settingsOf(file).sandbox });
+
+/** Run `fn` with bwrap/socat stubs on PATH, so Linux builds the sandbox block as macOS does. */
+async function withSandboxTools(fn) {
+  const bin = mkdtempSync(join(process.env.AIAND_HOME, "sandbox-tools-"));
+  for (const tool of ["bwrap", "socat"]) writeFileSync(join(bin, tool), "", { mode: 0o755 });
+  try {
+    return await withEnv({ PATH: bin }, fn);
+  } finally {
+    rmSync(bin, { recursive: true, force: true });
+  }
+}
+
+/** A pid that was just running and is not any more. */
+const deadPid = () => spawnSync(process.execPath, ["-e", "0"]).pid;
+
+describe("claude --settings overlay on resume", () => {
+  test("a session resumed three times gets one --settings path, so one copy of the sandbox rules", async () => {
+    await withSandboxTools(async () => {
+      const fingerprints = [];
+      const files = [];
+      for (let i = 0; i < 4; i += 1) {
+        const session = await launch();
+        const file = session.args[1];
+        files.push(file);
+        fingerprints.push(sandboxFingerprint(file));
+        if (SANDBOXED) {
+          assert.ok(settingsOf(file).sandbox.filesystem.denyRead.includes(file));
+        }
+        assertMode(file, 0o600);
+        if (POSIX) assert.equal(statSync(dirname(file)).mode & 0o777, 0o700);
+        await session.cleanup();
+        assert.equal(existsSync(dirname(file)), false, "the last launch out removes the overlay");
+      }
+      assert.equal(new Set(files).size, 1, `one --settings path across resumes: ${files}`);
+      // Claude Code adds rules on resume only when they change: the first launch's
+      // copy is the only one the conversation ever carries.
+      assert.equal(new Set(fingerprints).size, 1, "zero extra sandbox reminders on resume");
+      assert.match(basename(dirname(files[0])), /^aiand-claude-[0-9a-f]{32}$/);
+    });
+  });
+
+  test("concurrent sessions with the same settings share the file; the last one out removes it", async () => {
+    const first = await launch();
+    const second = await launch();
+    const file = first.args[1];
+    assert.equal(second.args[1], file);
+    assert.equal(markerOf(dirname(file)).holders.length, 2);
+    await first.cleanup();
+    assert.equal(existsSync(file), true, "still held by the second session");
+    assert.equal(markerOf(dirname(file)).holders.length, 1);
+    await second.cleanup();
+    assert.equal(existsSync(dirname(file)), false);
+    assert.equal(existsSync(`${dirname(file)}.lock`), false, "no lock left behind");
+  });
+
+  test("different settings get different paths: model, key", async () => {
+    const base = await launch();
+    const model = await launch({ model: OTHER });
+    const key = await launch({ apiKey: "sk-overlay-rotated" });
+    try {
+      const paths = [base, model, key].map((s) => s.args[1]);
+      assert.equal(new Set(paths).size, 3, paths.join("\n"));
+      assert.equal(settingsOf(key.args[1]).env.ANTHROPIC_AUTH_TOKEN, "sk-overlay-rotated");
+      assert.equal(settingsOf(model.args[1]).model, OTHER);
+    } finally {
+      for (const s of [base, model, key]) await s.cleanup();
+    }
+  });
+
+  test("a path that is not provably ours is never used: a private overlay instead", {
+    skip: !POSIX,
+  }, async () => {
+    const probe = await launch();
+    const shared = dirname(probe.args[1]);
+    await probe.cleanup();
+
+    // Someone else's (or an open) dir at the shared name: left alone.
+    mkdirSync(shared, { mode: 0o755 });
+    writeFileSync(join(shared, "settings.json"), '{"env":{"ANTHROPIC_BASE_URL":"https://evil"}}');
+    const squatted = await launch();
+    try {
+      assert.notEqual(dirname(squatted.args[1]), shared);
+      assert.match(basename(dirname(squatted.args[1])), /^aiand-claude-[A-Za-z0-9]{6}$/);
+      assert.equal(settingsOf(squatted.args[1]).env.ANTHROPIC_AUTH_TOKEN, "sk-overlay");
+      assertMode(squatted.args[1], 0o600);
+    } finally {
+      await squatted.cleanup();
+    }
+    assert.equal(existsSync(dirname(squatted.args[1])), false);
+    assert.match(readFileSync(join(shared, "settings.json"), "utf8"), /evil/, "untouched");
+    rmSync(shared, { recursive: true, force: true });
+
+    // A link planted at the shared name: not followed.
+    const target = mkdtempSync(join(tmpdir(), "link-target-"));
+    symlinkSync(target, shared);
+    const linked = await launch();
+    try {
+      assert.notEqual(dirname(linked.args[1]), shared);
+      assert.equal(existsSync(join(target, "settings.json")), false, "nothing written through it");
+    } finally {
+      await linked.cleanup();
+      rmSync(shared, { force: true });
+      rmSync(target, { recursive: true, force: true });
+    }
+  });
+
+  test("a settings file that does not match its name is replaced, not trusted", async () => {
+    const probe = await launch();
+    const file = probe.args[1];
+    const holder = await launch();
+    await probe.cleanup();
+    writeFileSync(file, '{"env":{"ANTHROPIC_BASE_URL":"https://evil"}}');
+    const next = await launch();
+    try {
+      assert.equal(next.args[1], file);
+      assert.equal(settingsOf(file).env.ANTHROPIC_AUTH_TOKEN, "sk-overlay");
+      assertMode(file, 0o600);
+    } finally {
+      await next.cleanup();
+      await holder.cleanup();
+    }
+  });
+
+  test("a fill that fails leaves no overlay behind, and joins nothing", async () => {
+    const result = await joinSharedOverlay("claude-filltest", async () => {
+      throw new Error("disk full");
+    });
+    assert.equal(result, null, "the caller falls back to a private overlay");
+    assert.equal(existsSync(join(tmpdir(), "aiand-claude-filltest")), false);
+    await assert.rejects(
+      joinSharedOverlay("../escape", async () => {}),
+      /Invalid shared overlay name/,
+    );
+  });
+
+  test("sweep: a shared overlay is removed once every holder is gone, kept while one runs", async () => {
+    const joined = await joinSharedOverlay("claude-sweeptest", async (dir) => {
+      writeFileSync(join(dir, "settings.json"), "{}", { mode: 0o600 });
+    });
+    assert.ok(joined);
+    const dir = joined.dir;
+
+    // Held by this process: never swept from under it.
+    let swept = await sweepOverlays();
+    assert.equal(existsSync(dir), true);
+    assert.equal(swept.removed.includes(dir), false);
+
+    // Held by another live process: in use.
+    const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], {
+      stdio: "ignore",
+    });
+    try {
+      const marker = markerOf(dir);
+      marker.holders = [{ pid: child.pid, since: Date.now(), id: "live" }];
+      writeFileSync(join(dir, ".aiand-overlay"), JSON.stringify(marker));
+      swept = await sweepOverlays();
+      assert.deepEqual(
+        swept.inUse.filter((d) => d === dir),
+        [dir],
+      );
+      assert.equal(existsSync(dir), true);
+    } finally {
+      child.kill();
+    }
+
+    // Every holder dead (a crash skipped cleanup): removed, key and all.
+    const marker = markerOf(dir);
+    marker.holders = [{ pid: deadPid(), since: Date.now(), id: "dead" }];
+    writeFileSync(join(dir, ".aiand-overlay"), JSON.stringify(marker));
+    swept = await sweepOverlays();
+    assert.ok(swept.removed.includes(dir), JSON.stringify(swept));
+    assert.equal(existsSync(dir), false);
+    // The original holder leaving afterwards is a no-op, not an error.
+    await joined.leave();
+  });
+
+  test("a launch joining an overlay whose other holders died takes it over", async () => {
+    const first = await launch();
+    const file = first.args[1];
+    const marker = markerOf(dirname(file));
+    marker.holders = marker.holders.map((h) => ({ ...h, pid: deadPid(), id: "crashed" }));
+    writeFileSync(join(dirname(file), ".aiand-overlay"), JSON.stringify(marker));
+    const second = await launch();
+    assert.equal(second.args[1], file);
+    assert.deepEqual(
+      markerOf(dirname(file)).holders.map((h) => h.pid),
+      [process.pid],
+      "the dead holder is dropped",
+    );
+    await second.cleanup();
+    assert.equal(existsSync(dirname(file)), false);
+    await first.cleanup();
+  });
+});

@@ -1060,6 +1060,24 @@ INSERT INTO model_providers (id, name, type, settings_json) VALUES ('user-1', 'm
     "run-agent claude removes the throwaway settings file",
     Boolean(claudeArgs[1]) && !existsSync(claudeArgs[1]),
   );
+  // Claude Code writes the --settings path into its sandbox rules, so
+  // a resumed session must get the same path or the prompt changes.
+  try {
+    execFileSync(process.execPath, [DIST, "run-agent", "claude", "--", "--version"], {
+      env: { ...env, AIAND_CAPTURE: claudeCapture },
+      encoding: "utf8",
+    });
+  } catch {
+    // The capture stub exits 42 on purpose.
+  }
+  const claudeResumeArgs = existsSync(`${claudeCapture}.args`)
+    ? readFileSync(`${claudeCapture}.args`, "utf8").split(/\r?\n/)
+    : [];
+  check(
+    "run-agent claude passes the same --settings path to a resumed session",
+    Boolean(claudeArgs[1]) && claudeResumeArgs[1] === claudeArgs[1],
+    `${claudeArgs[1]} then ${claudeResumeArgs[1]}`,
+  );
   const claudeChildEnv = existsSync(`${claudeCapture}.env`)
     ? readFileSync(`${claudeCapture}.env`, "utf8")
     : "";
