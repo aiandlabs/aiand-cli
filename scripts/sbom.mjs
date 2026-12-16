@@ -26,14 +26,16 @@ const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/;
 
 /**
  * A value from package.json, the lockfile or npm, fit to quote in a message
- * that reaches a terminal: printable ASCII only (anything else as \u{…}),
- * at most 120 characters.
+ * that reaches a terminal or the Actions log: printable ASCII only (anything
+ * else as \u{…}), no workflow-command markers, at most 120 characters.
  */
 export function shown(value) {
-  const text = String(value).replace(
-    /[^\x20-\x7e]/gu,
-    (c) => `\\u{${c.codePointAt(0).toString(16)}}`,
-  );
+  // "::" and "##[" as release.mjs's releaseErrorValue writes them, so no
+  // quoted value reads as a GitHub Actions workflow command in the log.
+  const text = String(value)
+    .replace(/[^\x20-\x7e]/gu, (c) => `\\u{${c.codePointAt(0).toString(16)}}`)
+    .replaceAll("::", "\\u003a\\u003a")
+    .replaceAll("##[", "\\u0023\\u0023\\u005b");
   return text.length > 120 ? `${text.slice(0, 120)}…` : text;
 }
 

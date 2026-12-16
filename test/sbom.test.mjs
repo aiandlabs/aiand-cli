@@ -272,3 +272,20 @@ test("the written documents are printable ASCII, and parse back to the same valu
   assert.equal(back.purl, strange.purl);
   assert.equal(back.name, strange.name);
 });
+
+test("quoted values never carry a workflow-command marker", () => {
+  for (const payload of [
+    "::error::x",
+    "::add-mask::y",
+    "::stop-commands::t",
+    "##[group]z",
+    "a:::b",
+  ]) {
+    const out = shown(payload);
+    assert.ok(!out.includes("::") && !out.includes("##["), out);
+  }
+  assert.throws(
+    () => finishSbom(doc({ "bom-ref": "::error::spoofed" }), PKG, { runtime: true }),
+    (err) => !err.message.includes("::"),
+  );
+});
