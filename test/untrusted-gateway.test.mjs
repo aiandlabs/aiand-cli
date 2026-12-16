@@ -31,6 +31,10 @@ const { AGENTS } = await import("../dist/agents/registry.js");
 
 const sandbox = withTestEnv("aiand-untrusted-gateway-", () => {});
 const FAKE_TTY = new URL("./fake-tty.mjs", import.meta.url).href;
+const REDIRECT_USERNAME = "redirect-user";
+const REDIRECT_PASSWORD = "sk-test-redirect-location-password";
+const REDIRECT_USERINFO = `${REDIRECT_USERNAME}:${REDIRECT_PASSWORD}`;
+const REDIRECT_SECRETS = [FAKE_API_KEY, REDIRECT_USERINFO, REDIRECT_USERNAME, REDIRECT_PASSWORD];
 const DEVICE_CANARY = "sk-test-device-error-body-canary";
 const DEVICE_SECRETS = [FAKE_API_KEY, DEVICE_CANARY, "sk-new-mock-token", "rt-new-mock-token"];
 
@@ -59,7 +63,7 @@ function childEnv(dir, baseUrl, extra = {}) {
   });
 }
 
-async function withRedirectPair(fn, { targetHost = "127.0.0.1" } = {}) {
+async function withRedirectPair(fn, { targetHost = "127.0.0.1", targetUserinfo = "" } = {}) {
   const dir = mkdtempSync(join(sandbox.dir, "case-"));
   const targetLog = join(dir, "target-requests.jsonl");
   const target = await startMockGateway({
@@ -72,10 +76,14 @@ async function withRedirectPair(fn, { targetHost = "127.0.0.1" } = {}) {
       targetHost,
       "the target URL matches its listener host",
     );
+    const redirectTarget = targetUserinfo
+      ? target.url.replace("://", `://${targetUserinfo}@`)
+      : target.url;
     redirector = await startMockGateway({
-      args: ["--label", "redirector", "--redirect-to", target.url],
+      args: ["--label", "redirector", "--redirect-to", redirectTarget],
     });
     await fn({ dir, targetLog, redirectUrl: redirector.url });
+    return target.url;
   } finally {
     try {
       await redirector?.stop();
@@ -91,12 +99,18 @@ function targetRequests(targetLog) {
   return raw ? raw.split("\n").map((line) => JSON.parse(line)) : [];
 }
 
-function assertRefusal(result, status, targetLog) {
+function assertRefusal(result, status, targetLog, secrets = [FAKE_API_KEY]) {
   const output = `${result.stdout}${result.stderr}`;
   assert.notEqual(result.code, 0, "the credential-bearing command must fail");
   assert.match(output, new RegExp(`HTTP ${status}\\b`));
   assert.match(output, /refusing to resend credentials/);
-  assert.equal(output.includes(FAKE_API_KEY), false, "the complete fake key must not be printed");
+  for (const secret of secrets) {
+    assert.equal(
+      output.includes(secret),
+      false,
+      "a complete credential canary must not be printed",
+    );
+  }
   assert.deepEqual(targetRequests(targetLog), [], "the redirect target received a request");
 }
 
@@ -138,44 +152,61 @@ function assertDeviceSecretsNotPrinted(result, label) {
   }
 }
 
-describe("credential-bearing gateway redirects", () => {
+describe("redirects to HTTP and userinfo URLs disclose no credential at the target", () => {
   for (const status of [301, 302, 307, 308]) {
-    test(`aiand models refuses HTTP ${status} without forwarding its key`, async () => {
-      await withRedirectPair(async ({ dir, targetLog, redirectUrl }) => {
-        const baseUrl = `${redirectUrl}/stub/redirect-${status}`;
-        const result = await runCli(["models", "--json"], {
-          env: childEnv(dir, baseUrl, {
-            AIAND_API_KEY: FAKE_API_KEY,
-            AIAND_ALLOW_KEY_TO: new URL(baseUrl).origin,
-          }),
-        });
+    for (const targetUserinfo of ["", REDIRECT_USERINFO]) {
+      const locationDescription = targetUserinfo ? " with userinfo in Location" : "";
+      const label = `HTTP ${status}${targetUserinfo ? " userinfo" : ""}`;
 
-        assertRefusal(result, status, targetLog);
+      test(`aiand models refuses HTTP ${status}${locationDescription} without forwarding its key`, async () => {
+        const targetUrl = await withRedirectPair(
+          async ({ dir, targetLog, redirectUrl }) => {
+            const baseUrl = `${redirectUrl}/stub/redirect-${status}`;
+            const result = await runCli(["models", "--json"], {
+              env: childEnv(dir, baseUrl, {
+                AIAND_API_KEY: FAKE_API_KEY,
+                AIAND_ALLOW_KEY_TO: new URL(baseUrl).origin,
+              }),
+            });
+
+            assertRefusal(result, status, targetLog, REDIRECT_SECRETS);
+            assertNoCredentialArtifacts(dir, `models ${label}`, REDIRECT_SECRETS);
+          },
+          { targetUserinfo },
+        );
+        if (targetUserinfo) {
+          assert.equal(new URL(targetUrl).username, "", "the target URL has no username");
+          assert.equal(new URL(targetUrl).password, "", "the target URL has no password");
+        }
       });
-    });
+
+      test(`aiand login --paste refuses HTTP ${status}${locationDescription} without storing or forwarding the pasted key`, async () => {
+        await withRedirectPair(
+          async ({ dir, targetLog, redirectUrl }) => {
+            const baseUrl = `${redirectUrl}/stub/redirect-${status}`;
+            const result = await runCli(["login", "--paste"], {
+              env: childEnv(dir, baseUrl, {
+                AIAND_TEST_FAKE_TTY_STDIN: "1",
+                NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${FAKE_TTY}`]
+                  .filter(Boolean)
+                  .join(" "),
+              }),
+              input: `${FAKE_API_KEY}\r`,
+            });
+
+            assertRefusal(result, status, targetLog, REDIRECT_SECRETS);
+            assertNoCredentialArtifacts(dir, `login --paste ${label}`, REDIRECT_SECRETS);
+            assert.match(result.stderr, /\*+/, "the real paste prompt masks the key");
+            const configDir = join(dir, "config");
+            for (const name of ["config.json", "credentials.json", "credentials-plaintext.json"]) {
+              assert.equal(existsSync(join(configDir, name)), false, `${name} must not be created`);
+            }
+          },
+          { targetUserinfo },
+        );
+      });
+    }
   }
-
-  test("aiand login --paste refuses a redirect without storing or forwarding the pasted key", async () => {
-    await withRedirectPair(async ({ dir, targetLog, redirectUrl }) => {
-      const baseUrl = `${redirectUrl}/stub/redirect-307`;
-      const result = await runCli(["login", "--paste"], {
-        env: childEnv(dir, baseUrl, {
-          AIAND_TEST_FAKE_TTY_STDIN: "1",
-          NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${FAKE_TTY}`]
-            .filter(Boolean)
-            .join(" "),
-        }),
-        input: `${FAKE_API_KEY}\r`,
-      });
-
-      assertRefusal(result, 307, targetLog);
-      assert.match(result.stderr, /\*+/, "the real paste prompt masks the key");
-      const configDir = join(dir, "config");
-      for (const name of ["credentials.json", "credentials-plaintext.json"]) {
-        assert.equal(existsSync(join(configDir, name)), false, `${name} must not be created`);
-      }
-    });
-  });
 });
 
 describe("credential-bearing run/status/on/device requests never follow redirects to another host", () => {
