@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -14,7 +15,11 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { finishSbom, npmCli, sbomNames, writeSboms } from "../scripts/sbom.mjs";
+import { finishSbom, npmCli, sbomNames, shown, writeSboms } from "../scripts/sbom.mjs";
+
+// Real path: on macOS tmpdir() is under /var, itself a link, and writeSboms
+// refuses any link along its output path.
+const TMP = realpathSync(tmpdir());
 
 const PKG = { name: "@aiand/cli", version: "1.2.3" };
 
@@ -98,7 +103,7 @@ test("output that is not a CycloneDX document is refused", () => {
 });
 
 test("writeSboms writes both documents under the release names", () => {
-  const dir = mkdtempSync(join(tmpdir(), "aiand-sbom-"));
+  const dir = mkdtempSync(join(TMP, "aiand-sbom-"));
   try {
     writeFileSync(join(dir, "package.json"), JSON.stringify(PKG));
     const calls = [];
@@ -116,7 +121,7 @@ test("writeSboms writes both documents under the release names", () => {
 });
 
 test("the real npm sbom of this checkout passes: no runtime components, a hashed toolchain", () => {
-  const dir = mkdtempSync(join(tmpdir(), "aiand-sbom-real-"));
+  const dir = mkdtempSync(join(TMP, "aiand-sbom-real-"));
   try {
     const root = join(import.meta.dirname, "..");
     const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
@@ -137,7 +142,7 @@ test("a version that is not x.y.z never becomes a file name", () => {
 });
 
 test("writeSboms writes nothing when package.json's version is not x.y.z", () => {
-  const dir = mkdtempSync(join(tmpdir(), "aiand-sbom-version-"));
+  const dir = mkdtempSync(join(TMP, "aiand-sbom-version-"));
   try {
     writeFileSync(
       join(dir, "package.json"),
@@ -175,7 +180,7 @@ test("writeSboms refuses an output directory that is a symlink", {
   skip:
     process.platform === "win32" && "creating a symlink needs Developer Mode or admin on Windows",
 }, () => {
-  const dir = mkdtempSync(join(tmpdir(), "aiand-sbom-link-"));
+  const dir = mkdtempSync(join(TMP, "aiand-sbom-link-"));
   try {
     writeFileSync(join(dir, "package.json"), JSON.stringify(PKG));
     mkdirSync(join(dir, "target"));
@@ -188,7 +193,7 @@ test("writeSboms refuses an output directory that is a symlink", {
 });
 
 test("writeSboms never overwrites a file already in the output directory", () => {
-  const dir = mkdtempSync(join(tmpdir(), "aiand-sbom-exists-"));
+  const dir = mkdtempSync(join(TMP, "aiand-sbom-exists-"));
   try {
     writeFileSync(join(dir, "package.json"), JSON.stringify(PKG));
     mkdirSync(join(dir, "out"));
@@ -201,6 +206,54 @@ test("writeSboms never overwrites a file already in the output directory", () =>
       /EEXIST/,
     );
     assert.equal(readFileSync(join(dir, "out", sbomNames("1.2.3").runtime), "utf8"), "planted");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("values from the document are quoted as printable ASCII only", () => {
+  const hostile = [
+    "evil\u001b]0;x\u0007@1",
+    "evil\u009b2J@1",
+    "evil\u202e@1",
+    "evil\u007f\u2028@1",
+  ];
+  for (const ref of hostile) {
+    const component = { ...TOOL, "bom-ref": ref };
+    for (const [components, runtime] of [
+      [[component], true],
+      [[{ ...component, purl: "pkg:github/x/y@1" }], false],
+      [[{ ...component, hashes: [] }], false],
+    ]) {
+      assert.throws(
+        () => finishSbom(doc({ components }), PKG, { runtime }),
+        (err) => /^[\x20-\x7e…]*$/u.test(err.message),
+      );
+    }
+    assert.throws(
+      () => finishSbom(doc({ "bom-ref": ref }), PKG, { runtime: true }),
+      (err) => /^[\x20-\x7e…]*$/u.test(err.message),
+    );
+  }
+  assert.throws(
+    () => sbomNames("1.2.3\u001b[2J"),
+    (err) => !err.message.includes("\u001b"),
+  );
+  assert.equal(shown("a\u001bb"), "a\\u{1b}b");
+  assert.equal(shown("x".repeat(200)).length, 121);
+});
+
+test("writeSboms refuses an output path with a symlink in a parent", {
+  skip:
+    process.platform === "win32" && "creating a symlink needs Developer Mode or admin on Windows",
+}, () => {
+  const dir = mkdtempSync(join(TMP, "aiand-sbom-parent-"));
+  try {
+    writeFileSync(join(dir, "package.json"), JSON.stringify(PKG));
+    mkdirSync(join(dir, "real"));
+    symlinkSync(join(dir, "real"), join(dir, "link"));
+    assert.throws(() => writeSboms(dir, join(dir, "link", "b", "c"), () => doc()), /is a symlink/);
+    assert.deepEqual(readdirSync(join(dir, "real")), []);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

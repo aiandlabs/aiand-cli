@@ -24,10 +24,23 @@ import { pathToFileURL } from "node:url";
 // attaches whatever those names point at, so only a plain x.y.z[-pre] is taken.
 const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/;
 
+/**
+ * A value from package.json, the lockfile or npm, fit to quote in a message
+ * that reaches a terminal: printable ASCII only (anything else as \u{…}),
+ * at most 120 characters.
+ */
+export function shown(value) {
+  const text = String(value).replace(
+    /[^\x20-\x7e]/gu,
+    (c) => `\\u{${c.codePointAt(0).toString(16)}}`,
+  );
+  return text.length > 120 ? `${text.slice(0, 120)}…` : text;
+}
+
 /** The two documents a release carries, by file name. */
 export function sbomNames(version) {
   if (typeof version !== "string" || !VERSION.test(version)) {
-    throw new Error(`package.json version ${JSON.stringify(version)} is not x.y.z`);
+    throw new Error(`package.json version "${shown(version)}" is not x.y.z`);
   }
   return {
     runtime: `aiand-cli-${version}.sbom.cdx.json`,
@@ -58,17 +71,19 @@ export function finishSbom(raw, pkg, { runtime }) {
   const purlName = pkg.name.startsWith("@") ? `%40${pkg.name.slice(1)}` : pkg.name;
   const purl = `pkg:npm/${purlName}@${pkg.version}`;
   if (root["bom-ref"] !== ref) {
-    throw new Error(`the root component is ${root["bom-ref"]}, expected ${ref}`);
+    throw new Error(`the root component is ${shown(root["bom-ref"])}, expected ${shown(ref)}`);
   }
   if (root.version !== pkg.version) {
-    throw new Error(`the root component's version is ${root.version}, expected ${pkg.version}`);
+    throw new Error(
+      `the root component's version is ${shown(root.version)}, expected ${shown(pkg.version)}`,
+    );
   }
   if (root.purl !== purl)
-    throw new Error(`the root component's purl is ${root.purl}, expected ${purl}`);
+    throw new Error(`the root component's purl is ${shown(root.purl)}, expected ${shown(purl)}`);
   root.name = pkg.name;
   const components = Array.isArray(doc.components) ? doc.components : [];
   if (runtime && components.length > 0) {
-    const names = components.map((c) => c?.["bom-ref"] ?? c?.name).join(", ");
+    const names = shown(components.map((c) => c?.["bom-ref"] ?? c?.name).join(", "));
     throw new Error(
       `the runtime bill of materials lists ${components.length} components (${names}); the CLI ships none`,
     );
@@ -78,10 +93,10 @@ export function finishSbom(raw, pkg, { runtime }) {
   }
   for (const c of components) {
     if (typeof c?.purl !== "string" || !c.purl.startsWith("pkg:npm/")) {
-      throw new Error(`component ${c?.["bom-ref"] ?? "?"} has no npm purl`);
+      throw new Error(`component ${shown(c?.["bom-ref"] ?? "?")} has no npm purl`);
     }
     if (!Array.isArray(c.hashes) || c.hashes.length === 0) {
-      throw new Error(`component ${c["bom-ref"]} has no hash`);
+      throw new Error(`component ${shown(c["bom-ref"])} has no hash`);
     }
   }
   return `${JSON.stringify(doc, null, 2)}\n`;
@@ -120,10 +135,34 @@ function npmSbom(cwd, omitDev) {
   });
   if (r.status !== 0) {
     throw new Error(
-      `npm ${args.join(" ")} exited ${r.status ?? r.signal}: ${(r.stderr ?? "").trim()}`,
+      `npm ${args.join(" ")} exited ${r.status ?? r.signal}: ${shown((r.stderr ?? "").trim())}`,
     );
   }
   return r.stdout;
+}
+
+/**
+ * Refuse a path with a symlink (or junction) anywhere along it, the rule
+ * prebuiltReleaseManifest holds the release staging directory to. A link in
+ * a parent moves the files as surely as one at the end.
+ */
+function refuseLinks(path) {
+  const full = resolve(path);
+  let at = full;
+  const chain = [];
+  while (dirname(at) !== at) {
+    chain.unshift(at);
+    at = dirname(at);
+  }
+  for (const part of chain) {
+    const stat = lstatSync(part, { throwIfNoEntry: false });
+    if (!stat) return;
+    if (stat.isSymbolicLink()) {
+      throw new Error(
+        `${shown(part)} is a symlink; write the documents under a path with no links`,
+      );
+    }
+  }
 }
 
 /** Write both documents for the package in `cwd` into `outDir`; return their names. */
@@ -133,9 +172,7 @@ export function writeSboms(cwd, outDir, run = npmSbom) {
   // publish.yml copies whatever lands here onto the release, so the
   // directory must be a real one (not a link to somewhere else) and each file
   // is created fresh ("wx" fails on anything already there, links included).
-  if (lstatSync(outDir, { throwIfNoEntry: false })?.isSymbolicLink()) {
-    throw new Error(`${outDir} is a symlink; write the documents into a real directory`);
-  }
+  refuseLinks(outDir);
   mkdirSync(outDir, { recursive: true });
   if (!lstatSync(outDir).isDirectory()) throw new Error(`${outDir} is not a directory`);
   const runtime = finishSbom(run(cwd, true), pkg, { runtime: true });
@@ -154,7 +191,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   try {
     for (const name of writeSboms(process.cwd(), resolve(outDir))) console.log(name);
   } catch (err) {
-    console.error(`sbom: ${err.message}`);
+    console.error(`sbom: ${shown(err.message)}`);
     process.exit(1);
   }
 }
