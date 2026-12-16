@@ -16,7 +16,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { hostname, tmpdir } from "node:os";
-import { join, relative, win32 } from "node:path";
+import { dirname, join, relative, win32 } from "node:path";
 import test, { after, before, describe } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -114,6 +114,52 @@ describe("writeFileAtomic", () => {
     await writeFileAtomic(link, next, { mode: 0o600 });
     assert.equal(lstatSync(link).isSymbolicLink(), true);
     assert.equal(readFileSync(real, "utf8"), next);
+  });
+
+  test("refuses file and parent-directory symlinks from outside configDir into the credential store", async (t) => {
+    mkdirSync(configDir(), { recursive: true });
+    for (const shape of ["file", "parent-directory"]) {
+      const sandbox = mkdtempSync(join(dir, `credential-link-${shape}-`));
+      const credential = join(configDir(), `credentials-${shape}.json`);
+      const before = `{"sentinel":"keep ${shape} credential bytes"}\n`;
+      writeFileSync(credential, before);
+      const requested =
+        shape === "file"
+          ? join(sandbox, "opencode.json")
+          : join(sandbox, "linked-parent", `credentials-${shape}.json`);
+      const link = shape === "file" ? requested : dirname(requested);
+      try {
+        symlinkSync(
+          shape === "file" ? credential : configDir(),
+          link,
+          shape === "file" ? "file" : "dir",
+        );
+      } catch (error) {
+        if (process.platform === "win32" && (error.code === "EPERM" || error.code === "EACCES")) {
+          t.skip("creating a symlink requires a privilege on Windows");
+          return;
+        }
+        throw error;
+      }
+
+      await assert.rejects(
+        () => writeFileAtomic(requested, '{"overwritten":true}\n'),
+        (error) => {
+          assert.equal(error.name, "CliError");
+          assert.ok(error.message.includes(requested), error.message);
+          assert.match(error.message, /link resolves into aiand's credential directory/);
+          assert.ok(!error.message.includes(before), "the refusal does not print file contents");
+          return true;
+        },
+      );
+      assert.equal(lstatSync(link).isSymbolicLink(), true);
+      assert.equal(readFileSync(credential, "utf8"), before);
+      assert.deepEqual(
+        readdirSync(configDir()).filter((name) => name.endsWith(".tmp")),
+        [],
+        `${shape}: no temporary file was created`,
+      );
+    }
   });
 
   test("does not chmod third-party parent directories", async () => {

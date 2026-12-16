@@ -445,6 +445,36 @@ export async function existingFileMode(filePath: string): Promise<number | undef
   }
 }
 
+/** Refuse an outside managed path whose existing target is in the real config dir. */
+async function refuseCredentialStoreLink(filePath: string): Promise<void> {
+  const configured = configDir();
+  if (pathIsInside(resolve(configured), resolve(filePath))) return;
+
+  let target: string;
+  try {
+    target = await realpath(filePath);
+  } catch (error) {
+    // Keep the broken-link replacement recovery; other failures stay closed.
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+
+  let credentialRoot: string;
+  try {
+    credentialRoot = await realpath(configured);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  if (!pathIsInside(credentialRoot, target)) return;
+  throw new CliError(
+    `Refusing to write ${filePath}: its link resolves into aiand's credential directory.`,
+    {
+      hint: "Point the managed file's link outside aiand's config directory, or replace it with a regular file, then try again.",
+    },
+  );
+}
+
 /**
  * Temp file in the same directory, then rename over the target, so readers
  * (OpenCode loading opencode.json) never see a truncated file. Follows
@@ -479,6 +509,7 @@ export async function writeFileAtomic(
       hint: "Remove or rename the file blocking the path, then try again.",
     });
   }
+  await refuseCredentialStoreLink(filePath);
   // mkdir mode only covers newly created dirs — tighten our own config tree
   // best-effort; never chmod third-party dirs (e.g. ~/.config/opencode).
   const configRoot = await configRootContaining(dir);
