@@ -1,6 +1,6 @@
 ### Added
 
-- `aiand copilot-app on` and `status` say when the GitHub Copilot app's signed-in GitHub account has no Copilot access (or none is signed in): the app will not start a session without it, even on ai&, and Copilot Free is enough. They read only the access the app cached, never its tokens.
+- `aiand copilot-app on` and `status` say when the GitHub Copilot app's signed-in GitHub account has no Copilot access, when none is signed in, or when the access could not be read: the app will not start a session without it, even on ai&. Copilot Free is enough on github.com; a GitHub Enterprise Server account needs a seat. They read only the access the app cached, never its tokens.
 
 ### Changed
 

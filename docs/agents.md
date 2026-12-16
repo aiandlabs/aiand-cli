@@ -480,7 +480,8 @@ app's new sessions start on, by setting the app's selected model in the same
 transaction as the provider rows; `status` shows it. Sessions you already have
 keep their own model, and you can still pick another provider or model in any
 session. `off` puts back the model the app had selected before `on`, unless you
-picked a different one since, in which case it leaves yours and says so.
+picked another provider's model since, in which case it leaves yours and says
+so (an ai& model picked since goes with the ai& provider `off` removes).
 `--model native` leaves the app's selection alone. An older app with no
 selected-model store starts new sessions on Copilot Fusion (GitHub's own
 model): `on` says so, and you pick the ai& model in the app's model menu before

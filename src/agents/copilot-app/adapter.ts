@@ -24,6 +24,7 @@ import {
   previousSelection,
   readSelectedModel,
   restoreSelection,
+  type SelectionRecord,
   selectedAiandModel,
   selectionFor,
   setSelectedModelSql,
@@ -56,15 +57,9 @@ const COPILOT_APP_PROVIDER_NAME = "ai&";
  * prefix is a naming convention, not a marker, so a user-made `aiand-`
  * row must never be deleted as ours.
  */
-type CopilotAppRecord = {
+type CopilotAppRecord = SelectionRecord & {
   /** The model_providers row id `on` wrote (and reuses on re-on). */
   providerId?: string;
-  /**
-   * The app's selected model before `on` replaced it, for `off` to put
-   * back; null when the app had none. Absent when `on` never set one.
-   * Written back into data.db only, never shown.
-   */
-  previousSelectedModel?: string | null;
 };
 
 /** The app's config tree: ~/.copilot/, or $COPILOT_HOME when set. */
@@ -381,6 +376,9 @@ async function enable(input: EnableInput): Promise<EnableResult> {
   const selectModel =
     input.model !== "native" && input.catalog.some((model) => model.id === input.model);
   let previousSelectedModel = record?.previousSelectedModel;
+  // A native re-on writes no selection, so the one an earlier `on` wrote
+  // stays the one `off` recognises, even when its row has since been replaced.
+  let selection = record?.selection;
   let selectionWritten = false;
   const providerId = await guardSchema(async () => {
     // Reuse an existing aiand- provider id: stored app sessions resolve
@@ -406,7 +404,8 @@ async function enable(input: EnableInput): Promise<EnableResult> {
     if (selectModel && (await hasAppState(dbPath))) {
       const current = await readSelectedModel(dbPath);
       previousSelectedModel = previousSelection(current, providerId, record);
-      statements.push(setSelectedModelSql(selectionFor(providerId, input.model)));
+      selection = selectionFor(providerId, input.model);
+      statements.push(setSelectedModelSql(selection));
       selectionWritten = true;
     }
     await execCopilotSql(dbPath, statements);
@@ -414,9 +413,10 @@ async function enable(input: EnableInput): Promise<EnableResult> {
   });
   await recordAddedState(COPILOT_APP_ID, {
     providerId,
-    // A native re-on writes no selection but keeps the pick off hands back.
-    ...(selectionWritten || previousSelectedModel !== undefined
-      ? { previousSelectedModel: previousSelectedModel ?? null }
+    // Every value here is plain: our row id and catalog model id, or a
+    // previous pick previousSelection() kept only when plain.
+    ...(selection !== undefined
+      ? { selection, previousSelectedModel: previousSelectedModel ?? null }
       : {}),
   });
   const warnings: string[] = [];
@@ -499,7 +499,7 @@ async function disable(): Promise<DisableResult> {
     const selection = await restoreSelection(
       dbPath,
       recordedId !== undefined && !ids.includes(recordedId) ? [...ids, recordedId] : ids,
-      added?.previousSelectedModel,
+      added,
     );
     const notes = selection.note ? { notes: [selection.note] } : {};
     if (ids.length === 0 && selection.sql.length === 0) return { stripped: false, ...notes };

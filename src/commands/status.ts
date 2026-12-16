@@ -247,7 +247,12 @@ function printAgents(agents: AgentStatusResult[], verbosity: Verbosity): void {
     },
   ]);
 
-  for (const a of agents) printNotes(a.warnings ?? [], `${a.agent}: `);
+  // A probe's own note (the Copilot app's access) belongs under the table;
+  // slot warnings stay in `aiand <agent> status`, so only agents without
+  // slots, whose warnings come from the probe alone, print here.
+  for (const a of agents) {
+    if (a.slots === undefined) printNotes(a.warnings ?? [], `${a.agent}: `);
+  }
   const drifted = agents.filter((a) => a.compliance?.state === "drifted");
   if (drifted.length > 0) {
     for (const row of drifted) {
