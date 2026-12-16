@@ -10,6 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { beforeEach, describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import {
@@ -812,6 +813,226 @@ describe("aiand sync and status compliance CLI", () => {
     assert.equal(afterSecondApply.mtimeNs, stableStat.mtimeNs);
     assert.equal(afterSecondApply.ino, stableStat.ino);
     assert.equal(readFileSync(providersPath).equals(stableBytes), true);
+  });
+
+  test("Copilot app sync prunes owned picker drift through the real CLI", async () => {
+    const root = join(box.dir, "copilot-app-picker-sync");
+    const home = join(root, "home");
+    const aiandHome = join(root, "aiand-home");
+    const cfg = join(root, "cfg");
+    const copilotHome = join(root, "copilot-home");
+    const bin = join(root, "bin");
+    const sysroot = join(root, "sysroot");
+    rmSync(root, { recursive: true, force: true });
+    for (const directory of [home, aiandHome, cfg, copilotHome]) {
+      mkdirSync(directory, { recursive: true });
+    }
+    plantStub(bin, "pgrep", "exit 1");
+    plantStub(bin, "tasklist", "exit 0");
+    plantWindowsTools(sysroot, { "System32/tasklist.exe": "" });
+    const env = {
+      ...harnessEnv(),
+      HOME: home,
+      USERPROFILE: home,
+      AIAND_HOME: aiandHome,
+      AIAND_CONFIG_DIR: cfg,
+      COPILOT_HOME: copilotHome,
+      AIAND_API_KEY: FAKE_API_KEY,
+      AIAND_BASE_URL: CLOSED_URL,
+      AIAND_AUTH_URL: CLOSED_URL,
+      AIAND_ALLOW_KEY_TO: CLOSED_URL,
+      AIAND_KEY_STORAGE: "plaintext",
+      AIAND_SYSTEM_PROXY: "0",
+      CI: "1",
+      NO_COLOR: "1",
+      NO_UPDATE_CHECK: "1",
+      PATH: hermeticPath(bin, dirname(process.execPath), "/usr/bin", "/bin"),
+      ...systemRootEnv(sysroot),
+    };
+    const dataDb = join(copilotHome, "data.db");
+    const db = new DatabaseSync(dataDb);
+    db.exec(`
+      CREATE TABLE "accounts" (id TEXT PRIMARY KEY NOT NULL);
+      CREATE TABLE "model_providers" (
+        id TEXT PRIMARY KEY NOT NULL,
+        name TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+        updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+        type TEXT NOT NULL DEFAULT 'openai',
+        settings_json TEXT NOT NULL DEFAULT '{}',
+        account_id TEXT REFERENCES accounts(id) ON DELETE CASCADE
+      );
+      CREATE TABLE "provider_models" (
+        id TEXT PRIMARY KEY NOT NULL,
+        provider_id TEXT NOT NULL REFERENCES "model_providers"(id) ON DELETE CASCADE,
+        model_id TEXT NOT NULL,
+        wire_model TEXT,
+        display_name TEXT NOT NULL,
+        max_prompt_tokens INTEGER,
+        max_output_tokens INTEGER,
+        wire_api_override TEXT CHECK (wire_api_override IS NULL OR wire_api_override IN ('completions','responses')),
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+        updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+        supported_reasoning_efforts TEXT,
+        UNIQUE (provider_id, model_id)
+      );
+      CREATE INDEX idx_provider_models_provider ON provider_models(provider_id);
+      INSERT INTO model_providers (id, name, type, settings_json) VALUES
+        ('user-1', 'Fireworks', 'openai', '{"baseUrl":"https://api.fireworks.ai/inference/v1"}'),
+        ('aiand-custom', 'ai&', 'openai', '{"baseUrl":"https://api.user.example/v1"}');
+      INSERT INTO provider_models (id, provider_id, model_id, wire_model, display_name) VALUES
+        ('pm-user-1', 'user-1', 'kimi-k2', 'kimi-k2', 'Kimi K2'),
+        ('pm-aiand-custom', 'aiand-custom', 'user-model', 'user-model', 'User Model');
+    `);
+    db.close();
+
+    const query = (sql) => {
+      const connection = new DatabaseSync(dataDb, { readOnly: true });
+      try {
+        return connection.prepare(sql).all();
+      } finally {
+        connection.close();
+      }
+    };
+    const addedPath = join(cfg, "snapshots", "copilot-app", "added.json");
+    const manifestPath = join(cfg, "snapshots", "copilot-app", "latest.json");
+    const copilotEntry = (result) => {
+      const entry = JSON.parse(result.stdout).agents.find((row) => row.agent === "copilot-app");
+      assert.ok(entry, result.stdout);
+      return entry;
+    };
+    const foreignSnapshot = () => ({
+      providers: query(
+        "SELECT * FROM model_providers WHERE id IN ('user-1', 'aiand-custom') ORDER BY id",
+      ),
+      models: query(
+        "SELECT * FROM provider_models WHERE provider_id IN ('user-1', 'aiand-custom') ORDER BY provider_id, id",
+      ),
+    });
+    seedCatalogCache(cfg, { baseUrl: CLOSED_URL, models: ALL_MODELS, apiKey: FAKE_API_KEY });
+
+    const on = await runCli(["copilot-app", "on", "--model", ERGO], {
+      env,
+      stdin: "ignore",
+    });
+    assert.equal(on.code, 0, `${on.stderr}\n${on.stdout}`);
+    const providerId = JSON.parse(readFileSync(addedPath, "utf8")).providerId;
+    const ownedModels = () =>
+      query(
+        `SELECT * FROM provider_models WHERE provider_id = '${providerId}' ORDER BY model_id, id`,
+      );
+    const cleanBytes = readFileSync(dataDb);
+    const cleanCheck = await runCli(["sync", "--check", "--json"], { env, stdin: "ignore" });
+    assert.equal(cleanCheck.code, 0, cleanCheck.stderr);
+    assert.equal(cleanCheck.stdout.length > 0, true);
+    assert.equal(copilotEntry(cleanCheck).action, "verified");
+    assert.equal(copilotEntry(cleanCheck).compliance.state, "verified");
+    const cleanStatus = await runCli(["copilot-app", "status", "--json"], {
+      env,
+      stdin: "ignore",
+    });
+    assert.equal(cleanStatus.code, 0, cleanStatus.stderr);
+    const cleanStatusBody = JSON.parse(cleanStatus.stdout);
+    assert.equal(cleanStatusBody.compliance.state, "verified");
+    assert.equal(cleanStatusBody.model, null);
+    assert.equal(readFileSync(dataDb).equals(cleanBytes), true);
+
+    const retired = "retired/model";
+    const mutation = new DatabaseSync(dataDb);
+    mutation
+      .prepare(
+        `INSERT INTO provider_models (
+          id, provider_id, model_id, wire_model, display_name, max_prompt_tokens,
+          max_output_tokens, wire_api_override, supported_reasoning_efforts
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        "pm-retired",
+        providerId,
+        retired,
+        retired,
+        "Retired model",
+        4096,
+        1024,
+        "completions",
+        '["low"]',
+      );
+    mutation.close();
+    seedCatalogCache(cfg, {
+      baseUrl: CLOSED_URL,
+      models: NON_CHINESE,
+      apiKey: FAKE_API_KEY,
+      policyRestricted: true,
+    });
+
+    const beforeCheck = readFileSync(dataDb);
+    const driftedCheck = await runCli(["sync", "--check", "--json"], { env, stdin: "ignore" });
+    assert.equal(driftedCheck.code, 1, driftedCheck.stderr);
+    const driftedEntry = copilotEntry(driftedCheck);
+    assert.equal(driftedEntry.action, "drifted");
+    assert.equal(driftedEntry.compliance.state, "drifted");
+    assert.equal(driftedEntry.compliance.stalePicker, true);
+    assert.deepEqual(
+      [...driftedEntry.compliance.prunedPickerModels].sort(),
+      [DEEPSEEK, KIMI, retired].sort(),
+    );
+    assert.deepEqual(driftedEntry.compliance.blockedSlots, []);
+    assert.equal(driftedEntry.compliance.primaryModel, null);
+    assert.equal(driftedEntry.compliance.primaryAllowed, false);
+    assert.equal(readFileSync(dataDb).equals(beforeCheck), true, "sync --check wrote data.db");
+    const driftedStatus = await runCli(["copilot-app", "status", "--json"], {
+      env,
+      stdin: "ignore",
+    });
+    assert.equal(driftedStatus.code, 0, driftedStatus.stderr);
+    assert.equal(JSON.parse(driftedStatus.stdout).compliance.state, "drifted");
+    assert.equal(JSON.parse(driftedStatus.stdout).model, null);
+    assert.equal(readFileSync(dataDb).equals(beforeCheck), true, "status wrote data.db");
+
+    const foreignBefore = foreignSnapshot();
+    const providerBefore = query(`SELECT * FROM model_providers WHERE id = '${providerId}'`);
+    const addedBefore = readFileSync(addedPath);
+    const manifestBefore = readFileSync(manifestPath);
+    const synced = await runCli(["sync", "--yes", "--json"], { env, stdin: "ignore" });
+    assert.equal(synced.code, 0, synced.stderr);
+    assert.equal(copilotEntry(synced).action, "picker-pruned");
+    assert.deepEqual(
+      ownedModels().map((row) => row.model_id),
+      NON_CHINESE.map((model) => model.id).sort(),
+    );
+    assert.deepEqual(foreignSnapshot(), foreignBefore);
+    assert.deepEqual(
+      query(`SELECT * FROM model_providers WHERE id = '${providerId}'`),
+      providerBefore,
+    );
+    assert.equal(readFileSync(addedPath).equals(addedBefore), true, "AddedState changed");
+    assert.equal(
+      readFileSync(manifestPath).equals(manifestBefore),
+      true,
+      "snapshot manifest changed",
+    );
+
+    const verifiedCheck = await runCli(["sync", "--check", "--json"], { env, stdin: "ignore" });
+    assert.equal(verifiedCheck.code, 0, verifiedCheck.stderr);
+    assert.equal(copilotEntry(verifiedCheck).action, "verified");
+    assert.equal(copilotEntry(verifiedCheck).compliance.state, "verified");
+    const verifiedStatus = await runCli(["copilot-app", "status", "--json"], {
+      env,
+      stdin: "ignore",
+    });
+    assert.equal(verifiedStatus.code, 0, verifiedStatus.stderr);
+    assert.equal(JSON.parse(verifiedStatus.stdout).compliance.state, "verified");
+    assert.equal(JSON.parse(verifiedStatus.stdout).model, null);
+
+    const stableBytes = readFileSync(dataDb);
+    const stableStat = statSync(dataDb, { bigint: true });
+    const secondApply = await runCli(["sync", "--yes", "--json"], { env, stdin: "ignore" });
+    assert.equal(secondApply.code, 0, secondApply.stderr);
+    assert.equal(copilotEntry(secondApply).action, "verified");
+    const afterSecondApply = statSync(dataDb, { bigint: true });
+    assert.equal(afterSecondApply.mtimeNs, stableStat.mtimeNs);
+    assert.equal(afterSecondApply.ino, stableStat.ino);
+    assert.equal(readFileSync(dataDb).equals(stableBytes), true);
   });
 
   test("sync turns off a clean wired agent removed from allowedAgents", async () => {

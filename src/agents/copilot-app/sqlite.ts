@@ -3,6 +3,8 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { chmod } from "node:fs/promises";
 import type { DatabaseSync } from "node:sqlite";
+import { isDeepStrictEqual } from "node:util";
+import type { Model } from "../../api/models.js";
 import { systemToolEnv } from "../../cli/spawn-env.js";
 import { findWindowsExecutable, type PathLookup } from "../../cli/win-spawn.js";
 import { PRIVATE_FILE_MODE, restrictToOwner } from "../../fsutil.js";
@@ -18,8 +20,8 @@ import { PRIVATE_FILE_MODE, restrictToOwner } from "../../fsutil.js";
  *                    max_prompt_tokens, max_output_tokens,
  *                    wire_api_override, supported_reasoning_efforts)
  *
- * Row ownership is natural: our provider rows carry the stable `aiand-` id
- * prefix, so off deletes exactly our rows and never a user-created provider.
+ * Calls use the recorded provider id for reads and writes: the stable
+ * `aiand-` id prefix is a naming convention, never ownership by itself.
  *
  * Two execution paths, tried in order: `node:sqlite` and the `sqlite3` CLI.
  * Both run a batch as one transaction, so a half-applied write is
@@ -166,10 +168,11 @@ export async function vacuumCopilotSql(dbPath: string): Promise<void> {
   await hardenCopilotDbPermissions(dbPath);
 }
 
-/** Run one SELECT and return object rows; a missing table reads as empty. */
+/** Run one SELECT and return object rows; legacy lookups treat a missing table as empty. */
 export async function queryCopilotSql(
   dbPath: string,
   sql: string,
+  options: { strictSchema?: boolean } = {},
 ): Promise<Record<string, string | number | null>[]> {
   if (!existsSync(dbPath)) return [];
   const Database = await loadDatabaseSync();
@@ -178,7 +181,9 @@ export async function queryCopilotSql(
     try {
       return db.prepare(sql).all() as Record<string, string | number | null>[];
     } catch (error) {
-      if (/no such (?:table|column)/i.test((error as Error).message)) return [];
+      if (!options.strictSchema && /no such (?:table|column)/i.test((error as Error).message)) {
+        return [];
+      }
       throw error;
     } finally {
       db.close();
@@ -190,14 +195,14 @@ export async function queryCopilotSql(
   });
   if (result.error) throw result.error;
   if (result.status !== 0) {
-    if (/no such (?:table|column)/i.test(result.stderr ?? "")) return [];
+    if (!options.strictSchema && /no such (?:table|column)/i.test(result.stderr ?? "")) return [];
     throw new Error(`sqlite3 exited ${result.status}: ${(result.stderr ?? "").trim()}`);
   }
   const text = result.stdout.trim();
   return text ? (JSON.parse(text) as Record<string, string | number | null>[]) : [];
 }
 
-/** Stable prefix for ai&-owned model_providers rows: the marker and the id. */
+/** Stable prefix for newly generated provider ids, not an ownership proof by itself. */
 export const COPILOT_APP_PROVIDER_PREFIX = "aiand-";
 
 /** A fresh owned provider id. */
@@ -215,7 +220,143 @@ export type CopilotAppModel = {
   reasoningEfforts: string;
 };
 
+/**
+ * The app sends max_output_tokens as max_tokens, and the gateway rejects a
+ * prompt plus max_tokens over the context window, so the two share it.
+ * Output takes at most half, because a catalog cap can equal the whole
+ * window and leave the prompt nothing. A missing or sub-1 cap writes NULL.
+ */
+function tokenBudget(model: Model): Pick<CopilotAppModel, "maxPromptTokens" | "maxOutputTokens"> {
+  const cap = model.max_output_tokens;
+  const output =
+    typeof cap === "number" && cap >= 1 ? Math.min(cap, Math.floor(model.context_window / 2)) : 0;
+  return {
+    maxPromptTokens: model.context_window - output,
+    maxOutputTokens: output >= 1 ? output : null,
+  };
+}
+
+/** Render only the app-specific values; enable preserves the catalog insertion order. */
+export function copilotAppModels(catalog: readonly Model[]): CopilotAppModel[] {
+  return catalog.map((model) => ({
+    id: model.id,
+    name: model.name,
+    ...tokenBudget(model),
+    // NULL hides the app's effort picker (live-app finding); an empty
+    // JSON array is the honest "no efforts" answer.
+    reasoningEfforts: JSON.stringify(model.reasoning_efforts ?? []),
+  }));
+}
+
 /** The provider_models INSERT for one model; the column list lives here only. */
 export function copilotModelInsert(providerId: string, model: CopilotAppModel): string {
   return `INSERT INTO provider_models (id, provider_id, model_id, wire_model, display_name, max_prompt_tokens, max_output_tokens, wire_api_override, supported_reasoning_efforts) VALUES (${sqlString(randomUUID())}, ${sqlString(providerId)}, ${sqlString(model.id)}, ${sqlString(model.id)}, ${sqlString(model.name)}, ${sqlNumberOrNull(model.maxPromptTokens)}, ${sqlNumberOrNull(model.maxOutputTokens)}, ${sqlString("completions")}, ${sqlTextOrNull(model.reasoningEfforts)});`;
+}
+
+/** Stable picker columns only: generated row ids and timestamps never participate. */
+export async function readCopilotAppModels(
+  dbPath: string,
+  providerId: string,
+): Promise<Record<string, string | number | null>[]> {
+  return queryCopilotSql(
+    dbPath,
+    `SELECT model_id, wire_model, display_name, max_prompt_tokens, max_output_tokens, wire_api_override, supported_reasoning_efforts FROM provider_models WHERE provider_id = ${sqlString(providerId)} ORDER BY model_id;`,
+    { strictSchema: true },
+  );
+}
+
+function copilotModelReplacement(providerId: string, models: readonly CopilotAppModel[]): string[] {
+  return [
+    `DELETE FROM provider_models WHERE provider_id = ${sqlString(providerId)};`,
+    ...models.map((model) => copilotModelInsert(providerId, model)),
+  ];
+}
+
+/** Replace exactly one owned provider's picker in one transaction; no bearer data moves. */
+export async function replaceCopilotAppModels(
+  dbPath: string,
+  providerId: string,
+  models: readonly CopilotAppModel[],
+): Promise<void> {
+  await execCopilotSql(dbPath, copilotModelReplacement(providerId, models));
+}
+
+type PickerRow = {
+  model_id: string;
+  wire_model: string | null;
+  display_name: string;
+  max_prompt_tokens: number | null;
+  max_output_tokens: number | null;
+  wire_api_override: string | null;
+  supported_reasoning_efforts: string | null;
+};
+
+function stringColumn(
+  row: Record<string, string | number | null>,
+  column: keyof PickerRow,
+  nullable = false,
+): string | null {
+  const value = row[column];
+  if (typeof value === "string" || (nullable && value === null)) return value;
+  throw new Error(`The owned Copilot app model has a malformed ${column} value.`);
+}
+
+function numberColumn(
+  row: Record<string, string | number | null>,
+  column: "max_prompt_tokens" | "max_output_tokens",
+): number | null {
+  const value = row[column];
+  if (value === null || (typeof value === "number" && Number.isFinite(value))) return value;
+  throw new Error(`The owned Copilot app model has a malformed ${column} value.`);
+}
+
+function storedNumber(value: number | null): number | null {
+  return value !== null && Number.isFinite(value) ? Math.trunc(value) : null;
+}
+
+function desiredPickerRows(catalog: readonly Model[]): PickerRow[] {
+  return copilotAppModels(catalog)
+    .map((model) => ({
+      model_id: model.id,
+      wire_model: model.id,
+      display_name: model.name,
+      max_prompt_tokens: storedNumber(model.maxPromptTokens),
+      max_output_tokens: storedNumber(model.maxOutputTokens),
+      wire_api_override: "completions",
+      supported_reasoning_efforts: model.reasoningEfforts.trim() || null,
+    }))
+    .sort((a, b) => a.model_id.localeCompare(b.model_id));
+}
+
+/** Validate and compare stable picked values without coercing corrupt SQLite values. */
+export function compareCopilotAppModels(
+  rows: Record<string, string | number | null>[],
+  catalog: readonly Model[],
+): { disallowedModels: string[]; stale: boolean } {
+  const current: PickerRow[] = rows
+    .map((row) => {
+      const modelId = stringColumn(row, "model_id");
+      if (!modelId?.trim()) {
+        throw new Error("The owned Copilot app model has a malformed model_id value.");
+      }
+      return {
+        model_id: modelId,
+        wire_model: stringColumn(row, "wire_model", true),
+        display_name: stringColumn(row, "display_name")!,
+        max_prompt_tokens: numberColumn(row, "max_prompt_tokens"),
+        max_output_tokens: numberColumn(row, "max_output_tokens"),
+        wire_api_override: stringColumn(row, "wire_api_override", true),
+        supported_reasoning_efforts: stringColumn(row, "supported_reasoning_efforts", true),
+      };
+    })
+    .sort((a, b) => a.model_id.localeCompare(b.model_id));
+  const allowed = new Set(catalog.map((model) => model.id));
+  const disallowedModels = current
+    .filter((row) => !allowed.has(row.model_id))
+    .map((row) => row.model_id);
+  const desired = desiredPickerRows(catalog);
+  return {
+    disallowedModels,
+    stale: disallowedModels.length > 0 || !isDeepStrictEqual(current, desired),
+  };
 }
