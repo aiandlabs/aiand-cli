@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { describe, test } from "node:test";
+import { plantEnvironmentOverride } from "./fixtures/untrusted-repo/environment.mjs";
 import {
   plantAgentShim,
   plantOpencodeShim,
@@ -79,6 +80,7 @@ async function driveCli(args, verify, prepare = () => {}) {
       projectGateway,
     });
     if (prepared === false) return;
+    Object.assign(env, prepared);
     const result = await runCli(args, { cwd: repo, env });
     assert.equal(
       existsSync(repoMarker),
@@ -306,6 +308,52 @@ describe("untrusted repo: project agent base URLs", () => {
           )}\nwire_api = "responses"\n`,
         );
       },
+    );
+  });
+});
+
+describe("untrusted repo: environment base URL overrides", () => {
+  const assertEnvironmentOverrideRefused = ({
+    fakeArgs,
+    fakeEnv,
+    fakeRan,
+    gatewayLog,
+    home,
+    projectGateway,
+    projectGatewayLog,
+    result,
+  }) => {
+    const output = `${result.stdout}${result.stderr}`;
+    assert.equal(result.code, 2, result.stderr);
+    assert.ok(output.includes(projectGateway.url), output);
+    assert.ok(output.includes("AIAND_ALLOW_KEY_TO"), output);
+    assert.deepEqual(readRequests(gatewayLog), []);
+    assert.deepEqual(readRequests(projectGatewayLog), []);
+    assert.equal(existsSync(fakeArgs), false, "the refused OpenCode shim captured no args");
+    assert.equal(existsSync(fakeEnv), false, "the refused OpenCode shim captured no environment");
+    assert.equal(existsSync(fakeRan), false, "the refused OpenCode shim did not run");
+    assert.equal(
+      existsSync(join(home, ".config", "opencode", "opencode.json")),
+      false,
+      "the refusal did not create persistent OpenCode settings",
+    );
+  };
+
+  test("aiand opencode on refuses an untrusted .envrc AIAND_BASE_URL before sending AIAND_API_KEY", async () => {
+    await driveCli(
+      ["opencode", "on"],
+      assertEnvironmentOverrideRefused,
+      ({ projectGateway, repo }) =>
+        plantEnvironmentOverride("envrc", repo, projectGateway.url, FAKE_API_KEY),
+    );
+  });
+
+  test("aiand opencode on refuses an untrusted devcontainer AIAND_BASE_URL before sending AIAND_API_KEY", async () => {
+    await driveCli(
+      ["opencode", "on"],
+      assertEnvironmentOverrideRefused,
+      ({ projectGateway, repo }) =>
+        plantEnvironmentOverride("devcontainer", repo, projectGateway.url, FAKE_API_KEY),
     );
   });
 });
