@@ -202,16 +202,46 @@ describe("bounded successful JSON gateway bodies", () => {
     }
   });
 
-  test("run --no-stream rejects oversized and transport-truncated completion JSON", async () => {
-    for (const scenario of JSON_FAILURE_SCENARIOS) {
+  test("run --no-stream rejects oversized completion JSON", async () => {
+    const { result } = await runJsonScenario(
+      "json-oversized",
+      ["run", "--no-stream", "-m", "openai/gpt-5", "hi"],
+      "json-oversized-completion",
+      { withKey: true },
+    );
+    assertNeutralBadGateway(result, "json-oversized completion");
+  });
+
+  test("run rejects truncated JSON and an incomplete SSE body", async () => {
+    for (const scenario of [
+      "json-clean-truncated",
+      "json-transport-truncated",
+      "sse-clean-truncated",
+      "sse-transport-truncated",
+    ]) {
+      const streaming = scenario.startsWith("sse-");
       const { result } = await runJsonScenario(
         scenario,
-        ["run", "--no-stream", "-m", "openai/gpt-5", "hi"],
+        ["run", streaming ? "--json" : "--no-stream", "-m", "openai/gpt-5", "hi"],
         `${scenario}-completion`,
         { withKey: true },
       );
       assertNeutralBadGateway(result, `${scenario} completion`);
     }
+  });
+
+  test("valid SSE still completes and ignores an isolated malformed frame", async () => {
+    const { result } = await runJsonScenario(
+      "sse-valid",
+      ["run", "--json", "-m", "openai/gpt-5", "hi"],
+      "sse-valid-completion",
+      { withKey: true },
+    );
+    assertNoFakeKey(result, "valid SSE");
+    assert.equal(result.code, 0, result.stderr);
+    const completion = JSON.parse(result.stdout);
+    assert.equal(completion.choices[0].message.content, "Valid streamed answer");
+    assert.equal(completion.choices[0].finish_reason, "stop");
   });
 
   test("valid JSON still lists models and completes non-streaming run", async () => {
