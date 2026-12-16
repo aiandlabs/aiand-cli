@@ -533,6 +533,7 @@ export async function writeFileAtomic(
   const realDir = dirname(real);
   const targetMode = options.mode ?? (await existingFileMode(real));
   const tempPath = join(realDir, `.${process.pid}-${randomBytes(6).toString("hex")}.tmp`);
+  let temporaryWriteError: unknown;
   try {
     const handle = await open(tempPath, "w", targetMode ?? PRIVATE_FILE_MODE);
     try {
@@ -542,7 +543,12 @@ export async function writeFileAtomic(
       if (options.mode === PRIVATE_FILE_MODE && !restrictedDirs.has(realDir)) {
         await restrictToOwner(tempPath, { dir: false, recordAs: real });
       }
-      await handle.writeFile(data);
+      try {
+        await handle.writeFile(data);
+      } catch (error) {
+        temporaryWriteError = error;
+        throw error;
+      }
       await handle.sync();
     } finally {
       await handle.close();
@@ -566,6 +572,12 @@ export async function writeFileAtomic(
     }
   } catch (error) {
     await unlink(tempPath).catch(() => {});
+    if (
+      error === temporaryWriteError &&
+      (error as NodeJS.ErrnoException | null | undefined)?.code === "ENOSPC"
+    ) {
+      throw new CliError(`Cannot write ${filePath}: no space left on device.`);
+    }
     throw error;
   }
   if (targetMode !== undefined) {

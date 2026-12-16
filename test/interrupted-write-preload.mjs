@@ -60,6 +60,11 @@ if (input) {
     handle.writeFile = async function interruptedWriteFile(...args) {
       reportBoundary(index, "write", path);
       if (selected(index, "write") && mode === "hold") await hold();
+      if (selected(index, "write") && mode === "enospc") {
+        throw Object.assign(new Error("simulated disk-full temporary-file write"), {
+          code: "ENOSPC",
+        });
+      }
       return realWriteFile.apply(this, args);
     };
     handle.sync = async function interruptedSync(...args) {

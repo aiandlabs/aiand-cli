@@ -706,6 +706,69 @@ async function killAttempt(control, selection) {
   return { observed, selectedEvent, report };
 }
 
+async function enospcAttempt(control, selection) {
+  const paths = await resetFixture(control.root, control.spec, control.verb);
+  const starting = inspectTree(control.root);
+  const context = selectionContext(paths, control, selection);
+  for (const [key, bytes] of control.starting.files) {
+    assertGeneration(starting.files.get(key), bytes, `${context}: reset fixture ${key}`);
+  }
+
+  const running = launchInstrumented(paths, selection);
+  const timeout = Symbol("timeout");
+  let timer;
+  let outcome;
+  try {
+    outcome = await Promise.race([
+      running.closed,
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(timeout), KILL_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+  if (outcome === timeout) {
+    await killTree(running);
+    assert.fail(`${context}: ENOSPC attempt timed out`);
+  }
+  assert.equal(
+    outcome.code,
+    1,
+    `${context}: disk-full CLI exit: ${running.stderr()}\n${running.stdout()}`,
+  );
+  assert.equal(outcome.signal, null, `${context}: disk-full CLI exited without a signal`);
+
+  const failpoints = running.messages.filter((message) => message?.kind === "boundary");
+  assert.equal(failpoints.length, 1, `${context}: exactly one failpoint fired`);
+  const [selectedEvent] = failpoints;
+  assert.equal(selectedEvent.writeIndex, selection.writeIndex, `${context}: exact write fired`);
+  assert.equal(selectedEvent.boundary, "write", `${context}: exact boundary fired`);
+  assert.equal(selectedEvent.seed, selection.seed, `${context}: exact seed fired`);
+  assert.equal(selectedEvent.verb, selection.verb, `${context}: exact verb fired`);
+  assert.equal(
+    typeof selectedEvent.tempPath,
+    "string",
+    `${context}: failpoint names the temp path`,
+  );
+
+  const destination = control.journal[selection.writeIndex].destination;
+  assert.equal(
+    running.stderr().trim(),
+    `Cannot write ${destination}: no space left on device.`,
+    `${context}: concise disk-full diagnostic without a stack`,
+  );
+  assert.doesNotMatch(running.stderr(), /Unexpected error:|^\s+at\s/m, context);
+
+  const report = await localStatus(paths, context);
+  const observed = inspectTree(control.root);
+  assertAgentAgrees(control, report, observed, selection);
+  // Unlike an interrupted child, an ENOSPC failure must clean up even its selected temp file.
+  assertFileGenerations(control, selection, observed);
+  // Fresh children inherit only the ordinary fixture environment, never the injected child's preload.
+  await ordinary(paths, control.spec, control.verb);
+}
+
 describe("seeded kills during agent on/off leave only complete file generations", () => {
   for (const spec of SPECS) {
     for (const verb of ["on", "off"]) {
@@ -769,4 +832,37 @@ describe("every observed interruption has a complete-file and status oracle", ()
     }
     assert.ok(rejected >= 1, "at least one of the unchanged eight seeds rejected direct chunking");
   });
+});
+
+test("ENOSPC during temporary-file writes preserves the old target and removes staging files", {
+  timeout: 480_000,
+}, async () => {
+  for (const verb of ["on", "off"]) {
+    const control = await recordControl(caseRoot(`codex-enospc-${verb}`), CODEX_SPEC, verb);
+    for (const entry of control.journal) {
+      await enospcAttempt(control, {
+        seed: 0,
+        verb,
+        writeIndex: entry.writeIndex,
+        boundary: "write",
+        mode: "enospc",
+      });
+    }
+  }
+});
+
+test("codex rejects an unknown option without changing the fixture", {
+  timeout: KILL_TIMEOUT_MS,
+}, async () => {
+  const root = caseRoot("codex-invalid-option");
+  const paths = await resetFixture(root, CODEX_SPEC, "on");
+  const starting = inspectTree(root);
+  const result = await runCli([...commandFor(CODEX_SPEC, "on"), "--bogus"], {
+    env: environment(paths),
+    timeoutMs: KILL_TIMEOUT_MS,
+  });
+  assert.notEqual(result.code, 0, result.stdout);
+  assert.match(result.stderr, /Unknown option ['"]?--bogus/);
+  assert.doesNotMatch(result.stderr, /Unexpected error:|^\s+at\s/m);
+  assert.deepEqual(inspectTree(root), starting);
 });
