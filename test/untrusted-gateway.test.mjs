@@ -7,7 +7,7 @@ import {
   readFileSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { describe } from "node:test";
 import {
@@ -57,14 +57,19 @@ function childEnv(dir, baseUrl, extra = {}) {
   });
 }
 
-async function withRedirectPair(fn) {
+async function withRedirectPair(fn, { targetHost = "127.0.0.1" } = {}) {
   const dir = mkdtempSync(join(sandbox.dir, "case-"));
   const targetLog = join(dir, "target-requests.jsonl");
   const target = await startMockGateway({
-    args: ["--log", targetLog, "--label", "target"],
+    args: ["--host", targetHost, "--log", targetLog, "--label", "target"],
   });
   let redirector;
   try {
+    assert.equal(
+      new URL(target.url).hostname,
+      targetHost,
+      "the target URL matches its listener host",
+    );
     redirector = await startMockGateway({
       args: ["--label", "redirector", "--redirect-to", target.url],
     });
@@ -91,6 +96,29 @@ function assertRefusal(result, status, targetLog) {
   assert.match(output, /refusing to resend credentials/);
   assert.equal(output.includes(FAKE_API_KEY), false, "the complete fake key must not be printed");
   assert.deepEqual(targetRequests(targetLog), [], "the redirect target received a request");
+}
+
+function filesBelow(dir) {
+  const files = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) files.push(...filesBelow(path));
+    else if (entry.isFile()) files.push(path);
+  }
+  return files;
+}
+
+function assertNoCredentialArtifacts(dir, label) {
+  const forbiddenNames = new Set(["config.json", "credentials.json", "credentials-plaintext.json"]);
+  for (const file of filesBelow(dir)) {
+    const name = basename(file);
+    assert.equal(forbiddenNames.has(name), false, `${label}: ${name} must not be created`);
+    assert.equal(
+      readFileSync(file, "utf8").includes(FAKE_API_KEY),
+      false,
+      `${label}: the complete fake key must not be written to ${name}`,
+    );
+  }
 }
 
 describe("credential-bearing gateway redirects", () => {
@@ -131,6 +159,36 @@ describe("credential-bearing gateway redirects", () => {
       }
     });
   });
+});
+
+describe("credential-bearing run/status requests never follow redirects to another host", () => {
+  const commands = [
+    { name: "run", args: ["run", "--no-stream", "-m", "openai/gpt-5", "hi"] },
+    { name: "status", args: ["status", "--json"] },
+  ];
+
+  for (const status of [301, 302, 307, 308]) {
+    for (const command of commands) {
+      test(`aiand ${command.name} refuses HTTP ${status} without forwarding its key`, async () => {
+        await withRedirectPair(
+          async ({ dir, targetLog, redirectUrl }) => {
+            const baseUrl = `${redirectUrl}/stub/redirect-${status}`;
+            const result = await runCli(command.args, {
+              env: childEnv(dir, baseUrl, {
+                AIAND_API_KEY: FAKE_API_KEY,
+                AIAND_ALLOW_KEY_TO: new URL(baseUrl).origin,
+              }),
+            });
+            const label = `${command.name} HTTP ${status}`;
+
+            assertRefusal(result, status, targetLog);
+            assertNoCredentialArtifacts(dir, label);
+          },
+          { targetHost: "localhost" },
+        );
+      });
+    }
+  }
 });
 
 const JSON_FAILURE_SCENARIOS = [
@@ -399,6 +457,36 @@ test("signed-out aiand models still follows a public-catalog redirect", async ()
     assert.equal(catalogRequests[0].method, "GET");
     assert.equal(catalogRequests[0].auth, "", "the public request had no authorization value");
   });
+});
+
+test("signed-out aiand models follows a cross-host public-catalog redirect", async () => {
+  await withRedirectPair(
+    async ({ dir, targetLog, redirectUrl }) => {
+      const baseUrl = `${redirectUrl}/stub/redirect-302`;
+      const result = await runCli(["models", "--json"], {
+        env: childEnv(dir, baseUrl),
+      });
+
+      assert.equal(result.code, 0, result.stderr);
+      const output = JSON.parse(result.stdout);
+      assert.equal(output.version, 1);
+      assert.deepEqual(
+        output.models.map((model) => model.id),
+        [
+          "deepseek-ai/deepseek-v4-flash",
+          "meta/muse-spark-open",
+          "openai/gpt-5",
+          "zai-org/glm-5.3",
+        ],
+      );
+      const requests = targetRequests(targetLog);
+      assert.equal(requests.length, 1, "the target received only the redirected catalog request");
+      assert.equal(requests[0].method, "GET");
+      assert.equal(requests[0].path, "/v1/models");
+      assert.equal(requests[0].auth, "", "the public request had no authorization value");
+    },
+    { targetHost: "localhost" },
+  );
 });
 
 const REFLECTION_SCENARIOS = ["reflect-error-json", "reflect-error-text"];

@@ -70,7 +70,8 @@
 //
 // POST /v1/messages answers "mock:<label> model=<model>". --log <file> appends
 // one JSON line per request, --label names this gateway, --redirect-to supplies
-// the redirect Location origin, and --cert/--key serve HTTPS.
+// the redirect Location origin, --host selects 127.0.0.1 (default) or localhost,
+// and --cert/--key serve HTTPS.
 //
 // Response shapes match src/api/account.ts (/api/user, /api/orgs) and
 // src/api/device.ts rotateTokens (/auth/device/token) exactly, and the 429
@@ -81,6 +82,7 @@
 //
 // Standalone use: `node test/mock-gateway.mjs --port 0` prints one JSON line
 // {"port":<actual>} on stdout and serves until killed.
+import { setDefaultResultOrder } from "node:dns";
 import { appendFileSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createServer as createTlsServer } from "node:https";
@@ -1056,6 +1058,7 @@ function handle(req, res) {
 }
 
 let port = 0;
+let host = "127.0.0.1";
 for (let i = 2; i < process.argv.length; i += 1) {
   const arg = process.argv[i] ?? "";
   if (arg === "--port") {
@@ -1065,6 +1068,14 @@ for (let i = 2; i < process.argv.length; i += 1) {
       process.stderr.write(`mock-gateway: invalid --port value: ${raw}\n`);
       process.exit(1);
     }
+    i += 1;
+  } else if (arg === "--host") {
+    const value = process.argv[i + 1] ?? "";
+    if (value !== "127.0.0.1" && value !== "localhost") {
+      process.stderr.write(`mock-gateway: invalid --host value: ${value}\n`);
+      process.exit(1);
+    }
+    host = value;
     i += 1;
   } else if (
     arg === "--label" ||
@@ -1100,7 +1111,10 @@ server.on("error", (error) => {
   process.exit(1);
 });
 
-server.listen(port, process.env.MOCK_GATEWAY_HOST || "127.0.0.1", () => {
+// Undici resolves localhost IPv4-first on some hosts while listen uses the OS
+// order. Use the same family so the loopback URL and listener always agree.
+if (host === "localhost") setDefaultResultOrder("ipv4first");
+server.listen(port, host, () => {
   const address = server.address();
   const actual = address && typeof address === "object" ? address.port : port;
   process.stdout.write(`${JSON.stringify({ port: actual })}\n`);

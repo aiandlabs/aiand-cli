@@ -166,7 +166,9 @@ export async function startMockGateway({ args = [] } = {}) {
       });
     });
     const scheme = args.includes("--cert") ? "https" : "http";
-    const url = `${scheme}://127.0.0.1:${port}`;
+    const hostIndex = args.indexOf("--host");
+    const host = hostIndex === -1 ? "127.0.0.1" : args[hostIndex + 1];
+    const url = `${scheme}://${host}:${port}`;
     process.env.AIAND_ALLOW_KEY_TO = url;
     return { port, url, kill, stop };
   } catch (error) {
