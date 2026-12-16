@@ -6,6 +6,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
@@ -680,6 +681,137 @@ describe("aiand sync and status compliance CLI", () => {
     assert.equal(setV.code, 0, setV.stderr);
     const showCfg = await runCli(["config"], { env });
     assert.match(showCfg.stdout, /verbosity\s+verbose/);
+  });
+
+  test("Copilot sync prunes picker drift through the real CLI", async () => {
+    const copilotHome = join(box.dir, "copilot-picker-home");
+    const providersPath = join(copilotHome, "providers.json");
+    const settingsPath = join(copilotHome, "settings.json");
+    const bin = join(box.dir, "bin-copilot-picker");
+    rmSync(copilotHome, { recursive: true, force: true });
+    mkdirSync(copilotHome, { recursive: true });
+    plantStub(bin, "copilot");
+    const env = {
+      ...harnessEnv(),
+      HOME: process.env.AIAND_HOME,
+      AIAND_HOME: process.env.AIAND_HOME,
+      AIAND_CONFIG_DIR: process.env.AIAND_CONFIG_DIR,
+      AIAND_API_KEY: process.env.AIAND_API_KEY,
+      AIAND_BASE_URL: CLOSED_URL,
+      AIAND_ALLOW_KEY_TO: CLOSED_URL,
+      COPILOT_HOME: copilotHome,
+      NO_COLOR: "1",
+      PATH: hermeticPath(bin, "/usr/bin", "/bin"),
+    };
+    const writeJson = (path, value) => writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
+    const copilotEntry = (result) => {
+      const entry = JSON.parse(result.stdout).agents.find((row) => row.agent === "copilot");
+      assert.ok(entry, result.stdout);
+      return entry;
+    };
+
+    writeJson(providersPath, {
+      providers: [
+        {
+          name: "fireworks",
+          type: "openai",
+          baseUrl: "https://api.fireworks.ai/inference/v1",
+          apiKey: "sk-test-foreign-fireworks",
+        },
+        {
+          name: "openrouter",
+          type: "openai",
+          baseUrl: "https://openrouter.ai/api/v1",
+          apiKey: "sk-test-foreign-openrouter",
+        },
+      ],
+      models: [
+        { id: "kimi", provider: "fireworks", wireModel: "kimi-k2", name: "Kimi" },
+        {
+          id: "foreign-after",
+          provider: "openrouter",
+          wireModel: "foreign-after-wire",
+          name: "Foreign after",
+        },
+      ],
+      unrelated: { keep: true },
+    });
+    writeJson(settingsPath, { theme: "dark", model: "gpt-5.1" });
+    seedCatalogCache(process.env.AIAND_CONFIG_DIR, {
+      baseUrl: CLOSED_URL,
+      models: ALL_MODELS,
+      apiKey: process.env.AIAND_API_KEY,
+    });
+
+    const on = await runCli(["copilot", "on", "--model", ERGO], { env });
+    assert.equal(on.code, 0, on.stderr);
+    const cleanCheck = await runCli(["sync", "--check", "--json"], { env });
+    assert.equal(cleanCheck.code, 0, cleanCheck.stderr);
+    assert.equal(JSON.parse(cleanCheck.stdout).compliant, true);
+    assert.equal(copilotEntry(cleanCheck).action, "verified");
+    assert.equal(copilotEntry(cleanCheck).compliance.state, "verified");
+    const cleanStatus = await runCli(["copilot", "status", "--json"], { env });
+    assert.equal(cleanStatus.code, 0, cleanStatus.stderr);
+    assert.equal(JSON.parse(cleanStatus.stdout).compliance.state, "verified");
+
+    seedCatalogCache(process.env.AIAND_CONFIG_DIR, {
+      baseUrl: CLOSED_URL,
+      models: NON_CHINESE,
+      apiKey: process.env.AIAND_API_KEY,
+      policyRestricted: true,
+    });
+    const driftedCheck = await runCli(["sync", "--check", "--json"], { env });
+    assert.equal(driftedCheck.code, 1, driftedCheck.stderr);
+    const driftedEntry = copilotEntry(driftedCheck);
+    assert.equal(driftedEntry.action, "drifted");
+    assert.equal(driftedEntry.model, ERGO);
+    assert.equal(driftedEntry.compliance.state, "drifted");
+    assert.equal(driftedEntry.compliance.stalePicker, true);
+    assert.deepEqual(driftedEntry.compliance.prunedPickerModels, [KIMI, DEEPSEEK]);
+    assert.deepEqual(driftedEntry.compliance.blockedSlots, []);
+    assert.equal(driftedEntry.compliance.primaryModel, ERGO);
+    assert.equal(driftedEntry.compliance.primaryAllowed, true);
+    const driftedStatus = await runCli(["copilot", "status", "--json"], { env });
+    assert.equal(driftedStatus.code, 0, driftedStatus.stderr);
+    assert.equal(JSON.parse(driftedStatus.stdout).compliance.state, "drifted");
+
+    const beforePrune = JSON.parse(readFileSync(providersPath, "utf8"));
+    const settingsBeforePrune = readFileSync(settingsPath);
+    const synced = await runCli(["sync", "--yes", "--json"], { env });
+    assert.equal(synced.code, 0, synced.stderr);
+    assert.equal(copilotEntry(synced).action, "picker-pruned");
+    const afterPrune = JSON.parse(readFileSync(providersPath, "utf8"));
+    assert.deepEqual(afterPrune.providers, beforePrune.providers);
+    assert.deepEqual(
+      afterPrune.models.filter((row) => row.provider !== "aiand"),
+      beforePrune.models.filter((row) => row.provider !== "aiand"),
+    );
+    assert.deepEqual(
+      afterPrune.models.filter((row) => row.provider === "aiand").map((row) => row.id),
+      [MUSE, ERGO],
+    );
+    assert.equal(afterPrune.models.length, beforePrune.models.length - 2);
+    assert.deepEqual(afterPrune.unrelated, { keep: true });
+    assert.equal(readFileSync(settingsPath).equals(settingsBeforePrune), true);
+    assert.equal(JSON.parse(readFileSync(settingsPath, "utf8")).model, `aiand/${ERGO}`);
+
+    const verifiedCheck = await runCli(["sync", "--check", "--json"], { env });
+    assert.equal(verifiedCheck.code, 0, verifiedCheck.stderr);
+    assert.equal(copilotEntry(verifiedCheck).action, "verified");
+    assert.equal(copilotEntry(verifiedCheck).compliance.state, "verified");
+    const verifiedStatus = await runCli(["copilot", "status", "--json"], { env });
+    assert.equal(verifiedStatus.code, 0, verifiedStatus.stderr);
+    assert.equal(JSON.parse(verifiedStatus.stdout).compliance.state, "verified");
+
+    const stableBytes = readFileSync(providersPath);
+    const stableStat = statSync(providersPath, { bigint: true });
+    const secondApply = await runCli(["sync", "--yes", "--json"], { env });
+    assert.equal(secondApply.code, 0, secondApply.stderr);
+    assert.equal(copilotEntry(secondApply).action, "verified");
+    const afterSecondApply = statSync(providersPath, { bigint: true });
+    assert.equal(afterSecondApply.mtimeNs, stableStat.mtimeNs);
+    assert.equal(afterSecondApply.ino, stableStat.ino);
+    assert.equal(readFileSync(providersPath).equals(stableBytes), true);
   });
 
   test("sync turns off a clean wired agent removed from allowedAgents", async () => {
