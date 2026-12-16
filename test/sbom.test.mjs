@@ -289,3 +289,26 @@ test("quoted values never carry a workflow-command marker", () => {
     (err) => !err.message.includes("::"),
   );
 });
+
+test("components that are present but not a list are refused", () => {
+  for (const components of [{ 0: TOOL, length: 1 }, "x", 1, null]) {
+    const raw = JSON.stringify({ ...JSON.parse(doc()), components });
+    assert.throws(() => finishSbom(raw, PKG, { runtime: true }), /components are not a list/);
+  }
+  const absent = JSON.parse(doc());
+  delete absent.components;
+  assert.doesNotThrow(() => finishSbom(JSON.stringify(absent), PKG, { runtime: true }));
+});
+
+test("key-shaped text in a quoted value is redacted", () => {
+  const key = `sk-${"A1b2".repeat(8)}`;
+  const token = "ab12".repeat(16);
+  for (const value of [key, `pkg:npm/evil@${key}`, token, `x ${token} y`]) {
+    const out = shown(value);
+    assert.ok(!out.includes(key) && !out.includes(token), out);
+  }
+  assert.throws(
+    () => finishSbom(doc({ purl: `pkg:npm/evil@${key}` }), PKG, { runtime: true }),
+    (err) => !err.message.includes(key),
+  );
+});

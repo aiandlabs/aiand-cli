@@ -27,12 +27,17 @@ const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/;
 /**
  * A value from package.json, the lockfile or npm, fit to quote in a message
  * that reaches a terminal or the Actions log: printable ASCII only (anything
- * else as \u{…}), no workflow-command markers, at most 120 characters.
+ * else as \u{…}), no workflow-command markers or key-shaped text, at most
+ * 120 characters.
  */
 export function shown(value) {
   // "::" and "##[" as release.mjs's releaseErrorValue writes them, so no
   // quoted value reads as a GitHub Actions workflow command in the log.
+  // Key-shaped text is redacted first, as the CLI's redactSecrets does: a
+  // quoted value must never carry a key into the log.
   const text = String(value)
+    .replace(/\bsk-[A-Za-z0-9_-]+/g, "sk-[redacted]")
+    .replace(/\b[0-9a-fA-F]{64}\b/g, "[redacted]")
     .replace(/[^\x20-\x7e]/gu, (c) => `\\u{${c.codePointAt(0).toString(16)}}`)
     .replaceAll("::", "\\u003a\\u003a")
     .replaceAll("##[", "\\u0023\\u0023\\u005b");
@@ -83,7 +88,12 @@ export function finishSbom(raw, pkg, { runtime }) {
   if (root.purl !== purl)
     throw new Error(`the root component's purl is ${shown(root.purl)}, expected ${shown(purl)}`);
   root.name = pkg.name;
-  const components = Array.isArray(doc.components) ? doc.components : [];
+  // Absent means none; anything else that is not an array is refused, so a
+  // components object can never pass for an empty list.
+  if (doc.components !== undefined && !Array.isArray(doc.components)) {
+    throw new Error("the document's components are not a list");
+  }
+  const components = doc.components ?? [];
   if (runtime && components.length > 0) {
     const names = shown(components.map((c) => c?.["bom-ref"] ?? c?.name).join(", "));
     throw new Error(
