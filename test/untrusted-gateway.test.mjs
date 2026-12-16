@@ -459,6 +459,7 @@ async function runReflectionCase({
   prepare,
   extraEnv,
   input,
+  timeoutMs,
 }) {
   const dir = mkdtempSync(join(sandbox.dir, `${tag}-`));
   const binDir = join(dir, "bin");
@@ -494,6 +495,7 @@ async function runReflectionCase({
       cwd: work,
       input,
       stdin: input === undefined ? "ignore" : "pipe",
+      timeoutMs,
     });
     return { dir, requestLog, observationDir, before, result, baseUrl };
   } finally {
@@ -635,6 +637,40 @@ test("agent on errors do not persist a reflected key", async () => {
       });
       assertReflectedFailure(testCase, scenario, "/v1/models", label);
       assertUnchangedAndSecretFree(testCase, [FAKE_API_KEY], label);
+    }
+  }
+});
+
+test("agent on rejects oversized and truncated catalog JSON without changing managed files", async () => {
+  const persistentAgents = AGENTS.filter((adapter) => adapter.launcherOnly !== true);
+  assert.ok(persistentAgents.length > 0, "the registry supplied persistent adapters");
+  for (const scenario of JSON_FAILURE_SCENARIOS) {
+    for (const adapter of persistentAgents) {
+      const label = `${scenario} ${adapter.id} on`;
+      const testCase = await runReflectionCase({
+        tag: `catalog-${adapter.id}-${scenario}`,
+        scenario,
+        args: [adapter.id, "on", "--json"],
+        timeoutMs: 45_000,
+        prepare: async ({ dir, binDir }) => {
+          if (adapter.id === "copilot-app") {
+            createAppDb(join(dir, "copilot-home", "data.db"));
+          } else {
+            plantStub(binDir, adapter.bin);
+          }
+        },
+      });
+      assertNeutralBadGateway(testCase.result, label);
+      const expectedPath = `/stub/${scenario}/v1/models`;
+      assert.ok(
+        targetRequests(testCase.requestLog).some((request) => request.path === expectedPath),
+        `${label}: the catalog route was not reached: ${expectedPath}`,
+      );
+      assert.deepEqual(
+        assertUnchangedAndSecretFree(testCase, [FAKE_API_KEY], label),
+        testCase.before,
+        `${label}: failed agent setup changed the CLI-owned file map`,
+      );
     }
   }
 });
