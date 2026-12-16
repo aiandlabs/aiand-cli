@@ -272,7 +272,11 @@ async function* parseSse(response: Response, meta: ChatMeta): AsyncGenerator<Str
         if (timer !== undefined) clearTimeout(timer);
       }
       // A null race result is the bounded trailer wait expiring, not an abort.
-      if (result === null || result.done) return;
+      if (result === null) return;
+      if (result.done) {
+        if (doneAt !== undefined) return;
+        throw gatewayNotJsonError(response, "server-sent event stream ended before [DONE]");
+      }
       buffer += decoder.decode(result.value, { stream: true });
 
       // A gateway answering 200 with HTML under an SSE content-type would
@@ -349,7 +353,8 @@ async function* parseSse(response: Response, meta: ChatMeta): AsyncGenerator<Str
     if (cause instanceof Error && cause.name === "AbortError") {
       throw cancelled();
     }
-    throw cause;
+    if (cause instanceof ApiError) throw cause;
+    throw gatewayNotJsonError(response, "could not read the complete server-sent event stream");
   } finally {
     // Early returns after a trailer or grace expiry must not leave the body
     // socket open. Cancellation here is local cleanup, not a SIGINT abort.
