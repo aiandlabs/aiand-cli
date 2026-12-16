@@ -10,7 +10,7 @@ import {
 import { bool, float, int, parse, str } from "../cli/args.js";
 import { CANCELLED_MESSAGE, CliError, EXIT } from "../cli/errors.js";
 import { err, out, safeLine, sanitizeForTerminal, streamWriter, style } from "../cli/output.js";
-import { resolveProfile } from "../config.js";
+import { resolveProfileWithPolicy } from "../endpoint-policy.js";
 import { readManagedPolicy } from "../policy.js";
 import { inferenceModel } from "./run.js";
 
@@ -69,7 +69,7 @@ export async function run(argv: string[]): Promise<void> {
   }
 
   const policy = await readManagedPolicy();
-  const profile = resolveProfile(str(parsed, "profile"));
+  const profile = await resolveProfileWithPolicy(str(parsed, "profile"), async () => policy);
   const session = await openSession(profile);
 
   let model = await inferenceModel(str(parsed, "model"), profile, policy);

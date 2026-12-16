@@ -1,7 +1,11 @@
 import { printNotes, safeLine } from "../cli/output.js";
 import { redactSecrets } from "../cli/redact.js";
 import { normalizeBaseUrl, redactUrl } from "../config.js";
+import { readManagedPolicy } from "../policy.js";
+import { toolCallingCatalog } from "./catalog.js";
+import { buildComplianceContext, inspectAgentCompliance } from "./compliance.js";
 import { AGENTS } from "./registry.js";
+import { assertAgentAllowedByPolicy, resolveSignedInCatalog } from "./setup.js";
 import type { AgentAdapter } from "./types.js";
 import { wiredApiUrl } from "./wired.js";
 
@@ -19,6 +23,15 @@ function reason(error: unknown): string {
 
 function probeFailedNote(agent: string, error: unknown): RebakeNote {
   return { agent, state: "failed", note: `Could not probe its config: ${reason(error)}` };
+}
+
+/** Policy and gateway errors can quote config or responses; neither rebake key may reach a note. */
+function policyReason(detail: unknown, apiKey: string, previousKey: string | undefined): string {
+  let text = reason(detail);
+  for (const key of [apiKey, previousKey]) {
+    if (key) text = text.replaceAll(key, "[redacted]");
+  }
+  return text;
 }
 
 /** Print each note dim on stderr, `[agent]`-prefixed. */
@@ -145,28 +158,102 @@ export async function rebakeForBinding(
   const target = normalizeBaseUrl(binding.api_url);
   const skip = new Set<string>();
   const notes: RebakeNote[] = [];
-  for (const adapter of AGENTS) {
-    if (adapter.launcherOnly) continue;
-    const wired = await wiredOrigin(adapter);
-    if (wired === target) continue;
+
+  let policy: Awaited<ReturnType<typeof readManagedPolicy>> | null = null;
+  let policyError: unknown = null;
+  try {
+    policy = await readManagedPolicy();
+  } catch (error) {
+    policyError = error ?? new Error("Managed policy could not be read.");
+  }
+  const enforcePolicy =
+    policy === null ||
+    policy.settings.allowedAgents !== undefined ||
+    policy.settings.allowedModels !== undefined;
+
+  // Every adapter checking models under this rebake shares the fresh key's one
+  // signed-in catalog resolution, including a failure. Never use the public map.
+  let catalogContext: Promise<ReturnType<typeof buildComplianceContext>> | null = null;
+  const getCatalogContext = () => {
+    if (policy === null) throw policyError;
+    catalogContext ??= resolveSignedInCatalog(apiKey, binding.api_url).then((signedIn) => {
+      if (signedIn === null) {
+        throw new Error("The fresh key's signed-in model catalog is unavailable.");
+      }
+      return buildComplianceContext(
+        toolCallingCatalog(signedIn.models),
+        policy,
+        signedIn.policyRestricted,
+      );
+    });
+    return catalogContext;
+  };
+
+  const skipForPolicy = async (adapter: AgentAdapter, detail: unknown): Promise<void> => {
     skip.add(adapter.id);
-    let active = false;
     try {
-      active = (await adapter.probe()).active;
+      if (!(await adapter.probe()).active) return;
     } catch {
-      // An unreadable config is reported by nothing here: it is skipped, and
-      // `aiand <agent> status` says why.
+      // An unreadable config may still hold a key, so fail closed and retain
+      // the policy explanation rather than treating it as cleanly inactive.
     }
-    if (!active) continue;
-    const move = `Run \`aiand --profile ${profileName} ${adapter.id} on\` to move it.`;
     notes.push({
       agent: adapter.id,
       state: "skipped",
-      note:
-        wired === null
-          ? `It is wired, but ai& cannot tell for which endpoint, so profile "${profileName}"'s key was not baked in. ${move}`
-          : `Wired to ${redactUrl(wired)}, but profile "${profileName}" is bound to ${redactUrl(target)}, so its key was not baked in. ${move}`,
+      note: `Managed policy/compliance refused the key refresh: ${policyReason(detail, apiKey, previousKey)}. Run \`aiand sync\` to repair it.`,
     });
+  };
+
+  for (const adapter of AGENTS) {
+    if (adapter.launcherOnly) continue;
+    const wired = await wiredOrigin(adapter);
+    if (wired !== target) {
+      skip.add(adapter.id);
+      let active = false;
+      try {
+        active = (await adapter.probe()).active;
+      } catch {
+        // An unreadable config is reported by nothing here: it is skipped, and
+        // `aiand <agent> status` says why.
+      }
+      if (!active) continue;
+      const move = `Run \`aiand --profile ${profileName} ${adapter.id} on\` to move it.`;
+      notes.push({
+        agent: adapter.id,
+        state: "skipped",
+        note:
+          wired === null
+            ? `It is wired, but ai& cannot tell for which endpoint, so profile "${profileName}"'s key was not baked in. ${move}`
+            : `Wired to ${redactUrl(wired)}, but profile "${profileName}" is bound to ${redactUrl(target)}, so its key was not baked in. ${move}`,
+      });
+      continue;
+    }
+
+    // Adapters without refreshKey keep their established guidance. With no
+    // managed allowlist, every adapter follows exactly the unmanaged path.
+    if (!adapter.refreshKey || !enforcePolicy) continue;
+    if (policy === null) {
+      await skipForPolicy(adapter, policyError);
+      continue;
+    }
+    try {
+      assertAgentAllowedByPolicy(adapter, policy);
+    } catch (error) {
+      await skipForPolicy(adapter, error);
+      continue;
+    }
+    if (policy.settings.allowedModels === undefined) continue;
+
+    try {
+      const compliance = await inspectAgentCompliance(adapter, await getCatalogContext());
+      if (compliance?.state === "verified") continue;
+      const detail = compliance
+        ? `its model slots or picker are not verified under the managed model intersection (${compliance.reason ?? "configuration drift"}${compliance.policySource ? `; ${compliance.policySource}` : ""})`
+        : "its active model slots and picker could not be inspected under the managed model intersection";
+      await skipForPolicy(adapter, detail);
+    } catch (error) {
+      await skipForPolicy(adapter, error);
+    }
   }
   return [...notes, ...(await rebakeAgentKeys(apiKey, { skip, previousKey }))];
 }

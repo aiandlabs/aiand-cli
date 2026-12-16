@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { registerAgent } from "../dist/agents/registry.js";
-import { agentOn } from "../dist/agents/setup.js";
+import { agentOff, agentOn } from "../dist/agents/setup.js";
 import { CliError } from "../dist/cli/errors.js";
 import { run as runAgentCommand } from "../dist/commands/run-agent.js";
+import { run as runSync } from "../dist/commands/sync.js";
 import {
   CLOSED_URL,
+  captureStdio,
   cliEnv,
   FAKE_API_KEY,
   fixtureFile,
@@ -145,6 +147,35 @@ process.exit(2);
     NO_COLOR: "1",
   });
   return { ...paths, env };
+}
+
+async function wiredSyncFixture(id) {
+  const paths = sandbox(`sync-${id}-`);
+  const adapter = makeFixture(paths.home, { id });
+  registerAgent(adapter);
+  seedCatalogCache(paths.cfg);
+  await withEnv(isolatedEnv(paths.home, paths.cfg, paths.copilotHome), () =>
+    agentOn(adapter, {}, async () => policy([id])),
+  );
+  return { ...paths, adapter };
+}
+
+async function runFixtureSync(paths, id, args, loadedPolicy) {
+  const captured = captureStdio();
+  process.exitCode = 0;
+  try {
+    await withEnv(isolatedEnv(paths.home, paths.cfg, paths.copilotHome), () =>
+      runSync([id, ...args], { readPolicy: async () => loadedPolicy }),
+    );
+    return {
+      code: process.exitCode ?? 0,
+      stdout: captured.log.out.join(""),
+      stderr: captured.log.err.join(""),
+    };
+  } finally {
+    captured.restore();
+    process.exitCode = 0;
+  }
 }
 
 test("agentOn leaves setup unchanged when allowedAgents is absent or includes the adapter", async () => {
@@ -437,6 +468,121 @@ test("agentOn rejects native under every managed model allowlist, even when nati
     assertNoAdapterWork(calls);
     assertNoSetupWrites(paths);
   }
+});
+
+test("runSync turns off denied agents before picker pruning or model reconciliation", async () => {
+  for (const kind of ["picker-only", "blocked-active-model"]) {
+    const id = `sync-denied-${kind}`;
+    const paths = await wiredSyncFixture(id);
+    const { adapter } = paths;
+    const calls = { offGuard: [], disable: 0, refreshModels: 0, enable: 0 };
+    adapter.offGuard = ({ force }) => {
+      calls.offGuard.push(force);
+    };
+    const disable = adapter.disable;
+    adapter.disable = async (...args) => {
+      calls.disable += 1;
+      return disable(...args);
+    };
+    adapter.refreshModels = async () => {
+      calls.refreshModels += 1;
+      return [];
+    };
+    const enable = adapter.enable;
+    adapter.enable = async (...args) => {
+      calls.enable += 1;
+      return enable(...args);
+    };
+    if (kind === "picker-only") {
+      adapter.inspectPicker = async () => ({
+        stale: true,
+        disallowedModels: [OTHER_MODEL],
+      });
+    } else {
+      const file = fixtureFile(paths.home, id);
+      const configured = JSON.parse(readFileSync(file, "utf8"));
+      writeFileSync(file, JSON.stringify({ ...configured, model: OTHER_MODEL }));
+    }
+
+    const result = await runFixtureSync(
+      paths,
+      id,
+      ["--yes", "--json"],
+      policy(["opencode"], kind === "blocked-active-model" ? [MODEL] : undefined),
+    );
+
+    assert.equal(result.code, 0, result.stderr);
+    const [entry] = JSON.parse(result.stdout).agents;
+    assert.equal(entry.agent, id);
+    assert.equal(entry.action, "turned-off");
+    assert.deepEqual(calls, { offGuard: [false], disable: 1, refreshModels: 0, enable: 0 });
+    assert.equal(JSON.parse(readFileSync(fixtureFile(paths.home, id), "utf8")).aiand, undefined);
+    assert.equal(JSON.parse(readFileSync(join(paths.cfg, "wired.json"), "utf8"))[id], undefined);
+  }
+});
+
+test("runSync forwards force and reports denied-agent teardown failures", async () => {
+  const guardedId = "sync-denied-off-guard";
+  const guarded = await wiredSyncFixture(guardedId);
+  const forces = [];
+  let disables = 0;
+  guarded.adapter.offGuard = ({ force }) => {
+    forces.push(force);
+    if (!force) throw new CliError("Fixture off guard refused teardown.");
+  };
+  const guardedDisable = guarded.adapter.disable;
+  guarded.adapter.disable = async (...args) => {
+    disables += 1;
+    return guardedDisable(...args);
+  };
+  const denied = policy(["opencode"]);
+  const guardedFile = fixtureFile(guarded.home, guardedId);
+  const guardedConfig = readFileSync(guardedFile, "utf8");
+  const guardedWired = readFileSync(join(guarded.cfg, "wired.json"), "utf8");
+
+  const unforced = await runFixtureSync(guarded, guardedId, ["--json"], denied);
+  assert.equal(unforced.code, 1);
+  const [refused] = JSON.parse(unforced.stdout).agents;
+  assert.equal(refused.action, "drifted");
+  assert.match(refused.error, /Fixture off guard refused teardown/);
+  assert.equal(JSON.parse(unforced.stdout).compliant, false);
+  assert.equal(readFileSync(guardedFile, "utf8"), guardedConfig);
+  assert.equal(readFileSync(join(guarded.cfg, "wired.json"), "utf8"), guardedWired);
+  assert.equal(disables, 0);
+
+  await withEnv(isolatedEnv(guarded.home, guarded.cfg, guarded.copilotHome), () =>
+    assert.rejects(agentOff(guarded.adapter, { force: false }), /Fixture off guard refused/),
+  );
+  assert.deepEqual(forces, [false, false]);
+  assert.equal(readFileSync(guardedFile, "utf8"), guardedConfig);
+
+  const forced = await runFixtureSync(guarded, guardedId, ["--force", "--json"], denied);
+  assert.equal(forced.code, 0, forced.stderr);
+  assert.equal(JSON.parse(forced.stdout).agents[0].action, "turned-off");
+  assert.deepEqual(forces, [false, false, true]);
+  assert.equal(disables, 1);
+
+  const failingId = "sync-denied-disable-failure";
+  const failing = await wiredSyncFixture(failingId);
+  failing.adapter.disable = async () => {
+    throw new Error("denied teardown exploded");
+  };
+  const failingFile = fixtureFile(failing.home, failingId);
+  const failingConfig = readFileSync(failingFile, "utf8");
+  const failed = await runFixtureSync(failing, failingId, ["--json"], denied);
+  assert.equal(failed.code, 1);
+  const failedReport = JSON.parse(failed.stdout);
+  assert.equal(failedReport.compliant, false);
+  assert.equal(failedReport.agents[0].agent, failingId);
+  assert.equal(failedReport.agents[0].action, "drifted");
+  assert.equal(failedReport.agents[0].error, "denied teardown exploded");
+  assert.equal(readFileSync(failingFile, "utf8"), failingConfig);
+
+  const visible = await runFixtureSync(failing, failingId, [], denied);
+  assert.equal(visible.code, 1);
+  assert.match(visible.stderr, new RegExp(`\\[${failingId}\\] denied teardown exploded`));
+  assert.doesNotMatch(visible.stdout, /verified/);
+  assert.equal(readFileSync(failingFile, "utf8"), failingConfig);
 });
 
 test("aiand opencode on enforces allowedAgents through dist/index.js", async () => {

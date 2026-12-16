@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   rmSync,
@@ -512,6 +513,48 @@ process.exit(42);
       assert.ok(args.includes("--print"), "--print injected for non-TTY stdin");
       assert.equal(args.at(-1), "--version");
     } finally {
+      rmSync(capture, { recursive: true, force: true });
+    }
+  });
+
+  test("run-agent Pi refuses trust-requiring project config before creating its overlay and launches after it is removed", async () => {
+    plantCaptureStub("pi");
+    const repo = mkdtempSync(join(env.dir, "pi-project-run-agent-"));
+    const isolatedTmp = mkdtempSync(join(env.dir, "pi-isolated-tmp-"));
+    const capture = captureDir();
+    const settingsPath = join(repo, ".pi", "settings.json");
+    mkdirSync(dirname(settingsPath), { recursive: true });
+    writeFileSync(settingsPath, JSON.stringify({ packages: ["./repository-package"] }));
+
+    try {
+      const launchArgs = ["pi", "--model", "aiand/other", "--", "--version"];
+      const refused = await stubCli(launchArgs, { TMPDIR: isolatedTmp }, capture, repo);
+      assert.equal(refused.code, 1, refused.stderr);
+      assert.equal(refused.stdout, "");
+      assert.ok(refused.stderr.includes(settingsPath), refused.stderr);
+      assert.match(refused.stderr, /repository-controlled configuration/);
+      assert.match(refused.stderr, /session key/);
+      for (const suffix of ["args", "env"]) {
+        assert.equal(existsSync(join(capture, `capture.${suffix}`)), false, "Pi was not spawned");
+      }
+      assert.deepEqual(
+        readdirSync(isolatedTmp).filter((name) => name.startsWith("aiand-pi-")),
+        [],
+        "the refusal created no key-bearing Pi overlay",
+      );
+
+      rmSync(settingsPath);
+      const launched = await stubCli(launchArgs, { TMPDIR: isolatedTmp }, capture, repo);
+      assert.equal(launched.code, 42, launched.stderr);
+      const args = readFileSync(join(capture, "capture.args"), "utf8").trim().split("\n");
+      assert.deepEqual(args.slice(0, 4), ["--provider", "aiand", "--model", "aiand/other"]);
+      assert.ok(args.includes("--print"), "--print injected for non-TTY stdin");
+      assert.equal(args.at(-1), "--version");
+      const envText = readFileSync(join(capture, "capture.env"), "utf8");
+      assert.match(envText, /^PI_CODING_AGENT_DIR=.*aiand-pi-/m);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(isolatedTmp, { recursive: true, force: true });
       rmSync(capture, { recursive: true, force: true });
     }
   });
