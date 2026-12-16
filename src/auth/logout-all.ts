@@ -378,7 +378,7 @@ export async function logoutAll(opts: LogoutAllOptions = {}): Promise<void> {
     if (adapter.launcherOnly || targetMoved) continue;
     let files: string[] = [];
     try {
-      files = adapter.managedFiles();
+      files = [...new Set([...adapter.managedFiles(), ...(adapter.keyScanFiles?.() ?? [])])];
     } catch {
       // Unknown locations are checked by nothing; disable() still runs.
     }

@@ -138,6 +138,8 @@ describe("copilot-app adapter", () => {
     assert.equal(copilotAppAdapter.label, "GitHub Copilot app");
     assert.deepEqual(copilotAppAdapter.managedFiles(), []);
     assert.equal(copilotDataDbPath(), dbPath());
+    assert.deepEqual(copilotAppAdapter.keyScanFiles(), [copilotDataDbPath()]);
+    assert.deepEqual(copilotAppAdapter.keyScanFiles(), [dbPath()]);
     // No db and no app dir in this tree: not installed, on every host
     // (COPILOT_HOME gates the absolute install-dir probes, above).
     assert.equal(copilotAppAdapter.detect().installed, false);
@@ -150,9 +152,12 @@ describe("copilot-app adapter", () => {
   test("COPILOT_HOME relocates data.db", () => {
     const original = process.env.COPILOT_HOME;
     const elsewhere = join(process.env.AIAND_HOME, "elsewhere");
+    assert.deepEqual(copilotAppAdapter.keyScanFiles(), [dbPath()]);
     process.env.COPILOT_HOME = elsewhere;
     try {
-      assert.equal(copilotDataDbPath(), join(elsewhere, "data.db"));
+      const relocated = join(elsewhere, "data.db");
+      assert.equal(copilotDataDbPath(), relocated);
+      assert.deepEqual(copilotAppAdapter.keyScanFiles(), [relocated]);
       assert.deepEqual(copilotAppAdapter.managedFiles(), []);
     } finally {
       process.env.COPILOT_HOME = original;

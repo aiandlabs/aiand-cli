@@ -494,6 +494,9 @@ export const copilotAppAdapter: AgentAdapter = {
   managedFiles(): string[] {
     return [];
   },
+  keyScanFiles(): string[] {
+    return [copilotDataDbPath()];
+  },
   probe,
   bakedBaseUrl: async () => (await probeDetail()).baseUrl,
   enable,
