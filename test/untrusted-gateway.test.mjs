@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import test, { describe } from "node:test";
 import {
@@ -11,6 +11,7 @@ import {
   withMockGateway,
   withTestEnv,
 } from "./helpers.mjs";
+import { makeSelfSignedLeaf, needsOpenssl } from "./pki.mjs";
 
 // Credential-bearing redirects must stop at the redirecting gateway. Each case
 // uses two separate mock processes and a fresh home, with only loopback URLs.
@@ -252,4 +253,66 @@ test("signed-out aiand models still follows a public-catalog redirect", async ()
     assert.equal(catalogRequests[0].method, "GET");
     assert.equal(catalogRequests[0].auth, "", "the public request had no authorization value");
   });
+});
+
+test("self-signed TLS is refused until its CA is configured", needsOpenssl, async () => {
+  const fixtureDir = mkdtempSync(join(sandbox.dir, "self-signed-pki-"));
+  const dir = mkdtempSync(join(sandbox.dir, "self-signed-cli-"));
+  const pki = makeSelfSignedLeaf(fixtureDir);
+  const targetLog = join(fixtureDir, "target-requests.jsonl");
+  const gateway = await startMockGateway({
+    args: ["--cert", pki.certFile, "--key", pki.keyFile, "--log", targetLog],
+  });
+  const noAmbientTrust = {
+    NODE_EXTRA_CA_CERTS: undefined,
+    NODE_USE_SYSTEM_CA: undefined,
+    SSL_CERT_FILE: undefined,
+    SSL_CERT_DIR: undefined,
+    AIAND_TEST_SYSTEM_STORE: undefined,
+  };
+
+  try {
+    const refused = await runCli(["models", "--json"], {
+      env: childEnv(dir, gateway.url, noAmbientTrust),
+    });
+    const refusalOutput = `${refused.stdout}${refused.stderr}`;
+    assert.notEqual(refused.code, 0, "the self-signed certificate must be refused");
+    assert.match(refusalOutput, /certificate is not trusted on this computer/);
+    assert.equal(
+      refusalOutput.includes(FAKE_API_KEY),
+      false,
+      "the complete fake key must not be printed",
+    );
+    assert.deepEqual(
+      targetRequests(targetLog),
+      [],
+      "TLS refusal happened before the HTTPS request",
+    );
+    assert.deepEqual(
+      readdirSync(dir),
+      [],
+      "the refusal created no credential, config, marker, lock, or catalog-cache files",
+    );
+
+    const trusted = await runCli(["models", "--json"], {
+      env: childEnv(dir, gateway.url, {
+        ...noAmbientTrust,
+        NODE_EXTRA_CA_CERTS: pki.caFile,
+      }),
+    });
+    assert.equal(trusted.code, 0, trusted.stderr);
+    const output = JSON.parse(trusted.stdout);
+    assert.equal(output.version, 1);
+    assert.deepEqual(
+      output.models.map((model) => model.id),
+      ["deepseek-ai/deepseek-v4-flash", "meta/muse-spark-open", "openai/gpt-5", "zai-org/glm-5.3"],
+    );
+    const requests = targetRequests(targetLog);
+    assert.equal(requests.length, 1, "the trusted request reached the gateway exactly once");
+    assert.equal(requests[0].method, "GET");
+    assert.equal(requests[0].path, "/v1/models");
+    assert.equal(requests[0].auth, "", "the public request had no authorization value");
+  } finally {
+    await gateway.stop();
+  }
 });
