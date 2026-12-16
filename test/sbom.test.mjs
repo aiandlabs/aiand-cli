@@ -1,0 +1,122 @@
+// scripts/sbom.mjs, which publish.yml runs to attach the release's bills of
+// materials. The npm call is stubbed with fixed documents, except for the one
+// test that runs the real `npm sbom` against this checkout's lockfile.
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { finishSbom, sbomNames, writeSboms } from "../scripts/sbom.mjs";
+
+const PKG = { name: "@aiand/cli", version: "1.2.3" };
+
+function doc({ name = "checkout-dir", components = [], ...root } = {}) {
+  return JSON.stringify({
+    bomFormat: "CycloneDX",
+    specVersion: "1.5",
+    metadata: {
+      component: {
+        "bom-ref": "@aiand/cli@1.2.3",
+        name,
+        version: "1.2.3",
+        purl: "pkg:npm/%40aiand/cli@1.2.3",
+        ...root,
+      },
+    },
+    components,
+  });
+}
+
+const TOOL = {
+  "bom-ref": "typescript@7.0.2",
+  name: "typescript",
+  version: "7.0.2",
+  purl: "pkg:npm/typescript@7.0.2",
+  hashes: [{ alg: "SHA-512", content: "ab".repeat(64) }],
+};
+
+test("the root component is named after the package, not the checkout directory", () => {
+  const out = JSON.parse(finishSbom(doc(), PKG, { runtime: true }));
+  assert.equal(out.metadata.component.name, "@aiand/cli");
+  assert.equal(out.metadata.component["bom-ref"], "@aiand/cli@1.2.3");
+});
+
+test("a runtime document that lists any component stops the release", () => {
+  assert.throws(
+    () => finishSbom(doc({ components: [TOOL] }), PKG, { runtime: true }),
+    /runtime bill of materials lists 1 components \(typescript@7\.0\.2\)/,
+  );
+});
+
+test("a toolchain document with no components is refused", () => {
+  assert.throws(() => finishSbom(doc(), PKG, { runtime: false }), /lists no components/);
+});
+
+test("a component without a hash or an npm purl is refused", () => {
+  assert.throws(
+    () => finishSbom(doc({ components: [{ ...TOOL, hashes: [] }] }), PKG, { runtime: false }),
+    /typescript@7\.0\.2 has no hash/,
+  );
+  assert.throws(
+    () =>
+      finishSbom(doc({ components: [{ ...TOOL, purl: "pkg:github/x/y@1" }] }), PKG, {
+        runtime: false,
+      }),
+    /has no npm purl/,
+  );
+});
+
+test("a document for another version or package is refused", () => {
+  assert.throws(
+    () => finishSbom(doc({ version: "1.2.4" }), PKG, { runtime: true }),
+    /version is 1\.2\.4/,
+  );
+  assert.throws(
+    () => finishSbom(doc({ "bom-ref": "other@1.2.3" }), PKG, { runtime: true }),
+    /root component is other@1\.2\.3/,
+  );
+  assert.throws(
+    () => finishSbom(doc({ purl: "pkg:npm/other@1.2.3" }), PKG, { runtime: true }),
+    /purl is pkg:npm\/other@1\.2\.3/,
+  );
+});
+
+test("output that is not a CycloneDX document is refused", () => {
+  assert.throws(() => finishSbom("npm ERR!", PKG, { runtime: true }), /did not print JSON/);
+  assert.throws(
+    () => finishSbom(JSON.stringify({ spdxVersion: "SPDX-2.3" }), PKG, { runtime: true }),
+    /not print a CycloneDX document/,
+  );
+});
+
+test("writeSboms writes both documents under the release names", () => {
+  const dir = mkdtempSync(join(tmpdir(), "aiand-sbom-"));
+  try {
+    writeFileSync(join(dir, "package.json"), JSON.stringify(PKG));
+    const calls = [];
+    const names = writeSboms(dir, join(dir, "out"), (_cwd, omitDev) => {
+      calls.push(omitDev);
+      return doc({ components: omitDev ? [] : [TOOL] });
+    });
+    assert.deepEqual(names, [sbomNames("1.2.3").runtime, sbomNames("1.2.3").toolchain]);
+    assert.deepEqual(calls, [true, false]);
+    const toolchain = JSON.parse(readFileSync(join(dir, "out", names[1]), "utf8"));
+    assert.equal(toolchain.components.length, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the real npm sbom of this checkout passes: no runtime components, a hashed toolchain", () => {
+  const dir = mkdtempSync(join(tmpdir(), "aiand-sbom-real-"));
+  try {
+    const root = join(import.meta.dirname, "..");
+    const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+    const names = writeSboms(root, dir);
+    const runtime = JSON.parse(readFileSync(join(dir, names[0]), "utf8"));
+    assert.equal(runtime.metadata.component.name, pkg.name);
+    assert.deepEqual(runtime.components ?? [], []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

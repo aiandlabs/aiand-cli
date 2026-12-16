@@ -360,6 +360,27 @@ jobs:
           done
           (cd "$OUT" && sha256sum "${PACKAGES[@]}" >> SHA256SUMS)
           cat "$OUT/SHA256SUMS"
+      # CycloneDX bills of materials: what a user installs (no components, or
+      # the script stops the release) and the build toolchain. Generated from
+      # package-lock.json alone, so no package code runs in this job. They go
+      # through packages.list, so the release step attaches them and refuses
+      # to publish a draft without them, like the packages.
+      - name: Add the bills of materials to the release files
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/release"
+          node scripts/sbom.mjs "$RUNNER_TEMP/sbom" > "$RUNNER_TEMP/sbom.list"
+          mapfile -t SBOMS < "$RUNNER_TEMP/sbom.list"
+          if [ "${#SBOMS[@]}" -ne 2 ]; then
+            echo "::error::scripts/sbom.mjs wrote ${#SBOMS[@]} files, expected 2; nothing was published"
+            exit 1
+          fi
+          for name in "${SBOMS[@]}"; do
+            cp "$RUNNER_TEMP/sbom/$name" "$OUT/"
+            printf '%s\n' "$name" >> "$RUNNER_TEMP/packages.list"
+          done
+          (cd "$OUT" && sha256sum "${SBOMS[@]}" >> SHA256SUMS)
+          cat "$OUT/SHA256SUMS"
       # npm authenticates this step over OIDC, through the trusted publisher
       # bound to this repository, publish.yml and the `release` environment.
       # No token is passed on purpose. This job already waits for the
