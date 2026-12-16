@@ -31,8 +31,45 @@ approval_policy = "never"
 command = "docs-mcp"
 args = ["--local"]
 `;
+const PREEXISTING_OPENCODE = `{
+  "$schema": "https://opencode.ai/config.json",
+  "theme": "dark",
+  "model": "anthropic/claude-sonnet-4-5",
+  "provider": {
+    "sibling": {
+      "npm": "@ai-sdk/openai-compatible",
+      "options": {
+        "baseURL": "https://user.invalid/v1"
+      }
+    }
+  },
+  "unrelated": {
+    "retained": true,
+    "values": [1, 2, 3]
+  }
+}
+`;
 const USER_NOTES = Buffer.from("Codex notes that aiand does not manage.\n", "utf8");
+const OPENCODE_USER_NOTES = Buffer.from("OpenCode notes that aiand does not manage.\n", "utf8");
 const SENTINEL = Buffer.from([0, 255, 1, 254, 2, 253, 10, 13, 0]);
+const CODEX_SPEC = {
+  id: "codex",
+  label: "Codex",
+  managedHome: [".codex"],
+  managedFile: "aiand.config.toml",
+  preexisting: PREEXISTING_PROFILE,
+  notes: USER_NOTES,
+  stub: "printf 'codex-cli 0.174.0\\n'",
+};
+const OPENCODE_SPEC = {
+  id: "opencode",
+  label: "OpenCode",
+  managedHome: [".config", "opencode"],
+  managedFile: "opencode.json",
+  preexisting: PREEXISTING_OPENCODE,
+  notes: OPENCODE_USER_NOTES,
+  stub: "printf 'opencode 1.18.32\\n'",
+};
 
 const scratch = withTestEnv("aiand-interrupted-write-", () => {});
 let fixedAssets;
@@ -41,20 +78,21 @@ function normalized(root, path) {
   return relative(root, path).split(sep).join("/");
 }
 
-function pathsFor(root) {
+function pathsFor(root, spec) {
   const home = join(root, "home");
   const config = join(root, "config");
-  const codexHome = join(home, ".codex");
-  const profile = join(codexHome, "aiand.config.toml");
-  const snapshot = join(config, "snapshots", "codex");
+  const managedHome = join(home, ...spec.managedHome);
+  const profile = join(managedHome, spec.managedFile);
+  const snapshot = join(config, "snapshots", spec.id);
   return {
     root,
+    spec,
     home,
     config,
     bin: join(root, "bin"),
-    codexHome,
+    managedHome,
     profile,
-    notes: join(codexHome, "user-notes.txt"),
+    notes: join(managedHome, "user-notes.txt"),
     sentinel: join(root, "unrelated-sentinel.bin"),
     snapshot,
     stampedCopy: join(snapshot, STAMP),
@@ -114,37 +152,41 @@ function snapshotCopyName(file) {
   );
 }
 
-function commandFor(verb) {
-  return verb === "on" ? ["codex", "on", "--force", "--json"] : ["codex", "off", "--json"];
+function commandFor(spec, verb) {
+  return verb === "on" ? [spec.id, "on", "--force", "--json"] : [spec.id, "off", "--json"];
 }
 
-async function ordinary(paths, verb) {
-  const result = await runCli(commandFor(verb), {
+async function ordinary(paths, spec, verb) {
+  const result = await runCli(commandFor(spec, verb), {
     env: environment(paths),
     timeoutMs: KILL_TIMEOUT_MS,
   });
-  assert.equal(result.code, 0, `${verb} control failed: ${result.stderr}\n${result.stdout}`);
+  assert.equal(
+    result.code,
+    0,
+    `${spec.id} ${verb} control failed: ${result.stderr}\n${result.stdout}`,
+  );
   assert.doesNotThrow(
     () => JSON.parse(result.stdout),
-    `${verb} control did not emit complete JSON`,
+    `${spec.id} ${verb} control did not emit complete JSON`,
   );
   return result;
 }
 
-async function resetFixture(root, verb) {
-  const paths = pathsFor(root);
+async function resetFixture(root, spec, verb) {
+  const paths = pathsFor(root, spec);
   rmSync(root, { recursive: true, force: true });
-  mkdirSync(paths.codexHome, { recursive: true });
+  mkdirSync(paths.managedHome, { recursive: true });
   mkdirSync(paths.stampedCopy, { recursive: true });
-  plantStub(paths.bin, "codex", "printf 'codex-cli 0.174.0\\n'");
+  plantStub(paths.bin, spec.id, spec.stub);
   for (const [name, bytes] of Object.entries(loadFixedAssets())) {
     writeFileSync(join(paths.config, name), bytes);
   }
-  writeFileSync(paths.profile, PREEXISTING_PROFILE);
-  writeFileSync(paths.notes, USER_NOTES);
+  writeFileSync(paths.profile, spec.preexisting);
+  writeFileSync(paths.notes, spec.notes);
   writeFileSync(paths.sentinel, SENTINEL);
   const backupPath = join(paths.stampedCopy, snapshotCopyName(paths.profile));
-  writeFileSync(backupPath, PREEXISTING_PROFILE);
+  writeFileSync(backupPath, spec.preexisting);
   writeFileSync(
     join(paths.snapshot, "latest.json"),
     `${JSON.stringify(
@@ -156,7 +198,7 @@ async function resetFixture(root, verb) {
       2,
     )}\n`,
   );
-  if (verb === "off") await ordinary(paths, "on");
+  if (verb === "off") await ordinary(paths, spec, "on");
   return paths;
 }
 
@@ -210,7 +252,7 @@ function launchInstrumented(paths, selection) {
   const env = environment(paths);
   env.NODE_OPTIONS = [process.env.NODE_OPTIONS, `--import=${PRELOAD}`].filter(Boolean).join(" ");
   env.AIAND_TEST_INTERRUPT_WRITE = JSON.stringify(selection);
-  const child = spawn(process.execPath, [BIN, ...commandFor(selection.verb)], {
+  const child = spawn(process.execPath, [BIN, ...commandFor(paths.spec, selection.verb)], {
     env,
     detached: process.platform !== "win32",
     stdio: ["ignore", "pipe", "pipe", "ipc"],
@@ -229,7 +271,7 @@ function launchInstrumented(paths, selection) {
 }
 
 async function waitForBoundary(running, control, selection) {
-  const context = selectionContext(pathsFor(control.root), control, selection);
+  const context = selectionContext(pathsFor(control.root, control.spec), control, selection);
   const matches = (message) =>
     message?.kind === "boundary" &&
     message.seed === selection.seed &&
@@ -341,8 +383,8 @@ async function localStatus(paths, context) {
   assert.equal(report.auth?.signed_in, true, `${context}: status auth.signed_in`);
   assert.equal(report.auth?.source, "AIAND_API_KEY", `${context}: status auth.source`);
   assert.ok(
-    report.agents?.some((agent) => agent.agent === "codex"),
-    `${context}: Codex status row`,
+    report.agents?.some((agent) => agent.agent === paths.spec.id),
+    `${context}: ${paths.spec.label} status row`,
   );
   return report;
 }
@@ -448,30 +490,30 @@ function assertFileGenerations(control, selection, observed, selectedEvent) {
   return artifacts;
 }
 
-function assertCodexAgrees(control, report, observed, selection) {
+function assertAgentAgrees(control, report, observed, selection) {
   const context = selectionContext(control.paths, control, selection);
   const profile = observed.files.get(normalized(control.root, control.paths.profile));
   const routed = control.journal.find(
     (entry) => entry.key === normalized(control.root, control.paths.profile),
   );
-  assert.ok(routed, `${context}: control has a managed Codex generation`);
+  assert.ok(routed, `${context}: control has a managed ${control.spec.label} generation`);
   const routedBytes = control.verb === "on" ? routed.newBytes : routed.oldBytes;
   const expectedState = sameBytes(profile, routedBytes) ? "on" : "off";
-  const actual = report.agents.find((agent) => agent.agent === "codex");
+  const actual = report.agents.find((agent) => agent.agent === control.spec.id);
   assert.equal(
     actual.state,
     expectedState,
-    `${context}: Codex state versus complete routed generation`,
+    `${context}: ${control.spec.label} state versus complete routed generation`,
   );
 }
 
-async function recordControl(root, verb) {
-  const paths = await resetFixture(root, verb);
+async function recordControl(root, spec, verb) {
+  const paths = await resetFixture(root, spec, verb);
   const starting = inspectTree(root);
   const selection = { seed: 0, verb, writeIndex: 0, boundary: "open", mode: "record" };
   const running = launchInstrumented(paths, selection);
   await finishControl(running, verb);
-  const report = await localStatus(paths, `${verb} uninterrupted control`);
+  const report = await localStatus(paths, `${spec.id} ${verb} uninterrupted control`);
   const final = inspectTree(root);
   const journal = decodeJournal(paths, running.messages);
   for (const entry of journal) {
@@ -483,11 +525,11 @@ async function recordControl(root, verb) {
             message.writeIndex === entry.writeIndex &&
             message.boundary === boundary,
         ),
-        `${verb} control write ${entry.writeIndex} observed ${boundary}`,
+        `${spec.id} ${verb} control write ${entry.writeIndex} observed ${boundary}`,
       );
     }
   }
-  const control = { root, verb, paths, starting, final, journal };
+  const control = { root, spec, verb, paths, starting, final, journal };
   const accepted = {
     seed: 0,
     verb,
@@ -496,12 +538,12 @@ async function recordControl(root, verb) {
     mode: "hold",
   };
   assertFileGenerations(control, accepted, final, journal.at(-1));
-  assertCodexAgrees(control, report, final, accepted);
+  assertAgentAgrees(control, report, final, accepted);
   return control;
 }
 
 async function killAttempt(control, selection) {
-  const paths = await resetFixture(control.root, control.verb);
+  const paths = await resetFixture(control.root, control.spec, control.verb);
   const starting = inspectTree(control.root);
   const context = selectionContext(paths, control, selection);
   for (const [key, bytes] of control.starting.files) {
@@ -528,12 +570,12 @@ async function killAttempt(control, selection) {
   }
   const report = await localStatus(paths, context);
   const observed = inspectTree(control.root);
-  assertCodexAgrees(control, report, observed, selection);
+  assertAgentAgrees(control, report, observed, selection);
   return { observed, selectedEvent, report };
 }
 
 async function enospcAttempt(control, selection) {
-  const paths = await resetFixture(control.root, control.verb);
+  const paths = await resetFixture(control.root, control.spec, control.verb);
   const starting = inspectTree(control.root);
   const context = selectionContext(paths, control, selection);
   for (const [key, bytes] of control.starting.files) {
@@ -588,11 +630,11 @@ async function enospcAttempt(control, selection) {
 
   const report = await localStatus(paths, context);
   const observed = inspectTree(control.root);
-  assertCodexAgrees(control, report, observed, selection);
+  assertAgentAgrees(control, report, observed, selection);
   // Unlike an interrupted child, an ENOSPC failure must clean up even its selected temp file.
   assertFileGenerations(control, selection, observed);
   // Fresh children inherit only the ordinary fixture environment, never the injected child's preload.
-  await ordinary(paths, control.verb);
+  await ordinary(paths, control.spec, control.verb);
 }
 
 describe("seeded kills during agent on/off leave only complete file generations", () => {
@@ -600,7 +642,23 @@ describe("seeded kills during agent on/off leave only complete file generations"
     test(`codex ${verb} preserves exact file generations at eight seeded boundaries`, {
       timeout: 240_000,
     }, async () => {
-      const control = await recordControl(caseRoot(`codex-${verb}`), verb);
+      const control = await recordControl(caseRoot(`codex-${verb}`), CODEX_SPEC, verb);
+      for (let seed = 0; seed < DEFAULT_SEED_COUNT; seed++) {
+        const selection = {
+          seed,
+          verb,
+          writeIndex: seed % control.journal.length,
+          boundary: BOUNDARIES[seed % BOUNDARIES.length],
+          mode: "hold",
+        };
+        const { observed, selectedEvent } = await killAttempt(control, selection);
+        assertFileGenerations(control, selection, observed, selectedEvent);
+      }
+    });
+    test(`opencode ${verb} preserves exact file generations at eight seeded boundaries`, {
+      timeout: 240_000,
+    }, async () => {
+      const control = await recordControl(caseRoot(`opencode-${verb}`), OPENCODE_SPEC, verb);
       for (let seed = 0; seed < DEFAULT_SEED_COUNT; seed++) {
         const selection = {
           seed,
@@ -620,7 +678,7 @@ describe("every observed interruption has a complete-file and status oracle", ()
   test("a chunked direct target replacement fails the seeded oracle while the unmodified control passes", {
     timeout: 240_000,
   }, async () => {
-    const control = await recordControl(caseRoot("codex-direct-chunk"), "on");
+    const control = await recordControl(caseRoot("codex-direct-chunk"), CODEX_SPEC, "on");
     const accepted = {
       seed: 0,
       verb: "on",
@@ -662,7 +720,7 @@ test("ENOSPC during temporary-file writes preserves the old target and removes s
   timeout: 480_000,
 }, async () => {
   for (const verb of ["on", "off"]) {
-    const control = await recordControl(caseRoot(`codex-enospc-${verb}`), verb);
+    const control = await recordControl(caseRoot(`codex-enospc-${verb}`), CODEX_SPEC, verb);
     for (const entry of control.journal) {
       await enospcAttempt(control, {
         seed: 0,
@@ -679,9 +737,9 @@ test("codex rejects an unknown option without changing the fixture", {
   timeout: KILL_TIMEOUT_MS,
 }, async () => {
   const root = caseRoot("codex-invalid-option");
-  const paths = await resetFixture(root, "on");
+  const paths = await resetFixture(root, CODEX_SPEC, "on");
   const starting = inspectTree(root);
-  const result = await runCli([...commandFor("on"), "--bogus"], {
+  const result = await runCli([...commandFor(CODEX_SPEC, "on"), "--bogus"], {
     env: environment(paths),
     timeoutMs: KILL_TIMEOUT_MS,
   });
