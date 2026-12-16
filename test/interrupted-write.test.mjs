@@ -49,8 +49,20 @@ const PREEXISTING_OPENCODE = `{
   }
 }
 `;
+const PREEXISTING_CLAUDE = `{
+  // The user's own comment and settings.
+  "theme": "dark",
+  "env": {
+    "FOO": "bar"
+  },
+  "unrelated": {
+    "retained": true
+  }
+}
+`;
 const USER_NOTES = Buffer.from("Codex notes that aiand does not manage.\n", "utf8");
 const OPENCODE_USER_NOTES = Buffer.from("OpenCode notes that aiand does not manage.\n", "utf8");
+const CLAUDE_USER_NOTES = Buffer.from("Claude Code notes that aiand does not manage.\n", "utf8");
 const SENTINEL = Buffer.from([0, 255, 1, 254, 2, 253, 10, 13, 0]);
 const CODEX_SPEC = {
   id: "codex",
@@ -70,6 +82,16 @@ const OPENCODE_SPEC = {
   notes: OPENCODE_USER_NOTES,
   stub: "printf 'opencode 1.18.32\\n'",
 };
+const CLAUDE_SPEC = {
+  id: "claude",
+  label: "Claude Code",
+  managedHome: [".claude"],
+  managedFile: "settings.json",
+  preexisting: PREEXISTING_CLAUDE,
+  notes: CLAUDE_USER_NOTES,
+  stub: "printf 'claude 2.1.312\\n'",
+};
+const SPECS = [CODEX_SPEC, OPENCODE_SPEC, CLAUDE_SPEC];
 
 const scratch = withTestEnv("aiand-interrupted-write-", () => {});
 let fixedAssets;
@@ -114,7 +136,9 @@ function environment(paths) {
     AIAND_BASE_URL: CLOSED_URL,
     AIAND_AUTH_URL: CLOSED_URL,
     AIAND_KEY_STORAGE: "plaintext",
+    AIAND_CLAUDE_RELOAD_MS: "50",
     AIAND_TEST_INTERRUPT_WRITE: undefined,
+    CLAUDE_CONFIG_DIR: undefined,
     CODEX_HOME: undefined,
     CI: "1",
     CLAUDECODE: undefined,
@@ -166,10 +190,11 @@ async function ordinary(paths, spec, verb) {
     0,
     `${spec.id} ${verb} control failed: ${result.stderr}\n${result.stdout}`,
   );
-  assert.doesNotThrow(
-    () => JSON.parse(result.stdout),
-    `${spec.id} ${verb} control did not emit complete JSON`,
-  );
+  let output;
+  assert.doesNotThrow(() => {
+    output = JSON.parse(result.stdout);
+  }, `${spec.id} ${verb} control did not emit complete JSON`);
+  assert.equal(output?.state, verb, `${spec.id} ${verb} control JSON state`);
   return result;
 }
 
@@ -328,7 +353,11 @@ async function finishControl(running, verb) {
       0,
       `${verb} instrumented control failed: ${running.stderr()}\n${running.stdout()}`,
     );
-    assert.doesNotThrow(() => JSON.parse(running.stdout()));
+    let output;
+    assert.doesNotThrow(() => {
+      output = JSON.parse(running.stdout());
+    }, `${verb} instrumented control did not emit complete JSON`);
+    assert.equal(output?.state, verb, `${verb} instrumented control JSON state`);
   } catch (error) {
     await killTree(running).catch(() => {});
     throw error;
@@ -408,6 +437,8 @@ function decodeJournal(paths, messages) {
 function expectedGenerations(control, selection) {
   const expected = new Map(control.starting.files);
   const atomic = new Set(control.journal.map((entry) => entry.key));
+  // Claude Code off publishes two settings generations. Later entries' oldBytes
+  // describe writes that have not fired yet, so stop at the selected publication.
   for (const entry of control.journal) {
     if (entry.writeIndex < selection.writeIndex) expected.set(entry.key, entry.newBytes);
     else if (entry.writeIndex === selection.writeIndex) {
@@ -417,7 +448,8 @@ function expectedGenerations(control, selection) {
           ? entry.newBytes
           : entry.oldBytes,
       );
-    } else expected.set(entry.key, entry.oldBytes);
+      break;
+    }
   }
   for (const key of new Set([...control.starting.files.keys(), ...control.final.files.keys()])) {
     if (atomic.has(key)) continue;
@@ -516,6 +548,26 @@ async function recordControl(root, spec, verb) {
   const report = await localStatus(paths, `${spec.id} ${verb} uninterrupted control`);
   const final = inspectTree(root);
   const journal = decodeJournal(paths, running.messages);
+  if (spec.id === "claude" && verb === "off") {
+    const profileKey = normalized(root, paths.profile);
+    const settings = journal.filter((entry) => entry.key === profileKey);
+    assert.equal(settings.length, 2, "Claude Code off has separate empty and restored writes");
+    const [emptied, restored] = settings;
+    const emptyText = emptied.newBytes.toString("utf8");
+    assert.match(emptyText, /"ANTHROPIC_BASE_URL":\s*""/, "empty intermediate base URL");
+    assert.match(emptyText, /"ANTHROPIC_AUTH_TOKEN":\s*""/, "empty intermediate token");
+    assert.match(emptyText, /"AIAND_MANAGED":\s*"1"/, "intermediate managed marker survives");
+    assertGeneration(
+      restored.oldBytes,
+      emptied.newBytes,
+      "Claude Code final write starts from the exact empty generation",
+    );
+    assertGeneration(
+      restored.newBytes,
+      Buffer.from(spec.preexisting),
+      "Claude Code final write restores exact user settings",
+    );
+  }
   for (const entry of journal) {
     for (const boundary of BOUNDARIES) {
       assert.ok(
@@ -539,6 +591,13 @@ async function recordControl(root, spec, verb) {
   };
   assertFileGenerations(control, accepted, final, journal.at(-1));
   assertAgentAgrees(control, report, final, accepted);
+  if (spec.id === "claude" && verb === "off") {
+    assertGeneration(
+      final.files.get(normalized(root, paths.profile)),
+      Buffer.from(spec.preexisting),
+      "Claude Code uninterrupted off restores exact pre-existing bytes",
+    );
+  }
   return control;
 }
 
@@ -575,39 +634,25 @@ async function killAttempt(control, selection) {
 }
 
 describe("seeded kills during agent on/off leave only complete file generations", () => {
-  for (const verb of ["on", "off"]) {
-    test(`codex ${verb} preserves exact file generations at eight seeded boundaries`, {
-      timeout: 240_000,
-    }, async () => {
-      const control = await recordControl(caseRoot(`codex-${verb}`), CODEX_SPEC, verb);
-      for (let seed = 0; seed < DEFAULT_SEED_COUNT; seed++) {
-        const selection = {
-          seed,
-          verb,
-          writeIndex: seed % control.journal.length,
-          boundary: BOUNDARIES[seed % BOUNDARIES.length],
-          mode: "hold",
-        };
-        const { observed, selectedEvent } = await killAttempt(control, selection);
-        assertFileGenerations(control, selection, observed, selectedEvent);
-      }
-    });
-    test(`opencode ${verb} preserves exact file generations at eight seeded boundaries`, {
-      timeout: 240_000,
-    }, async () => {
-      const control = await recordControl(caseRoot(`opencode-${verb}`), OPENCODE_SPEC, verb);
-      for (let seed = 0; seed < DEFAULT_SEED_COUNT; seed++) {
-        const selection = {
-          seed,
-          verb,
-          writeIndex: seed % control.journal.length,
-          boundary: BOUNDARIES[seed % BOUNDARIES.length],
-          mode: "hold",
-        };
-        const { observed, selectedEvent } = await killAttempt(control, selection);
-        assertFileGenerations(control, selection, observed, selectedEvent);
-      }
-    });
+  for (const spec of SPECS) {
+    for (const verb of ["on", "off"]) {
+      test(`${spec.id} ${verb} preserves exact file generations at eight seeded boundaries`, {
+        timeout: 240_000,
+      }, async () => {
+        const control = await recordControl(caseRoot(`${spec.id}-${verb}`), spec, verb);
+        for (let seed = 0; seed < DEFAULT_SEED_COUNT; seed++) {
+          const selection = {
+            seed,
+            verb,
+            writeIndex: seed % control.journal.length,
+            boundary: BOUNDARIES[seed % BOUNDARIES.length],
+            mode: "hold",
+          };
+          const { observed, selectedEvent } = await killAttempt(control, selection);
+          assertFileGenerations(control, selection, observed, selectedEvent);
+        }
+      });
+    }
   }
 });
 
