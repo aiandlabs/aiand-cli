@@ -16,8 +16,8 @@
  * disagrees with the package.
  */
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 // The version becomes part of two file names, and publish.yml copies and
@@ -87,6 +87,19 @@ export function finishSbom(raw, pkg, { runtime }) {
   return `${JSON.stringify(doc, null, 2)}\n`;
 }
 
+/** npm's own entry script: npm_execpath under `npm run`, else the copy beside this Node. */
+export function npmCli(env = process.env, execPath = process.execPath, exists = existsSync) {
+  const candidates = [
+    env.npm_execpath,
+    join(dirname(execPath), "node_modules", "npm", "bin", "npm-cli.js"),
+    join(dirname(execPath), "..", "lib", "node_modules", "npm", "bin", "npm-cli.js"),
+  ];
+  for (const path of candidates) {
+    if (path && isAbsolute(path) && basename(path) === "npm-cli.js" && exists(path)) return path;
+  }
+  throw new Error(`no npm-cli.js beside ${execPath}`);
+}
+
 function npmSbom(cwd, omitDev) {
   const args = [
     "sbom",
@@ -97,14 +110,13 @@ function npmSbom(cwd, omitDev) {
     "application",
   ];
   if (omitDev) args.push("--omit", "dev");
-  const npm = process.env.npm_execpath
-    ? { cmd: process.execPath, args: [process.env.npm_execpath, ...args] }
-    : { cmd: process.platform === "win32" ? "npm.cmd" : "npm", args };
-  const r = spawnSync(npm.cmd, npm.args, {
+  // The npm that ships with (or was installed over) this Node, run by this
+  // Node: never a bare `npm` from PATH or a shell, which on Windows also
+  // searches the current directory (the checkout, in publish.yml).
+  const r = spawnSync(process.execPath, [npmCli(), ...args], {
     cwd,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
-    shell: process.platform === "win32" && !process.env.npm_execpath,
   });
   if (r.status !== 0) {
     throw new Error(
@@ -118,12 +130,18 @@ function npmSbom(cwd, omitDev) {
 export function writeSboms(cwd, outDir, run = npmSbom) {
   const pkg = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8"));
   const names = sbomNames(pkg.version);
+  // publish.yml copies whatever lands here onto the release, so the
+  // directory must be a real one (not a link to somewhere else) and each file
+  // is created fresh ("wx" fails on anything already there, links included).
+  if (lstatSync(outDir, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    throw new Error(`${outDir} is a symlink; write the documents into a real directory`);
+  }
   mkdirSync(outDir, { recursive: true });
-  writeFileSync(join(outDir, names.runtime), finishSbom(run(cwd, true), pkg, { runtime: true }));
-  writeFileSync(
-    join(outDir, names.toolchain),
-    finishSbom(run(cwd, false), pkg, { runtime: false }),
-  );
+  if (!lstatSync(outDir).isDirectory()) throw new Error(`${outDir} is not a directory`);
+  const runtime = finishSbom(run(cwd, true), pkg, { runtime: true });
+  const toolchain = finishSbom(run(cwd, false), pkg, { runtime: false });
+  writeFileSync(join(outDir, names.runtime), runtime, { flag: "wx" });
+  writeFileSync(join(outDir, names.toolchain), toolchain, { flag: "wx" });
   return [names.runtime, names.toolchain];
 }
 

@@ -2,11 +2,19 @@
 // materials. The npm call is stubbed with fixed documents, except for the one
 // test that runs the real `npm sbom` against this checkout's lockfile.
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
-import { finishSbom, sbomNames, writeSboms } from "../scripts/sbom.mjs";
+import { finishSbom, npmCli, sbomNames, writeSboms } from "../scripts/sbom.mjs";
 
 const PKG = { name: "@aiand/cli", version: "1.2.3" };
 
@@ -137,6 +145,62 @@ test("writeSboms writes nothing when package.json's version is not x.y.z", () =>
     );
     assert.throws(() => writeSboms(dir, join(dir, "out"), () => doc()), /is not x\.y\.z/);
     assert.deepEqual(readdirSync(dir), ["package.json"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("npm is found beside this Node or from npm_execpath, never by name on PATH", () => {
+  const node = join("/opt", "node", "bin", "node");
+  const beside = join("/opt", "node", "lib", "node_modules", "npm", "bin", "npm-cli.js");
+  const all = () => true;
+  assert.equal(
+    npmCli({}, node, (p) => p === beside),
+    beside,
+  );
+  assert.equal(npmCli({ npm_execpath: "/x/npm-cli.js" }, node, all), "/x/npm-cli.js");
+  // A relative npm_execpath, or one that is not npm's entry script, is passed over.
+  assert.equal(
+    npmCli({ npm_execpath: "npm-cli.js" }, node, (p) => p !== "npm-cli.js"),
+    join(dirname(node), "node_modules", "npm", "bin", "npm-cli.js"),
+  );
+  assert.equal(
+    npmCli({ npm_execpath: "/x/npm" }, node, (p) => p === beside),
+    beside,
+  );
+  assert.throws(() => npmCli({ PATH: "." }, node, () => false), /no npm-cli\.js beside/);
+});
+
+test("writeSboms refuses an output directory that is a symlink", {
+  skip:
+    process.platform === "win32" && "creating a symlink needs Developer Mode or admin on Windows",
+}, () => {
+  const dir = mkdtempSync(join(tmpdir(), "aiand-sbom-link-"));
+  try {
+    writeFileSync(join(dir, "package.json"), JSON.stringify(PKG));
+    mkdirSync(join(dir, "target"));
+    symlinkSync(join(dir, "target"), join(dir, "link"));
+    assert.throws(() => writeSboms(dir, join(dir, "link"), () => doc()), /is a symlink/);
+    assert.deepEqual(readdirSync(join(dir, "target")), []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("writeSboms never overwrites a file already in the output directory", () => {
+  const dir = mkdtempSync(join(tmpdir(), "aiand-sbom-exists-"));
+  try {
+    writeFileSync(join(dir, "package.json"), JSON.stringify(PKG));
+    mkdirSync(join(dir, "out"));
+    writeFileSync(join(dir, "out", sbomNames("1.2.3").runtime), "planted");
+    assert.throws(
+      () =>
+        writeSboms(dir, join(dir, "out"), (_c, omitDev) =>
+          doc({ components: omitDev ? [] : [TOOL] }),
+        ),
+      /EEXIST/,
+    );
+    assert.equal(readFileSync(join(dir, "out", sbomNames("1.2.3").runtime), "utf8"), "planted");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

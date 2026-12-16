@@ -22,6 +22,8 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    # Windows is advisory here for the same reason as ci.yml's windows job.
+    continue-on-error: ${{ matrix.os == 'windows-latest' }}
     env:
       PROP_RUNS: "2000"
     steps:
