@@ -214,6 +214,7 @@ function assertEventStream(response: Response): void {
  * stream that never sends a newline would otherwise grow without bound. */
 const SSE_LINE_MAX_CHARS = 1024 * 1024;
 
+const SSE_READ_TIMEOUT_MS = 30_000;
 const POST_DONE_GRACE_MS = 250;
 
 function finiteMetricNumber(value: unknown): number | undefined {
@@ -256,8 +257,12 @@ async function* parseSse(response: Response, meta: ChatMeta): AsyncGenerator<Str
       let result: Awaited<ReturnType<typeof reader.read>> | null;
       try {
         if (doneAt === undefined) {
-          // Ordinary completion content has no read timeout.
-          result = await reader.read();
+          result = await Promise.race([
+            reader.read(),
+            new Promise<null>((resolve) => {
+              timer = setTimeout(() => resolve(null), SSE_READ_TIMEOUT_MS);
+            }),
+          ]);
         } else {
           const remaining = POST_DONE_GRACE_MS - (Date.now() - doneAt);
           if (remaining <= 0) return;
@@ -271,8 +276,14 @@ async function* parseSse(response: Response, meta: ChatMeta): AsyncGenerator<Str
       } finally {
         if (timer !== undefined) clearTimeout(timer);
       }
-      // A null race result is the bounded trailer wait expiring, not an abort.
-      if (result === null) return;
+      // A local read deadline is gateway failure, not a caller's Ctrl-C.
+      if (result === null) {
+        if (doneAt !== undefined) return;
+        throw gatewayNotJsonError(
+          response,
+          "server-sent event stream made no progress for 30 seconds",
+        );
+      }
       if (result.done) {
         if (doneAt !== undefined) return;
         throw gatewayNotJsonError(response, "server-sent event stream ended before [DONE]");

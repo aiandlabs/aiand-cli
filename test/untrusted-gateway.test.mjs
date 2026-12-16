@@ -1,17 +1,30 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test, { describe } from "node:test";
 import {
   cliEnv,
   FAKE_API_KEY,
   hermeticPath,
+  plantStub,
+  plantWindowsTools,
   runCli,
   startMockGateway,
+  systemRootEnv,
   withMockGateway,
   withTestEnv,
 } from "./helpers.mjs";
 import { makeSelfSignedLeaf, needsOpenssl } from "./pki.mjs";
+
+const { AGENTS } = await import("../dist/agents/registry.js");
 
 // Credential-bearing redirects must stop at the redirecting gateway. Each case
 // uses two separate mock processes and a fresh home, with only loopback URLs.
@@ -28,6 +41,9 @@ function childEnv(dir, baseUrl, extra = {}) {
     USERPROFILE: home,
     AIAND_API_KEY: undefined,
     AIAND_ALLOW_KEY_TO: undefined,
+    AIAND_AGENT_SESSION: undefined,
+    CLAUDECODE: undefined,
+    OPENCODE: undefined,
     AIAND_AUTH_URL: baseUrl,
     AIAND_BASE_URL: baseUrl,
     AIAND_PROFILE: undefined,
@@ -182,10 +198,14 @@ const JSON_FAILURE_SCENARIOS = [
 ];
 const JSON_FAILURE_MARKER = "fixture-body-must-not-leak";
 
-async function runJsonScenario(scenario, args, tag, { withKey = false } = {}) {
+async function runJsonScenario(
+  scenario,
+  args,
+  tag,
+  { withKey = false, timeoutMs, gatewayUrl } = {},
+) {
   const dir = mkdtempSync(join(sandbox.dir, `${tag}-`));
-  let outcome;
-  await withMockGateway(async ({ url }) => {
+  const execute = async (url) => {
     const baseUrl = scenario === "happy" ? url : `${url}/stub/${scenario}`;
     const result = await runCli(args, {
       env: childEnv(
@@ -194,8 +214,14 @@ async function runJsonScenario(scenario, args, tag, { withKey = false } = {}) {
         withKey ? { AIAND_API_KEY: FAKE_API_KEY, AIAND_ALLOW_KEY_TO: new URL(baseUrl).origin } : {},
       ),
       stdin: "ignore",
+      timeoutMs,
     });
-    outcome = { dir, result };
+    return { dir, result };
+  };
+  if (gatewayUrl !== undefined) return execute(gatewayUrl);
+  let outcome;
+  await withMockGateway(async ({ url }) => {
+    outcome = await execute(url);
   });
   return outcome;
 }
@@ -222,7 +248,7 @@ function assertNeutralBadGateway(result, label) {
   );
   assert.doesNotMatch(
     output,
-    /Unexpected error:|SyntaxError|TypeError|AbortError|fetch failed|other side closed|terminated/i,
+    /Unexpected error:|SyntaxError|TypeError|TimeoutError|AbortError|fetch failed|other side closed|terminated/i,
     `${label}: a raw parse or body-read exception escaped`,
   );
   assert.equal(output.includes(JSON_FAILURE_MARKER), false, `${label}: response contents leaked`);
@@ -319,6 +345,63 @@ describe("bounded successful JSON gateway bodies", () => {
     assert.equal(run.result.code, 0, run.result.stderr);
     assert.equal(run.result.stdout, "echo:meta/muse-spark-open\n");
   });
+
+  test("slow JSON and SSE replies terminate within the test deadline", async () => {
+    await withMockGateway(async ({ url }) => {
+      const common = { gatewayUrl: url, timeoutMs: 45_000 };
+      const [models, nonStreaming, streaming, status] = await Promise.all([
+        runJsonScenario("json-stalled", ["models", "--json"], "json-stalled-models", common),
+        runJsonScenario(
+          "json-stalled",
+          ["run", "--no-stream", "-m", "openai/gpt-5", "hi"],
+          "json-stalled-completion",
+          { ...common, withKey: true },
+        ),
+        runJsonScenario(
+          "sse-stalled",
+          ["run", "--json", "-m", "openai/gpt-5", "hi"],
+          "sse-stalled-completion",
+          { ...common, withKey: true },
+        ),
+        runJsonScenario("json-stalled", ["status", "--json"], "json-stalled-status", {
+          ...common,
+          withKey: true,
+        }),
+      ]);
+
+      for (const [outcome, label] of [
+        [models, "stalled JSON models"],
+        [nonStreaming, "stalled JSON completion"],
+        [streaming, "stalled SSE completion"],
+      ]) {
+        assertNeutralBadGateway(outcome.result, label);
+      }
+      for (const name of ["model-catalog.json", "model-catalog-scoped.json"]) {
+        assert.equal(
+          existsSync(join(models.dir, "config", name)),
+          false,
+          `stalled JSON models: ${name} must not be left behind`,
+        );
+      }
+
+      assertNoFakeKey(status.result, "stalled JSON status");
+      const statusOutput = `${status.result.stdout}${status.result.stderr}`;
+      assert.equal(status.result.code, 0, `stalled JSON status: ${statusOutput}`);
+      assert.doesNotMatch(
+        statusOutput,
+        /Unexpected error:|SyntaxError|TypeError|TimeoutError|AbortError|fetch failed|other side closed|terminated/i,
+        "stalled JSON status: a raw body-read exception escaped",
+      );
+      assert.equal(
+        statusOutput.includes(JSON_FAILURE_MARKER),
+        false,
+        "stalled JSON status: response contents leaked",
+      );
+      const report = JSON.parse(status.result.stdout);
+      assert.equal(report.auth.signed_in, false);
+      assert.equal(report.auth.reachable, false);
+    });
+  });
 });
 
 test("signed-out aiand models still follows a public-catalog redirect", async () => {
@@ -371,6 +454,318 @@ test("signed-out aiand models follows a cross-host public-catalog redirect", asy
     },
     { targetHost: "localhost" },
   );
+});
+
+const REFLECTION_SCENARIOS = ["reflect-error-json", "reflect-error-text"];
+const REFLECTED_DIAGNOSTIC = "useful-gateway-diagnostic";
+const DEVICE_CANARY = "sk-test-device-error-body-canary";
+
+/** Raw-byte snapshots: request observations live outside the CLI-owned tree. */
+function cliFiles(dir, observationDir) {
+  const files = new Map();
+  const walk = (path) => {
+    if (path === observationDir) return;
+    const entries = readdirSync(path, { withFileTypes: true }).sort((a, b) =>
+      a.name.localeCompare(b.name),
+    );
+    for (const entry of entries) {
+      const child = join(path, entry.name);
+      if (entry.isDirectory()) walk(child);
+      else if (entry.isFile()) files.set(child, readFileSync(child));
+    }
+  };
+  if (existsSync(dir)) walk(dir);
+  return files;
+}
+
+function assertUnchangedAndSecretFree(testCase, secrets, label) {
+  const { dir, observationDir, requestLog, before } = testCase;
+  const after = cliFiles(dir, observationDir);
+  assert.equal(
+    after.has(requestLog),
+    false,
+    `${label}: a mock request log must never enter the CLI-owned scan`,
+  );
+  for (const [path, previous] of before) {
+    assert.ok(after.has(path), `${label}: pre-existing fixture disappeared: ${path}`);
+    assert.deepEqual(
+      after.get(path),
+      previous,
+      `${label}: pre-existing fixture bytes changed: ${path}`,
+    );
+  }
+  for (const [path, bytes] of after) {
+    for (const secret of secrets) {
+      assert.equal(
+        bytes.includes(Buffer.from(secret)),
+        false,
+        `${label}: complete secret found in CLI-owned file ${path}`,
+      );
+    }
+  }
+  return after;
+}
+
+async function runReflectionCase({
+  tag,
+  scenario,
+  args,
+  withKey = true,
+  prepare,
+  extraEnv,
+  input,
+}) {
+  const dir = mkdtempSync(join(sandbox.dir, `${tag}-`));
+  const binDir = join(dir, "bin");
+  const work = join(dir, "work");
+  const observationDir = join(dir, "gateway-observations");
+  const requestLog = join(observationDir, "requests.jsonl");
+  mkdirSync(binDir, { recursive: true });
+  mkdirSync(work, { recursive: true });
+  mkdirSync(observationDir, { recursive: true });
+  mkdirSync(join(dir, "fixtures"), { recursive: true });
+  writeFileSync(
+    join(dir, "fixtures", "pre-existing-binary.bin"),
+    Buffer.from([0, 255, 1, 254, 2, 128, 3]),
+  );
+  await prepare?.({ dir, binDir, work });
+
+  const gateway = await startMockGateway({ args: ["--log", requestLog] });
+  let result;
+  try {
+    const baseUrl = `${gateway.url}/stub/${scenario}`;
+    const extra = {
+      ...isolatedAgentEnv(dir, binDir),
+      ...(extraEnv?.({ dir, binDir, work, baseUrl }) ?? {}),
+    };
+    const before = cliFiles(dir, observationDir);
+    result = await runCli(args, {
+      env: childEnv(dir, baseUrl, {
+        ...(withKey
+          ? { AIAND_API_KEY: FAKE_API_KEY, AIAND_ALLOW_KEY_TO: new URL(baseUrl).origin }
+          : {}),
+        ...extra,
+      }),
+      cwd: work,
+      input,
+      stdin: input === undefined ? "ignore" : "pipe",
+    });
+    return { dir, requestLog, observationDir, before, result, baseUrl };
+  } finally {
+    await gateway.stop();
+  }
+}
+
+function assertReflectedFailure(testCase, scenario, route, label) {
+  const { requestLog, result } = testCase;
+  const output = `${result.stdout}${result.stderr}`;
+  assert.equal(result.code, 1, `${label}: expected exit 1: ${output}`);
+  assert.match(output, new RegExp(REFLECTED_DIAGNOSTIC));
+  assert.match(output, /sk-\[redacted\]/);
+  assertNoFakeKey(result, label);
+  const expectedPath = `/stub/${scenario}${route}`;
+  assert.ok(
+    targetRequests(requestLog).some((request) => request.path === expectedPath),
+    `${label}: the reflected gateway route was not reached: ${expectedPath}`,
+  );
+}
+
+/** The desktop app's real provider-store schema; the failure path probes it read-only. */
+function createAppDb(path) {
+  mkdirSync(dirname(path), { recursive: true });
+  const db = new DatabaseSync(path);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS "accounts" (
+      id TEXT PRIMARY KEY NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS "model_providers" (
+      id TEXT PRIMARY KEY NOT NULL,
+      name TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+      updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+      type TEXT NOT NULL DEFAULT 'openai',
+      settings_json TEXT NOT NULL DEFAULT '{}',
+      account_id TEXT REFERENCES accounts(id) ON DELETE CASCADE
+    );
+    CREATE TABLE IF NOT EXISTS "provider_models" (
+      id TEXT PRIMARY KEY NOT NULL,
+      provider_id TEXT NOT NULL REFERENCES "model_providers"(id) ON DELETE CASCADE,
+      model_id TEXT NOT NULL,
+      wire_model TEXT,
+      display_name TEXT NOT NULL,
+      max_prompt_tokens INTEGER,
+      max_output_tokens INTEGER,
+      wire_api_override TEXT CHECK (
+        wire_api_override IS NULL OR wire_api_override IN ('completions','responses')
+      ),
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+      updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+      supported_reasoning_efforts TEXT,
+      UNIQUE (provider_id, model_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_provider_models_provider
+      ON provider_models(provider_id);
+  `);
+  db.close();
+  return path;
+}
+
+function isolatedAgentEnv(dir, binDir) {
+  const systemRoot = plantWindowsTools(join(dir, "system-root"), {
+    "System32/tasklist.exe": 'process.stdout.write("");',
+  });
+  return {
+    PATH: hermeticPath(binDir, dirname(process.execPath), "/usr/bin", "/bin"),
+    CLAUDE_CONFIG_DIR: join(dir, "agent-files", "claude"),
+    CODEX_HOME: join(dir, "agent-files", "codex"),
+    PI_CODING_AGENT_DIR: join(dir, "agent-files", "pi"),
+    PI_CODING_AGENT_SESSION_DIR: join(dir, "agent-files", "pi-sessions"),
+    PI_CONFIG_DIR: join(dir, "agent-files", "omp"),
+    COPILOT_HOME: join(dir, "copilot-home"),
+    JOUZU_HOME: join(dir, "jouzu-home"),
+    HERMES_HOME: join(dir, "hermes-home"),
+    LOCALAPPDATA: join(dir, "local-app-data"),
+    APPDATA: join(dir, "app-data"),
+    XDG_CONFIG_HOME: join(dir, "xdg-config"),
+    XDG_DATA_HOME: join(dir, "xdg-data"),
+    COPILOT_PROVIDERS_CONFIG: undefined,
+    COPILOT_MODEL: undefined,
+    COPILOT_OFFLINE: undefined,
+    OPENCODE_CONFIG_CONTENT: undefined,
+    OPENCODE_DISABLE_MODELS_FETCH: undefined,
+    OPENCODE_MODELS_URL: undefined,
+    OMP_PROFILE: undefined,
+    YADM_REPO: undefined,
+    ...systemRootEnv(systemRoot),
+  };
+}
+
+test("models and run never expose an error body that echoes the key", async () => {
+  const commands = [
+    { id: "models", args: ["models", "--json"], route: "/v1/models" },
+    {
+      id: "run",
+      args: ["run", "--no-stream", "-m", "openai/gpt-5", "hi"],
+      route: "/v1/chat/completions",
+    },
+    {
+      id: "run-json",
+      args: ["run", "--no-stream", "--json", "-m", "openai/gpt-5", "hi"],
+      route: "/v1/chat/completions",
+    },
+    { id: "status", args: ["status"], route: "/api/user" },
+    { id: "status-json", args: ["status", "--json"], route: "/api/orgs" },
+  ];
+  for (const scenario of REFLECTION_SCENARIOS) {
+    for (const command of commands) {
+      const label = `${scenario} ${command.id}`;
+      const testCase = await runReflectionCase({
+        tag: `reflected-${label}`,
+        scenario,
+        args: command.args,
+      });
+      assertReflectedFailure(testCase, scenario, command.route, label);
+      assertUnchangedAndSecretFree(testCase, [FAKE_API_KEY], label);
+    }
+  }
+});
+
+test("agent on errors do not persist a reflected key", async () => {
+  const persistentAgents = AGENTS.filter((adapter) => adapter.launcherOnly !== true);
+  assert.ok(persistentAgents.length > 0, "the registry supplied persistent adapters");
+  for (const adapter of persistentAgents) {
+    for (const scenario of REFLECTION_SCENARIOS) {
+      const label = `${scenario} ${adapter.id} on`;
+      const testCase = await runReflectionCase({
+        tag: `reflected-${adapter.id}-${scenario}`,
+        scenario,
+        args: [adapter.id, "on", "--json"],
+        prepare: async ({ dir, binDir }) => {
+          if (adapter.id === "copilot-app") {
+            createAppDb(join(dir, "copilot-home", "data.db"));
+          } else {
+            plantStub(binDir, adapter.bin);
+          }
+        },
+      });
+      assertReflectedFailure(testCase, scenario, "/v1/models", label);
+      assertUnchangedAndSecretFree(testCase, [FAKE_API_KEY], label);
+    }
+  }
+});
+
+test("pasted and device sign-in redact reflected secrets without writing credential files", async () => {
+  for (const scenario of REFLECTION_SCENARIOS) {
+    for (const json of [false, true]) {
+      const suffix = json ? "json-output" : "human-output";
+      const pasteLabel = `${scenario} login --paste ${suffix}`;
+      const pasted = await runReflectionCase({
+        tag: `reflected-paste-${scenario}-${suffix}`,
+        scenario,
+        args: ["login", "--paste", ...(json ? ["--json"] : [])],
+        withKey: false,
+        input: `${FAKE_API_KEY}\r`,
+        extraEnv: () => ({
+          AIAND_TEST_FAKE_TTY_STDIN: "1",
+          NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${FAKE_TTY}`]
+            .filter(Boolean)
+            .join(" "),
+        }),
+      });
+      const pastedOutput = `${pasted.result.stdout}${pasted.result.stderr}`;
+      assert.equal(pasted.result.code, 1, `${pasteLabel}: expected exit 1: ${pastedOutput}`);
+      assertNoFakeKey(pasted.result, pasteLabel);
+      assert.ok(
+        targetRequests(pasted.requestLog).some(
+          (request) => request.path === `/stub/${scenario}/api/user`,
+        ),
+        `${pasteLabel}: key validation did not reach the reflected route`,
+      );
+      assertUnchangedAndSecretFree(pasted, [FAKE_API_KEY], pasteLabel);
+
+      const deviceLabel = `${scenario} device login ${suffix}`;
+      const device = await runReflectionCase({
+        tag: `reflected-device-${scenario}-${suffix}`,
+        scenario,
+        args: ["login", ...(json ? ["--json"] : [])],
+        withKey: false,
+      });
+      const deviceOutput = `${device.result.stdout}${device.result.stderr}`;
+      assert.equal(device.result.code, 1, `${deviceLabel}: expected exit 1: ${deviceOutput}`);
+      assertNoFakeKey(device.result, deviceLabel);
+      assert.equal(
+        deviceOutput.includes(DEVICE_CANARY),
+        false,
+        `${deviceLabel}: the complete device canary must not be printed`,
+      );
+      assert.match(deviceOutput, /Run `aiand login` again\./);
+      if (scenario === "reflect-error-json") {
+        assert.match(deviceOutput, new RegExp(REFLECTED_DIAGNOSTIC));
+        assert.match(deviceOutput, /sk-\[redacted\]/);
+      } else {
+        assert.match(deviceOutput, /Device login failed\./);
+        assert.doesNotMatch(deviceOutput, new RegExp(REFLECTED_DIAGNOSTIC));
+      }
+      for (const route of ["/auth/device/code", "/auth/device/token"]) {
+        const expectedPath = `/stub/${scenario}${route}`;
+        assert.ok(
+          targetRequests(device.requestLog).some((request) => request.path === expectedPath),
+          `${deviceLabel}: the real device flow did not reach ${expectedPath}`,
+        );
+      }
+      assertUnchangedAndSecretFree(device, [FAKE_API_KEY, DEVICE_CANARY], deviceLabel);
+
+      for (const testCase of [pasted, device]) {
+        for (const name of ["credentials.json", "credentials-plaintext.json"]) {
+          assert.equal(
+            existsSync(join(testCase.dir, "config", name)),
+            false,
+            `${scenario} ${suffix}: ${name} must not be created`,
+          );
+        }
+      }
+    }
+  }
 });
 
 test("self-signed TLS is refused until its CA is configured", needsOpenssl, async () => {

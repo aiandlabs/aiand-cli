@@ -23,6 +23,12 @@
 //                        error.code model_not_allowed_by_api_key.
 //   /stub/forbidden/*    chat completions answer an unrelated 403.
 //   /stub/500/*          every endpoint answers 500 (gateway outage).
+//   /stub/reflect-error-json/* errors answer 400 with OAuth-shaped JSON whose
+//                        error_description carries useful-gateway-diagnostic and
+//                        the complete request API key or device/refresh secret.
+//   /stub/reflect-error-text/* the same reflected 400 as non-JSON text.
+//                        Both reflection routes preserve /auth/device/code,
+//                        whose device_code is sk-test-device-error-body-canary.
 //   /stub/two-orgs/*     /api/orgs lists two Orgs (First Org, Second Org).
 //   /stub/vision-catalog/* /v1/models serves one vision + one text-only model.
 //   /stub/org-allowlist-catalog/* signed-in /v1/models serves only the org-allowed
@@ -34,9 +40,13 @@
 //   /stub/json-clean-truncated/* the same endpoints cleanly end a JSON prefix.
 //   /stub/json-transport-truncated/* the same endpoints declare more bytes than
 //                        they supply before closing the socket.
+//   /stub/json-stalled/* identity, catalog and non-streaming completion bodies
+//                        stop after a JSON prefix and stay open.
 //   /stub/sse-clean-truncated/* streaming completions end without [DONE].
 //   /stub/sse-transport-truncated/* streaming completions declare more bytes than
 //                        they supply before closing the socket, without [DONE].
+//   /stub/sse-stalled/*  streaming completion bodies stop after one content delta
+//                        and stay open without finish_reason or [DONE].
 //   /stub/sse-valid/*    streaming completions include a keep-alive and a malformed
 //                        frame before valid content, a finish frame and [DONE].
 //   /stub/hostile/*      chat completions carry HOSTILE_TEXT / HOSTILE_REASONING
@@ -78,6 +88,8 @@ import { createServer as createTlsServer } from "node:https";
 
 const NEW_ACCESS = "sk-new-mock-token";
 const NEW_REFRESH = "rt-new-mock-token";
+const REFLECTED_DEVICE_CANARY = "sk-test-device-error-body-canary";
+const REFLECTED_DIAGNOSTIC = "useful-gateway-diagnostic";
 
 const HAPPY_USER = { id: "u1", email: "happy@example.com" };
 const HAPPY_ORGS = [{ id: "org_1", name: "Happy Org" }];
@@ -369,7 +381,8 @@ function replyJsonFailure(res, scenario, completion) {
   if (
     scenario !== "json-oversized" &&
     scenario !== "json-clean-truncated" &&
-    scenario !== "json-transport-truncated"
+    scenario !== "json-transport-truncated" &&
+    scenario !== "json-stalled"
   ) {
     return false;
   }
@@ -408,6 +421,11 @@ function replyJsonFailure(res, scenario, completion) {
     res.end(prefix);
     return true;
   }
+  if (scenario === "json-stalled") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.write(prefix);
+    return true;
+  }
 
   res.writeHead(200, {
     "Content-Type": "application/json",
@@ -425,6 +443,7 @@ function replySseScenario(res, scenario, model) {
   if (
     scenario !== "sse-clean-truncated" &&
     scenario !== "sse-transport-truncated" &&
+    scenario !== "sse-stalled" &&
     scenario !== "sse-valid"
   ) {
     return false;
@@ -458,6 +477,11 @@ function replySseScenario(res, scenario, model) {
   if (scenario === "sse-clean-truncated") {
     res.writeHead(200, { "Content-Type": "text/event-stream" });
     res.end(prefix);
+    return true;
+  }
+  if (scenario === "sse-stalled") {
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    res.write(prefix);
     return true;
   }
 
@@ -584,7 +608,10 @@ function logRequest(req, pathname, raw) {
       t: Date.now(),
       label,
       method: req.method,
+      url: req.url ?? pathname,
       path: pathname,
+      headers: req.headers,
+      body: raw,
       model: body.model ?? null,
       cwd: /\/work\/([A-Za-z0-9_-]+)/.exec(text)?.[1] ?? null,
       prompt: prompt.slice(-200),
@@ -705,9 +732,25 @@ function replyMessages(res, body) {
   res.end();
 }
 
+function reflectedRequestSecret(req, raw) {
+  const bearer = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? "");
+  if (bearer) return bearer[1];
+  if (req.url?.includes("/auth/device/token")) {
+    try {
+      const body = JSON.parse(raw);
+      if (typeof body.device_code === "string") return body.device_code;
+      if (typeof body.refresh_token === "string") return body.refresh_token;
+    } catch {
+      // The reflected diagnostic alone is still useful for a malformed body.
+    }
+  }
+  return "missing-request-secret";
+}
+
 function handle(req, res) {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
   const { scenario, rest } = splitScenario(url.pathname);
+  const reflection = /^reflect-error-(json|text)$/.exec(scenario);
 
   if (
     logFile &&
@@ -720,6 +763,22 @@ function handle(req, res) {
   if (redirect && redirectTo) {
     res.writeHead(Number(redirect[1]), { Location: `${redirectTo}${rest}` });
     res.end();
+    return;
+  }
+
+  if (reflection && rest !== "/auth/device/code") {
+    handleBody(req, (raw) => {
+      if (res.writableEnded) return;
+      if (req.method === "POST" && rest !== "/auth/device/token") {
+        logRequest(req, url.pathname, raw);
+      }
+      const description = `${REFLECTED_DIAGNOSTIC} ${reflectedRequestSecret(req, raw)}`;
+      if (reflection[1] === "json") {
+        return reply(res, 400, { error: "invalid_request", error_description: description });
+      }
+      res.writeHead(400, { "Content-Type": "text/plain" });
+      res.end(description);
+    });
     return;
   }
 
@@ -750,6 +809,7 @@ function handle(req, res) {
 
   if (rest === "/api/user" || rest === "/api/orgs") {
     const isUser = rest === "/api/user";
+    if (scenario === "json-stalled" && replyJsonFailure(res, scenario, false)) return;
     if (scenario === "429") return reply429(res);
     if (scenario === "401") return reply401(res);
     if (scenario === "401-then-200") {
@@ -769,7 +829,7 @@ function handle(req, res) {
     handleBody(req, () => {
       if (res.writableEnded) return;
       reply(res, 200, {
-        device_code: "dc-mock-device",
+        device_code: reflection ? REFLECTED_DEVICE_CANARY : "dc-mock-device",
         user_code: "BCDF-GHJK",
         verification_uri: "/auth/device?user_code=BCDF-GHJK",
         verification_uri_complete: "",
