@@ -217,7 +217,7 @@ allowedAgents  HKLM\Software\Policies\aiand\cli
 | --- | --- | --- | --- |
 | `baseUrl` | `REG_SZ` | string | The ai& API endpoint for sign-in and API calls, for example `https://api.aiand.com`. Use https; leave out `/v1`. |
 | `allowedModels` | `REG_MULTI_SZ` | array of strings | The model ids `aiand <agent> on` may write into a coding agent's configuration. An empty list allows none. |
-| `allowedAgents` | `REG_MULTI_SZ` | array of strings | The coding agents that may be set up (`aiand <agent> on`, `aiand init`, opening an agent): `opencode`, `claude`, `codex`, `pi`, `omp`, `copilot`, `copilot-app`, `hermes`, `jouzu`. An empty list blocks all setup; turning an agent off and `aiand status` stay available. |
+| `allowedAgents` | `REG_MULTI_SZ` | array of strings | The coding agents that may be set up (`aiand <agent> on`, `aiand init`, opening an agent): `opencode`, `claude`, `codex`, `pi`, `omp`, `copilot`, `copilot-app`, `hermes`, `jouzu`. An empty list blocks all setup and turns off every remaining wired agent during sync. Removing an id also makes the next `aiand sync` turn off that wired agent; explicit off and `aiand status` stay available. |
 | `telemetry` | `REG_DWORD` `0` or `1` | boolean | `0`/`false` omits optional `X-Aiand-Metrics` inference request metadata from `aiand run` and `aiand chat` (the CLI has no separate telemetry reporter). |
 | `selfUpdate` | `REG_DWORD` `0` or `1` | boolean | `0`/`false` turns update notices off; IT deploys new versions. |
 | `downloadMirror` | `REG_SZ` | string | The `https://` base URL that `install.sh` and `install.ps1` download release files from (for example `https://artifactory.example.com/artifactory/github-aiand-cli/releases`), with no credentials, query or fragment. |
@@ -231,6 +231,14 @@ no spaces around it.
 `aiand status` reports every setting above as locked as soon as it is set: the
 CLI enforces all nine settings, and `install.sh` / `install.ps1` read
 `downloadMirror` directly from the same administrator-owned locations.
+
+### Removing an agent from `allowedAgents`
+
+Removing an agent id from `allowedAgents` both prevents new setup and retires existing ai& wiring on the next `aiand sync`. Sync turns the denied wired agent off automatically, before any picker pruning or model reconciliation, without requiring `--yes`, a confirmation prompt, or a model replacement. With an empty list, this applies to every wired agent. Removal is subtractive and ownership-aware: sync calls the same teardown as explicit `aiand <agent> off`, leaving unrelated user-owned settings in place rather than restoring a snapshot.
+
+`aiand sync --check` and `aiand sync --dry-run` are read-only for this lifecycle and preview the action as `would-turn-off`. Check exits non-zero for the denied wiring; dry-run exits zero with `compliant: false`. Successful teardown during a real sync is reported as `turned-off`. If an adapter refuses or fails teardown, sync reports a visible per-agent error, continues processing other agents, and the real sync exits non-zero with `compliant: false`. `--force` forwards to the adapter's usual off guard so it can bypass an app quit guard; unforced guard refusals write nothing.
+
+Explicit `aiand <agent> off` and `aiand <agent> status` remain available under every agent allowlist, including after an agent has been removed or the list has become empty.
 
 ### Bad policy stops the CLI
 

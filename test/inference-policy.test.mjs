@@ -233,7 +233,7 @@ describe("managed telemetry inference policy through dist/index.js", { concurren
     }
   });
 
-  test("unreadable or malformed managed policy fails closed before inference without disabling aiand usage through dist/index.js", async () => {
+  test("unreadable or malformed managed policy fails closed before inference and aiand usage through dist/index.js", async () => {
     for (const policy of ["unreadable", "wrong-type"]) {
       const root = sandbox(`telemetry-${policy}-`);
       const log = join(root, "gateway.log");
@@ -257,13 +257,10 @@ describe("managed telemetry inference policy through dist/index.js", { concurren
           env: cli.env,
           stdin: "ignore",
         });
-        assert.equal(usage.code, 0, usage.stderr);
-        assert.deepEqual(JSON.parse(usage.stdout), { version: 1, metrics: [] });
-        assert.equal(usage.stderr, "");
-        assert.deepEqual(
-          requests(log).map((request) => ({ method: request.method, path: request.path })),
-          [{ method: "GET", path: "/stub/run-metrics/analytics/metrics" }],
-        );
+        assert.equal(usage.code, 1, usage.stderr);
+        assert.equal(usage.stdout, "", "usage emitted no JSON document");
+        assert.ok(usage.stderr.includes(expectedError), usage.stderr);
+        assert.deepEqual(requests(log), [], "no inference or analytics request was made");
       } finally {
         await gateway.stop();
       }
