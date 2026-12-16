@@ -1,9 +1,11 @@
 name: Nightly deep run
 
-# The full suite on all three runner OSes, with the property-based tests at
-# PROP_RUNS=2000 instead of the per-PR default. Seeded tests print their seed
-# on failure; re-run one locally with PROP_SEED=<seed>. No secret and no
-# environment: this job reaches only loopback doubles, like `npm test` on a PR.
+# The full suite daily on all three runner OSes, so a platform-only failure
+# shows up even on days nothing merges. PROP_RUNS is set ahead of its reader:
+# the seeded property-test helper (test/prop.mjs, AIA-4604) raises its run
+# count from the per-PR default when it is set, and until that lands this is
+# the plain suite. No secret and no environment: this job reaches only
+# loopback doubles, like `npm test` on a PR.
 on:
   schedule:
     - cron: "47 17 * * *" # 02:47 JST
