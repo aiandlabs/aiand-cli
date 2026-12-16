@@ -416,7 +416,10 @@ async function readSuccessfulJsonText(response: Response): Promise<string> {
   let total = 0;
   try {
     while (total <= SUCCESSFUL_JSON_MAX_BYTES) {
-      const { done, value } = await reader.read();
+      const deadline = Promise.withResolvers<never>();
+      const timer = setTimeout(() => deadline.reject(new Error("stalled JSON body")), 30_000);
+      const read = Promise.race([reader.read(), deadline.promise]);
+      const { done, value } = await read.finally(() => clearTimeout(timer));
       if (done) return new TextDecoder().decode(Buffer.concat(chunks));
       total += value.byteLength;
       if (total <= SUCCESSFUL_JSON_MAX_BYTES) chunks.push(value);

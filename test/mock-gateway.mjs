@@ -40,9 +40,13 @@
 //   /stub/json-clean-truncated/* the same endpoints cleanly end a JSON prefix.
 //   /stub/json-transport-truncated/* the same endpoints declare more bytes than
 //                        they supply before closing the socket.
+//   /stub/json-stalled/* identity, catalog and non-streaming completion bodies
+//                        stop after a JSON prefix and stay open.
 //   /stub/sse-clean-truncated/* streaming completions end without [DONE].
 //   /stub/sse-transport-truncated/* streaming completions declare more bytes than
 //                        they supply before closing the socket, without [DONE].
+//   /stub/sse-stalled/*  streaming completion bodies stop after one content delta
+//                        and stay open without finish_reason or [DONE].
 //   /stub/sse-valid/*    streaming completions include a keep-alive and a malformed
 //                        frame before valid content, a finish frame and [DONE].
 //   /stub/hostile/*      chat completions carry HOSTILE_TEXT / HOSTILE_REASONING
@@ -375,7 +379,8 @@ function replyJsonFailure(res, scenario, completion) {
   if (
     scenario !== "json-oversized" &&
     scenario !== "json-clean-truncated" &&
-    scenario !== "json-transport-truncated"
+    scenario !== "json-transport-truncated" &&
+    scenario !== "json-stalled"
   ) {
     return false;
   }
@@ -414,6 +419,11 @@ function replyJsonFailure(res, scenario, completion) {
     res.end(prefix);
     return true;
   }
+  if (scenario === "json-stalled") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.write(prefix);
+    return true;
+  }
 
   res.writeHead(200, {
     "Content-Type": "application/json",
@@ -431,6 +441,7 @@ function replySseScenario(res, scenario, model) {
   if (
     scenario !== "sse-clean-truncated" &&
     scenario !== "sse-transport-truncated" &&
+    scenario !== "sse-stalled" &&
     scenario !== "sse-valid"
   ) {
     return false;
@@ -464,6 +475,11 @@ function replySseScenario(res, scenario, model) {
   if (scenario === "sse-clean-truncated") {
     res.writeHead(200, { "Content-Type": "text/event-stream" });
     res.end(prefix);
+    return true;
+  }
+  if (scenario === "sse-stalled") {
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    res.write(prefix);
     return true;
   }
 
@@ -788,6 +804,7 @@ function handle(req, res) {
 
   if (rest === "/api/user" || rest === "/api/orgs") {
     const isUser = rest === "/api/user";
+    if (scenario === "json-stalled" && replyJsonFailure(res, scenario, false)) return;
     if (scenario === "429") return reply429(res);
     if (scenario === "401") return reply401(res);
     if (scenario === "401-then-200") {
