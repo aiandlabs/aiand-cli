@@ -590,34 +590,10 @@ export const ompAdapter: AgentAdapter = {
   aliases: ["oh-my-pi"],
   install: OMP_INSTALL,
   launchModelFlags: ["--model"],
-  // The launcher routes through a throwaway overlay dir (a
-  // generated models.yml + config.yml), so these inherited
-  // names would shadow or bypass that file routing. Literal
-  // list, never a sweep — each name is proven against the omp
-  // v18.4.4 binary this host runs (`~/.local/bin/omp`, via
-  // `omp --help` and strings probing of the embedded source):
-  // - OMP_PROFILE: with the overlay's baseUrl dead and its key
-  //   fake, `OMP_PROFILE=probe` still completed a real request —
-  //   a named profile's auth/config replaces the overlay files
-  //   entirely ("Named profile for isolated agent state").
-  // - AIAND_BASE_URL: the bundled aiand provider's resolver
-  //   reads `block.baseUrl ?? Bun.env.AIAND_BASE_URL` (embedded
-  //   source); the populated overlay block wins, but this is
-  //   the live fallback name on the aiand routing path and
-  //   sessionLaunch never sets it.
-  // - PI_SMOL_MODEL / PI_SLOW_MODEL / PI_PLAN_MODEL: `omp
-  //   --help` and the binary's env reference document these as
-  //   role-model overrides; a value naming another provider's
-  //   model routes that role off-provider, outside the gateway
-  //   (the same reason other adapters list their own model
-  //   override names).
-  // NOT listed: AIAND_API_KEY (the aiand provider's declared
-  // envVars key) — run-agent.ts deletes it unconditionally
-  // before shadowEnv runs, and the overlay's models.yml carries
-  // the key anyway; ANTHROPIC_* — omp consults those only for
-  // its anthropic provider, unreachable under the overlay (the
-  // default is pinned to aiand, role overrides deleted, and
-  // --model/--provider stripped from the passthrough).
+  // Proven against omp v18.4.4 (--help and embedded source): inherited
+  // profile, base-url, and role-model overrides can bypass the throwaway
+  // session overlay. AIAND_API_KEY is already scrubbed; ANTHROPIC_* only
+  // affect the anthropic provider the overlay makes unreachable.
   shadowEnv: ["OMP_PROFILE", "AIAND_BASE_URL", "PI_SMOL_MODEL", "PI_SLOW_MODEL", "PI_PLAN_MODEL"],
   // "--model native" leaves the default unpinned instead of
   // catalog-validated: sessionLaunch drops the model pin and
@@ -642,6 +618,31 @@ export const ompAdapter: AgentAdapter = {
   bakedBaseUrl: async () => (await probeDetail()).baseUrl,
   enableGuard: ompEnableGuard,
   enable,
+  async openExtras({ telemetry }) {
+    if (telemetry !== false) return {};
+    const detail = await probeDetail();
+    if (!detail.active) return {};
+
+    const paths = { models: ompModelsPath(), config: ompConfigPath() };
+    const raw = await readTextIfExists(paths.config);
+    const config = await readOmpFile(paths.config);
+    const added = await getAddedState<OmpRecord>(OMP_ID);
+    const applied = editOmpYaml(paths.config, () =>
+      applyOmpTelemetry(raw, config, false, added?.telemetry, DISCOVERY_PROVIDERS),
+    );
+    const configMode = (await existingFileMode(paths.config)) ?? DEFAULT_FILE_MODE;
+    const seeded: OmpRecord = {
+      wroteBaseUrl: detail.baseUrl,
+      previousModelsMode: (await existingFileMode(paths.models)) ?? DEFAULT_FILE_MODE,
+      previousConfigMode: configMode,
+      modelsPath: paths.models,
+      configPath: paths.config,
+    };
+    if (applied.text !== raw)
+      await writeFileAtomic(paths.config, applied.text, { mode: configMode });
+    await recordAddedState(OMP_ID, { ...(added ?? seeded), telemetry: applied.record });
+    return {};
+  },
   disable,
   refreshKey: (input) => ompRefreshKey(input),
   sessionLaunch: (input) => ompSessionLaunch(input),
