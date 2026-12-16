@@ -2385,13 +2385,7 @@ unrevoked_profiles() {
 purge_credential_names() {
   if ! has_purge_node; then
     if [[ ! -e "$1" ]]; then
-      if [[ -L "$1" ]]; then
-        local open_err=""
-        open_err="$(cat "$1" 2>&1 >/dev/null || true)"
-        case "${open_err}" in
-          *"Too many levels"*|*"loop"*) return 2 ;;
-        esac
-      fi
+      [[ -L "$1" ]] && return 2
       return 0
     fi
     [[ -f "$1" && -r "$1" ]] || return 2

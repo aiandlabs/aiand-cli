@@ -14,6 +14,8 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
@@ -432,6 +434,21 @@ describe("install.sh uninstall --purge without node on PATH", { skip: !HAS_BASH 
     assert.notEqual(run.status, 0, `${run.stdout}\n${run.stderr}`);
     assert.match(run.stderr, /could not read .*credentials\.json/i);
     assert.ok(existsSync(join(box.cfg, "credentials.json")), "kept credentials.json");
+    assert.ok(existsSync(checkout), "kept the checkout");
+    assert.ok(existsSync(launcher), "kept the launcher");
+  });
+
+  test("aborts and deletes nothing when credentials.json is a symlink loop without node", async () => {
+    const box = seed({});
+    rmSync(join(box.cfg, "credentials.json"), { force: true });
+    symlinkSync("b", join(box.cfg, "a"));
+    symlinkSync("a", join(box.cfg, "b"));
+    symlinkSync("a", join(box.cfg, "credentials.json"));
+    const { checkout, launcher } = seedInstalled(box);
+    const run = await runPurgeWithoutNode(box);
+    assert.notEqual(run.status, 0, `${run.stdout}\n${run.stderr}`);
+    assert.match(run.stderr, /could not read .*credentials\.json/i);
+    assert.ok(existsSync(box.cfg), "kept the config dir");
     assert.ok(existsSync(checkout), "kept the checkout");
     assert.ok(existsSync(launcher), "kept the launcher");
   });
