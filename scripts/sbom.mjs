@@ -99,7 +99,15 @@ export function finishSbom(raw, pkg, { runtime }) {
       throw new Error(`component ${shown(c["bom-ref"])} has no hash`);
     }
   }
-  return `${JSON.stringify(doc, null, 2)}\n`;
+  // The documents are release assets people read in a terminal, and their
+  // strings come from the lockfile. Escaping everything past printable ASCII
+  // as \uXXXX keeps the JSON identical to any parser while no bidi override,
+  // C1 control or line separator reaches a terminal raw (JSON.stringify
+  // escapes only C0).
+  return `${JSON.stringify(doc, null, 2).replace(
+    /[\u007f-\uffff]/g,
+    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  )}\n`;
 }
 
 /** npm's own entry script: npm_execpath under `npm run`, else the copy beside this Node. */

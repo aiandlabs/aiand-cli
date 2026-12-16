@@ -369,8 +369,9 @@ jobs:
         run: |
           set -euo pipefail
           OUT="$RUNNER_TEMP/release"
-          node scripts/sbom.mjs "$RUNNER_TEMP/sbom" > "$RUNNER_TEMP/sbom.list"
-          mapfile -t SBOMS < "$RUNNER_TEMP/sbom.list"
+          # The names stay in a variable: no list file for a planted link to redirect.
+          LIST="$(node scripts/sbom.mjs "$RUNNER_TEMP/sbom")"
+          mapfile -t SBOMS <<< "$LIST"
           if [ "${#SBOMS[@]}" -ne 2 ]; then
             echo "::error::scripts/sbom.mjs wrote ${#SBOMS[@]} files, expected 2; nothing was published"
             exit 1

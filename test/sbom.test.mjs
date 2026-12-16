@@ -258,3 +258,17 @@ test("writeSboms refuses an output path with a symlink in a parent", {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("the written documents are printable ASCII, and parse back to the same values", () => {
+  const strange = {
+    ...TOOL,
+    "bom-ref": "evil\u202e@1",
+    purl: "pkg:npm/evil\u202e\u009b\u2028@1",
+    name: "名前😀",
+  };
+  const out = finishSbom(doc({ components: [strange] }), PKG, { runtime: false });
+  assert.match(out, /^[\x09\x0a\x20-\x7e]*$/);
+  const back = JSON.parse(out).components[0];
+  assert.equal(back.purl, strange.purl);
+  assert.equal(back.name, strange.name);
+});
