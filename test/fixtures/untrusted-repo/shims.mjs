@@ -25,12 +25,16 @@ process.exit(97);
   }
 }
 
-export function plantOpencodeShim(binDir) {
+export function plantAgentShim(binDir, name) {
   return plantStub(
     binDir,
-    "opencode",
+    name,
     `printf '%s\\n' "$@" > "$AIAND_TEST_FAKE_AGENT_ARGS"
-node -e 'require("node:fs").writeFileSync(process.env.AIAND_TEST_FAKE_AGENT_RAN, "ran\\n")'
+${JSON.stringify(process.execPath)} -e 'const fs = require("node:fs"); fs.writeFileSync(process.env.AIAND_TEST_FAKE_AGENT_RAN, "ran\\n"); fs.writeFileSync(process.env.AIAND_TEST_FAKE_AGENT_ENV, JSON.stringify(process.env))'
 exit 42`,
   );
+}
+
+export function plantOpencodeShim(binDir) {
+  return plantAgentShim(binDir, "opencode");
 }

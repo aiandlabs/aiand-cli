@@ -40,6 +40,11 @@
 //   /stub/json-clean-truncated/* the same endpoints cleanly end a JSON prefix.
 //   /stub/json-transport-truncated/* the same endpoints declare more bytes than
 //                        they supply before closing the socket.
+//   /stub/sse-clean-truncated/* streaming completions end without [DONE].
+//   /stub/sse-transport-truncated/* streaming completions declare more bytes than
+//                        they supply before closing the socket, without [DONE].
+//   /stub/sse-valid/*    streaming completions include a keep-alive and a malformed
+//                        frame before valid content, a finish frame and [DONE].
 //   /stub/hostile/*      chat completions carry HOSTILE_TEXT / HOSTILE_REASONING
 //                        (OSC 52, OSC 0); streamed, each escape is split across
 //                        SSE events. Identity, orgs and the logs error body
@@ -421,6 +426,57 @@ function replyJsonFailure(res, scenario, completion) {
   return true;
 }
 
+/** Streaming completion fixtures with complete SSE framing but optional truncation. */
+function replySseScenario(res, scenario, model) {
+  if (
+    scenario !== "sse-clean-truncated" &&
+    scenario !== "sse-transport-truncated" &&
+    scenario !== "sse-valid"
+  ) {
+    return false;
+  }
+
+  const envelope = { id: "chatcmpl-sse", created: 1700000000, model };
+  const data = (choice, extra = {}) =>
+    `data: ${JSON.stringify({
+      ...envelope,
+      choices: [{ index: 0, ...choice }],
+      ...extra,
+    })}\n\n`;
+
+  if (scenario === "sse-valid") {
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    res.write(": keep-alive\n\n");
+    res.write("data: {not json\n\n");
+    res.write(data({ delta: { role: "assistant", content: "Valid " } }));
+    res.write(data({ delta: { content: "streamed answer" } }));
+    res.write(
+      data(
+        { delta: {}, finish_reason: "stop" },
+        { usage: { prompt_tokens: 1, completion_tokens: 3, total_tokens: 4 } },
+      ),
+    );
+    res.end("data: [DONE]\n\n");
+    return true;
+  }
+
+  const prefix = data({ delta: { role: "assistant", content: JSON_FAILURE_MARKER } });
+  if (scenario === "sse-clean-truncated") {
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    res.end(prefix);
+    return true;
+  }
+
+  res.writeHead(200, {
+    "Content-Type": "text/event-stream",
+    "Content-Length": String(Buffer.byteLength(prefix) + 1024),
+  });
+  res.write(prefix, () => {
+    res.socket?.end();
+  });
+  return true;
+}
+
 function reply429(res) {
   reply(
     res,
@@ -656,7 +712,7 @@ function replyMessages(res, body) {
 }
 
 function reflectedRequestSecret(req, raw) {
-  const bearer = /^Bearer\s+(.+)$/i.exec(req.headers.authorization ?? "");
+  const bearer = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? "");
   if (bearer) return bearer[1];
   if (req.url?.includes("/auth/device/token")) {
     try {
@@ -921,6 +977,7 @@ function handle(req, res) {
         return reply(res, 400, { error: { message: HOSTILE_ERROR } }, HOSTILE_HEADERS);
       }
       if (!stream && replyJsonFailure(res, scenario, true)) return;
+      if (stream && replySseScenario(res, scenario, model)) return;
       const metricsMode = runMetricsMode(scenario);
       if (metricsMode) return replyRunMetrics(res, model, stream, metricsMode);
       if (scenario === "hostile" && stream) return replyHostileStream(res, model);

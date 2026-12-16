@@ -22,6 +22,7 @@ import {
   withMockGateway,
   withTestEnv,
 } from "./helpers.mjs";
+import { makeSelfSignedLeaf, needsOpenssl } from "./pki.mjs";
 
 const { AGENTS } = await import("../dist/agents/registry.js");
 
@@ -217,16 +218,46 @@ describe("bounded successful JSON gateway bodies", () => {
     }
   });
 
-  test("run --no-stream rejects oversized and transport-truncated completion JSON", async () => {
-    for (const scenario of JSON_FAILURE_SCENARIOS) {
+  test("run --no-stream rejects oversized completion JSON", async () => {
+    const { result } = await runJsonScenario(
+      "json-oversized",
+      ["run", "--no-stream", "-m", "openai/gpt-5", "hi"],
+      "json-oversized-completion",
+      { withKey: true },
+    );
+    assertNeutralBadGateway(result, "json-oversized completion");
+  });
+
+  test("run rejects truncated JSON and an incomplete SSE body", async () => {
+    for (const scenario of [
+      "json-clean-truncated",
+      "json-transport-truncated",
+      "sse-clean-truncated",
+      "sse-transport-truncated",
+    ]) {
+      const streaming = scenario.startsWith("sse-");
       const { result } = await runJsonScenario(
         scenario,
-        ["run", "--no-stream", "-m", "openai/gpt-5", "hi"],
+        ["run", streaming ? "--json" : "--no-stream", "-m", "openai/gpt-5", "hi"],
         `${scenario}-completion`,
         { withKey: true },
       );
       assertNeutralBadGateway(result, `${scenario} completion`);
     }
+  });
+
+  test("valid SSE still completes and ignores an isolated malformed frame", async () => {
+    const { result } = await runJsonScenario(
+      "sse-valid",
+      ["run", "--json", "-m", "openai/gpt-5", "hi"],
+      "sse-valid-completion",
+      { withKey: true },
+    );
+    assertNoFakeKey(result, "valid SSE");
+    assert.equal(result.code, 0, result.stderr);
+    const completion = JSON.parse(result.stdout);
+    assert.equal(completion.choices[0].message.content, "Valid streamed answer");
+    assert.equal(completion.choices[0].finish_reason, "stop");
   });
 
   test("valid JSON still lists models and completes non-streaming run", async () => {
@@ -579,5 +610,67 @@ test("pasted and device sign-in redact reflected secrets without writing credent
         }
       }
     }
+  }
+});
+
+test("self-signed TLS is refused until its CA is configured", needsOpenssl, async () => {
+  const fixtureDir = mkdtempSync(join(sandbox.dir, "self-signed-pki-"));
+  const dir = mkdtempSync(join(sandbox.dir, "self-signed-cli-"));
+  const pki = makeSelfSignedLeaf(fixtureDir);
+  const targetLog = join(fixtureDir, "target-requests.jsonl");
+  const gateway = await startMockGateway({
+    args: ["--cert", pki.certFile, "--key", pki.keyFile, "--log", targetLog],
+  });
+  const noAmbientTrust = {
+    NODE_EXTRA_CA_CERTS: undefined,
+    NODE_USE_SYSTEM_CA: undefined,
+    SSL_CERT_FILE: undefined,
+    SSL_CERT_DIR: undefined,
+    AIAND_TEST_SYSTEM_STORE: undefined,
+  };
+
+  try {
+    const refused = await runCli(["models", "--json"], {
+      env: childEnv(dir, gateway.url, noAmbientTrust),
+    });
+    const refusalOutput = `${refused.stdout}${refused.stderr}`;
+    assert.notEqual(refused.code, 0, "the self-signed certificate must be refused");
+    assert.match(refusalOutput, /certificate is not trusted on this computer/);
+    assert.equal(
+      refusalOutput.includes(FAKE_API_KEY),
+      false,
+      "the complete fake key must not be printed",
+    );
+    assert.deepEqual(
+      targetRequests(targetLog),
+      [],
+      "TLS refusal happened before the HTTPS request",
+    );
+    assert.deepEqual(
+      readdirSync(dir),
+      [],
+      "the refusal created no credential, config, marker, lock, or catalog-cache files",
+    );
+
+    const trusted = await runCli(["models", "--json"], {
+      env: childEnv(dir, gateway.url, {
+        ...noAmbientTrust,
+        NODE_EXTRA_CA_CERTS: pki.caFile,
+      }),
+    });
+    assert.equal(trusted.code, 0, trusted.stderr);
+    const output = JSON.parse(trusted.stdout);
+    assert.equal(output.version, 1);
+    assert.deepEqual(
+      output.models.map((model) => model.id),
+      ["deepseek-ai/deepseek-v4-flash", "meta/muse-spark-open", "openai/gpt-5", "zai-org/glm-5.3"],
+    );
+    const requests = targetRequests(targetLog);
+    assert.equal(requests.length, 1, "the trusted request reached the gateway exactly once");
+    assert.equal(requests[0].method, "GET");
+    assert.equal(requests[0].path, "/v1/models");
+    assert.equal(requests[0].auth, "", "the public request had no authorization value");
+  } finally {
+    await gateway.stop();
   }
 });
