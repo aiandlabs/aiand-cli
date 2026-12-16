@@ -61,9 +61,11 @@ export const piAdapter: AgentAdapter = {
   managedFiles: pi.managedFiles,
   probe: pi.probe,
   bakedBaseUrl: pi.bakedBaseUrl,
+  inspectPicker: pi.inspectPicker,
   enableGuard,
   enable: pi.enable,
   disable: pi.disable,
+  refreshModels: pi.refreshModels,
   refreshKey: pi.refreshKey,
   async openExtras() {
     // An already-wired bare open does not pass through agentOn's enableGuard.

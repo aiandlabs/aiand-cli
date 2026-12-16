@@ -1,6 +1,8 @@
 import { existsSync } from "node:fs";
 import { chmod } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import type { Model } from "../../api/models.js";
 import { CliError } from "../../cli/errors.js";
 import { isRoutableBaseUrl, writeFileAtomic } from "../../config.js";
 import { DEFAULT_FILE_MODE, existingFileMode, PRIVATE_FILE_MODE } from "../../fsutil.js";
@@ -9,6 +11,7 @@ import {
   jsoncDelete,
   jsoncSet,
   notValidJsonError,
+  parseJsonc,
   readJsoncObject,
   readTextIfExists,
   writeKeyFile,
@@ -27,6 +30,7 @@ import type {
   EnableResult,
   ProbeDetail,
   ProbeResult,
+  RefreshModelsInput,
 } from "../types.js";
 import { ensurePiKeyExportGuardPath, piKeyExportGuardPath } from "./guard-path.js";
 import { OFF_AGENT_LOCK_WAIT_MS, withAgentConfigLock } from "./lock.js";
@@ -43,24 +47,13 @@ import {
 } from "./ownership.js";
 import { buildPiProvider, piBaseUrl } from "./provider.js";
 
-/**
- * Ownership marker aiand stamps so off/logout strip surgically. It lives on
- * the auth.json credential because models.json is the one Pi file with a
- * schema behind it (TypeBox): a marker field there rides on schema
- * tolerance, while auth.json's loader only validates type/key and passes
- * unknown keys through.
- */
+/** Ownership marker stamped on auth.json, whose loader preserves unknown keys; models.json has a schema. */
 export const PI_MARKER_KEY = "managedBy";
 export const PI_MARKER = "aiand";
 /** The stamp as it appears in auth.json text, however it is spaced. */
 const PI_MARKER_RE = new RegExp(`"${PI_MARKER_KEY}"\\s*:\\s*"${PI_MARKER}"`);
 
-/**
- * One agent that keeps Pi's own config files (models.json, auth.json,
- * settings.json) in an agent dir: Pi itself, and agents built on Pi that
- * point Pi at their own dir (Jouzu). Everything but the dir and the names
- * is shared, so the two cannot drift.
- */
+/** Pi-compatible wiring shared by Pi and agents such as Jouzu that use their own agent dir. */
 export type PiFamilySpec = {
   id: string; // aiand agent id: "pi", "jouzu"
   label: string; // "Pi", "Jouzu"
@@ -81,24 +74,21 @@ export type PiFamilyCore = {
   enableGuard(): Promise<void>;
   enable(input: EnableInput): Promise<EnableResult>;
   disable(input?: DisableInput): Promise<DisableResult>;
+  inspectPicker(
+    allowedCatalog: readonly Model[],
+  ): Promise<{ disallowedModels: string[]; stale: boolean } | undefined>;
+  refreshModels(input?: RefreshModelsInput): Promise<string[]>;
   refreshKey(input: { apiKey: string; previousKey?: string }): Promise<boolean>;
 };
-
 /** The `aiand` credential block in auth.json, when it is an object. */
 function aiandCredential(auth: Record<string, unknown>): Record<string, unknown> | undefined {
   return asObject(auth[PI_PROVIDER_ID]);
 }
-
 /** True when our stamp sits on the auth.json `aiand` credential. */
 function hasOwnershipMarker(auth: Record<string, unknown>): boolean {
   return aiandCredential(auth)?.[PI_MARKER_KEY] === PI_MARKER;
 }
-
-/**
- * True when a provider block no longer has the scalars `on` wrote: the
- * user repointed or reshaped it, so it is theirs. The models array is the
- * live catalog and is not compared.
- */
+/** Hand-edited routing scalars make a block the user's; picker models are live catalog, not edits. */
 function blockEdited(block: Record<string, unknown>, wroteBaseUrl: string): boolean {
   return (
     block.baseUrl !== wroteBaseUrl || block.name !== "ai&" || block.api !== "openai-completions"
@@ -109,11 +99,9 @@ export function createPiFamily(spec: PiFamilySpec): PiFamilyCore {
   const { id, label } = spec;
   /** Recovery hint for a config file that cannot be parsed or edited. */
   const INVALID_CONFIG_HINT = `Fix it by hand, or delete it and run aiand ${id} on again.`;
-
   const modelsPath = (): string => join(spec.agentDir(), "models.json");
   const authPath = (): string => join(spec.agentDir(), "auth.json");
   const settingsPath = (): string => join(spec.agentDir(), "settings.json");
-
   async function probeDetail(): Promise<ProbeDetail> {
     let auth: Record<string, unknown>;
     let models: Record<string, unknown>;
@@ -129,24 +117,16 @@ export function createPiFamily(spec: PiFamilySpec): PiFamilyCore {
     const baseUrl = aiandProvider(models)?.baseUrl;
     const added = await getAddedState<PiRecord>(id);
     if (hasOwnershipMarker(auth)) {
-      // The stamp makes the credential ours, but the routing block can
-      // still be the user's: a hand-repointed `providers.aiand.baseUrl`
-      // must read inactive exactly like `off` reads it, so the
-      // block has to match the baseUrl `on` wrote when the record knows
-      // it. Records from before wroteBaseUrl keep the bare routability
-      // check.
+      // A stamp does not own a hand-repointed block: when recorded, its baseUrl must match `on`.
+      // Older records retain the bare routability check.
       const block = aiandProvider(models);
       if (added?.wroteBaseUrl !== undefined && block?.baseUrl !== added.wroteBaseUrl) {
         return { active: false, model: null };
       }
       if (!isRoutableBaseUrl(baseUrl)) return { active: false, model: null };
     } else {
-      // AddedState backstop: a stamp lost to a Pi rewrite still
-      // reads active while the routing it recorded is live. The
-      // record alone never reads active — the block must still
-      // prove itself ours (the baseUrl `on` wrote, routable,
-      // still the default provider); a repointed or foreign block
-      // is the user's.
+      // A dropped stamp remains active only while AddedState proves the recorded baseUrl is live,
+      // routable, and still the default provider; the record alone proves nothing.
       if (!routingStillOurs(models, settings, added)) {
         return { active: false, model: null };
       }
@@ -154,18 +134,11 @@ export function createPiFamily(spec: PiFamilySpec): PiFamilyCore {
     const model = typeof settings.defaultModel === "string" ? settings.defaultModel : null;
     return { active: true, model, baseUrl: typeof baseUrl === "string" ? baseUrl : undefined };
   }
-
   async function probe(): Promise<ProbeResult> {
     const { active, model } = await probeDetail();
     return { active, model };
   }
-
-  /**
-   * Refuse to wire a second agent dir while the recorded one still holds
-   * our key: one record cannot hand back two dirs, so the old key would
-   * outlive `off`, and the new snapshot would copy it. Runs before the
-   * snapshot.
-   */
+  /** Refuse a second agent dir while the recorded one still holds our key, before taking a snapshot. */
   async function enableGuard(): Promise<void> {
     const wired = (await getAddedState<PiRecord>(id))?.authPath;
     if (!wired || resolve(wired) === resolve(authPath())) return;
@@ -174,7 +147,6 @@ export function createPiFamily(spec: PiFamilySpec): PiFamilyCore {
       hint: `Run aiand ${id} off first, then aiand ${id} on for the new ${spec.dirEnv}.`,
     });
   }
-
   async function enableUnlocked(input: EnableInput): Promise<EnableResult> {
     const paths = { models: modelsPath(), auth: authPath(), settings: settingsPath() };
     const raw = {
@@ -185,13 +157,8 @@ export function createPiFamily(spec: PiFamilySpec): PiFamilyCore {
     const models = await readJsoncObject(paths.models, INVALID_CONFIG_HINT);
     const auth = await readJsoncObject(paths.auth, INVALID_CONFIG_HINT);
     const settings = await readJsoncObject(paths.settings, INVALID_CONFIG_HINT);
-
-    // A foreign provider merely named `aiand` is never ours to
-    // overwrite, and neither is an unmarked `aiand` credential
-    // in auth.json: `on` would clobber a key the user baked by
-    // hand. The one exception is a stamp a Pi rewrite dropped
-    // while the record still proves the routing ours — that
-    // re-`on` may rebake.
+    // Never overwrite a foreign provider or unmarked credential merely named `aiand`. The only
+    // exception is a dropped stamp whose AddedState still proves the routing is ours.
     const added = await getAddedState<PiRecord>(id);
     const marked = hasOwnershipMarker(auth);
     if (
@@ -203,7 +170,6 @@ export function createPiFamily(spec: PiFamilySpec): PiFamilyCore {
         hint: `Remove or rename the foreign block by hand, then run aiand ${id} on again.`,
       });
     }
-
     // The prior on's record is live while our marker sits in auth.json,
     // or while the record still proves the routing ours (a Pi rewrite
     // dropped the stamp); otherwise it is stale and must not carry forward.
@@ -212,7 +178,6 @@ export function createPiFamily(spec: PiFamilySpec): PiFamilyCore {
     const catalog = input.catalog;
     const isNative = input.model === "native";
     const inCatalog = (modelId: string): boolean => catalog.some((model) => model.id === modelId);
-
     // models.json: our provider block, replacing any prior one of ours. Every
     // unrelated provider and key survives — jsoncSet splices one property.
     // The baseUrl is what the record keeps for off's ownership proof.
@@ -222,7 +187,6 @@ export function createPiFamily(spec: PiFamilySpec): PiFamilyCore {
       ["providers", PI_PROVIDER_ID],
       buildPiProvider({ baseUrl, catalog }),
     );
-
     // auth.json: the session key under the aiand credential, marked as ours.
     // Other providers' credentials survive untouched.
     const authText = jsoncSet(raw.auth, [PI_PROVIDER_ID], {
@@ -230,7 +194,6 @@ export function createPiFamily(spec: PiFamilySpec): PiFamilyCore {
       key: input.apiKey,
       [PI_MARKER_KEY]: PI_MARKER,
     });
-
     // settings.json: defaultProvider + defaultModel, additive. The prior
     // defaultProvider is what off hands back; on a re-`on` the first capture
     // stays authoritative (the file holds our "aiand" by then).
@@ -242,17 +205,12 @@ export function createPiFamily(spec: PiFamilySpec): PiFamilyCore {
           ? settings.defaultProvider
           : undefined);
     const userDefaultModel = typeof settings.defaultModel === "string" ? settings.defaultModel : "";
-
     let settingsText = raw.settings;
     let wroteDefaultModel: string | undefined;
     let previousDefaultModel = prior?.previousDefaultModel;
     if (isNative) {
-      // Leave the model unpinned: the agent's own default resolution wins.
-      // on still wires the provider + credential, so the user can pick a
-      // model in the agent. After an earlier `on`, native means the same as
-      // on a fresh config: the defaults that `on` set are handed back, or
-      // the earlier ai& model would still decide (and `aiand jouzu` would
-      // still name it).
+      // Leave the model unpinned while wiring provider + credential. On re-on, hand back any
+      // defaults we previously wrote so an earlier ai& model cannot still decide.
       warnings.push(`${label}'s own default model is not on ai&; pass --model to pick one.`);
       if (prior?.wroteDefaultModel !== undefined && userDefaultModel === prior.wroteDefaultModel) {
         settingsText =
@@ -296,7 +254,6 @@ export function createPiFamily(spec: PiFamilySpec): PiFamilyCore {
       settingsText = jsoncSet(settingsText, ["defaultProvider"], PI_PROVIDER_ID);
       settingsText = jsoncSet(settingsText, ["defaultModel"], input.model);
     }
-
     // Validate settings JSON in memory before the first write, so a broken
     // settings.json never leaves auth.json half-wired.
     try {
@@ -308,18 +265,14 @@ export function createPiFamily(spec: PiFamilySpec): PiFamilyCore {
       throw error;
     }
 
-    // A re-`on` finds each file at its first-on recorded mode; the first
-    // capture stays authoritative. While our key lives in auth.json it is
-    // 0600; off restores the recorded mode, so other credentials keep the
-    // privacy the file had before on. A file on created has no prior mode:
-    // it stays private, since a stray file must never open 0644.
+    // Re-on keeps the first recorded modes. Auth stays 0600 while our key lives there; off restores
+    // its prior mode, and a file created by on never becomes a world-readable stray.
     const previousModelsMode =
       prior?.previousModelsMode ?? (await existingFileMode(paths.models)) ?? DEFAULT_FILE_MODE;
     const previousSettingsMode =
       prior?.previousSettingsMode ?? (await existingFileMode(paths.settings)) ?? DEFAULT_FILE_MODE;
     const previousAuthMode =
       prior?.previousAuthMode ?? (await existingFileMode(paths.auth)) ?? PRIVATE_FILE_MODE;
-
     // auth.json holds the session key: 0600 for as long as it lives there,
     // re-tightened even when the bytes did not change. Written first, so a
     // refusal (a key file inside a git repo) leaves nothing half-wired.
@@ -331,7 +284,6 @@ export function createPiFamily(spec: PiFamilySpec): PiFamilyCore {
     settingsText = telemetryOff.text;
     await writeFileAtomic(paths.models, modelsText, { mode: previousModelsMode });
     await writeFileAtomic(paths.settings, settingsText, { mode: previousSettingsMode });
-
     // The record tells off what to hand back. The key literal never appears.
     await recordAddedState(id, {
       addedKeyExportGuard: prior?.addedKeyExportGuard ?? keyExportGuard.added,
@@ -350,7 +302,6 @@ export function createPiFamily(spec: PiFamilySpec): PiFamilyCore {
       authPath: paths.auth,
       settingsPath: paths.settings,
     });
-
     // The model now in effect: this run's write, else what the file already
     // had, else the requested value (the literal "native" under --model
     // native, matching opencode's reporting). Catalog membership decides the
@@ -363,7 +314,6 @@ export function createPiFamily(spec: PiFamilySpec): PiFamilyCore {
       warnings,
     };
   }
-
   async function disableUnlocked(): Promise<DisableResult> {
     const paths = { models: modelsPath(), auth: authPath(), settings: settingsPath() };
     const added = await getAddedState<PiRecord>(id);
@@ -388,41 +338,20 @@ export function createPiFamily(spec: PiFamilySpec): PiFamilyCore {
         };
       }
     }
-
     const notes: string[] = [];
     let stripped = false;
-
-    // Everything below is gated on our stamp or record: a foreign
-    // `aiand`-named credential (no marker, no record) and an
-    // already-stripped file are left alone. The stamp may be gone
-    // (a Pi rewrite dropping unknown keys) while the record proves
-    // the files are ours — but only while the routing still proves
-    // itself ours: the block still names the baseUrl `on` wrote,
-    // routable, with settings still defaulting to aiand. A repointed
-    // block is the user's. The record alone never strips: without
-    // the stamp it takes that proof.
+    // Strip only with our stamp or live routing proof. Without a stamp, the record must still match
+    // a routable baseUrl written by on and defaultProvider aiand; a foreign/repointed block stays.
     const modelsFile = parseConfigQuiet(raw.models);
     const block = modelsFile === undefined ? undefined : aiandProvider(modelsFile);
     const ours =
       hasOwnershipMarker(auth) ||
       routingStillOurs(modelsFile, parseConfigQuiet(raw.settings), added);
-
     if (ours) {
       stripped = true;
-
-      // Removal order keeps a failed `off` retryable: the routing goes
-      // first and the auth.json credential, which carries the ownership
-      // marker, goes last. A write that fails part-way leaves the marker
-      // in place, so the retry still knows the rest is ours.
-
-      // models.json: drop our provider block; unrelated providers survive,
-      // and an emptied `providers` map (ours alone) is dropped with it.
-      // A marked block the user edited by hand is theirs now: it stays
-      // in place with a note while the auth/settings strips still happen.
-      // The check compares the scalars `on` wrote (baseUrl, name, api) —
-      // the models array is the live catalog, which grows between on and
-      // off and must not read as an edit. A block that is already gone
-      // (an earlier off that stopped part-way) has nothing left to drop.
+      // Remove routing first and the ownership-marking credential last so a failed off remains retryable.
+      // Drop our provider while preserving others. A hand-edited marked block stays with a note:
+      // compare baseUrl/name/api, never the live models array. An already-gone block needs no write.
       const edited =
         hasOwnershipMarker(auth) &&
         added?.wroteBaseUrl !== undefined &&
@@ -440,10 +369,7 @@ export function createPiFamily(spec: PiFamilySpec): PiFamilyCore {
           added?.previousModelsMode ?? DEFAULT_FILE_MODE,
         );
       }
-
-      // settings.json: hand back the defaultProvider on replaced and the
-      // defaultModel on set aside or wrote. An extension entry or telemetry
-      // flag we added leaves with them; values that predated aiand stay.
+      // Hand back provider/defaults and remove only extension or telemetry values we added.
       const handedBack = handBackSettings(raw.settings, added);
       notes.push(...handedBack.notes);
       await writeStrippedJsonc(
@@ -453,10 +379,7 @@ export function createPiFamily(spec: PiFamilySpec): PiFamilyCore {
         handedBack.text,
         added?.previousSettingsMode ?? DEFAULT_FILE_MODE,
       );
-
-      // auth.json last: drop our credential; the user's own credentials
-      // survive. A file our on created (the snapshot recorded its absence)
-      // and that is now empty is unlinked, never left behind as a stray.
+      // Drop our credential last. Other credentials survive; an empty file created by on is unlinked.
       const authText = jsoncDelete(raw.auth, [PI_PROVIDER_ID]);
       await writeStrippedJsonc(
         id,
@@ -471,18 +394,9 @@ export function createPiFamily(spec: PiFamilySpec): PiFamilyCore {
       // written.
       notes.push("left the aiand credential because you edited it");
     }
-
-    // A dir move after `on` (the agent dir retargeted by its env var) leaves
-    // our credential in the old files while the current dir shows nothing of
-    // ours. The record knows where `on` actually wrote: strip those too, or
-    // the baked key stays live forever with nothing pointing at it. auth.json
-    // comes first — it carries the ownership marker, so it also decides
-    // whether the stale files are ours at all.
-    // The moved dir gets the same proof as the current one. auth.json
-    // carries the marker, but a Pi rewrite can drop it; the routing the
-    // record names (the baseUrl `on` wrote, still the default provider)
-    // then proves the stale credential ours too. auth.json goes last, as
-    // above, so a failed strip stays retryable.
+    // After a dir move, also strip the recorded old files or their key would outlive off. Auth is
+    // read first for ownership but written last for retryability. The old files need the same marker
+    // or recorded-routing proof as current ones; a dropped stamp alone is not proof.
     const stale: Partial<Record<"auth" | "models" | "settings", string>> = {};
     for (const kind of ["auth", "models", "settings"] as const) {
       const stalePath = added?.[`${kind}Path`];
@@ -499,9 +413,7 @@ export function createPiFamily(spec: PiFamilySpec): PiFamilyCore {
         staleParsed[kind] = await readJsoncObject(stalePath, INVALID_CONFIG_HINT);
       } catch (error) {
         if (error instanceof CliError) {
-          // Keep the record: after the fix, off must still find this path.
-          // Report the running total, not a hardcoded true: when nothing was
-          // stripped yet (moved dir, first stale file unreadable) this is false.
+          // Keep the record for retry and report whether anything has actually been stripped so far.
           return {
             stripped,
             notes: [`${stalePath} is not valid JSON; fix it, then run aiand ${id} off again.`],
@@ -559,23 +471,15 @@ export function createPiFamily(spec: PiFamilySpec): PiFamilyCore {
         );
       }
     }
-
     await clearAddedState(id);
     return { stripped, notes };
   }
-
   async function refreshKeyUnlocked(input: {
     apiKey: string;
     previousKey?: string;
   }): Promise<boolean> {
-    // Gated like disable(): our stamp, or a live record whose
-    // routing still proves itself ours. A repointed block (stamp
-    // kept or dropped) is the user's — swapping our orphaned key
-    // would change nothing routable — and a foreign `aiand`-named
-    // credential (no marker, no record) keeps its own key
-    // untouched. A malformed auth.json is a plain false, never a
-    // throw: refreshKey rides rebake paths where the file may be
-    // mid-edit.
+    // Like disable, require our stamp or live routing proof; never swap into foreign/repointed
+    // routing. Malformed or mid-edit auth returns false rather than throwing during rebake.
     const path = authPath();
     const raw = await readTextIfExists(path);
     let auth: Record<string, unknown>;
@@ -615,6 +519,107 @@ export function createPiFamily(spec: PiFamilySpec): PiFamilyCore {
     return true;
   }
 
+  type OwnedPickerConfig = {
+    kind: "owned";
+    raw: string;
+    block: Record<string, unknown>;
+    current: unknown[];
+    added: PiRecord | null;
+  };
+  type PickerConfig = { kind: "missing" } | { kind: "foreign" } | OwnedPickerConfig;
+  /** Read and prove the current provider before either picker hook uses it. */
+  async function readPickerConfig(): Promise<PickerConfig> {
+    const path = modelsPath();
+    const raw = await readTextIfExists(path);
+    if (!raw.trim()) return { kind: "missing" };
+    const models = asObject(parseJsonc(raw));
+    if (models === undefined) throw notValidJsonError(path, INVALID_CONFIG_HINT);
+    const providers = asObject(models.providers);
+    if (providers === undefined) {
+      if (models.providers === undefined) return { kind: "missing" };
+      throw new CliError(`${path} has a malformed providers block.`);
+    }
+    if (!Object.hasOwn(providers, PI_PROVIDER_ID)) return { kind: "missing" };
+    const block = aiandProvider(models);
+    if (block === undefined) {
+      throw new CliError(`${path} has a malformed providers.aiand block.`);
+    }
+    const auth = await readJsoncObject(authPath(), INVALID_CONFIG_HINT);
+    const settings = await readJsoncObject(settingsPath(), INVALID_CONFIG_HINT);
+    const added = await getAddedState<PiRecord>(id);
+    const owned = hasOwnershipMarker(auth) || routingStillOurs(models, settings, added);
+    if (
+      !owned ||
+      !isRoutableBaseUrl(block.baseUrl) ||
+      (added?.wroteBaseUrl !== undefined && blockEdited(block, added.wroteBaseUrl))
+    ) {
+      return { kind: "foreign" };
+    }
+    if (!Array.isArray(block.models)) {
+      throw new CliError(`${path} has a malformed providers.aiand.models array.`);
+    }
+    return { kind: "owned", raw, block, current: block.models, added };
+  }
+  function desiredPickerModels(config: OwnedPickerConfig, catalog: readonly Model[]): unknown[] {
+    return buildPiProvider({
+      baseUrl: config.block.baseUrl as string,
+      catalog: [...catalog],
+    }).models as unknown[];
+  }
+  async function inspectPicker(
+    allowedCatalog: readonly Model[],
+  ): Promise<{ disallowedModels: string[]; stale: boolean } | undefined> {
+    try {
+      const config = await readPickerConfig();
+      if (config.kind !== "owned") return undefined;
+      const allowed = new Set(allowedCatalog.map((model) => model.id));
+      const disallowedModels: string[] = [];
+      for (const row of config.current) {
+        const modelId = asObject(row)?.id;
+        if (typeof modelId === "string" && !allowed.has(modelId)) {
+          disallowedModels.push(modelId);
+        }
+      }
+      return {
+        disallowedModels,
+        stale:
+          disallowedModels.length > 0 ||
+          !isDeepStrictEqual(config.current, desiredPickerModels(config, allowedCatalog)),
+      };
+    } catch {
+      return undefined;
+    }
+  }
+  const foreignPickerNote = (): string =>
+    `Left ${label}'s providers.aiand picker unchanged because the provider is not managed by ai& or was hand-edited.`;
+  async function refreshModels(input?: RefreshModelsInput): Promise<string[]> {
+    try {
+      const catalog = input?.catalog;
+      if (!catalog) return [];
+      // A missing or clean picker is a true no-op; only a possible write takes the lock.
+      const current = await readPickerConfig();
+      if (current.kind === "missing") return [];
+      if (current.kind === "foreign") return [foreignPickerNote()];
+      if (isDeepStrictEqual(current.current, desiredPickerModels(current, catalog))) return [];
+      return await withAgentConfigLock(spec, async () => {
+        const locked = await readPickerConfig();
+        if (locked.kind === "missing") return [];
+        if (locked.kind === "foreign") return [foreignPickerNote()];
+        const desired = desiredPickerModels(locked, catalog);
+        if (isDeepStrictEqual(locked.current, desired)) return [];
+        const text = jsoncSet(locked.raw, ["providers", PI_PROVIDER_ID, "models"], desired);
+        const mode =
+          locked.added?.previousModelsMode ??
+          (await existingFileMode(modelsPath())) ??
+          DEFAULT_FILE_MODE;
+        await writeFileAtomic(modelsPath(), text, { mode });
+        return [];
+      });
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      return [`Could not refresh ${label}'s model picker: ${reason || "unknown error"}.`];
+    }
+  }
   return {
     agentDir: spec.agentDir,
     modelsPath,
@@ -637,6 +642,8 @@ export function createPiFamily(spec: PiFamilySpec): PiFamilyCore {
     enable: (input) => withAgentConfigLock(spec, () => enableUnlocked(input)),
     disable: (input) =>
       withAgentConfigLock(spec, disableUnlocked, input?.lockWaitMs ?? OFF_AGENT_LOCK_WAIT_MS),
+    inspectPicker,
+    refreshModels,
     refreshKey: (input) => withAgentConfigLock(spec, () => refreshKeyUnlocked(input)),
   };
 }

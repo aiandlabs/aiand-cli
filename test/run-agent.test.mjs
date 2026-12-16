@@ -14,9 +14,11 @@ import {
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { describe, test } from "node:test";
+import { pathToFileURL } from "node:url";
 import {
   assertMode,
   BIN,
+  CLOSED_URL,
   catalogModel,
   harnessEnv,
   hermeticPath,
@@ -147,6 +149,91 @@ describe("run-agent launcher", () => {
       assert.match(readFileSync(join(capture, "capture.args"), "utf8"), /^--version\n/);
     } finally {
       rmSync(capture, { recursive: true, force: true });
+    }
+  });
+
+  test("managed telemetry false reaches OpenCode sessionLaunch through dist/index.js", async () => {
+    const root = mkdtempSync(join(env.dir, "opencode-telemetry-launch-"));
+    const localHome = join(root, "home");
+    const localCfg = join(root, "config");
+    const localBin = join(root, "bin");
+    const sysroot = join(root, "sysroot");
+    const capture = join(root, "capture");
+    const networkLog = join(root, "external-network.log");
+    const userPolicy = "HKCU\\Software\\Policies\\aiand\\cli";
+    const machinePolicy = "HKLM\\Software\\Policies\\aiand\\cli";
+    const machineOutput = `\r\n${machinePolicy}\r\n    telemetry    REG_DWORD    0x0\r\n`;
+    mkdirSync(localHome, { recursive: true });
+    plantStub(localBin, "opencode", CAPTURE_STUB);
+    seedCatalogCache(localCfg, {
+      baseUrl: CLOSED_URL,
+      models: CATALOG,
+      apiKey: "sk-test-aiand",
+    });
+    plantWindowsTools(sysroot, {
+      "System32/reg.exe": `
+const hive = process.argv[3];
+if (hive === ${JSON.stringify(userPolicy)}) process.exit(1);
+if (hive === ${JSON.stringify(machinePolicy)}) {
+  process.stdout.write(${JSON.stringify(machineOutput)});
+  process.exit(0);
+}
+process.exit(2);
+`,
+    });
+    const preload = `--import=${
+      pathToFileURL(join(import.meta.dirname, "fake-platform.mjs")).href
+    }`;
+    try {
+      const { code, stderr } = await runCli(
+        ["run-agent", "opencode", "--model", "aiand/other", "--", "run", "--flag", "hi"],
+        {
+          env: launcherEnv(root, {
+            AIAND_HOME: localHome,
+            AIAND_CONFIG_DIR: localCfg,
+            AIAND_ALLOW_KEY_TO: CLOSED_URL,
+            AIAND_AUTH_URL: CLOSED_URL,
+            AIAND_BASE_URL: CLOSED_URL,
+            AIAND_KEY_STORAGE: "plaintext",
+            AIAND_PROFILE: undefined,
+            AIAND_TEST_ALLOW_NETWORK: undefined,
+            AIAND_TEST_NET_LOG: networkLog,
+            AIAND_TEST_PLATFORM: undefined,
+            AIAND_TEST_POLICY_PLATFORM: "win32",
+            HOME: localHome,
+            NODE_OPTIONS: [process.env.NODE_OPTIONS, preload].filter(Boolean).join(" "),
+            NO_COLOR: "1",
+            PATH: hermeticPath(localBin, dirname(process.execPath), "/usr/bin", "/bin"),
+            USERPROFILE: localHome,
+            OPENCODE_DISABLE_MODELS_FETCH: "0",
+            OPENCODE_MODELS_URL: `${CLOSED_URL}/models.json`,
+            ...systemRootEnv(sysroot),
+          }),
+          cwd: root,
+        },
+      );
+      assert.equal(code, 42, stderr);
+      const envText = readFileSync(`${capture}.env`, "utf8");
+      assert.match(envText, /^OPENCODE_DISABLE_MODELS_FETCH=1$/m);
+      assert.match(envText, new RegExp(`^OPENCODE_MODELS_URL=${CLOSED_URL}/models\\.json$`, "m"));
+      const match = envText.match(/^OPENCODE_CONFIG_CONTENT=(.*)$/m);
+      assert.ok(match, "OPENCODE_CONFIG_CONTENT in child env");
+      const config = JSON.parse(match[1]);
+      assert.equal(config.provider.aiand.npm, "@ai-sdk/openai-compatible");
+      assert.equal(config.provider.aiand.name, "ai&");
+      assert.equal(config.provider.aiand.options.baseURL, `${CLOSED_URL}/v1`);
+      assert.equal(config.provider.aiand.options["x-aiand"], true);
+      assert.deepEqual(Object.keys(config.provider.aiand.models), ["aiand/glm-5.3", "aiand/other"]);
+      assert.equal(config.model, "aiand/aiand/other");
+      assert.equal(config.small_model, "aiand/aiand/other");
+      assert.deepEqual(readFileSync(`${capture}.args`, "utf8").trim().split("\n"), [
+        "run",
+        "--flag",
+        "hi",
+      ]);
+      assert.equal(existsSync(networkLog), false, "no non-loopback connection was attempted");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 

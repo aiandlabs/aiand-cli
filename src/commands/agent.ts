@@ -351,6 +351,7 @@ async function runOpen(
     (await adapter.openExtras?.({
       args: passthrough,
       profileModel: resolveProfile(profile).model,
+      telemetry: policy.settings.telemetry,
     })) ?? {};
   // Same precedent as run-agent.ts: the adapter injection carries the key, so the spawn env starts scrubbed.
   const env = agentBaseEnv(adapter);

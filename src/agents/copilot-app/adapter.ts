@@ -494,6 +494,9 @@ export const copilotAppAdapter: AgentAdapter = {
   managedFiles(): string[] {
     return [];
   },
+  keyScanFiles(): string[] {
+    return [copilotDataDbPath()];
+  },
   probe,
   bakedBaseUrl: async () => (await probeDetail()).baseUrl,
   enable,
@@ -501,6 +504,7 @@ export const copilotAppAdapter: AgentAdapter = {
   offGuard: refuseRunningApp,
   disable,
   async refreshKey(input: { apiKey: string; previousKey?: string }): Promise<boolean> {
+    const dbPath = copilotDataDbPath();
     let provider: AppProviderRow | null;
     try {
       provider = await findAppProvider(
@@ -525,13 +529,16 @@ export const copilotAppAdapter: AgentAdapter = {
     headers.Authorization = `Bearer ${input.apiKey}`;
     const settings = { ...provider.settings, headersJson: JSON.stringify(headers) };
     try {
-      await execCopilotSql(copilotDataDbPath(), [
+      await execCopilotSql(dbPath, [
         `UPDATE model_providers SET settings_json = ${sqlString(JSON.stringify(settings))} WHERE id = ${sqlString(provider.id)};`,
       ]);
     } catch (error) {
       if (isCopilotSchemaError(error)) return false;
       throw error;
     }
+    // The committed replacement is already durable: a vacuum failure must
+    // reject the refresh, not masquerade as an unchanged provider row.
+    await vacuumCopilotSql(dbPath);
     return true;
   },
 };
