@@ -8,6 +8,7 @@ import {
   hermeticPath,
   runCli,
   startMockGateway,
+  withMockGateway,
   withTestEnv,
 } from "./helpers.mjs";
 
@@ -112,6 +113,122 @@ describe("credential-bearing gateway redirects", () => {
         assert.equal(existsSync(join(configDir, name)), false, `${name} must not be created`);
       }
     });
+  });
+});
+
+const JSON_FAILURE_SCENARIOS = [
+  "json-oversized",
+  "json-clean-truncated",
+  "json-transport-truncated",
+];
+const JSON_FAILURE_MARKER = "fixture-body-must-not-leak";
+
+async function runJsonScenario(scenario, args, tag, { withKey = false } = {}) {
+  const dir = mkdtempSync(join(sandbox.dir, `${tag}-`));
+  let outcome;
+  await withMockGateway(async ({ url }) => {
+    const baseUrl = scenario === "happy" ? url : `${url}/stub/${scenario}`;
+    const result = await runCli(args, {
+      env: childEnv(
+        dir,
+        baseUrl,
+        withKey ? { AIAND_API_KEY: FAKE_API_KEY, AIAND_ALLOW_KEY_TO: new URL(baseUrl).origin } : {},
+      ),
+      stdin: "ignore",
+    });
+    outcome = { dir, result };
+  });
+  return outcome;
+}
+
+function assertNoFakeKey(result, label) {
+  for (const stream of ["stdout", "stderr"]) {
+    assert.equal(
+      result[stream].includes(FAKE_API_KEY),
+      false,
+      `${label}: the complete fake key must not be printed to ${stream}`,
+    );
+  }
+}
+
+function assertNeutralBadGateway(result, label) {
+  assertNoFakeKey(result, label);
+  const output = `${result.stdout}${result.stderr}`;
+  assert.equal(result.code, 1, `${label}: expected exit 1, got ${result.code}: ${output}`);
+  assert.equal(result.stdout, "", `${label}: no answer or JSON document may reach stdout`);
+  assert.match(result.stderr, /HTTP 502: The gateway returned a response that is not valid JSON/);
+  assert.match(
+    result.stderr,
+    /The gateway may be down, or a middlebox may be intercepting requests/,
+  );
+  assert.doesNotMatch(
+    output,
+    /Unexpected error:|SyntaxError|TypeError|AbortError|fetch failed|other side closed|terminated/i,
+    `${label}: a raw parse or body-read exception escaped`,
+  );
+  assert.equal(output.includes(JSON_FAILURE_MARKER), false, `${label}: response contents leaked`);
+}
+
+describe("bounded successful JSON gateway bodies", () => {
+  test("models bounds oversized and truncated JSON without leaving a partial cache", async () => {
+    for (const scenario of JSON_FAILURE_SCENARIOS) {
+      const models = await runJsonScenario(scenario, ["models", "--json"], `${scenario}-models`);
+      const modelsLabel = `${scenario} models`;
+      assertNeutralBadGateway(models.result, modelsLabel);
+      for (const name of ["model-catalog.json", "model-catalog-scoped.json"]) {
+        assert.equal(
+          existsSync(join(models.dir, "config", name)),
+          false,
+          `${modelsLabel}: ${name} must not be left behind`,
+        );
+      }
+
+      const run = await runJsonScenario(
+        scenario,
+        ["run", "--no-stream", "hi"],
+        `${scenario}-default-run`,
+        { withKey: true },
+      );
+      const runLabel = `${scenario} default-model run`;
+      assertNeutralBadGateway(run.result, runLabel);
+      for (const name of ["model-catalog.json", "model-catalog-scoped.json"]) {
+        assert.equal(
+          existsSync(join(run.dir, "config", name)),
+          false,
+          `${runLabel}: ${name} must not be left behind`,
+        );
+      }
+    }
+  });
+
+  test("run --no-stream rejects oversized and transport-truncated completion JSON", async () => {
+    for (const scenario of JSON_FAILURE_SCENARIOS) {
+      const { result } = await runJsonScenario(
+        scenario,
+        ["run", "--no-stream", "-m", "openai/gpt-5", "hi"],
+        `${scenario}-completion`,
+        { withKey: true },
+      );
+      assertNeutralBadGateway(result, `${scenario} completion`);
+    }
+  });
+
+  test("valid JSON still lists models and completes non-streaming run", async () => {
+    const models = await runJsonScenario("happy", ["models", "--json"], "valid-models");
+    assertNoFakeKey(models.result, "valid models");
+    assert.equal(models.result.code, 0, models.result.stderr);
+    const catalog = JSON.parse(models.result.stdout);
+    assert.deepEqual(
+      catalog.models.map((model) => model.id),
+      ["deepseek-ai/deepseek-v4-flash", "meta/muse-spark-open", "openai/gpt-5", "zai-org/glm-5.3"],
+    );
+
+    const run = await runJsonScenario("happy", ["run", "--no-stream", "hi"], "valid-default-run", {
+      withKey: true,
+    });
+    assertNoFakeKey(run.result, "valid run");
+    assert.equal(run.result.code, 0, run.result.stderr);
+    assert.equal(run.result.stdout, "echo:meta/muse-spark-open\n");
   });
 });
 

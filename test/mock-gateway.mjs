@@ -29,6 +29,11 @@
 //                        model; unsigned responses also include the preferred default.
 //   /stub/catalog-timeout/* /v1/models answers after 3.5 s; /v1/api.json is immediate
 //                        and carries public-only models.
+//   /stub/json-oversized/* /v1/models and non-streaming completions answer with
+//                        finite valid JSON larger than 8 MiB.
+//   /stub/json-clean-truncated/* the same endpoints cleanly end a JSON prefix.
+//   /stub/json-transport-truncated/* the same endpoints declare more bytes than
+//                        they supply before closing the socket.
 //   /stub/hostile/*      chat completions carry HOSTILE_TEXT / HOSTILE_REASONING
 //                        (OSC 52, OSC 0); streamed, each escape is split across
 //                        SSE events. Identity, orgs and the logs error body
@@ -347,6 +352,65 @@ function replyRunMetrics(res, model, stream, mode) {
 function reply(res, status, body, headers = {}) {
   res.writeHead(status, { "Content-Type": "application/json", ...headers });
   res.end(JSON.stringify(body));
+}
+
+const SUCCESSFUL_JSON_FIXTURE_LIMIT = 8 * 1024 * 1024;
+const JSON_FAILURE_MARKER = "fixture-body-must-not-leak";
+
+/** Successful JSON failures shared by the catalog and completion routes. */
+function replyJsonFailure(res, scenario, completion) {
+  if (
+    scenario !== "json-oversized" &&
+    scenario !== "json-clean-truncated" &&
+    scenario !== "json-transport-truncated"
+  ) {
+    return false;
+  }
+
+  if (scenario === "json-oversized") {
+    const body = completion
+      ? {
+          id: "chatcmpl-oversized",
+          object: "chat.completion",
+          choices: [
+            {
+              index: 0,
+              message: { role: "assistant", content: JSON_FAILURE_MARKER },
+              finish_reason: "stop",
+            },
+          ],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        }
+      : { object: "list", data: CATALOG };
+    // No Content-Length: the raw streamed bytes, not a declared size, cross the cap.
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(
+      JSON.stringify({
+        ...body,
+        padding: "x".repeat(SUCCESSFUL_JSON_FIXTURE_LIMIT + 1),
+      }),
+    );
+    return true;
+  }
+
+  const prefix = completion
+    ? `{"id":"chatcmpl-truncated","choices":[{"message":{"role":"assistant","content":"${JSON_FAILURE_MARKER}"}`
+    : `{"object":"list","data":[{"id":"${JSON_FAILURE_MARKER}"`;
+  if (scenario === "json-clean-truncated") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(prefix);
+    return true;
+  }
+
+  res.writeHead(200, {
+    "Content-Type": "application/json",
+    "Content-Length": String(Buffer.byteLength(prefix) + 1024),
+  });
+  res.write(prefix, () => {
+    // A graceful FIN with bytes still declared is a premature EOF to fetch.
+    res.socket?.end();
+  });
+  return true;
 }
 
 function reply429(res) {
@@ -731,6 +795,7 @@ function handle(req, res) {
   }
 
   if (rest === "/v1/models") {
+    if (replyJsonFailure(res, scenario, false)) return;
     if (scenario === "429") return reply429(res);
     if (scenario === "401") return reply401(res);
     if (scenario === "catalog-down") return reply(res, 500, { error: "catalog_unavailable" });
@@ -815,6 +880,7 @@ function handle(req, res) {
       if (scenario === "hostile-headers" && model === "m/error") {
         return reply(res, 400, { error: { message: HOSTILE_ERROR } }, HOSTILE_HEADERS);
       }
+      if (!stream && replyJsonFailure(res, scenario, true)) return;
       const metricsMode = runMetricsMode(scenario);
       if (metricsMode) return replyRunMetrics(res, model, stream, metricsMode);
       if (scenario === "hostile" && stream) return replyHostileStream(res, model);
