@@ -2524,6 +2524,61 @@ describe("opencode sessionLaunch", () => {
       else process.env.OPENCODE_MODELS_URL = savedUrl;
     }
   });
+
+  test("managed telemetry false overrides discovery opt-ins without changing absent or true behavior", async () => {
+    const savedDisable = process.env.OPENCODE_DISABLE_MODELS_FETCH;
+    const savedUrl = process.env.OPENCODE_MODELS_URL;
+    const scenarios = [
+      { label: "no inherited override", inherited: {} },
+      {
+        label: "inherited disable override",
+        inherited: { OPENCODE_DISABLE_MODELS_FETCH: "0" },
+      },
+      {
+        label: "inherited models URL",
+        inherited: { OPENCODE_MODELS_URL: "https://models.example.test" },
+      },
+    ];
+    try {
+      for (const { label, inherited } of scenarios) {
+        delete process.env.OPENCODE_DISABLE_MODELS_FETCH;
+        delete process.env.OPENCODE_MODELS_URL;
+        Object.assign(process.env, inherited);
+        for (const telemetry of [undefined, true, false]) {
+          const expected =
+            telemetry === false || Object.keys(inherited).length === 0 ? "1" : undefined;
+          const context = `${label}, telemetry ${String(telemetry)}`;
+          const launch = await opencodeAdapter.sessionLaunch({
+            apiKey: "sk-test-launch",
+            model: "zai-org/glm-5.3",
+            catalog: catalogModels(),
+            profileName: "default",
+            telemetry,
+          });
+          try {
+            assert.equal(
+              launch.env.OPENCODE_DISABLE_MODELS_FETCH,
+              expected,
+              `sessionLaunch: ${context}`,
+            );
+          } finally {
+            await launch.cleanup?.();
+          }
+          const extras = await opencodeAdapter.openExtras({ args: [], telemetry });
+          assert.equal(
+            extras.env?.OPENCODE_DISABLE_MODELS_FETCH,
+            expected,
+            `openExtras: ${context}`,
+          );
+        }
+      }
+    } finally {
+      if (savedDisable === undefined) delete process.env.OPENCODE_DISABLE_MODELS_FETCH;
+      else process.env.OPENCODE_DISABLE_MODELS_FETCH = savedDisable;
+      if (savedUrl === undefined) delete process.env.OPENCODE_MODELS_URL;
+      else process.env.OPENCODE_MODELS_URL = savedUrl;
+    }
+  });
 });
 
 describe("opencode snapshot round-trip", () => {
