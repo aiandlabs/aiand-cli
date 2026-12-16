@@ -9,7 +9,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { beforeEach, describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -827,9 +827,19 @@ describe("aiand sync and status compliance CLI", () => {
     for (const directory of [home, aiandHome, cfg, copilotHome]) {
       mkdirSync(directory, { recursive: true });
     }
-    plantStub(bin, "pgrep", "exit 1");
+    const runningMarker = join(root, "copilot-app-running");
+    plantStub(
+      bin,
+      "pgrep",
+      `if [ -f ${JSON.stringify(runningMarker)} ]; then printf '%s\\n' "/opt/GitHub Copilot/GitHub Copilot"; exit 0; fi\nexit 1`,
+    );
     plantStub(bin, "tasklist", "exit 0");
-    plantWindowsTools(sysroot, { "System32/tasklist.exe": "" });
+    plantWindowsTools(sysroot, {
+      "System32/tasklist.exe": `
+const { existsSync } = await import("node:fs");
+if (existsSync(${JSON.stringify(runningMarker)})) process.stdout.write("github.exe\\r\\n");
+`,
+    });
     const env = {
       ...harnessEnv(),
       HOME: home,
@@ -988,6 +998,29 @@ describe("aiand sync and status compliance CLI", () => {
     assert.equal(JSON.parse(driftedStatus.stdout).compliance.state, "drifted");
     assert.equal(JSON.parse(driftedStatus.stdout).model, null);
     assert.equal(readFileSync(dataDb).equals(beforeCheck), true, "status wrote data.db");
+
+    writeFileSync(runningMarker, "");
+    const runningSync = await runCli(["sync", "--yes", "--json"], {
+      env: { ...env, PATH: [bin, env.PATH].join(delimiter) },
+      stdin: "ignore",
+    });
+    assert.equal(runningSync.code, 0, runningSync.stderr);
+    const runningEntry = copilotEntry(runningSync);
+    assert.equal(runningEntry.action, "picker-pruned");
+    assert.ok(
+      runningEntry.warnings?.some(
+        (warning) =>
+          /Could not refresh the GitHub Copilot app model picker/.test(warning) &&
+          /Quit the GitHub Copilot app first/.test(warning),
+      ),
+      JSON.stringify(runningEntry, null, 2),
+    );
+    assert.equal(
+      readFileSync(dataDb).equals(beforeCheck),
+      true,
+      "sync wrote data.db while the app was running",
+    );
+    rmSync(runningMarker);
 
     const foreignBefore = foreignSnapshot();
     const providerBefore = query(`SELECT * FROM model_providers WHERE id = '${providerId}'`);
