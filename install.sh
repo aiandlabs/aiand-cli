@@ -2421,7 +2421,7 @@ policy_download_mirror() {
   local reg_other_re='^[[:space:]]+downloadMirror[[:space:]]+'
   # The old test policy path cannot select the managed file, but its mirror
   # remains restricted to the local release double.
-  if [[ -n "${inherited}" && -f "${inherited}" && ! -L "${inherited}" && -r "${inherited}" ]]; then
+  if [[ -n "${inherited}" && -f "${inherited}" && -r "${inherited}" ]]; then
     inherited_json="$(<"${inherited}")"
     if [[ "${inherited_json}" =~ \"downloadMirror\"[[:space:]]*:[[:space:]]*\"([^\"\\]+)\" ]]; then
       inherited_value="${BASH_REMATCH[1]}"
