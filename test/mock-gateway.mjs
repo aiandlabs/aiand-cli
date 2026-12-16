@@ -17,6 +17,9 @@
 //   /stub/redirect-302/* answer 302 with Location: --redirect-to + the rest path.
 //   /stub/redirect-307/* answer 307 with Location: --redirect-to + the rest path.
 //   /stub/redirect-308/* answer 308 with Location: --redirect-to + the rest path.
+//   /stub/redirect-token-<status>/* normal device-code start issuing
+//                        sk-test-device-error-body-canary, then redirect only
+//                        /auth/device/token with status 301, 302, 307 or 308.
 //   /stub/model-not-allowed-by-org/* chat completions answer 403 with
 //                        error.code model_not_allowed_by_organization.
 //   /stub/model-not-allowed-by-key/* chat completions answer 403 with
@@ -752,6 +755,7 @@ function handle(req, res) {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
   const { scenario, rest } = splitScenario(url.pathname);
   const reflection = /^reflect-error-(json|text)$/.exec(scenario);
+  const tokenRedirect = /^redirect-token-(301|302|307|308)$/.exec(scenario);
 
   if (
     logFile &&
@@ -763,6 +767,12 @@ function handle(req, res) {
   const redirect = /^redirect-(301|302|307|308)$/.exec(scenario);
   if (redirect && redirectTo) {
     res.writeHead(Number(redirect[1]), { Location: `${redirectTo}${rest}` });
+    res.end();
+    return;
+  }
+
+  if (tokenRedirect && rest === "/auth/device/token" && redirectTo) {
+    res.writeHead(Number(tokenRedirect[1]), { Location: `${redirectTo}${rest}` });
     res.end();
     return;
   }
@@ -843,7 +853,7 @@ function handle(req, res) {
         return;
       }
       reply(res, 200, {
-        device_code: reflection ? REFLECTED_DEVICE_CANARY : "dc-mock-device",
+        device_code: reflection || tokenRedirect ? REFLECTED_DEVICE_CANARY : "dc-mock-device",
         user_code: "BCDF-GHJK",
         verification_uri: "/auth/device?user_code=BCDF-GHJK",
         verification_uri_complete: "",

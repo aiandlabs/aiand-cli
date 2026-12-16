@@ -31,6 +31,8 @@ const { AGENTS } = await import("../dist/agents/registry.js");
 
 const sandbox = withTestEnv("aiand-untrusted-gateway-", () => {});
 const FAKE_TTY = new URL("./fake-tty.mjs", import.meta.url).href;
+const DEVICE_CANARY = "sk-test-device-error-body-canary";
+const DEVICE_SECRETS = [FAKE_API_KEY, DEVICE_CANARY, "sk-new-mock-token", "rt-new-mock-token"];
 
 function childEnv(dir, baseUrl, extra = {}) {
   const home = join(dir, "home");
@@ -108,16 +110,31 @@ function filesBelow(dir) {
   return files;
 }
 
-function assertNoCredentialArtifacts(dir, label) {
+function assertNoCredentialArtifacts(dir, label, secrets = [FAKE_API_KEY]) {
   const forbiddenNames = new Set(["config.json", "credentials.json", "credentials-plaintext.json"]);
   for (const file of filesBelow(dir)) {
     const name = basename(file);
     assert.equal(forbiddenNames.has(name), false, `${label}: ${name} must not be created`);
-    assert.equal(
-      readFileSync(file, "utf8").includes(FAKE_API_KEY),
-      false,
-      `${label}: the complete fake key must not be written to ${name}`,
-    );
+    const contents = readFileSync(file, "utf8");
+    for (const secret of secrets) {
+      assert.equal(
+        contents.includes(secret),
+        false,
+        `${label}: a complete credential canary must not be written to ${name}`,
+      );
+    }
+  }
+}
+
+function assertDeviceSecretsNotPrinted(result, label) {
+  for (const stream of ["stdout", "stderr"]) {
+    for (const secret of DEVICE_SECRETS) {
+      assert.equal(
+        result[stream].includes(secret),
+        false,
+        `${label}: a complete device credential must not be printed to ${stream}`,
+      );
+    }
   }
 }
 
@@ -161,11 +178,13 @@ describe("credential-bearing gateway redirects", () => {
   });
 });
 
-describe("credential-bearing run/status requests never follow redirects to another host", () => {
+describe("credential-bearing run/status/on/device requests never follow redirects to another host", () => {
   const commands = [
     { name: "run", args: ["run", "--no-stream", "-m", "openai/gpt-5", "hi"] },
     { name: "status", args: ["status", "--json"] },
   ];
+  const persistentAgents = AGENTS.filter((adapter) => adapter.launcherOnly !== true);
+  assert.ok(persistentAgents.length > 0, "the registry supplied persistent adapters");
 
   for (const status of [301, 302, 307, 308]) {
     for (const command of commands) {
@@ -188,6 +207,78 @@ describe("credential-bearing run/status requests never follow redirects to anoth
         );
       });
     }
+
+    for (const adapter of persistentAgents) {
+      test(`aiand ${adapter.id} on refuses HTTP ${status} without forwarding its key`, async () => {
+        await withRedirectPair(
+          async ({ dir, targetLog, redirectUrl }) => {
+            const binDir = join(dir, "bin");
+            const work = join(dir, "work");
+            mkdirSync(work, { recursive: true });
+            if (adapter.id === "copilot-app") {
+              createAppDb(join(dir, "copilot-home", "data.db"));
+            } else {
+              plantStub(binDir, adapter.bin);
+            }
+            const baseUrl = `${redirectUrl}/stub/redirect-${status}`;
+            const result = await runCli([adapter.id, "on", "--json"], {
+              env: childEnv(dir, baseUrl, {
+                AIAND_API_KEY: FAKE_API_KEY,
+                AIAND_ALLOW_KEY_TO: new URL(baseUrl).origin,
+                ...isolatedAgentEnv(dir, binDir),
+              }),
+              cwd: work,
+            });
+            const label = `${adapter.id} on HTTP ${status}`;
+
+            assertRefusal(result, status, targetLog);
+            assertNoCredentialArtifacts(dir, label);
+          },
+          { targetHost: "localhost" },
+        );
+      });
+    }
+
+    test(`aiand login --json device-code start refuses HTTP ${status}`, async () => {
+      await withRedirectPair(
+        async ({ dir, targetLog, redirectUrl }) => {
+          const baseUrl = `${redirectUrl}/stub/redirect-${status}`;
+          const result = await runCli(["login", "--json"], {
+            env: childEnv(dir, baseUrl),
+            stdin: "ignore",
+          });
+          const label = `device-code start HTTP ${status}`;
+
+          assertRefusal(result, status, targetLog);
+          assertDeviceSecretsNotPrinted(result, label);
+          assertNoCredentialArtifacts(dir, label, DEVICE_SECRETS);
+        },
+        { targetHost: "localhost" },
+      );
+    });
+
+    test(`aiand login --json device-token polling refuses HTTP ${status}`, async () => {
+      await withRedirectPair(
+        async ({ dir, targetLog, redirectUrl }) => {
+          const baseUrl = `${redirectUrl}/stub/redirect-token-${status}`;
+          const result = await runCli(["login", "--json"], {
+            env: childEnv(dir, baseUrl),
+            stdin: "ignore",
+          });
+          const label = `device-token polling HTTP ${status}`;
+
+          assert.match(
+            result.stderr,
+            /Your code\s+BCDF-GHJK/,
+            `${label}: the device-code stage completed before polling`,
+          );
+          assertRefusal(result, status, targetLog);
+          assertDeviceSecretsNotPrinted(result, label);
+          assertNoCredentialArtifacts(dir, label, DEVICE_SECRETS);
+        },
+        { targetHost: "localhost" },
+      );
+    });
   }
 });
 
@@ -491,7 +582,6 @@ test("signed-out aiand models follows a cross-host public-catalog redirect", asy
 
 const REFLECTION_SCENARIOS = ["reflect-error-json", "reflect-error-text"];
 const REFLECTED_DIAGNOSTIC = "useful-gateway-diagnostic";
-const DEVICE_CANARY = "sk-test-device-error-body-canary";
 
 /** Raw-byte snapshots: request observations live outside the CLI-owned tree. */
 function cliFiles(dir, observationDir) {
