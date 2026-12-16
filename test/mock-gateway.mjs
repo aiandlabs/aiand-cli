@@ -13,6 +13,10 @@
 //   /stub/401/*          every identity endpoint answers 401.
 //   /stub/401-then-200/* identity endpoints 401 unknown keys but 200 the
 //                        rotated key; POST /auth/device/token mints it.
+//   /stub/redirect-301/* answer 301 with Location: --redirect-to + the rest path.
+//   /stub/redirect-302/* answer 302 with Location: --redirect-to + the rest path.
+//   /stub/redirect-307/* answer 307 with Location: --redirect-to + the rest path.
+//   /stub/redirect-308/* answer 308 with Location: --redirect-to + the rest path.
 //   /stub/model-not-allowed-by-org/* chat completions answer 403 with
 //                        error.code model_not_allowed_by_organization.
 //   /stub/model-not-allowed-by-key/* chat completions answer 403 with
@@ -44,7 +48,8 @@
 //   (no prefix)          happy path: 200 identity + orgs.
 //
 // POST /v1/messages answers "mock:<label> model=<model>". --log <file> appends
-// one JSON line per request, --label names this gateway, --cert/--key serve HTTPS.
+// one JSON line per request, --label names this gateway, --redirect-to supplies
+// the redirect Location origin, and --cert/--key serve HTTPS.
 //
 // Response shapes match src/api/account.ts (/api/user, /api/orgs) and
 // src/api/device.ts rotateTokens (/auth/device/token) exactly, and the 429
@@ -386,6 +391,7 @@ function splitScenario(pathname) {
 
 let label = "mock";
 let logFile = "";
+let redirectTo = "";
 let cert = "";
 let key = "";
 let logsFollowCalls = 0;
@@ -586,6 +592,13 @@ function handle(req, res) {
     (req.method !== "POST" || rest === "/auth/device/code" || rest === "/auth/device/token")
   ) {
     logRequest(req, url.pathname, "");
+  }
+
+  const redirect = /^redirect-(301|302|307|308)$/.exec(scenario);
+  if (redirect && redirectTo) {
+    res.writeHead(Number(redirect[1]), { Location: `${redirectTo}${rest}` });
+    res.end();
+    return;
   }
 
   if (rest === "/v1/messages" && req.method === "POST") {
@@ -856,10 +869,17 @@ for (let i = 2; i < process.argv.length; i += 1) {
       process.exit(1);
     }
     i += 1;
-  } else if (arg === "--label" || arg === "--log" || arg === "--cert" || arg === "--key") {
+  } else if (
+    arg === "--label" ||
+    arg === "--log" ||
+    arg === "--redirect-to" ||
+    arg === "--cert" ||
+    arg === "--key"
+  ) {
     const value = process.argv[i + 1] ?? "";
     if (arg === "--label") label = value;
     else if (arg === "--log") logFile = value;
+    else if (arg === "--redirect-to") redirectTo = value;
     else if (arg === "--cert") cert = value;
     else key = value;
     i += 1;
