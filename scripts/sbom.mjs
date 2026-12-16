@@ -33,11 +33,11 @@ const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/;
 export function shown(value) {
   // "::" and "##[" as release.mjs's releaseErrorValue writes them, so no
   // quoted value reads as a GitHub Actions workflow command in the log.
-  // Key-shaped text is redacted first, as the CLI's redactSecrets does: a
-  // quoted value must never carry a key into the log.
+  // Key-shaped text is redacted first, wherever it sits (no word boundary
+  // needed): a quoted value must never carry a key into the log.
   const text = String(value)
-    .replace(/\bsk-[A-Za-z0-9_-]+/g, "sk-[redacted]")
-    .replace(/\b[0-9a-fA-F]{64}\b/g, "[redacted]")
+    .replace(/sk-[A-Za-z0-9_-]+/g, "sk-[redacted]")
+    .replace(/[0-9a-fA-F]{64,}/g, "[redacted]")
     .replace(/[^\x20-\x7e]/gu, (c) => `\\u{${c.codePointAt(0).toString(16)}}`)
     .replaceAll("::", "\\u003a\\u003a")
     .replaceAll("##[", "\\u0023\\u0023\\u005b");

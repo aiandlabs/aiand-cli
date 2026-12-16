@@ -303,7 +303,14 @@ test("components that are present but not a list are refused", () => {
 test("key-shaped text in a quoted value is redacted", () => {
   const key = `sk-${"A1b2".repeat(8)}`;
   const token = "ab12".repeat(16);
-  for (const value of [key, `pkg:npm/evil@${key}`, token, `x ${token} y`]) {
+  for (const value of [
+    key,
+    `pkg:npm/evil@${key}`,
+    token,
+    `x ${token} y`,
+    `prefix${token}suffix`,
+    `prefix${key}suffix`,
+  ]) {
     const out = shown(value);
     assert.ok(!out.includes(key) && !out.includes(token), out);
   }
