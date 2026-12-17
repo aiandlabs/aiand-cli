@@ -533,8 +533,9 @@ export async function writeKeyFile(
 export async function createSessionOverlay(
   prefix: string,
   files: Record<string, string>,
+  root?: string,
 ): Promise<{ dir: string; cleanup: () => Promise<void> }> {
-  const dir = await makeOverlayDir(prefix);
+  const dir = await makeOverlayDir(prefix, root);
   try {
     for (const [name, contents] of Object.entries(files)) {
       await writeFile(join(dir, name), contents, { mode: PRIVATE_FILE_MODE, flag: "wx" });

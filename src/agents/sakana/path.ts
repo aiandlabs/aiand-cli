@@ -29,6 +29,13 @@ function isPackageBin(dir: string): boolean {
   return basename(dir) === ".bin" && basename(dirname(dir)) === "node_modules";
 }
 
+function checkoutRoot(dir: string, stop?: string): string | undefined {
+  for (let root = dir; root !== stop && root !== sep; root = dirname(root)) {
+    if (existsSync(join(root, ".git"))) return root;
+  }
+  return undefined;
+}
+
 // Sakana runs Git before asking about project trust. Exclude project tools
 // from the whole launch, including aiand's binary and keychain lookups.
 export async function withLaunchPath(args: string[], launch: () => Promise<void>): Promise<void> {
@@ -54,12 +61,8 @@ export async function withLaunchPath(args: string[], launch: () => Promise<void>
     if (!dir || dir === sep) continue;
     roots.add(dir);
     // A project can provide tools anywhere in its work tree.
-    for (let root = dir; root !== sep; root = dirname(root)) {
-      if (existsSync(join(root, ".git"))) {
-        roots.add(root);
-        break;
-      }
-    }
+    const checkout = checkoutRoot(dir);
+    if (checkout) roots.add(checkout);
   }
   const original = process.env.PATH;
   const safe = absolutePathOnly(original)
@@ -68,9 +71,11 @@ export async function withLaunchPath(args: string[], launch: () => Promise<void>
       const real = canonical(dir);
       if (!real || isPackageBin(dir) || isPackageBin(real)) return false;
       for (const root of roots) {
-        // Keep ~/.local/bin on an ordinary home launch. A checkout at
-        // home has the same rules as any other project.
-        if (real === root || (root !== personalHome && real.startsWith(root + sep))) return false;
+        if (real === root) return false;
+        if (!real.startsWith(root + sep)) continue;
+        // At home, keep personal tools but skip checkouts nested alongside
+        // them. Elsewhere restrict only the project being launched.
+        if (root !== personalHome || checkoutRoot(real, root)) return false;
       }
       return true;
     });
@@ -163,8 +168,12 @@ async function skillsDirectory(home: string): Promise<string | undefined> {
 }
 
 // Check both homes before creating or reading files.
-export async function persistentHome(requested: string) {
-  if (await gitWorkTreeFor(tmpdir(), { directory: true })) {
+export async function persistentHome(requested: string, temp = tmpdir()) {
+  const configured = tmpdir();
+  if (
+    (await gitWorkTreeFor(temp, { directory: true })) ||
+    (temp !== configured && (await gitWorkTreeFor(configured, { directory: true })))
+  ) {
     throw new CliError(
       msg(
         "Sakana Code needs a temporary directory outside any Git repository.",

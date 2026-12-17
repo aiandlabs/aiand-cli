@@ -4,14 +4,17 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  realpathSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { Server } from "node:http";
-import { delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import test from "node:test";
+import { sweepOverlays } from "../dist/agents/overlays.js";
 import { resumeHint, sakanaAdapter } from "../dist/agents/sakana/adapter.js";
 import { sessionConfig } from "../dist/agents/sakana/config.js";
 import { run } from "../dist/commands/run-agent.js";
@@ -417,13 +420,17 @@ sessionTest("Sakana checks both homes even when all files link outside Git", asy
   const repo = join(dirname(env.SAKANA_HOME), "project");
   mkdirSync(join(repo, ".git"), { recursive: true });
   const input = { catalog: [catalogModel("one")], apiKey: FAKE_API_KEY };
-  await withEnv({ ...env, TMPDIR: repo }, async () => {
-    await assert.rejects(
-      sakanaAdapter.sessionLaunch(input),
-      /temporary directory.*git repository/i,
-    );
-    assert.equal(existsSync(env.SAKANA_HOME), false);
-  });
+  const link = join(dirname(repo), "project-link");
+  symlinkSync(repo, link);
+  for (const temp of [repo, link]) {
+    await withEnv({ ...env, TMPDIR: temp }, async () => {
+      await assert.rejects(
+        sakanaAdapter.sessionLaunch(input),
+        /temporary directory.*git repository/i,
+      );
+      assert.equal(existsSync(env.SAKANA_HOME), false);
+    });
+  }
   mkdirSync(env.SAKANA_HOME);
   for (const name of ["sessions.db", "trusted_repos.json", "config.toml", "providers.json"]) {
     const file = join(env.SAKANA_HOME, name);
@@ -433,6 +440,88 @@ sessionTest("Sakana checks both homes even when all files link outside Git", asy
   await withEnv({ ...env, SAKANA_HOME: repo }, async () => {
     await assert.rejects(sakanaAdapter.sessionLaunch(input), /git repository/i);
   });
+});
+
+sessionTest("Sakana uses a real temporary directory for the whole session", async () => {
+  const { env } = fixture();
+  const base = realpathSync(dirname(env.SAKANA_HOME));
+  const custom = join(base, "scratch");
+  const link = join(base, "link");
+  mkdirSync(custom);
+  symlinkSync(custom, link);
+  const nested = join(custom, "subdir");
+  mkdirSync(nested);
+  for (const [requested, expected] of [
+    [link, realpathSync("/tmp")],
+    [join(link, "subdir"), realpathSync("/tmp")],
+    [custom, custom],
+  ]) {
+    await withEnv({ ...env, TMPDIR: requested }, async () => {
+      const session = await sakanaAdapter.sessionLaunch({
+        catalog: [catalogModel("one")],
+        apiKey: FAKE_API_KEY,
+      });
+      const dir = session.env.SAKANA_HOME;
+      try {
+        assert.equal(dirname(realpathSync(dir)), expected);
+        assert.equal(session.env.TMPDIR, expected);
+        assert.equal(process.env.TMPDIR, requested);
+        assertMode(dir, 0o700);
+        assert.ok(existsSync(join(dir, ".aiand-overlay")));
+      } finally {
+        await session.cleanup();
+      }
+      assert.equal(existsSync(dir), false);
+      assert.deepEqual(readdirSync(custom), ["subdir"]);
+      assert.deepEqual(readdirSync(nested), []);
+    });
+  }
+});
+
+sessionTest("cleanup finds only the Sakana sessions for the selected temp folder", async () => {
+  const { env } = fixture();
+  const base = dirname(env.SAKANA_HOME);
+  const links = [join(base, "one"), join(base, "two")];
+  const sessions = [];
+  const marker = JSON.stringify({ pid: 2_147_483_646, createdAt: 0 });
+  try {
+    for (const link of links) {
+      mkdirSync(`${link}-temp`);
+      symlinkSync(`${link}-temp`, link);
+      await withEnv({ ...env, TMPDIR: link }, async () => {
+        const session = await sakanaAdapter.sessionLaunch({
+          catalog: [catalogModel("one")],
+          apiKey: FAKE_API_KEY,
+        });
+        sessions.push(session);
+        writeFileSync(join(session.env.SAKANA_HOME, ".aiand-overlay"), marker);
+      });
+    }
+    // Exercise the ordinary sweep on a copy of the name in our fixture.
+    // Never run an unrestricted sweep on the machine's actual /tmp.
+    const other = join(links[0], basename(sessions[1].env.SAKANA_HOME));
+    mkdirSync(other);
+    writeFileSync(join(other, ".aiand-overlay"), marker);
+    await withEnv({ ...env, TMPDIR: links[0] }, async () => {
+      await sakanaAdapter.withLaunchPath([], async () => {
+        // A Hermes shim stores this literal path, even if it's an alias.
+        assert.equal(process.env.TMPDIR, links[0]);
+        const result = await sweepOverlays();
+        assert.deepEqual(result.removed, [sessions[0].env.SAKANA_HOME]);
+        assert.ok(!existsSync(sessions[0].env.SAKANA_HOME));
+        assert.ok(existsSync(sessions[1].env.SAKANA_HOME));
+        assert.ok(existsSync(other));
+      });
+    });
+    unlinkSync(links[1]);
+    await withEnv({ ...env, TMPDIR: links[1] }, async () => {
+      const result = await sweepOverlays();
+      assert.deepEqual(result.removed, [sessions[1].env.SAKANA_HOME]);
+      assert.ok(!existsSync(sessions[1].env.SAKANA_HOME));
+    });
+  } finally {
+    for (const session of sessions) await session.cleanup();
+  }
 });
 
 sessionTest(
@@ -467,14 +556,15 @@ sessionTest(
   async (t) => {
     const { env } = fixture();
     const listen = t.mock.method(Server.prototype, "listen");
+    const input = { catalog: [catalogModel("one")], apiKey: FAKE_API_KEY };
     await withEnv({ ...env, TMPDIR: join(dirname(env.SAKANA_HOME), "missing") }, async () => {
-      await assert.rejects(
-        sakanaAdapter.sessionLaunch({
-          catalog: [catalogModel("one")],
-          apiKey: FAKE_API_KEY,
-        }),
-        { code: "ENOENT" },
-      );
+      await assert.rejects(sakanaAdapter.sessionLaunch(input), { code: "ENOENT" });
+      assert.equal(listen.mock.calls.length, 0);
+    });
+    const file = join(dirname(env.SAKANA_HOME), "file");
+    writeFileSync(file, "");
+    await withEnv({ ...env, TMPDIR: file }, async () => {
+      await assert.rejects(sakanaAdapter.sessionLaunch(input), { code: "ENOTDIR" });
       assert.equal(listen.mock.calls.length, 1);
       assert.equal(listen.mock.calls[0].this.listening, false);
     });
@@ -783,7 +873,7 @@ sessionTest("Sakana and its startup helpers skip project executables on PATH", a
   }
 });
 
-sessionTest("Sakana drops package bins at home and keeps personal tools on PATH", async () => {
+sessionTest("Sakana keeps personal tools and skips checkout and package bins at home", async () => {
   const { env, read } = fixture();
   seedCatalogCache(env.AIAND_CONFIG_DIR);
   const home = join(dirname(env.SAKANA_HOME), "home");
@@ -798,11 +888,19 @@ sessionTest("Sakana drops package bins at home and keeps personal tools on PATH"
   symlinkSync(personal, local);
   const alias = join(home, "linked-bin");
   symlinkSync(bin, alias);
+  const checkout = join(home, "project");
+  const tools = join(checkout, "tools", "bin");
+  const linkedTools = join(dirname(home), "linked-tools");
+  mkdirSync(tools, { recursive: true });
+  writeFileSync(join(checkout, ".git"), "gitdir: ../worktree");
+  symlinkSync(tools, linkedTools);
   const path = hermeticPath(
     home,
     bin,
     local,
     alias,
+    tools,
+    linkedTools,
     personal,
     dirname(process.execPath),
     "/usr/bin",
@@ -823,10 +921,16 @@ sessionTest("Sakana drops package bins at home and keeps personal tools on PATH"
   assert.equal(result.code, 0, result.stderr);
   const entries = read().path.split(delimiter);
   assert.deepEqual(
-    entries.filter((dir) => [home, bin, local, alias].includes(dir)),
+    entries.filter((dir) => [home, bin, local, alias, tools, linkedTools].includes(dir)),
     [],
   );
   assert.ok(entries.includes(personal));
+  const version = await runCli(["sakana", "--", "--version"], { cwd: home, env: cliEnv(atHome) });
+  assert.equal(version.code, 0, version.stderr);
+  const versionPath = read().path.split(delimiter);
+  assert.ok(versionPath.includes(personal));
+  assert.ok(!versionPath.includes(tools));
+  assert.ok(!versionPath.includes(linkedTools));
   await withEnv(atHome, async () => {
     const session = await sakanaAdapter.sessionLaunch({
       catalog: [catalogModel("one")],
@@ -843,6 +947,22 @@ sessionTest("Sakana drops package bins at home and keeps personal tools on PATH"
     assert.equal(readFileSync(join(native, "sessions.db"), "utf8"), "second");
     assert.equal(readFileSync(join(native, "config.toml"), "utf8"), "[runtime.context]\n");
   });
+});
+
+sessionTest("Sakana keeps unrelated development tools when opening a project", async () => {
+  const { env, read } = fixture();
+  const nvm = join(env.HOME, ".nvm");
+  const bin = join(nvm, "versions", "node", "v22", "bin");
+  mkdirSync(join(nvm, ".git"), { recursive: true });
+  mkdirSync(bin, { recursive: true });
+  const cwd = join(env.HOME, "workspace");
+  mkdirSync(join(cwd, ".git"), { recursive: true });
+  const version = await runCli(["sakana", "--", "--version"], {
+    cwd,
+    env: cliEnv({ ...env, PATH: [bin, env.PATH].join(delimiter) }),
+  });
+  assert.equal(version.code, 0, version.stderr);
+  assert.ok(read().path.split(delimiter).includes(bin));
 });
 
 sessionTest("Sakana excludes home tools from PATH when home is a Git checkout", async () => {

@@ -273,8 +273,8 @@ export async function restrictToOwner(
  * one, so the files written into it afterwards are ours alone; create them
  * with flag "wx". The caller removes the dir.
  */
-export async function makePrivateTempDir(prefix: string): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), prefix));
+export async function makePrivateTempDir(prefix: string, root = tmpdir()): Promise<string> {
+  const dir = await mkdtemp(join(root, prefix));
   try {
     // Fails closed: a dir that could not be restricted keeps the ACL it
     // inherited, and the key would be written under it.

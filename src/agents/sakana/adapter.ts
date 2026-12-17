@@ -14,6 +14,7 @@ import type { AgentAdapter } from "../types.js";
 import { sessionConfig } from "./config.js";
 import { checkedFile, nativeSakanaHome, persistentHome, withLaunchPath } from "./path.js";
 import { startSakanaServer } from "./server.js";
+import { sakanaTempDir } from "./temp.js";
 
 const SESSION_TOKEN = "AIAND_SAKANA_SESSION_TOKEN";
 
@@ -147,7 +148,8 @@ export const sakanaAdapter: AgentAdapter = {
     const interactive = sessionMode(args) === "interactive";
     const model = input.model ?? resolveDefault(input.catalog, input.profileModel);
     const requested = resolve(process.env.SAKANA_HOME || join(agentHome(), ".sakana"));
-    const persistent = await persistentHome(requested);
+    const temp = await sakanaTempDir();
+    const persistent = await persistentHome(requested, temp.root);
     const home = persistent?.home;
     const stripEnv = home ? await providerKeys(home) : [];
     // Either home override can hide the native provider list. Preserve
@@ -164,10 +166,16 @@ export const sakanaAdapter: AgentAdapter = {
       await removeOverlay?.();
     }
     try {
-      const overlay = await createSessionOverlay("aiand-sakana-", {
-        "providers.json": JSON.stringify({ providers: [provider(input.catalog, server.baseUrl)] }),
-        ...(config ? { "config.toml": config } : {}),
-      });
+      const overlay = await createSessionOverlay(
+        temp.prefix,
+        {
+          "providers.json": JSON.stringify({
+            providers: [provider(input.catalog, server.baseUrl)],
+          }),
+          ...(config ? { "config.toml": config } : {}),
+        },
+        temp.root,
+      );
       removeOverlay = overlay.cleanup;
       // Keep names and project trust across launches, including the first
       // one. Sakana creates both files itself when they are first needed.
@@ -196,6 +204,7 @@ export const sakanaAdapter: AgentAdapter = {
       return {
         stripEnv,
         env: {
+          TMPDIR: temp.root,
           SAKANA_HOME: overlay.dir,
           SAKANA_MODEL: model,
           SAKANA_BASE_URL: server.baseUrl,

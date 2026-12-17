@@ -588,7 +588,9 @@ itself stores, sends or does on your machine.
 ## Sakana Code
 
 Install the [Sakana Code CLI](https://sakana.ai/code/) on macOS or Linux.
-Make sure `sakana` is on your PATH. Sign in to ai&.
+Make sure `sakana` is on your PATH. A personal install in `~/.local/bin`
+works. When you launch from home, aiand skips tool directories inside Git
+checkouts under your home directory. Sign in to ai&.
 
 ```bash
 aiand sakana
@@ -614,7 +616,9 @@ Plain `sakana resume` uses your usual provider.
 Use `aiand sakana -- --help` or `aiand sakana -- --version` for Sakana's
 own help or version without signing in. Keep `SAKANA_HOME`, its session files,
 its `skills` directory and your temporary directory outside Git repositories.
-This includes the targets of symbolic links. If a new home would
+This includes the targets of symbolic links. For a custom temporary directory,
+use its real path. If the path goes through a custom link, aiand uses the
+system temporary directory for the session. If a new home would
 be created inside a repository, Sakana uses temporary storage and forgets
 session names and project trust on exit. An existing home inside a repository
 blocks launch. The session omits tool and middleware manifest lists.
