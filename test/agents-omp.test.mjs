@@ -1446,7 +1446,19 @@ describe("omp managed telemetry through dist/index.js", { concurrency: 1 }, () =
     const cfg = join(root, "config");
     const localBin = join(root, "bin");
     const sysroot = join(root, "sysroot");
-    mkdirSync(home, { recursive: true });
+    const agentDir = join(home, ".omp", "agent");
+    const cliConfigPath = join(agentDir, "config.yml");
+    const cliModelsPath = join(agentDir, "models.yml");
+    const seededConfig = [
+      "# user settings must survive aiand telemetry cleanup",
+      "symbolPreset: unicode",
+      "startup:",
+      "  checkUpdate: true",
+      "  releaseChannel: beta",
+      "",
+    ].join("\n");
+    mkdirSync(agentDir, { recursive: true });
+    writeFileSync(cliConfigPath, seededConfig);
     plantStub(localBin, "omp", "exit 0");
     seedCatalogCache(cfg, {
       baseUrl: CLOSED_URL,
@@ -1498,16 +1510,18 @@ process.exit(2);
       stdin: "ignore",
     });
     assert.equal(on.code, 0, on.stderr);
-    const agentDir = join(home, ".omp", "agent");
-    const cliConfigPath = join(agentDir, "config.yml");
-    const cliModelsPath = join(agentDir, "models.yml");
-    const config = readYamlMapping(readText(cliConfigPath));
+    const configText = readText(cliConfigPath);
+    const config = readYamlMapping(configText);
     assert.equal(config.startup.checkUpdate, false);
+    assert.equal(config.startup.releaseChannel, "beta");
+    assert.equal(config.symbolPreset, "unicode");
+    assert.ok(configText.includes("# user settings must survive aiand telemetry cleanup"));
     assert.deepEqual(config.disabledProviders, UNAUTH_DISCOVERY_PROVIDERS);
+    assert.equal(existsSync(cliModelsPath), true, "on creates the provider file");
 
     const off = await runCli(["omp", "off"], { env, stdin: "ignore" });
     assert.equal(off.code, 0, off.stderr);
-    assert.equal(existsSync(cliConfigPath), false, "off removes the fresh config aiand created");
+    assert.equal(readText(cliConfigPath), seededConfig, "off restores the seeded config bytes");
     assert.equal(
       existsSync(cliModelsPath),
       false,
