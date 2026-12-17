@@ -232,6 +232,12 @@ export async function run(
   return adapter.withLaunchPath ? adapter.withLaunchPath(split.passthrough, launch) : launch();
 }
 
+function sessionEnv(adapter: AgentAdapter): NodeJS.ProcessEnv {
+  const env = agentBaseEnv(adapter);
+  for (const name of adapter.shadowEnv ?? []) delete env[name];
+  return env;
+}
+
 async function launchSession(
   adapter: AgentAdapter,
   split: Invocation,
@@ -248,6 +254,13 @@ async function launchSession(
   // Detect before resolving a session: a missing binary exits 127 with an
   // Install hint, never a login ceremony for a binary that isn't there.
   if (!adapter.detect().installed) throw notInstalledError(adapter);
+
+  // Only a standalone flag can skip sign-in. A prompt, option value or
+  // argument after an agent's own "--" can also look like a help flag.
+  const [flag] = split.passthrough;
+  if (split.passthrough.length === 1 && flag && adapter.infoFlags?.includes(flag)) {
+    return runAgentBinary(adapter, [flag], sessionEnv(adapter));
+  }
 
   // Capability before session, for the same reason: no sign-in for a launch
   // this adapter cannot do.
@@ -317,10 +330,7 @@ async function launchSession(
 
   // Child env = inherited, plus the adapter's own injection.
   // The adapter's own injection carries the key; a leaked AIAND_API_KEY would hand it to every process the agent spawns.
-  const env = agentBaseEnv(adapter);
-  // Adapters that route outside the child env list the inherited names that
-  // would shadow that routing; the launcher drops them so its own injection wins.
-  for (const k of adapter.shadowEnv ?? []) delete env[k];
+  const env = sessionEnv(adapter);
   for (const k of launch.stripEnv ?? []) delete env[k];
   Object.assign(env, launch.env);
 

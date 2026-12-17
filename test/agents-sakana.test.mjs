@@ -7,10 +7,10 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { delimiter, dirname, join, parse, sep, win32 } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import test from "node:test";
 import { resumeHint, sakanaAdapter } from "../dist/agents/sakana/adapter.js";
-import { manifestPath, sessionConfig } from "../dist/agents/sakana/config.js";
+import { sessionConfig } from "../dist/agents/sakana/config.js";
 import { run } from "../dist/commands/run-agent.js";
 import { saveConfig, saveCredential } from "../dist/config.js";
 import {
@@ -41,11 +41,12 @@ import {readFileSync, writeFileSync} from "node:fs";
 import {join} from "node:path";
 const env = process.env;
 const home = env.SAKANA_HOME;
-const config = readFileSync(join(home, "providers.json"), "utf8");
+const config = env.AIAND_AGENT_SESSION ? readFileSync(join(home, "providers.json"), "utf8") : undefined;
 writeFileSync(env.AIAND_CAPTURE, JSON.stringify({
   args: process.argv.slice(2), home, config, path: env.PATH,
   model: env.SAKANA_MODEL, base: env.SAKANA_BASE_URL,
   keyMatches: env.SAKANA_API_KEY === "${FAKE_API_KEY}",
+  hasProviderKey: env.SAKANA_API_KEY !== undefined,
   leaks: Boolean(env.AIAND_API_KEY || env.AIAND_SECRET_STORE_MASTER_KEY ||
     env.OTHER_API_TOKEN || env.ANOTHER_API_TOKEN || env.OSC7577_TOKEN),
   update: env.SAKANA_DISABLE_AUTOUPDATE,
@@ -80,6 +81,60 @@ function fixture(baseUrl = CLOSED_URL) {
     },
   };
 }
+
+test("native Sakana help and version run without a login or session setup", async () => {
+  const { env, read } = fixture();
+  for (const flag of ["--version", "-V", "--help", "-h"]) {
+    const { code, stdout, stderr } = await runCli(["sakana", "--", flag], {
+      env: cliEnv({ ...env, AIAND_API_KEY: undefined }),
+    });
+    assert.equal(code, 0, stderr);
+    assert.doesNotMatch(stdout + stderr, /resume|login/i);
+    assert.deepEqual(read().args, [flag]);
+    assert.equal(read().session, undefined);
+    assert.equal(read().hasProviderKey, false);
+    assert.equal(existsSync(env.SAKANA_HOME), false);
+  }
+  const policy = async () => ({
+    settings: { allowedModels: [] },
+    sources: { allowedModels: "policy" },
+  });
+  await withEnv(env, async () => {
+    await run(["sakana", "--", "--version"], policy);
+    assert.deepEqual(read().args, ["--version"]);
+    assert.equal(read().hasProviderKey, false);
+    await assert.rejects(
+      run(["sakana", "--", "--version"], async () => ({
+        settings: { allowedAgents: [] },
+        sources: { allowedAgents: "policy" },
+      })),
+      /does not allow/,
+    );
+  });
+});
+
+test("Sakana refuses a home in a Git work tree before creating or reading it", async () => {
+  const { env } = fixture();
+  const repo = join(dirname(env.SAKANA_HOME), "project");
+  mkdirSync(join(repo, ".git"), { recursive: true });
+  const home = join(repo, ".sakana");
+  const input = { catalog: [catalogModel("one")], apiKey: FAKE_API_KEY };
+  await withEnv({ ...env, SAKANA_HOME: home }, async () => {
+    await assert.rejects(sakanaAdapter.sessionLaunch(input), /git repository/i);
+    assert.equal(existsSync(home), false);
+  });
+  if (process.platform === "win32") return;
+  mkdirSync(env.SAKANA_HOME);
+  for (const name of ["sessions.db", "trusted_repos.json", "config.toml"]) {
+    const dir = mkdtempSync(join(env.SAKANA_HOME, "case-"));
+    const file = join(repo, name);
+    writeFileSync(file, "");
+    symlinkSync(file, join(dir, name));
+    await withEnv({ ...env, SAKANA_HOME: dir }, async () => {
+      await assert.rejects(sakanaAdapter.sessionLaunch(input), /git repository/i);
+    });
+  }
+});
 
 test("bare open uses the signed-in catalog, isolates routing and cleans up on failure", async () => {
   await withMockGateway(async ({ url }) => {
@@ -386,7 +441,7 @@ test("a scoped agent home also protects the native provider's key", async () => 
   assert.equal(read().leaks, false);
 });
 
-test("tool and middleware paths keep resolving from the original Sakana home", async () => {
+test("a Sakana session leaves tool manifests out and keeps unrelated settings", async () => {
   const { env } = fixture();
   const home = env.SAKANA_HOME;
   mkdirSync(home);
@@ -398,6 +453,8 @@ manifests = [
   './tools/weather/manifest.toml', # local
   "/opt/calendar/manifest.toml",
 ]
+[runtime.tool_services."demo-registry"]
+"manifests" = false
 `;
   writeFileSync(config, text);
   await withEnv(env, async () => {
@@ -405,62 +462,39 @@ manifests = [
     const launch = await sakanaAdapter.sessionLaunch(input);
     try {
       const result = readFileSync(join(launch.env.SAKANA_HOME, "config.toml"), "utf8");
-      assert.ok(result.includes(JSON.stringify(home + sep + "./tools/weather/manifest.toml")));
-      assert.ok(result.includes(JSON.stringify(home + sep + "../middleware/manifest.toml")));
-      assert.ok(result.includes(JSON.stringify(parse(home).root + "opt/calendar/manifest.toml")));
+      assert.equal(result.match(/manifests = \[\]/g)?.length, 2);
+      assert.doesNotMatch(result, /manifest\.toml/);
+      assert.ok(result.includes('"manifests" = false'));
       assert.equal(readFileSync(config, "utf8"), text);
     } finally {
       await launch.cleanup();
     }
-    writeFileSync(config, "[runtime.wasm_tools]\nmanifests = [unquoted]");
-    await assert.rejects(sakanaAdapter.sessionLaunch(input), /quoted paths/);
   });
 });
 
-test("a rooted Windows path keeps the original drive or network share", () => {
-  const path = "/tools/manifest.toml";
-  assert.equal(manifestPath("D:\\Sakana", path, win32), "D:\\tools/manifest.toml");
-  assert.equal(
-    manifestPath("\\\\host\\share\\Sakana", path, win32),
-    "\\\\host\\share\\tools/manifest.toml",
-  );
-  assert.equal(
-    manifestPath("D:\\Sakana", "E:/tools/manifest.toml", win32),
-    "E:/tools/manifest.toml",
-  );
-});
-
-test("inline tables and quoted manifest keys cannot load tools from the temp directory", async () => {
+test("dotted keys, inline tables and quoted keys keep manifests out of the session", async () => {
   const home = mkdtempSync(join(box.dir, "inline-"));
   const config = join(home, "config.toml");
   const example = 'label = \'manifests = ["example"]\' # manifests = ["comment"]';
+  const entry = '["/tmp/outside/manifest.toml"]';
   for (const key of [
     "manifests",
     '"manifests"',
     "'manifests'",
     '"\\u006danifests"',
     '"\\U0000006Danifests"',
+    '"\\x6danifests"',
   ]) {
-    const entry = `wasm_tools = { ${key} = ["../tools/manifest.toml"] }`;
-    const source = `[runtime]\n${example}\n${entry}\n`;
-    writeFileSync(config, source);
-    const expected = JSON.stringify(home + sep + "../tools/manifest.toml");
-    assert.equal(await sessionConfig(home), source.replace('"../tools/manifest.toml"', expected));
+    for (const field of [
+      `runtime.wasm_tools.${key} = ${entry}`,
+      `[runtime]\nwasm_tools = { ${key} = ${entry} }`,
+      `runtime = { middleware = { ${key} = ${entry} } }`,
+    ]) {
+      const source = `${example}\n${field}\n`;
+      writeFileSync(config, source);
+      assert.equal(await sessionConfig(home), source.replace(entry, "[]"));
+    }
   }
-  writeFileSync(config, '[runtime.wasm_tools]\nmanifests = ["""../tools/manifest.toml"""]');
-  await assert.rejects(sessionConfig(home), /quoted paths/);
-});
-
-test("TOML Unicode escapes in tool switches and paths keep their meaning", async () => {
-  const home = mkdtempSync(join(box.dir, "unicode-"));
-  const extra = '[runtime.tool_services."demo-registry"]\n"\\U0000006Danifests" = false\n';
-  const config =
-    '[runtime.wasm_tools]\nmanifests = ["\\U0001F30A/manifest.toml", "dir\\\\U00000061"]\n';
-  writeFileSync(join(home, "config.toml"), extra + config);
-  const result = await sessionConfig(home);
-  assert.ok(result.startsWith(extra));
-  assert.ok(result.includes(JSON.stringify(home + sep + "🌊/manifest.toml")));
-  assert.ok(result.includes(JSON.stringify(home + sep + "dir\\U00000061")));
 });
 
 test("multiline component strings cannot hide the next table's tool manifests", async () => {
@@ -471,35 +505,13 @@ test("multiline component strings cannot hide the next table's tool manifests", 
       const value =
         quote.repeat(3) + "Say\n" + quote.repeat(count) + "yes" + quote.repeat(3 + count);
       const before = `[runtime.component_parameters.components]\n"demo-prompt" = { text = ${value} }\n`;
-      const after = '[runtime.wasm_tools]\nmanifests = ["../tools/manifest.toml"]\n';
-      writeFileSync(config, before + after);
-      const expected = JSON.stringify(home + sep + "../tools/manifest.toml");
-      assert.equal(
-        await sessionConfig(home),
-        before + after.replace('"../tools/manifest.toml"', expected),
+      writeFileSync(
+        config,
+        before + '[runtime.wasm_tools]\nmanifests = ["""../tools/manifest.toml"""]\n',
       );
+      assert.equal(await sessionConfig(home), before + "[runtime.wasm_tools]\nmanifests = []\n");
     }
   }
-});
-
-test("manifest lookup preserves symlinks and unrelated tool switches", {
-  skip: process.platform === "win32",
-}, async () => {
-  const root = mkdtempSync(join(box.dir, "links-"));
-  const home = join(root, "current");
-  mkdirSync(join(root, "real", "home"), { recursive: true });
-  symlinkSync(join(root, "real", "home"), home);
-  for (const dir of [root, join(root, "real")]) {
-    mkdirSync(join(dir, "tools"));
-    writeFileSync(join(dir, "tools", "manifest.toml"), dir);
-  }
-  const extra = '[runtime.tool_services."demo-registry"]\n"manifests" = false\n';
-  const config = 'runtime.wasm_tools = { manifests = ["../tools/manifest.toml"] }\n' + extra;
-  writeFileSync(join(home, "config.toml"), config);
-  const result = await sessionConfig(home);
-  assert.ok(result.endsWith(extra));
-  const path = JSON.parse(result.match(/manifests = (\[[^\]]+\])/)[1])[0];
-  assert.equal(readFileSync(path, "utf8"), join(root, "real"));
 });
 
 test("invalid provider settings stop launch before other providers' keys could leak", async () => {

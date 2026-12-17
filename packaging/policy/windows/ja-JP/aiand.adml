@@ -27,6 +27,8 @@
       <string id="allowedAgents">設定できるコーディングエージェント</string>
       <string id="allowedAgents_Explain">「aiand &lt;agent&gt; on」、「aiand init」、エージェントを開く操作で設定できるコーディングエージェントです。1 行に 1 つ、空行を入れずに入力します: opencode, claude, codex, pi, omp, copilot, copilot-app, hermes, jouzu, sakana。
 
+新しい ID を追加する前に、すべての対象端末の CLI を更新してください。未対応の ID が 1 つでもあると、古い CLI ではすべてのエージェントの設定がブロックされます。
+
 有効: このエージェントだけを設定できます。空のリストではどのエージェントも設定できません。エージェントをオフにする操作と 「aiand status」 は引き続き使えます。
 
 無効または未構成: すべてのエージェント。

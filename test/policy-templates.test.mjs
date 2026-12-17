@@ -50,6 +50,23 @@ test("the template table names every reader setting with the reader's shape", ()
   );
 });
 
+test("deployable policy examples keep the agent list understood before Sakana", () => {
+  assert.deepEqual(EXAMPLES.allowedAgents, [
+    "opencode",
+    "claude",
+    "codex",
+    "pi",
+    "omp",
+    "copilot",
+    "copilot-app",
+    "hermes",
+    "jouzu",
+  ]);
+  for (const locale of ["en-US", "ja-JP"]) {
+    assert.match(read(`windows/${locale}/aiand.adml`), /\bsakana\b/);
+  }
+});
+
 // --- Windows: ADMX, ADML, and what Group Policy writes ------------------------
 
 const admx = parseXml(read("windows/aiand.admx"));

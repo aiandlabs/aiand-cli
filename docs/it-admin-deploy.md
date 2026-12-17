@@ -232,6 +232,12 @@ no spaces around it.
 CLI enforces all nine settings, and `install.sh` / `install.ps1` read
 `downloadMirror` directly from the same administrator-owned locations.
 
+### Upgrade clients before adding a new agent
+
+Add `sakana` to `allowedAgents` only after every target device recognizes it.
+Older clients reject the entire list if an ID is unknown, blocking setup and
+launch for all agents. The sample profiles keep the previous list for this reason.
+
 ### Removing an agent from `allowedAgents`
 
 Removing an agent id from `allowedAgents` both prevents new setup and retires existing ai& wiring on the next `aiand sync`. Sync turns the denied wired agent off automatically, before any picker pruning or model reconciliation, without requiring `--yes`, a confirmation prompt, or a model replacement. With an empty list, this applies to every wired agent. Removal is subtractive and ownership-aware: sync calls the same teardown as explicit `aiand <agent> off`, leaving unrelated user-owned settings in place rather than restoring a snapshot.

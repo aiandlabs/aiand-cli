@@ -153,6 +153,7 @@ export type AgentAdapter = {
   // every other adapter keeps the catalog-membership error for it.
   withLaunchPath?(args: string[], launch: () => Promise<void>): Promise<void>;
   // ^ Restrict PATH before binary detection and credential lookup.
+  infoFlags?: readonly string[]; // standalone native help/version flags that need no session
   sessionLaunch?(input: SessionLaunchInput): Promise<SessionLaunch>;
   openExtras?(input: {
     args: string[];

@@ -25,7 +25,7 @@
       "@odata.type": "#microsoft.graph.omaSettingString",
       "displayName": "Coding agents that may be set up",
       "omaUri": "./Device/Vendor/MSFT/Policy/Config/aiand~Policy~aiand~aiandCli/allowedAgents",
-      "value": "<enabled/><data id=\"allowedAgents\" value=\"opencode&#xF000;claude&#xF000;codex&#xF000;pi&#xF000;omp&#xF000;copilot&#xF000;copilot-app&#xF000;hermes&#xF000;jouzu&#xF000;sakana\"/>"
+      "value": "<enabled/><data id=\"allowedAgents\" value=\"opencode&#xF000;claude&#xF000;codex&#xF000;pi&#xF000;omp&#xF000;copilot&#xF000;copilot-app&#xF000;hermes&#xF000;jouzu\"/>"
     },
     {
       "@odata.type": "#microsoft.graph.omaSettingString",

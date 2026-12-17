@@ -11,7 +11,12 @@ import { agentHome, DEFAULT_BASE_URL, trimSlash } from "../../config.js";
 import { resolveDefault } from "../catalog.js";
 import { detectBinary } from "../detect.js";
 import { takeFlagValues } from "../launch.js";
-import { asObject, createSessionOverlay, readJsoncObject } from "../managed-file.js";
+import {
+  asObject,
+  createSessionOverlay,
+  gitWorkTreeFor,
+  readJsoncObject,
+} from "../managed-file.js";
 import type { AgentAdapter, SessionLaunchInput } from "../types.js";
 import { sessionConfig } from "./config.js";
 import { withLaunchPath } from "./path.js";
@@ -126,6 +131,7 @@ export const sakanaAdapter: AgentAdapter = {
   launcherOnly: true,
   openLaunchesSession: true,
   withLaunchPath,
+  infoFlags: ["--version", "-V", "--help", "-h"],
   launchModelFlags: ["--model"],
   managedFiles: () => [],
   probe: async () => ({ active: false, model: null }),
@@ -144,6 +150,18 @@ export const sakanaAdapter: AgentAdapter = {
     if (interactive) checkPicker(input);
     const model = input.model ?? resolveDefault(input.catalog, input.profileModel);
     const home = resolve(process.env.SAKANA_HOME || join(agentHome(), ".sakana"));
+    // Check the destinations before creating the home or trusting any of
+    // its settings. A file can link into a checkout even when its parent does not.
+    for (const name of ["config.toml", "providers.json", "sessions.db", "trusted_repos.json"]) {
+      if (await gitWorkTreeFor(join(home, name))) {
+        throw new CliError(
+          msg(
+            "Sakana Code cannot use a home or session file inside a git repository. Set SAKANA_HOME outside the repository.",
+            "Git リポジトリ内のホームやセッションファイルは使えません。SAKANA_HOME をリポジトリの外に設定してください。",
+          ),
+        );
+      }
+    }
     const stripEnv = await providerKeys(home);
     // AIAND_HOME can scope agent settings separately from the OS home.
     const nativeHome = join(homedir(), ".sakana");

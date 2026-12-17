@@ -614,6 +614,11 @@ session names in its normal index. Resume through aiand with the same
 profile or environment key, endpoint, directory and permission flags.
 Plain `sakana resume` uses your usual provider.
 
+Use `aiand sakana -- --help` or `aiand sakana -- --version` for Sakana's
+own help or version without signing in. Keep `SAKANA_HOME` and its session
+files outside Git repositories. The temporary configuration omits tool and
+middleware manifest lists. Your original `config.toml` stays unchanged.
+
 After `aiand login`, run `aiand sakana` directly. You can also set
 `AIAND_API_KEY`. aiand passes the key to Sakana as `SAKANA_API_KEY` for the
 session. Sakana removes it from shell tool commands, but
