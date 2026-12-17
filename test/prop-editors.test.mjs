@@ -594,7 +594,7 @@ const CODEX_USER_TABLES = ["features_user", "model_providers.aiand_user"];
 function referenceSet(table, path, value) {
   let target = table;
   for (const part of path.slice(0, -1)) {
-    target[part] ??= {};
+    target[part] ??= Object.create(null);
     target = target[part];
   }
   target[path.at(-1)] = value;
@@ -831,6 +831,23 @@ function codexEnableInput() {
     profileName: "default",
   });
 }
+
+test("Codex TOML dotted keys cannot pollute Object.prototype", () => {
+  const marker = "aiandCodexPolluted";
+  assert.equal(Object.hasOwn(Object.prototype, marker), false);
+  try {
+    const root = readKeys(
+      splitSections(
+        `__proto__.${marker} = "proto"\nconstructor.prototype.${marker} = "constructor"\n`,
+      ),
+    )[""];
+    assert.equal(Object.hasOwn(Object.prototype, marker), false);
+    assert.equal(Reflect.get(root, "__proto__")[marker], "proto");
+    assert.equal(root.constructor.prototype[marker], "constructor");
+  } finally {
+    delete Object.prototype[marker];
+  }
+});
 
 test("property: Codex TOML scanning keeps user values in their owning tables", async () => {
   await forAll(

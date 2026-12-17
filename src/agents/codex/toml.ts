@@ -102,7 +102,7 @@ const OWN_VALUE = /^("(?:[^"\\]|\\.)*"|\[(?:"(?:[^"\\]|\\.)*"|[^\]"])*\]|true|fa
 export function readKeys(sections: TomlSection[]): Record<string, Record<string, unknown>> {
   const keys: Record<string, Record<string, unknown>> = {};
   for (const section of sections) {
-    const table: Record<string, unknown> = {};
+    const table: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
     for (const line of logicalLines(section.text)) {
       const pair = KEY_VALUE.exec(line);
       if (!pair) continue;
@@ -116,9 +116,9 @@ export function readKeys(sections: TomlSection[]): Record<string, Record<string,
       const parts = keyParts(pair[1]!)!;
       let target = table;
       for (const part of parts.slice(0, -1)) {
-        const current = target[part];
+        const current = Object.hasOwn(target, part) ? target[part] : undefined;
         if (typeof current !== "object" || current === null || Array.isArray(current)) {
-          target[part] = {};
+          target[part] = Object.create(null);
         }
         target = target[part] as Record<string, unknown>;
       }
