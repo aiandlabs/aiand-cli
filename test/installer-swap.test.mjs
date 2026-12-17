@@ -52,6 +52,19 @@ const names = (dir) => readdirSync(dir).sort();
 // A pid that no process has: the child has exited by the time spawnSync returns.
 const deadPid = spawnSync(process.execPath, ["-e", ""]).pid;
 
+function directorySymlinkOrSkip(t, target, path) {
+  try {
+    symlinkSync(target, path, "dir");
+    return true;
+  } catch (error) {
+    if (process.platform === "win32" && (error.code === "EPERM" || error.code === "EACCES")) {
+      t.skip("creating a directory symlink requires a privilege on Windows");
+      return false;
+    }
+    throw error;
+  }
+}
+
 /**
  * A directory first on PATH holding an `mv` that, the first time it is asked to
  * move a staging folder into place, sends `signal` to the installer instead and
@@ -242,7 +255,7 @@ describe("a previous install set aside by a run that was killed", () => {
 
 describe("what an earlier run left next to the install is cleaned up, and only that", () => {
   for (const [file, kind, skip] of HOSTS) {
-    test(file, { skip }, async () => {
+    test(file, { skip }, async (t) => {
       const c = caseDir();
       try {
         const aiand = join(c.dir, "home", ".aiand");
@@ -269,7 +282,8 @@ describe("what an earlier run left next to the install is cleaned up, and only t
         const outside = join(c.dir, "outside");
         mkdirSync(outside);
         writeFileSync(join(outside, "keep.txt"), "keep");
-        symlinkSync(outside, join(aiand, `.cli-staging-${deadPid}-link`));
+        const linkPath = join(aiand, `.cli-staging-${deadPid}-link`);
+        if (!directorySymlinkOrSkip(t, outside, linkPath)) return;
 
         const run = await runInstaller(kind, c.dir, { env: releaseEnv(MISSING) });
         assert.notEqual(run.status, 0);
