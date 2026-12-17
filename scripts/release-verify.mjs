@@ -16,7 +16,7 @@ const ALLOWED_PACKAGE_FILES = new Set([
 const FORBIDDEN_LIFECYCLE_HOOKS = ["preinstall", "install", "postinstall", "prepare"];
 const NPM_REGISTRY_PREFIX = "https://registry.npmjs.org/";
 const USAGE =
-  "usage: node scripts/release-verify.mjs <manifest|lockfile> | node scripts/release-verify.mjs rebuild [--here] <tarball>";
+  "usage: node scripts/release-verify.mjs <manifest|lockfile> | node scripts/release-verify.mjs all <tarball> | node scripts/release-verify.mjs rebuild [--here] <tarball>";
 
 function run(command, args, cwd) {
   const result = spawnSync(command, args, {
@@ -301,6 +301,13 @@ function checkLockfile(lock) {
   return undefined;
 }
 
+function checkAll(tarball) {
+  checkManifest(readJson("package.json"));
+  checkLockfile(readJson("package-lock.json"));
+  checkRebuild(tarball);
+  return undefined;
+}
+
 function readJson(filename) {
   try {
     return JSON.parse(readFileSync(join(process.cwd(), filename), "utf8"));
@@ -317,6 +324,9 @@ try {
     const argumentCount = here ? 3 : 2;
     if (args.length !== argumentCount) throw new Error(USAGE);
     checkRebuild(args[argumentCount - 1], { here });
+  } else if (args[0] === "all") {
+    if (args.length !== 2) throw new Error(USAGE);
+    checkAll(args[1]);
   } else {
     if (args.length !== 1 || !["manifest", "lockfile"].includes(args[0])) {
       throw new Error(USAGE);
