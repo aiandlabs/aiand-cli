@@ -151,6 +151,22 @@ const PREEXISTING_COPILOT_SETTINGS = `{
   }
 }
 `;
+const PREEXISTING_HERMES_ENV = `# Keep the user's comments, credential, and endpoint.
+USER_KEY=keep
+ANTHROPIC_API_KEY="user-key"
+ANTHROPIC_BASE_URL="https://user.invalid/v1"
+`;
+const PREEXISTING_HERMES_CONFIG = `# Keep the user's model, comments, and sibling settings.
+theme: dark
+model:
+  provider: "auto"
+  default: "user-model"
+  base_url: "https://user.invalid/v1"
+
+unrelated:
+  retained: true
+  values: [1, 2, 3]
+`;
 const USER_NOTES = Buffer.from("Codex notes that aiand does not manage.\n", "utf8");
 const OPENCODE_USER_NOTES = Buffer.from("OpenCode notes that aiand does not manage.\n", "utf8");
 const CLAUDE_USER_NOTES = Buffer.from("Claude Code notes that aiand does not manage.\n", "utf8");
@@ -161,6 +177,7 @@ const COPILOT_USER_NOTES = Buffer.from(
   "GitHub Copilot notes that aiand does not manage.\n",
   "utf8",
 );
+const HERMES_USER_NOTES = Buffer.from("Hermes Agent notes that aiand does not manage.\n", "utf8");
 const SENTINEL = Buffer.from([0, 255, 1, 254, 2, 253, 10, 13, 0]);
 const CODEX_SPEC = {
   id: "codex",
@@ -237,7 +254,31 @@ const COPILOT_SPEC = {
   notes: COPILOT_USER_NOTES,
   stub: "printf 'copilot 1.0.89\\n'",
 };
-const SPECS = [CODEX_SPEC, OPENCODE_SPEC, CLAUDE_SPEC, PI_SPEC, JOUZU_SPEC, OMP_SPEC, COPILOT_SPEC];
+const HERMES_SPEC = {
+  id: "hermes",
+  label: "Hermes Agent",
+  managedHome: [".hermes"],
+  managedFiles: [
+    { name: ".env", preexisting: PREEXISTING_HERMES_ENV },
+    { name: "config.yaml", preexisting: PREEXISTING_HERMES_CONFIG },
+    { name: "plugins/model-providers/aiand/__init__.py", existed: false },
+    { name: "plugins/model-providers/aiand/plugin.yaml", existed: false },
+  ],
+  profileFile: "config.yaml",
+  snapshotAdded: { wroteBaseUrl: `${CLOSED_URL}/v1` },
+  notes: HERMES_USER_NOTES,
+  stub: "printf 'hermes 0.21.5\\n'",
+};
+const SPECS = [
+  CODEX_SPEC,
+  OPENCODE_SPEC,
+  CLAUDE_SPEC,
+  PI_SPEC,
+  JOUZU_SPEC,
+  OMP_SPEC,
+  COPILOT_SPEC,
+  HERMES_SPEC,
+];
 
 const scratch = withTestEnv("aiand-interrupted-write-", () => {});
 let fixedAssets;
@@ -259,7 +300,7 @@ function pathsFor(root, spec) {
     return {
       ...file,
       path,
-      backupPath: join(stampedCopy, snapshotCopyName(path)),
+      ...(file.existed === false ? {} : { backupPath: join(stampedCopy, snapshotCopyName(path)) }),
     };
   });
   return {
@@ -270,8 +311,9 @@ function pathsFor(root, spec) {
     bin: join(root, "bin"),
     managedHome,
     managedFiles,
-    // Pi lists models.json first: it is the routing generation status observes.
-    profile: managedFiles[0].path,
+    // Pi lists models.json first; Hermes instead routes through config.yaml.
+    profile:
+      managedFiles.find((file) => file.name === spec.profileFile)?.path ?? managedFiles[0].path,
     notes: join(managedHome, "user-notes.txt"),
     sentinel: join(root, "unrelated-sentinel.bin"),
     snapshot,
@@ -298,6 +340,7 @@ function environment(paths) {
     AIAND_TEST_INTERRUPT_WRITE: undefined,
     CLAUDE_CONFIG_DIR: undefined,
     CODEX_HOME: undefined,
+    HERMES_HOME: undefined,
     COPILOT_HOME: undefined,
     COPILOT_PROVIDERS_CONFIG: undefined,
     COPILOT_MODEL: undefined,
@@ -376,6 +419,8 @@ async function resetFixture(root, spec, verb) {
     writeFileSync(join(paths.config, name), bytes);
   }
   for (const file of paths.managedFiles) {
+    if (file.existed === false) continue;
+    mkdirSync(dirname(file.path), { recursive: true });
     writeFileSync(file.path, file.preexisting);
     writeFileSync(file.backupPath, file.preexisting);
   }
@@ -391,8 +436,8 @@ async function resetFixture(root, spec, verb) {
         ...(spec.snapshotAdded ? { added: spec.snapshotAdded } : {}),
         files: paths.managedFiles.map((file) => ({
           path: file.path,
-          backupPath: file.backupPath,
-          existed: true,
+          ...(file.existed === false ? {} : { backupPath: file.backupPath }),
+          existed: file.existed ?? true,
         })),
       },
       null,
@@ -629,8 +674,18 @@ function expectedGenerations(control, selection) {
   }
   for (const key of new Set([...control.starting.files.keys(), ...control.final.files.keys()])) {
     if (atomic.has(key)) continue;
-    if (key === normalized(control.root, control.paths.added) && control.verb === "off") {
-      // clearAddedState removes added.json immediately before its latest.json write.
+    const hermesPluginRemoval =
+      control.spec.id === "hermes" &&
+      control.verb === "off" &&
+      control.paths.managedFiles.some(
+        (file) => file.existed === false && key === normalized(control.root, file.path),
+      );
+    if (
+      (key === normalized(control.root, control.paths.added) && control.verb === "off") ||
+      hermesPluginRemoval
+    ) {
+      // Hermes unlinks its plugins, then clearAddedState removes added.json, before
+      // latest.json opens. Their starting bytes remain required until that write.
       const latestIndex = control.journal.findIndex(
         (entry) => basename(entry.key) === "latest.json",
       );
@@ -799,6 +854,24 @@ async function recordControl(root, spec, verb) {
         Buffer.from(file.preexisting),
         `GitHub Copilot uninterrupted off restores exact pre-existing ${file.name} bytes`,
       );
+    }
+  }
+  if (spec.id === "hermes" && verb === "off") {
+    for (const file of paths.managedFiles) {
+      const actual = final.files.get(normalized(root, file.path));
+      if (file.existed === false) {
+        assertGeneration(
+          actual,
+          undefined,
+          `Hermes uninterrupted off removes generated ${file.name}`,
+        );
+      } else {
+        assertGeneration(
+          actual,
+          Buffer.from(file.preexisting),
+          `Hermes uninterrupted off restores exact pre-existing ${file.name} bytes`,
+        );
+      }
     }
   }
   return control;
