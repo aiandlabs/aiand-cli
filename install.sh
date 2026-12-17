@@ -1188,17 +1188,27 @@ prepare_offline_bundle() {
 }
 
 # NODE_USE_ENV_PROXY=1 makes the helper send non-loopback fetches through
-# HTTPS_PROXY/HTTP_PROXY, as the CLI does. Node reads no_proxy, and NO_PROXY only
-# when no_proxy is unset, so print one list holding both plus the loopback
-# names (IPv6 in brackets, the form Node compares) for both variables: a
-# loopback mirror or registry stays direct, and an uppercase-only NO_PROXY
-# still applies.
+# HTTPS_PROXY/HTTP_PROXY, as the CLI does. Node's fetch reads no_proxy when it
+# is set, even empty, and NO_PROXY only otherwise; it splits the list at
+# commas and whitespace, and a list of exactly "*" bypasses every host. So
+# print that one list, split the same way, plus the loopback names (IPv6 in
+# brackets, the form Node compares), for both variables: a loopback mirror or
+# registry stays direct, and every other host is routed as Node alone would.
 no_proxy_with_loopback() {
-  local rest="${no_proxy:-},${NO_PROXY:-},127.0.0.1,localhost,::1,[::1]," merged="" entry
+  local list
+  if [[ -n "${no_proxy+set}" ]]; then
+    list="${no_proxy}"
+  else
+    list="${NO_PROXY:-}"
+  fi
+  if [[ "${list}" == "*" ]]; then
+    printf '%s\n' '*'
+    return 0
+  fi
+  local rest="${list//[[:space:]]/,},127.0.0.1,localhost,::1,[::1]," merged="" entry
   while [[ -n "${rest}" ]]; do
     entry="${rest%%,*}"
     rest="${rest#*,}"
-    entry="${entry//[[:space:]]/}"
     if [[ -z "${entry}" ]]; then
       continue
     fi

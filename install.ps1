@@ -1256,20 +1256,20 @@ function Test-ReparseItem {
     return ([string]$Item.Attributes) -match 'ReparsePoint'
 }
 # NODE_USE_ENV_PROXY=1 makes the helper send non-loopback fetches through
-# HTTPS_PROXY/HTTP_PROXY, as the CLI does. Node reads no_proxy, and NO_PROXY only
-# when no_proxy is unset (they are one variable on Windows, two elsewhere), so
-# return one list holding both plus the loopback names (IPv6 in brackets, the
-# form Node compares) for both variables: a loopback mirror or registry stays
-# direct, and an uppercase-only NO_PROXY still applies. Plain arrays keep it
-# working in ConstrainedLanguage mode.
+# HTTPS_PROXY/HTTP_PROXY, as the CLI does. Node's fetch reads no_proxy when it
+# is set, even empty, and NO_PROXY only otherwise (on Windows they are one
+# variable); it splits the list at commas and whitespace, and a list of
+# exactly "*" bypasses every host. So return that one list, split the same
+# way, plus the loopback names (IPv6 in brackets, the form Node compares), for
+# both variables: a loopback mirror or registry stays direct, and every other
+# host is routed as Node alone would. Plain arrays keep it working in
+# ConstrainedLanguage mode.
 function Get-NoProxyWithLoopback {
+    if (Test-Path env:no_proxy) { $list = [string]$env:no_proxy } else { $list = [string]$env:NO_PROXY }
+    if ($list -ceq '*') { return '*' }
     $merged = @()
-    foreach ($list in @($env:no_proxy, $env:NO_PROXY, '127.0.0.1,localhost,::1,[::1]')) {
-        if (-not $list) { continue }
-        foreach ($entry in $list.Split(',')) {
-            $entry = $entry.Trim()
-            if ($entry -ne '' -and $merged -notcontains $entry) { $merged += $entry }
-        }
+    foreach ($entry in (($list + ',127.0.0.1,localhost,::1,[::1]') -split '[,\s]')) {
+        if ($entry -ne '' -and $merged -notcontains $entry) { $merged += $entry }
     }
     return ($merged -join ',')
 }

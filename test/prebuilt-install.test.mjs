@@ -454,6 +454,26 @@ for (const [file, kind, skip] of HOSTS) {
       const bypassed = await mirrorRun({ NO_PROXY: "mirror.example.invalid", no_proxy: undefined });
       assert.notEqual(bypassed.status, 0);
       assert.deepEqual(proxied, [], "expected NO_PROXY to keep the mirror fetch off the proxy");
+
+      // So does a space-delimited entry.
+      const spaced = await mirrorRun({
+        NO_PROXY: "other.example mirror.example.invalid",
+        no_proxy: undefined,
+      });
+      assert.notEqual(spaced.status, 0);
+      assert.deepEqual(proxied, [], "expected a space-delimited NO_PROXY entry to apply");
+
+      // With both set, Node reads only no_proxy, and so do the installers:
+      // the uppercase list does not send the mirror direct. Windows has one
+      // case-insensitive variable, so there is no second list to ignore.
+      if (process.platform !== "win32") {
+        await mirrorRun({ no_proxy: "other.example", NO_PROXY: "mirror.example.invalid" });
+        assert.deepEqual(
+          proxied,
+          ["CONNECT mirror.example.invalid:443"],
+          "expected NO_PROXY to be ignored while no_proxy is set",
+        );
+      }
     } finally {
       for (const socket of sockets) socket.destroy();
       proxy.closeAllConnections();
@@ -538,14 +558,24 @@ test("install.sh prebuilt_error drops every C0 and C1 byte under LC_ALL=C", {
   assert.match(run.stderr.toString("latin1"), /^error: Refusing .* lone X bad {2}Y Z\n$/);
 });
 
+// Node's fetch reads no_proxy when it is set, even empty, and NO_PROXY only
+// otherwise; it splits at commas and whitespace, and only a bare "*" means
+// every host. The installers hand Node that list plus the loopback names.
+const LOOPBACK = "127.0.0.1,localhost,::1,[::1]";
 const NO_PROXY_CASES = [
-  [{}, "127.0.0.1,localhost,::1,[::1]"],
-  [{ NO_PROXY: "mirror.corp" }, "mirror.corp,127.0.0.1,localhost,::1,[::1]"],
-  [{ no_proxy: "a, b", NO_PROXY: "b,*.c" }, "a,b,*.c,127.0.0.1,localhost,::1,[::1]"],
+  [{}, LOOPBACK],
+  [{ NO_PROXY: "mirror.corp" }, `mirror.corp,${LOOPBACK}`],
+  [{ no_proxy: "a.example", NO_PROXY: "b.example" }, `a.example,${LOOPBACK}`],
+  [{ no_proxy: "", NO_PROXY: "b.example" }, LOOPBACK],
+  [{ no_proxy: "a, b", NO_PROXY: "b,*.c" }, `a,b,${LOOPBACK}`],
+  // Space-delimited entries stay separate hosts.
+  [{ NO_PROXY: "a b\tinternal.registry.corp" }, `a,b,internal.registry.corp,${LOOPBACK}`],
+  [{ no_proxy: " a.corp ,*.corp " }, `a.corp,*.corp,${LOOPBACK}`],
+  [{ no_proxy: "*" }, "*"],
   [{ no_proxy: "localhost,*" }, "localhost,*,127.0.0.1,::1,[::1]"],
 ];
 
-test("install.sh joins no_proxy, NO_PROXY and the loopback names into one list", {
+test("install.sh hands Node its own no_proxy list plus the loopback names", {
   skip: HAS_BASH ? false : "no bash on PATH",
 }, () => {
   const source = readFileSync(join(ROOT, "install.sh"), "utf8");
@@ -566,7 +596,7 @@ test("install.sh joins no_proxy, NO_PROXY and the loopback names into one list",
   }
 });
 
-test("install.ps1 joins no_proxy, NO_PROXY and the loopback names into one list", {
+test("install.ps1 hands Node its own no_proxy list plus the loopback names", {
   skip: PWSH ? false : "no pwsh on PATH",
 }, () => {
   const source = readFileSync(join(ROOT, "install.ps1"), "utf8");
@@ -575,7 +605,7 @@ test("install.ps1 joins no_proxy, NO_PROXY and the loopback names into one list"
   assert.match(source, /\$env:NO_PROXY = \$bypass\n\s*\$env:no_proxy = \$bypass/);
   for (const [vars, expected] of NO_PROXY_CASES) {
     // Windows has one case-insensitive variable; skip the cases that need two.
-    if (process.platform === "win32" && vars.no_proxy && vars.NO_PROXY) continue;
+    if (process.platform === "win32" && "no_proxy" in vars && "NO_PROXY" in vars) continue;
     const env = { ...process.env };
     delete env.no_proxy;
     delete env.NO_PROXY;
