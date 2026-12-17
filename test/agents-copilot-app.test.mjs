@@ -39,6 +39,9 @@ const { copilotAppAdapter, copilotDataDbPath, copilotAppProcessSpec, copilotAppP
   await import("../dist/agents/copilot-app/adapter.js");
 const { resetOwnerRestriction } = await import("../dist/fsutil.js");
 const { hardenCopilotDbPermissions } = await import("../dist/agents/copilot-app/sqlite.js");
+const { buildComplianceContext, inspectAgentCompliance } = await import(
+  "../dist/agents/compliance.js"
+);
 
 const dbPath = () => join(process.env.COPILOT_HOME, "data.db");
 // Windows asks `tasklist.exe` under SystemRoot, not a PATH stub: a fake root whose tasklist lists the app.
@@ -131,6 +134,32 @@ function rows(sql) {
 const ourProviders = () => rows("SELECT * FROM model_providers WHERE id LIKE 'aiand-%'");
 const ourModels = () =>
   rows("SELECT * FROM provider_models WHERE provider_id LIKE 'aiand-%' ORDER BY model_id");
+const addedStatePath = () =>
+  join(process.env.AIAND_CONFIG_DIR, "snapshots", "copilot-app", "added.json");
+const ownedProviderId = () => JSON.parse(readFileSync(addedStatePath(), "utf8")).providerId;
+
+function seedUserCreatedPrefixProvider() {
+  const db = new DatabaseSync(dbPath());
+  db.exec(`
+    INSERT INTO model_providers (id, name, type, settings_json) VALUES ('aiand-custom', 'ai&', 'openai', '{"baseUrl":"https://api.user.example/v1"}');
+    INSERT INTO provider_models (id, provider_id, model_id, wire_model, display_name) VALUES ('pm-aiand-custom', 'aiand-custom', 'user-model', 'user-model', 'User Model');
+  `);
+  db.close();
+}
+
+function foreignPickerSnapshot() {
+  return {
+    providers: rows(
+      "SELECT * FROM model_providers WHERE id IN ('user-1', 'aiand-custom') ORDER BY id",
+    ),
+    models: rows(
+      "SELECT * FROM provider_models WHERE provider_id IN ('user-1', 'aiand-custom') ORDER BY provider_id, id",
+    ),
+  };
+}
+
+const complianceContext = () =>
+  buildComplianceContext(CATALOG, { settings: {}, sources: {} }, false);
 
 describe("copilot-app adapter", () => {
   test("id/label/bin/managedFiles/detect", () => {
@@ -572,6 +601,278 @@ describe("copilot-app adapter", () => {
         );
       }
     }
+  });
+
+  test("Copilot app reports owned provider model drift instead of verified", async () => {
+    createAppDb();
+    seedForeignProvider();
+    await copilotAppAdapter.enable(enableInput());
+    seedUserCreatedPrefixProvider();
+    const providerId = ownedProviderId();
+
+    assert.deepEqual(await copilotAppAdapter.inspectPicker(CATALOG), {
+      disallowedModels: [],
+      stale: false,
+    });
+    const clean = await inspectAgentCompliance(copilotAppAdapter, complianceContext());
+    assert.equal(clean?.state, "verified");
+    assert.equal(clean?.stalePicker, false);
+    assert.equal(clean?.primaryModel, null);
+    assert.equal(clean?.primaryAllowed, false);
+    assert.deepEqual(clean?.blockedSlots, []);
+    assert.equal(copilotAppAdapter.modelSlots, undefined);
+
+    const db = new DatabaseSync(dbPath());
+    db.prepare(
+      `INSERT INTO provider_models (
+        id, provider_id, model_id, wire_model, display_name, max_prompt_tokens,
+        max_output_tokens, wire_api_override, supported_reasoning_efforts
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      "pm-retired",
+      providerId,
+      "retired/model",
+      "retired/model",
+      "Retired model",
+      4096,
+      1024,
+      "completions",
+      '["low"]',
+    );
+    db.prepare("DELETE FROM provider_models WHERE provider_id = ? AND model_id = ?").run(
+      providerId,
+      "qwen/qwen3.8-27b",
+    );
+    db.close();
+
+    assert.deepEqual(await copilotAppAdapter.inspectPicker(CATALOG), {
+      disallowedModels: ["retired/model"],
+      stale: true,
+    });
+    const drifted = await inspectAgentCompliance(copilotAppAdapter, complianceContext());
+    assert.equal(drifted?.state, "drifted");
+    assert.equal(drifted?.stalePicker, true);
+    assert.deepEqual(drifted?.prunedPickerModels, ["retired/model"]);
+    assert.equal(drifted?.primaryModel, null);
+    assert.equal(drifted?.primaryAllowed, false);
+    assert.deepEqual(drifted?.blockedSlots, []);
+
+    const foreignBefore = foreignPickerSnapshot();
+    const providerBefore = rows(`SELECT * FROM model_providers WHERE id = '${providerId}'`);
+    const addedBefore = readFileSync(addedStatePath());
+    assert.deepEqual(await copilotAppAdapter.refreshModels({ catalog: CATALOG }), []);
+
+    const expectedIds = CATALOG.map((model) => model.id).sort();
+    assert.deepEqual(
+      rows(
+        `SELECT model_id FROM provider_models WHERE provider_id = '${providerId}' ORDER BY model_id`,
+      ).map((row) => row.model_id),
+      expectedIds,
+    );
+    assert.deepEqual(foreignPickerSnapshot(), foreignBefore);
+    assert.deepEqual(
+      rows(`SELECT * FROM model_providers WHERE id = '${providerId}'`),
+      providerBefore,
+    );
+    assert.equal(readFileSync(addedStatePath()).equals(addedBefore), true);
+    assert.deepEqual(await copilotAppAdapter.probe(), { active: true, model: null });
+    assert.deepEqual(await copilotAppAdapter.inspectPicker(CATALOG), {
+      disallowedModels: [],
+      stale: false,
+    });
+    assert.equal(
+      (await inspectAgentCompliance(copilotAppAdapter, complianceContext()))?.state,
+      "verified",
+    );
+
+    const stableBytes = readFileSync(dbPath());
+    const stableRows = rows("SELECT * FROM provider_models ORDER BY id");
+    assert.deepEqual(await copilotAppAdapter.refreshModels(), []);
+    assert.deepEqual(await copilotAppAdapter.refreshModels({}), []);
+    assert.deepEqual(await copilotAppAdapter.refreshModels({ catalog: CATALOG }), []);
+    assert.equal(readFileSync(dbPath()).equals(stableBytes), true, "no-op refresh rewrote data.db");
+    assert.deepEqual(rows("SELECT * FROM provider_models ORDER BY id"), stableRows);
+  });
+
+  test("Copilot app picker refresh leaves unowned or malformed state untouched", async () => {
+    const reset = () => {
+      rmSync(process.env.COPILOT_HOME, { recursive: true, force: true });
+      rmSync(join(process.env.AIAND_CONFIG_DIR, "snapshots", "copilot-app"), {
+        recursive: true,
+        force: true,
+      });
+      mkdirSync(process.env.COPILOT_HOME, { recursive: true });
+    };
+    const enableOwned = async () => {
+      createAppDb();
+      await copilotAppAdapter.enable(enableInput());
+    };
+    const scenarios = [
+      {
+        name: "missing database",
+        note: false,
+        setup: async () => {},
+      },
+      {
+        name: "only foreign providers",
+        note: false,
+        setup: async () => {
+          createAppDb();
+          seedForeignProvider();
+          seedUserCreatedPrefixProvider();
+        },
+      },
+      {
+        name: "ambiguous unclaimed providers",
+        note: false,
+        setup: async () => {
+          createAppDb();
+          const db = new DatabaseSync(dbPath());
+          db.exec(`
+            INSERT INTO model_providers (id, name, type, settings_json) VALUES ('aiand-one', 'ai&', 'openai', '{"authKind":"none","wireApi":"completions","baseUrl":"https://api.one.example/v1"}');
+            INSERT INTO model_providers (id, name, type, settings_json) VALUES ('aiand-two', 'ai&', 'openai', '{"authKind":"none","wireApi":"completions","baseUrl":"https://api.two.example/v1"}');
+          `);
+          db.close();
+        },
+      },
+      {
+        name: "disappeared recorded provider id",
+        note: false,
+        setup: async () => {
+          await enableOwned();
+          const db = new DatabaseSync(dbPath());
+          db.prepare("DELETE FROM provider_models WHERE provider_id = ?").run(ownedProviderId());
+          db.prepare("DELETE FROM model_providers WHERE id = ?").run(ownedProviderId());
+          db.close();
+        },
+      },
+      {
+        name: "corrupt owned provider settings",
+        note: true,
+        setup: async () => {
+          await enableOwned();
+          const db = new DatabaseSync(dbPath());
+          db.prepare("UPDATE model_providers SET settings_json = '{not json' WHERE id = ?").run(
+            ownedProviderId(),
+          );
+          db.close();
+        },
+      },
+      {
+        name: "malformed owned model fields",
+        note: true,
+        setup: async () => {
+          await enableOwned();
+          const db = new DatabaseSync(dbPath());
+          db.prepare(
+            "UPDATE provider_models SET model_id = '' WHERE provider_id = ? AND model_id = ?",
+          ).run(ownedProviderId(), "zai-org/glm-5.3");
+          db.close();
+        },
+      },
+      {
+        name: "invalid owned database",
+        note: true,
+        setup: async () => {
+          await enableOwned();
+          writeFileSync(dbPath(), "not a sqlite database");
+        },
+      },
+      {
+        name: "unreadable owned model schema",
+        note: true,
+        setup: async () => {
+          await enableOwned();
+          const db = new DatabaseSync(dbPath());
+          db.exec("DROP TABLE provider_models");
+          db.close();
+        },
+      },
+      {
+        name: "unreadable owned provider schema",
+        note: true,
+        setup: async () => {
+          await enableOwned();
+          const db = new DatabaseSync(dbPath());
+          db.exec("DROP TABLE model_providers");
+          db.close();
+        },
+      },
+    ];
+
+    for (const scenario of scenarios) {
+      reset();
+      await scenario.setup();
+      const existed = existsSync(dbPath());
+      const before = existed ? readFileSync(dbPath()) : null;
+      const stateExisted = existsSync(addedStatePath());
+      const stateBefore = stateExisted ? readFileSync(addedStatePath()) : null;
+      assert.equal(await copilotAppAdapter.inspectPicker(CATALOG), undefined, scenario.name);
+      const notes = await copilotAppAdapter.refreshModels({ catalog: CATALOG });
+      if (scenario.note) {
+        assert.ok(notes.length > 0 && notes.every((note) => note.trim()), scenario.name);
+      } else {
+        assert.deepEqual(notes, [], scenario.name);
+      }
+      assert.equal(existsSync(dbPath()), existed, `${scenario.name}: database existence changed`);
+      if (before) {
+        assert.equal(
+          readFileSync(dbPath()).equals(before),
+          true,
+          `${scenario.name}: database bytes changed`,
+        );
+      }
+      assert.equal(
+        existsSync(addedStatePath()),
+        stateExisted,
+        `${scenario.name}: AddedState existence changed`,
+      );
+      if (stateBefore) {
+        assert.equal(readFileSync(addedStatePath()).equals(stateBefore), true, scenario.name);
+      }
+    }
+  });
+
+  test("Copilot app picker refresh respects the running-app guard", async () => {
+    createAppDb();
+    await copilotAppAdapter.enable(enableInput());
+    const providerId = ownedProviderId();
+    const db = new DatabaseSync(dbPath());
+    db.prepare(
+      "INSERT INTO provider_models (id, provider_id, model_id, wire_model, display_name) VALUES (?, ?, ?, ?, ?)",
+    ).run("pm-retired", providerId, "retired/model", "retired/model", "Retired model");
+    db.close();
+
+    const stubBin = join(process.env.AIAND_HOME, "picker-stub-bin");
+    plantStub(stubBin, "pgrep", `printf '%s\\n' "/opt/GitHub Copilot/GitHub Copilot"\nexit 0`);
+    plantStub(stubBin, "tasklist", `printf '%s\\n' "github.exe"\nexit 0`);
+    const runningEnv = {
+      PATH: [stubBin, process.env.PATH].join(delimiter),
+      SystemRoot: runningAppSystemRoot(),
+    };
+    const staleBytes = readFileSync(dbPath());
+    await withEnv(runningEnv, async () => {
+      const notes = await copilotAppAdapter.refreshModels({ catalog: CATALOG });
+      assert.ok(
+        notes.some((note) => /quit/i.test(note)),
+        notes.join("\n"),
+      );
+    });
+    assert.equal(readFileSync(dbPath()).equals(staleBytes), true);
+
+    assert.deepEqual(await copilotAppAdapter.refreshModels({ catalog: CATALOG }), []);
+    const cleanBytes = readFileSync(dbPath());
+    await withEnv(runningEnv, async () => {
+      assert.deepEqual(await copilotAppAdapter.refreshModels({ catalog: CATALOG }), []);
+    });
+    assert.equal(readFileSync(dbPath()).equals(cleanBytes), true);
+
+    await copilotAppAdapter.disable();
+    const unownedBytes = readFileSync(dbPath());
+    await withEnv(runningEnv, async () => {
+      assert.deepEqual(await copilotAppAdapter.refreshModels({ catalog: CATALOG }), []);
+    });
+    assert.equal(readFileSync(dbPath()).equals(unownedBytes), true);
   });
 });
 
