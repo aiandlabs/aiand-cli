@@ -197,6 +197,41 @@ function packFixture(directory) {
   return join(packDirectory, tarballs[0]);
 }
 
+function tagFixture(directory) {
+  const manifestFile = join(directory, "package.json");
+  const manifest = JSON.parse(readFileSync(manifestFile, "utf8"));
+  manifest.repository = {
+    type: "git",
+    url: `git+${pathToFileURL(directory).href}`,
+  };
+  writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`);
+
+  fixtureCommand(directory, "git", "init", "--quiet");
+  fixtureCommand(directory, "git", "config", "user.name", "Release Verify Fixture");
+  fixtureCommand(directory, "git", "config", "user.email", "release-verify@example.invalid");
+  fixtureCommand(
+    directory,
+    "git",
+    "add",
+    "package.json",
+    "package-lock.json",
+    "prepack.mjs",
+    "payload.txt",
+  );
+  fixtureCommand(directory, "git", "commit", "--quiet", "-m", "Tagged release fixture");
+  fixtureCommand(directory, "git", "tag", `v${manifest.version}`);
+}
+
+function validTaggedPackageFixture() {
+  const directory = packageFixture();
+  const manifestFile = join(directory, "package.json");
+  const manifest = JSON.parse(readFileSync(manifestFile, "utf8"));
+  manifest.files = ["dist"];
+  writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`);
+  tagFixture(directory);
+  return directory;
+}
+
 function rewriteTarMtimes(filename, mtime) {
   const archive = gunzipSync(readFileSync(filename));
   for (let offset = 0; offset + 512 <= archive.length; ) {
@@ -321,28 +356,7 @@ describe("release-verify rebuild", () => {
 
   test("clones the version tag when --here is absent", () => {
     const directory = packageFixture();
-    const manifestFile = join(directory, "package.json");
-    const manifest = JSON.parse(readFileSync(manifestFile, "utf8"));
-    manifest.repository = {
-      type: "git",
-      url: `git+${pathToFileURL(directory).href}`,
-    };
-    writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`);
-
-    fixtureCommand(directory, "git", "init", "--quiet");
-    fixtureCommand(directory, "git", "config", "user.name", "Release Verify Fixture");
-    fixtureCommand(directory, "git", "config", "user.email", "release-verify@example.invalid");
-    fixtureCommand(
-      directory,
-      "git",
-      "add",
-      "package.json",
-      "package-lock.json",
-      "prepack.mjs",
-      "payload.txt",
-    );
-    fixtureCommand(directory, "git", "commit", "--quiet", "-m", "Tagged release fixture");
-    fixtureCommand(directory, "git", "tag", "v1.0.0");
+    tagFixture(directory);
     const tarball = packFixture(directory);
     writeFileSync(join(directory, "payload.txt"), "uncommitted working-tree change\n");
 
@@ -383,11 +397,67 @@ describe("release-verify rebuild", () => {
   });
 });
 
+describe("release-verify all", () => {
+  test("runs manifest, lockfile, and a clean tagged rebuild", () => {
+    const directory = validTaggedPackageFixture();
+    const tarball = packFixture(directory);
+
+    assertSuccess(run(directory, "all", tarball));
+  });
+
+  test("fails on a planted postinstall before rebuilding", () => {
+    const manifest = validManifest();
+    manifest.scripts.postinstall = "node planted-hook.mjs";
+    const directory = fixture("package.json", manifest);
+    writeFileSync(
+      join(directory, "package-lock.json"),
+      `${JSON.stringify({ lockfileVersion: 3, packages: {} }, null, 2)}\n`,
+    );
+
+    const result = run(directory, "all", "unused.tgz");
+    assertFailure(result, "scripts.postinstall", "install-time lifecycle hooks are not allowed");
+    assert.equal(
+      result.stderr,
+      "release-verify: scripts.postinstall: install-time lifecycle hooks are not allowed\n",
+    );
+  });
+
+  test("fails on a git lockfile source before rebuilding", () => {
+    const packagePath = "node_modules/git-package";
+    const directory = fixture("package.json", validManifest());
+    writeFileSync(
+      join(directory, "package-lock.json"),
+      `${JSON.stringify(
+        lockWithArtifact(packagePath, "git+ssh://git@example.com/git-package.git", INTEGRITY),
+        null,
+        2,
+      )}\n`,
+    );
+
+    const result = run(directory, "all", "unused.tgz");
+    assertFailure(result, `packages/${packagePath}`, "resolved");
+    assert.equal(
+      result.stderr,
+      `release-verify: packages/${packagePath}.resolved: expected an https://registry.npmjs.org/ artifact URL\n`,
+    );
+  });
+
+  test("reaches the supplied tarball after the earlier checks pass", () => {
+    const directory = validTaggedPackageFixture();
+    const missingTarball = join(directory, "missing.tgz");
+
+    const result = run(directory, "all", missingTarball);
+    assertFailure(result, missingTarball, "malformed tarball");
+  });
+});
+
 test("reports invalid usage and malformed JSON as one clear line", () => {
   const valid = fixture("package.json", validManifest());
   for (const [command, extra] of [
     ["unknown", []],
     ["manifest", ["extra"]],
+    ["all", []],
+    ["all", ["one.tgz", "extra"]],
     ["rebuild", []],
     ["rebuild", ["--here"]],
     ["rebuild", ["one.tgz", "extra"]],
