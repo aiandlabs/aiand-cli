@@ -1,16 +1,16 @@
 // Side-effect-only child preload for interrupted-write.test.mjs. It patches the
 // mutable node:fs/promises default object, then republishes the named ESM exports
 // imported by dist/fsutil.js. Production sources and ordinary CLI runs are untouched.
-import { readFileSync } from "node:fs";
+import { chmodSync, readFileSync } from "node:fs";
 import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
-import { basename } from "node:path";
+import { basename, dirname, isAbsolute, relative, sep } from "node:path";
 
 const input = process.env.AIAND_TEST_INTERRUPT_WRITE;
 
 if (input) {
   const selection = JSON.parse(input);
-  const { seed, verb, writeIndex, boundary, mode } = selection;
+  const { seed, verb, writeIndex, boundary, mode, fixtureRoot } = selection;
   const realOpen = fsPromises.open;
   const realRename = fsPromises.rename;
   const atomicTemp = new RegExp(`^\\.${process.pid}-[0-9a-f]{12}\\.tmp$`);
@@ -51,8 +51,28 @@ if (input) {
 
     const index = nextWriteIndex++;
     writes.set(path, index);
-    reportBoundary(index, "open", path);
+    const readOnly = selected(index, "open") && mode === "read-only";
+    const injected = readOnly && (process.platform === "win32" || process.getuid?.() === 0);
+    reportBoundary(
+      index,
+      "open",
+      path,
+      readOnly ? { readOnly: injected ? "injected" : "permissions" } : {},
+    );
     if (selected(index, "open") && mode === "hold") await hold();
+    if (injected) {
+      throw Object.assign(new Error("simulated read-only temporary-file open"), {
+        code: "EACCES",
+      });
+    }
+    if (readOnly) {
+      const parent = dirname(path);
+      const rel = typeof fixtureRoot === "string" ? relative(fixtureRoot, parent) : "..";
+      if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+        throw new Error("read-only failpoint refused a directory outside the isolated fixture");
+      }
+      chmodSync(parent, 0o500);
+    }
     const handle = await realOpen.call(this, path, ...rest);
     const realWriteFile = handle.writeFile;
     const realSync = handle.sync;

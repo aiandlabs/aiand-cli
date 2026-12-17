@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { basename, join, relative, sep } from "node:path";
+import {
+  chmodSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, dirname, join, relative, sep } from "node:path";
 import test, { describe } from "node:test";
 import { pathToFileURL } from "node:url";
 import {
@@ -898,6 +907,88 @@ async function enospcAttempt(control, selection) {
   await ordinary(paths, control.spec, control.verb);
 }
 
+async function readOnlyAttempt(control, selection) {
+  const paths = await resetFixture(control.root, control.spec, control.verb);
+  const starting = inspectTree(control.root);
+  const context = selectionContext(paths, control, selection);
+  for (const [key, bytes] of control.starting.files) {
+    assertGeneration(starting.files.get(key), bytes, `${context}: reset fixture ${key}`);
+  }
+
+  const destination = control.journal[selection.writeIndex].destination;
+  const directory = dirname(destination);
+  const realPermissions = process.platform !== "win32" && process.getuid?.() !== 0;
+  const originalMode = realPermissions ? statSync(directory).mode & 0o7777 : undefined;
+  const timeout = Symbol("timeout");
+  let timer;
+  try {
+    const running = launchInstrumented(paths, { ...selection, fixtureRoot: control.root });
+    let outcome;
+    try {
+      outcome = await Promise.race([
+        running.closed,
+        new Promise((resolve) => {
+          timer = setTimeout(() => resolve(timeout), KILL_TIMEOUT_MS);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+    if (outcome === timeout) {
+      await killTree(running);
+      assert.fail(`${context}: read-only attempt timed out`);
+    }
+    assert.equal(
+      outcome.code,
+      1,
+      `${context}: read-only CLI exit: ${running.stderr()}\n${running.stdout()}`,
+    );
+    assert.equal(outcome.signal, null, `${context}: read-only CLI exited without a signal`);
+
+    const failpoints = running.messages.filter((message) => message?.kind === "boundary");
+    assert.equal(failpoints.length, 1, `${context}: exactly one failpoint fired`);
+    const [selectedEvent] = failpoints;
+    assert.equal(selectedEvent.writeIndex, selection.writeIndex, `${context}: exact write fired`);
+    assert.equal(selectedEvent.boundary, "open", `${context}: exact boundary fired`);
+    assert.equal(selectedEvent.seed, selection.seed, `${context}: exact seed fired`);
+    assert.equal(selectedEvent.verb, selection.verb, `${context}: exact verb fired`);
+    assert.equal(
+      selectedEvent.readOnly,
+      realPermissions ? "permissions" : "injected",
+      `${context}: expected directory permissions or the injected EACCES fault`,
+    );
+    assert.equal(
+      typeof selectedEvent.tempPath,
+      "string",
+      `${context}: failpoint names the temp path`,
+    );
+    assert.equal(
+      dirname(selectedEvent.tempPath),
+      directory,
+      `${context}: failpoint selected the requested destination directory`,
+    );
+    assert.equal(
+      running.stderr().trim(),
+      `Cannot write ${destination}: permission denied.`,
+      `${context}: concise read-only diagnostic names the destination without a stack`,
+    );
+    assert.doesNotMatch(running.stderr(), /Unexpected error:|^\s+at\s/m, context);
+  } finally {
+    if (originalMode !== undefined) chmodSync(directory, originalMode);
+  }
+
+  const report = await localStatus(paths, context);
+  const observed = inspectTree(control.root);
+  assertAgentAgrees(control, report, observed, selection);
+  assert.deepEqual(
+    assertFileGenerations(control, selection, observed),
+    [],
+    `${context}: read-only failure left staging or lock artifacts`,
+  );
+  // Fresh children inherit only the ordinary fixture environment, never the injected child's preload.
+  await ordinary(paths, control.spec, control.verb);
+}
+
 describe("seeded kills during agent on/off leave only complete file generations", () => {
   for (const spec of SPECS) {
     for (const verb of ["on", "off"]) {
@@ -978,6 +1069,23 @@ test("ENOSPC during temporary-file writes preserves the old target and removes s
           mode: "enospc",
         });
       }
+    }
+  }
+});
+
+test("read-only agent and config directories fail without changing other files", {
+  timeout: 480_000,
+}, async () => {
+  for (const verb of ["on", "off"]) {
+    const control = await recordControl(caseRoot(`codex-read-only-${verb}`), CODEX_SPEC, verb);
+    for (const entry of control.journal) {
+      await readOnlyAttempt(control, {
+        seed: 0,
+        verb,
+        writeIndex: entry.writeIndex,
+        boundary: "open",
+        mode: "read-only",
+      });
     }
   }
 });
