@@ -200,8 +200,11 @@ export async function stealLock(
       stat(lockPath).catch(missingAsNull),
     ]);
     if (current !== text || info === null || !isStale(current, info.mtimeMs)) return false;
-    await unlink(lockPath).catch(() => {});
-    return true;
+    // A lock that cannot be removed (another user's, in a shared dir) was not stolen.
+    return await unlink(lockPath).then(
+      () => true,
+      () => false,
+    );
   } finally {
     await handle.close().catch(() => {});
     await unlink(guard).catch(() => {});
@@ -281,8 +284,12 @@ export async function withFileLock<T>(
   const ours = `${process.pid} ${randomBytes(8).toString("hex")} ${lockHost()}`;
   await mkdir(dirname(lockPath), { recursive: true, mode: PRIVATE_DIR_MODE });
   const acquireStarted = performance.now();
+  const timedOut = (): boolean =>
+    options.acquireTimeoutMs !== undefined &&
+    performance.now() - acquireStarted >= options.acquireTimeoutMs;
   let lastPoll = acquireStarted;
   let vanished = 0;
+  let stoleLast = false;
   for (;;) {
     try {
       const handle = await open(lockPath, "wx", PRIVATE_FILE_MODE);
@@ -306,11 +313,7 @@ export async function withFileLock<T>(
         if ((await lstat(lockPath).catch(() => null))?.isSymbolicLink()) {
           await unlink(lockPath).catch(() => {});
         }
-        if (
-          vanished > 0 &&
-          options.acquireTimeoutMs !== undefined &&
-          performance.now() - acquireStarted >= options.acquireTimeoutMs
-        ) {
+        if (vanished > 0 && timedOut()) {
           throw Object.assign(new Error(`Timed out acquiring file lock: ${lockPath}`), {
             code: FILE_LOCK_TIMEOUT,
           });
@@ -323,12 +326,15 @@ export async function withFileLock<T>(
       const stole = isStale(text, info.mtimeMs) && (await stealLock(lockPath, text, isStale));
       // Stamped before the pause, so a stop during it shows as a gap.
       lastPoll = performance.now();
-      if (stole) continue;
+      // A lock just stolen is tried once more, whatever the wait; one that is
+      // stale again by then does not get to hold this waiter past its deadline.
+      if (stole && !(stoleLast && timedOut())) {
+        stoleLast = true;
+        continue;
+      }
+      stoleLast = false;
       // Judged after trying a stale steal, so a free or dead lock is always taken, whatever the wait.
-      if (
-        options.acquireTimeoutMs !== undefined &&
-        performance.now() - acquireStarted >= options.acquireTimeoutMs
-      ) {
+      if (timedOut()) {
         throw Object.assign(new Error(`Timed out acquiring file lock: ${lockPath}`), {
           code: FILE_LOCK_TIMEOUT,
         });

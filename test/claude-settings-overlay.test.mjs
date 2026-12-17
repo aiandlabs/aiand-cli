@@ -111,7 +111,13 @@ describe("claude --settings overlay on resume", () => {
     assert.equal(markerOf(dirname(file)).holders.length, 1);
     await second.cleanup();
     assert.equal(existsSync(dirname(file)), false);
-    assert.equal(existsSync(`${dirname(file)}.lock`), false, "no lock left behind");
+    const lock = join(
+      process.env.AIAND_CONFIG_DIR,
+      "locks",
+      `overlay-${basename(dirname(file)).slice(6)}`,
+    );
+    assert.equal(existsSync(lock), false, "no lock left behind");
+    assert.equal(existsSync(`${dirname(file)}.lock`), false, "and none beside the overlay in tmp");
   });
 
   test("different settings get different paths: model, key", async () => {

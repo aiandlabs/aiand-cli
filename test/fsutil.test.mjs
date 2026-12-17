@@ -677,6 +677,23 @@ describe("withFileLock", () => {
       assert.equal(existsSync(`${lock}.steal`), false);
     });
 
+    test("a stale lock it cannot remove is not stolen", async () => {
+      // As with another user's lock in a shared tmp (EPERM on unlink): a
+      // steal reported as done would send the waiter straight back round,
+      // spinning past its deadline instead of timing out.
+      const lock = join(dir, "locks", "recheck-unremovable");
+      writeFileSync(lock, staleText);
+      const stole = await stealLock(lock, staleText, () => {
+        // Swapped, after the re-read, for something unlink refuses.
+        rmSync(lock);
+        mkdirSync(join(lock, "inside"), { recursive: true });
+        return true;
+      });
+      assert.equal(stole, false);
+      assert.equal(existsSync(`${lock}.steal`), false, "left its guard behind");
+      rmSync(lock, { recursive: true, force: true });
+    });
+
     test("writes this process's pid and machine identity into the steal guard", async () => {
       const lock = join(dir, "locks", "recheck-guard-content");
       writeFileSync(lock, staleText);

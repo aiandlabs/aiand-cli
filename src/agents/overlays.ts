@@ -1,10 +1,11 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 import { FILE_LOCK_TIMEOUT, holderAlive, withFileLock } from "../filelock.js";
 import {
+  configDir,
   makePrivateTempDir,
   PRIVATE_DIR_MODE,
   PRIVATE_FILE_MODE,
@@ -114,8 +115,21 @@ function isSigned(secret: Buffer, holder: OverlayHolder): boolean {
   return got.length === want.length && timingSafeEqual(got, want);
 }
 
-/** Taken by every join, leave and sweep of a shared overlay, so none sees another half done. */
-const sharedLock = (dir: string): string => `${dir}.lock`;
+/**
+ * Taken by every join, leave and sweep of a shared overlay, so none sees
+ * another half done. It lives in the config dir's own `locks`, not beside the
+ * overlay: tmp may be shared with other users, and a lock there under a name
+ * they can work out would let one of them stall every join, leave and sweep.
+ */
+const sharedLock = (dir: string): string =>
+  join(configDir(), "locks", `overlay-${basename(dir).slice(OVERLAY_PREFIX.length)}`);
+
+/**
+ * The shared overlays this process has joined and not yet left, with its
+ * holder ids in each. A marker entry naming this pid counts only if it is one
+ * of these: what this process holds is known here, not read from a file.
+ */
+const joinedHere = new Map<string, Set<string>>();
 
 async function writeSharedMarker(dir: string, holders: OverlayHolder[]): Promise<void> {
   const newest = holders.reduce((a, b) => (b.since >= a.since ? b : a));
@@ -222,11 +236,16 @@ export async function joinSharedOverlay(
     return null;
   }
   if (!joined) return null;
+  const ids = joinedHere.get(dir) ?? new Set<string>();
+  ids.add(self.id);
+  joinedHere.set(dir, ids);
   return {
     dir,
     leave: async () => {
-      // A leave that misses the lock leaves the dir to a later sweep: this
-      // holder's pid is dead by then.
+      ids.delete(self.id);
+      if (ids.size === 0 && joinedHere.get(dir) === ids) joinedHere.delete(dir);
+      // Only this user's own aiand runs can hold the lock. A leave that still
+      // misses it leaves the dir to a later sweep: this holder's pid is dead by then.
       await withFileLock(
         sharedLock(dir),
         async () => {
@@ -258,9 +277,11 @@ async function sweepShared(dir: string, result: OverlaySweep): Promise<void> {
         const marker = await readMarker(dir);
         if (marker === null) return "gone";
         const holders = marker.holders ?? [];
-        if (holders.some((h) => h.pid === process.pid)) return "own";
+        const mine = joinedHere.get(dir);
+        if (holders.some((h) => h.pid === process.pid && mine?.has(h.id))) return "own";
+        // Any other entry naming this pid was not written by this process: it keeps nothing.
         const now = Date.now();
-        if (holders.some((h) => isLive(h, now))) return "inUse";
+        if (holders.some((h) => h.pid !== process.pid && isLive(h, now))) return "inUse";
         await rm(dir, { recursive: true, force: true });
         return "removed";
       },
@@ -269,7 +290,7 @@ async function sweepShared(dir: string, result: OverlaySweep): Promise<void> {
     if (outcome === "inUse") result.inUse.push(dir);
     else if (outcome === "removed") result.removed.push(dir);
   } catch (error) {
-    // A lock held this long belongs to a launch that is joining or leaving.
+    // A lock held this long belongs to one of this user's launches, joining or leaving.
     if ((error as NodeJS.ErrnoException).code === FILE_LOCK_TIMEOUT) result.inUse.push(dir);
     else result.failed.push({ dir, reason: reasonOf(error) });
   }
