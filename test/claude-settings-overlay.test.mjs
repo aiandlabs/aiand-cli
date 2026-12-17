@@ -68,6 +68,9 @@ async function withSandboxTools(fn) {
   }
 }
 
+/** Signs a direct joinSharedOverlay call's holder entry. */
+const SECRET = Buffer.alloc(32, 7);
+
 /** A pid that was just running and is not any more. */
 const deadPid = () => spawnSync(process.execPath, ["-e", "0"]).pid;
 
@@ -281,19 +284,23 @@ describe("claude --settings overlay on resume", () => {
   });
 
   test("a fill that fails leaves no overlay behind, and joins nothing", async () => {
-    const result = await joinSharedOverlay("claude-filltest", async () => {
+    const result = await joinSharedOverlay("claude-filltest", SECRET, async () => {
       throw new Error("disk full");
     });
     assert.equal(result, null, "the caller falls back to a private overlay");
     assert.equal(existsSync(join(tmpdir(), "aiand-claude-filltest")), false);
     await assert.rejects(
-      joinSharedOverlay("../escape", async () => {}),
+      joinSharedOverlay("../escape", SECRET, async () => {}),
       /Invalid shared overlay name/,
+    );
+    await assert.rejects(
+      joinSharedOverlay("claude-shortsecret", Buffer.alloc(8), async () => {}),
+      /at least 16 bytes/,
     );
   });
 
   test("sweep: a shared overlay is removed once every holder is gone, kept while one runs", async () => {
-    const joined = await joinSharedOverlay("claude-sweeptest", async (dir) => {
+    const joined = await joinSharedOverlay("claude-sweeptest", SECRET, async (dir) => {
       writeFileSync(join(dir, "settings.json"), "{}", { mode: 0o600 });
     });
     assert.ok(joined);

@@ -65,12 +65,18 @@ async function replaceSettings(file: string, text: string): Promise<void> {
 export async function settingsOverlay(
   settingsText: (settingsPath: string) => string,
 ): Promise<{ file: string; leave: () => Promise<void> }> {
+  const template = settingsText(`<${SETTINGS_FILE}>`);
   const digest = createHash("sha256")
     .update("aiand claude --settings\0")
-    .update(settingsText(`<${SETTINGS_FILE}>`))
+    .update(template)
     .digest("hex")
     .slice(0, 32);
-  const shared = await joinSharedOverlay(`claude-${digest}`, async (dir) => {
+  // Signs this launch's holder entry: only a launch with the same settings (key and all) has it.
+  const secret = createHash("sha256")
+    .update("aiand claude --settings holder\0")
+    .update(template)
+    .digest();
+  const shared = await joinSharedOverlay(`claude-${digest}`, secret, async (dir) => {
     const file = join(dir, SETTINGS_FILE);
     const text = settingsText(file);
     // Anything else there (a crash mid-write, a lax mode, a link) is replaced, never trusted.

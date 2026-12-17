@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -32,8 +32,12 @@ export const STALE_OVERLAY_MS = DAY_MS;
 /** How long a shared overlay's join, leave or sweep waits for its lock before giving up. */
 const SHARED_LOCK_TIMEOUT_MS = 10_000;
 
-/** One live launch using a shared overlay; `id` tells two launches of one process apart. */
-type OverlayHolder = { pid: number; since: number; id: string };
+/**
+ * One live launch using a shared overlay; `id` tells two launches of one
+ * process apart. `tag` proves the entry was written by a launch that holds the
+ * overlay's secret, so an entry added by hand keeps nothing alive.
+ */
+type OverlayHolder = { pid: number; since: number; id: string; tag?: string };
 
 /**
  * `pid` and `createdAt` are the launch that made a private overlay. A shared
@@ -82,7 +86,8 @@ async function readMarker(dir: string): Promise<OverlayMarker | null> {
           (holder) =>
             typeof holder?.pid === "number" &&
             typeof holder.since === "number" &&
-            typeof holder.id === "string",
+            typeof holder.id === "string" &&
+            (holder.tag === undefined || typeof holder.tag === "string"),
         );
       if (!valid) return null;
       marker.holders = parsed.holders as OverlayHolder[];
@@ -95,6 +100,19 @@ async function readMarker(dir: string): Promise<OverlayMarker | null> {
 
 const isLive = (holder: OverlayHolder, now: number): boolean =>
   holderAlive(holder.pid) && now - holder.since < ABANDONED_MS;
+
+const holderTag = (secret: Buffer, holder: OverlayHolder): string =>
+  createHmac("sha256", secret)
+    .update(`aiand overlay holder\0${holder.pid}\0${holder.since}\0${holder.id}`)
+    .digest("hex");
+
+/** Written by a launch that knows `secret`: one that holds these settings, not a hand edit. */
+function isSigned(secret: Buffer, holder: OverlayHolder): boolean {
+  if (typeof holder.tag !== "string") return false;
+  const want = Buffer.from(holderTag(secret, holder), "hex");
+  const got = Buffer.from(holder.tag, "hex");
+  return got.length === want.length && timingSafeEqual(got, want);
+}
 
 /** Taken by every join, leave and sweep of a shared overlay, so none sees another half done. */
 const sharedLock = (dir: string): string => `${dir}.lock`;
@@ -147,24 +165,37 @@ export type SharedOverlay = {
 
 /**
  * An overlay at a fixed path, `<tmp>/aiand-<name>`, shared by every live
- * launch that asks for the same `name`. A launch that needs the same path
- * each time (Claude Code writes its `--settings` path into the prompt, so a
- * new one on each resume changes the conversation) names it after what it
- * holds. `fill` writes the contents and runs under the lock, so it must leave
- * the dir as any other holder expects it: the same name, the same contents.
+ * launch that asks for the same `name` and `secret`. A launch that needs the
+ * same path each time (Claude Code writes its `--settings` path into the
+ * prompt, so a new one on each resume changes the conversation) names it
+ * after what it holds. `fill` writes the contents and runs under the lock,
+ * so it must leave the dir as any other holder expects it: the same name, the
+ * same contents.
+ * `secret` is known only to launches that hold the same contents (Claude's
+ * is derived from the settings, key and all). Each holder entry is signed with
+ * it, and only signed, live entries keep the overlay: an entry added by hand
+ * is dropped, and a marker that cannot be read no longer keeps it on leave.
  * Null when the path is not provably ours or the lock is not had in time: the
  * caller then makes a private overlay with makeOverlayDir, as before.
  */
 export async function joinSharedOverlay(
   name: string,
+  secret: Buffer,
   fill: (dir: string) => Promise<void>,
 ): Promise<SharedOverlay | null> {
   if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) throw new Error(`Invalid shared overlay name: ${name}`);
+  if (secret.length < 16) throw new Error("A shared overlay secret must be at least 16 bytes");
   const dir = join(tmpdir(), `${OVERLAY_PREFIX}${name}`);
   const self: OverlayHolder = {
     pid: process.pid,
     since: Date.now(),
     id: randomBytes(8).toString("hex"),
+  };
+  self.tag = holderTag(secret, self);
+  /** The other launches that can keep the overlay: signed with `secret`, and still running. */
+  const holdersBesidesSelf = (holders: OverlayHolder[]): OverlayHolder[] => {
+    const now = Date.now();
+    return holders.filter((h) => h.id !== self.id && isSigned(secret, h) && isLive(h, now));
   };
   let joined: boolean;
   try {
@@ -173,8 +204,7 @@ export async function joinSharedOverlay(
       async () => {
         const holders = await claimSharedDir(dir);
         if (holders === null) return false;
-        const now = Date.now();
-        const others = holders.filter((h) => isLive(h, now));
+        const others = holdersBesidesSelf(holders);
         // Listed before the contents land, so a failed fill is never left unmarked.
         await writeSharedMarker(dir, [...others, self]);
         try {
@@ -200,12 +230,18 @@ export async function joinSharedOverlay(
       await withFileLock(
         sharedLock(dir),
         async () => {
-          const marker = await readMarker(dir);
-          if (marker === null) return;
-          const now = Date.now();
-          const rest = (marker.holders ?? []).filter((h) => h.id !== self.id && isLive(h, now));
-          if (rest.length === 0) await rm(dir, { recursive: true, force: true });
-          else await writeSharedMarker(dir, rest);
+          // A marker that no longer reads, or lists no other signed live
+          // launch, keeps nothing: this launch put a key here, so it goes.
+          const rest = holdersBesidesSelf((await readMarker(dir))?.holders ?? []);
+          if (rest.length > 0) {
+            await writeSharedMarker(dir, rest);
+            return;
+          }
+          // Only a real dir of this user's is removed: never a link put in its place.
+          const info = await lstat(dir).catch(() => null);
+          const uid = process.getuid?.();
+          if (!info?.isDirectory() || (uid !== undefined && info.uid !== uid)) return;
+          await rm(dir, { recursive: true, force: true });
         },
         { acquireTimeoutMs: SHARED_LOCK_TIMEOUT_MS },
       ).catch(() => {});
