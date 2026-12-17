@@ -9,20 +9,18 @@ for install, update, and verification details.
 
 | Channel | npm dist-tag | Branch | Intended use |
 | --- | --- | --- | --- |
-| stable | `latest` | `release/<major>.x` | Production and enterprise deployments |
+| stable | `latest` | `release/<major>.x` | Tagged releases |
 | next | `next` | `main` | Previews and upcoming fixes before release |
 
-## Support window
+## Fixes and backports
 
-Each major release line (`release/<major>.x`, starting with `release/1.x`)
-receives bug fixes and security fixes for **6 months after the next major
-version is released**.
+Fixes land on `main` first, then reach a `next` build and a later release on
+`latest`. Maintainers may backport a fix to an older
+`release/<major>.x` line.
 
-- During a line's support window, fixes land on `main` first and are backported
-  to `release/<major>.x`.
-- When a newer major version becomes `latest`, fixes for the previous supported
-  major publish under the npm dist-tag `latest-<major>` (for example,
-  `latest-1`) so `npm install -g @aiand/cli` never downgrades users.
+- When a newer major version is already `latest`, a backported fix publishes
+  under the npm dist-tag `latest-<major>` (for example, `latest-1`) so
+  `npm install -g @aiand/cli` never downgrades users.
 - Pre-1.0 releases (`0.x`) do not receive backports; upgrade to `1.x`.
 
 ## Compatibility promise
@@ -47,10 +45,6 @@ releases. Removing or changing existing behavior requires a new major version.
   upstream active LTS and Current releases.
 - **Coding agents:** versions covered by the repository's automated
   compatibility and contract checks.
-
-When an upstream coding-agent update breaks CLI integration, the maintainers
-target a fix on the `next` channel within **2 working days** and on `latest`
-within **5 working days**.
 
 ## Getting help
 

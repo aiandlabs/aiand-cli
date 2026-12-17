@@ -33,11 +33,11 @@
   リポジトリの `release` 環境における別メンテナーの承認が必要です。
 - **Next チャネル（`next`）:** `main` の CI 通過後に自動公開されます。詳細は
   [docs/release-channels.ja.md](docs/release-channels.ja.md) を参照してください。
-- **バックポート:** サポート対象のメジャー系列向け修正は、まず `main` にマージします。メンテナーが対象 PR に
+- **バックポート:** バックポートする修正は、まず `main` にマージします。メンテナーが対象 PR に
   `backport-<major>.x` ラベル（例: `backport-1.x`）を付与すると、`release/<major>.x` 向けのバックポート PR が
   自動作成され、同じ CI チェックを経てマージされます。
 
 ## セキュリティ対応
 
 脆弱性報告は [SECURITY.md](SECURITY.md) に従い、メンテナーが GitHub Security Advisories 上で非公開に対応します。
-修正は [SUPPORT.md](SUPPORT.md) のサポート期間に該当するリリース系列へ提供されます。
+修正は [SUPPORT.md](SUPPORT.md) に記載のとおり `latest` で提供されます。
