@@ -136,9 +136,6 @@ exit 0`;
 function windowsAgentCli(options = {}) {
   const cli = windowsLoginCli(options);
   const bin = join(cli.root, "bin");
-  for (const agent of ["opencode", "claude", "copilot"]) {
-    plantStub(bin, agent, AGENT_CAPTURE_STUB);
-  }
   if (process.platform === "win32") {
     // A real .exe avoids sending these fixtures through the fake SystemRoot's
     // (deliberately absent) cmd.exe when the policy registry is also faked.
@@ -155,6 +152,21 @@ if (process.argv[2] === "--settings" && fs.existsSync(process.argv[3])) fs.copyF
         ["opencode", "claude", "copilot"].map((agent) => [`${agent}.exe`, captureExe]),
       ),
     );
+    plantWindowsTools(cli.sysroot, {
+      "System32/whoami.exe": `
+process.stdout.write('"host\\\\me","S-1-5-21-111-222-333-1001"\\r\\n');
+`,
+      "System32/icacls.exe": `
+const [target, ...args] = process.argv.slice(2);
+if (args.length === 0) {
+  process.stdout.write(target + " S-1-5-21-111-222-333-1001:(OI)(CI)(F)\\r\\n\\r\\n");
+}
+`,
+    });
+  } else {
+    for (const agent of ["opencode", "claude", "copilot"]) {
+      plantStub(bin, agent, AGENT_CAPTURE_STUB);
+    }
   }
   const capture = join(cli.root, "agent");
   const hostEnv = { ...cli.env };
