@@ -26,7 +26,7 @@ function defaultNpmView(packageName, tag) {
   try {
     const output = execFileSync("npm", ["view", `${packageName}@${tag}`, "version"], {
       encoding: "utf8",
-      shell: false,
+      shell: process.platform === "win32",
       stdio: ["ignore", "pipe", "pipe"],
     });
     return output.trim() === "" ? null : output;

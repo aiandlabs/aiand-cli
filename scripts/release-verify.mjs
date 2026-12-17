@@ -24,6 +24,7 @@ function run(command, args, cwd) {
     encoding: "utf8",
     maxBuffer: 16 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
+    shell: process.platform === "win32" && command === "npm",
   });
   const label = args.length > 0 ? `${command} ${args[0]}` : command;
   if (result.error) throw new Error(`${label}: ${result.error.message}`);
