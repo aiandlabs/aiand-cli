@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import { COPILOT_VERSION } from "../dist/agents/copilot/adapter.js";
 import { JOUZU_VERSION } from "../dist/agents/jouzu/adapter.js";
 import { PI_VERSION } from "../dist/agents/pi/adapter.js";
+import { resolveWindowsCommand } from "../dist/cli/win-spawn.js";
 import { isExactSemver } from "./release-channels.mjs";
 
 const AGENTS = new Map([
@@ -23,12 +24,27 @@ function isMissingDistTag(error) {
 }
 
 function defaultNpmView(packageName, tag) {
+  const args = ["view", `${packageName}@${tag}`, "version"];
+  const options = {
+    encoding: "utf8",
+    shell: false,
+    stdio: ["ignore", "pipe", "pipe"],
+  };
   try {
-    const output = execFileSync("npm", ["view", `${packageName}@${tag}`, "version"], {
-      encoding: "utf8",
-      shell: process.platform === "win32",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    let output;
+    if (process.platform === "win32") {
+      const resolved = resolveWindowsCommand("npm", args, process.env);
+      if (resolved === null) {
+        throw Object.assign(new Error("spawn npm ENOENT"), { code: "ENOENT" });
+      }
+      output = execFileSync(resolved.command, resolved.args, {
+        ...options,
+        env: resolved.env ?? process.env,
+        windowsVerbatimArguments: resolved.verbatim,
+      });
+    } else {
+      output = execFileSync("npm", args, options);
+    }
     return output.trim() === "" ? null : output;
   } catch (error) {
     if (isMissingDistTag(error)) return null;

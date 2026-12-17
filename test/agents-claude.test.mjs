@@ -131,11 +131,15 @@ describe("claude denied tools", () => {
 describe("claude subprocess credential scrubbing", () => {
   const SCRUB_KEY = "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB";
 
-  test("subprocessScrubSupported needs bubblewrap on Linux only", () => {
+  test("subprocessScrubSupported needs bubblewrap on Linux only", (t) => {
     assert.equal(subprocessScrubSupported("darwin", ""), true);
     assert.equal(subprocessScrubSupported("win32", ""), true);
     assert.equal(subprocessScrubSupported("linux", ""), false);
 
+    if (process.platform === "win32") {
+      t.skip("native Windows cannot emulate Linux chmod/access(X_OK) executable-bit checks");
+      return;
+    }
     const dir = mkdtempSync(join(process.env.AIAND_HOME, "scrub-support-"));
     const bwrap = join(dir, "bwrap");
     try {
@@ -148,11 +152,16 @@ describe("claude subprocess credential scrubbing", () => {
     }
   });
 
-  test("claudeSandboxSupported detects supported platforms and both Linux dependencies", () => {
+  test("claudeSandboxSupported detects supported platforms and both Linux dependencies", (t) => {
     assert.equal(claudeSandboxSupported("darwin", ""), true);
     assert.equal(claudeSandboxSupported("win32", ""), false);
     assert.equal(claudeSandboxSupported("linux", ""), false);
+    assert.equal(claudeSandboxSupported("freebsd", ""), false);
 
+    if (process.platform === "win32") {
+      t.skip("native Windows cannot emulate Linux chmod/access(X_OK) executable-bit checks");
+      return;
+    }
     const dir = mkdtempSync(join(process.env.AIAND_HOME, "sandbox-support-"));
     const bwrap = join(dir, "bwrap");
     const socat = join(dir, "socat");

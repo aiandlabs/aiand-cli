@@ -40,22 +40,24 @@ const AGENTS = [
 
 const COMMAND = fileURLToPath(new URL("../scripts/agent-release-channels.mjs", import.meta.url));
 
-function runCommand(t, agent, channel, { mode = "available", version } = {}) {
+function runCommand(t, agent, channel, { mode = "available", version, stubNpm = true } = {}) {
   const root = mkdtempSync(join(tmpdir(), "aiand-agent-release-channels-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const bin = join(root, "bin");
   const home = join(root, "home");
+  const userProfile = join(root, "user-profile");
   const aiandHome = join(root, "aiand-home");
   const config = join(root, "config");
   const cache = join(root, "npm-cache");
-  for (const directory of [home, aiandHome, config, cache]) {
+  for (const directory of [home, userProfile, aiandHome, config, cache]) {
     mkdirSync(directory, { recursive: true });
   }
   const argsPath = join(root, "npm-args");
-  plantStub(
-    bin,
-    "npm",
-    `printf '%s\\n' "$@" > "$AIAND_TEST_NPM_ARGS"
+  if (stubNpm) {
+    plantStub(
+      bin,
+      "npm",
+      `printf '%s\\n' "$@" > "$AIAND_TEST_NPM_ARGS"
 if [ "$AIAND_TEST_NPM_MODE" = "failure" ]; then
   printf '%s\\n' "npm error simulated registry failure" >&2
   exit 2
@@ -72,21 +74,33 @@ case "$2" in
   "@github/copilot@prerelease") printf '%s\\n' "1.0.125-0" ;;
   *) printf '%s\\n' "unexpected npm arguments: $*" >&2; exit 9 ;;
 esac`,
-  );
+    );
+  }
+  // The allow-list keeps host credentials, profiles and npm settings out. Native
+  // Windows Node and cmd.exe still need the host's real SystemRoot to start.
+  const env = {
+    ...harnessEnv(),
+    HOME: home,
+    USERPROFILE: userProfile,
+    AIAND_HOME: aiandHome,
+    AIAND_CONFIG_DIR: config,
+    npm_config_cache: cache,
+    npm_config_registry: "http://127.0.0.1:9/",
+    npm_config_offline: "true",
+    PATH: hermeticPath(bin),
+    AIAND_TEST_NPM_ARGS: argsPath,
+    AIAND_TEST_NPM_MODE: mode,
+    ...(process.platform === "win32" ? { SystemRoot: process.env.SystemRoot } : {}),
+  };
+  assert.equal(env.AIAND_API_KEY, undefined);
+  assert.equal(env.AIAND_PROFILE, undefined);
+  if (process.platform === "win32") {
+    assert.ok(env.SystemRoot);
+    assert.equal(env.SystemRoot, process.env.SystemRoot);
+  }
   const result = spawnSync(process.execPath, [COMMAND, agent, channel], {
     encoding: "utf8",
-    env: {
-      ...harnessEnv(),
-      HOME: home,
-      AIAND_HOME: aiandHome,
-      AIAND_CONFIG_DIR: config,
-      npm_config_cache: cache,
-      npm_config_registry: "http://127.0.0.1:9/",
-      npm_config_offline: "true",
-      PATH: hermeticPath(bin),
-      AIAND_TEST_NPM_ARGS: argsPath,
-      AIAND_TEST_NPM_MODE: mode,
-    },
+    env,
   });
   assert.equal(result.error, undefined);
   const npmArgs = existsSync(argsPath) ? readFileSync(argsPath, "utf8").trim().split("\n") : null;
@@ -201,6 +215,16 @@ test("the command prints the resolved version without host or network access", (
   assert.equal(failure.result.stdout, "");
   assert.match(failure.result.stderr, /simulated registry failure/i);
   assert.deepEqual(failure.npmArgs, ["view", "@earendil-works/pi-coding-agent@latest", "version"]);
+});
+
+test("the command fails when npm cannot be resolved", (t) => {
+  const { result, npmArgs } = runCommand(t, "pi", "latest", { stubNpm: false });
+  assert.notEqual(result.status, 0);
+  assert.equal(result.stdout, "");
+  assert.match(result.stderr, /agent-release-channels:/);
+  assert.match(result.stderr, /npm/);
+  assert.match(result.stderr, /ENOENT/);
+  assert.equal(npmArgs, null);
 });
 
 test("the Copilot command resolves stable from the adapter pin without invoking npm", (t) => {
