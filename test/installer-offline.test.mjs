@@ -84,6 +84,19 @@ test(`installers do not${" ship"} AIAND_INSTALL_POLICY_PATH`, () => {
   }
 });
 
+function symlinkOrSkip(t, target, path, type) {
+  try {
+    symlinkSync(target, path, type);
+    return true;
+  } catch (error) {
+    if (process.platform === "win32" && (error.code === "EPERM" || error.code === "EACCES")) {
+      t.skip("creating a symlink requires a privilege on Windows");
+      return false;
+    }
+    throw error;
+  }
+}
+
 const replaceOnce = (source, before, replacement) => {
   assert.equal(source.split(before).length, 2, `expected one fixture replacement: ${before}`);
   return source.replace(before, replacement);
@@ -866,7 +879,7 @@ test("offline bundles: one per platform, each checked against the release", () =
   }
 });
 
-test("offline bundles start from an empty output directory", () => {
+test("offline bundles start from an empty output directory", (t) => {
   const c = caseDir();
   try {
     const release = stageRelease(c.dir, "9.8.5");
@@ -876,7 +889,7 @@ test("offline bundles start from an empty output directory", () => {
     writeFileSync(join(out, "nested", "file"), "x\n");
     const outside = join(c.dir, "outside.txt");
     writeFileSync(outside, "kept\n");
-    symlinkSync(outside, join(out, "link"));
+    if (!symlinkOrSkip(t, outside, join(out, "link"), "file")) return;
     const built = buildOfflineBundles(release, out);
     // Only what this run wrote is there to publish; a link's target is untouched.
     assert.deepEqual(
@@ -893,7 +906,7 @@ test("offline bundles start from an empty output directory", () => {
     writeFileSync(join(release, "offline", "keep"), "x\n");
     assert.throws(() => buildOfflineBundles(release, join(release, "offline")), refused);
     assert.throws(() => buildOfflineBundles(release, join(release, "new", "offline")), refused);
-    symlinkSync(release, join(c.dir, "via-link"));
+    if (!symlinkOrSkip(t, release, join(c.dir, "via-link"), "dir")) return;
     assert.throws(() => buildOfflineBundles(release, join(c.dir, "via-link", "offline")), refused);
     assert.ok(existsSync(join(release, "offline", "keep")), "nothing in the release is touched");
     assert.equal(existsSync(join(release, "new")), false);
@@ -904,7 +917,7 @@ test("offline bundles start from an empty output directory", () => {
   }
 });
 
-test("offline bundles refuse a release whose files do not match its SHA256SUMS", () => {
+test("offline bundles refuse a release whose files do not match its SHA256SUMS", (t) => {
   const c = caseDir();
   try {
     const release = stageRelease(c.dir, "9.8.6");
@@ -929,7 +942,7 @@ test("offline bundles refuse a release whose files do not match its SHA256SUMS",
       /unexpected release asset: stray\.txt/,
     );
     const linked = stageRelease(c.dir, "9.8.9");
-    symlinkSync(linked, join(c.dir, "linked-release"));
+    if (!symlinkOrSkip(t, linked, join(c.dir, "linked-release"), "dir")) return;
     assert.throws(
       () => buildOfflineBundles(join(c.dir, "linked-release"), join(c.dir, "out-link")),
       /symbolic links/,
