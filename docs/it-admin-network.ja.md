@@ -320,7 +320,7 @@ unofficial-builds.nodejs.org
 
 | 順序 | 設定 | aiand の読み取り元 |
 | --- | --- | --- |
-| 1 | 管理ポリシーの `proxyPac`: PAC の URL、または WPAD を使う `auto` | `/etc/aiand/policy.json`, `/Library/Managed Preferences/com.aiand.cli.plist`, `HKLM\Software\Policies\aiand\cli` / `HKCU\Software\Policies\aiand\cli` (REG_SZ) |
+| 1 | 管理ポリシーの `proxyPac`: PAC の URL、または WPAD を使う `auto` | `/etc/aiand/policy.json`, `/Library/Managed Preferences/<username>/com.aiand.cli.plist`, `/Library/Managed Preferences/com.aiand.cli.plist`, `HKLM\Software\Policies\aiand\cli` / `HKCU\Software\Policies\aiand\cli` (REG_SZ) |
 | 2 | `AIAND_PROXY_PAC`: PAC の URL、または WPAD を使う `auto` | 環境変数 |
 | 3 | Windows のプロキシ設定: 設定を自動的に検出する (WPAD)、自動構成スクリプト、プロキシサーバーとその例外の順 | グループポリシー (`Software\Policies\Microsoft\Windows\CurrentVersion\Internet Settings`) をユーザーごとのインターネット設定より優先します。`ProxySettingsPerUser` が 0 の場合はコンピューター全体の設定を使います。その次に WinHTTP のプロキシ (`netsh winhttp set proxy`) |
 | 4 | macOS のプロキシ設定: プロキシの自動検出、自動プロキシ構成の URL、HTTP / HTTPS プロキシとその例外 | `scutil --proxy` (使用中のネットワークサービスの設定) |

@@ -12,6 +12,8 @@ import { configDir, configPath, credentialsPath } from "../dist/config.js";
 import {
   LINUX_POLICY_PATH,
   MACOS_POLICY_PATH,
+  MACOS_USER_POLICY_PATH,
+  readMacOSPolicy,
   WINDOWS_MACHINE_POLICY_KEY,
   WINDOWS_USER_POLICY_KEY,
 } from "../dist/policy.js";
@@ -908,6 +910,10 @@ const stablePathManifest = [
   },
   { key: "managed-policy.windows-user", path: "HKCU\\Software\\Policies\\aiand\\cli" },
   { key: "managed-policy.windows-machine", path: "HKLM\\Software\\Policies\\aiand\\cli" },
+  {
+    key: "managed-policy.macos-user",
+    path: "/Library/Managed Preferences/<username>/com.aiand.cli.plist",
+  },
 ];
 
 /** @param {string} key */
@@ -1009,6 +1015,33 @@ const pathOwners = {
     path: WINDOWS_MACHINE_POLICY_KEY,
     check: () =>
       assert.equal(documentedPath("managed-policy.windows-machine"), WINDOWS_MACHINE_POLICY_KEY),
+  },
+  "managed-policy.macos-user": {
+    path: MACOS_USER_POLICY_PATH,
+    check: async () => {
+      const effectiveUserPath = "/Library/Managed Preferences/alice/com.aiand.cli.plist";
+      assert.equal(
+        MACOS_USER_POLICY_PATH,
+        "/Library/Managed Preferences/<username>/com.aiand.cli.plist",
+      );
+      const inspected = [];
+      const loaded = await readMacOSPolicy({
+        userInfo: () => ({ username: "alice" }),
+        fileSystem: {
+          lstat(path) {
+            assert.ok(
+              path === effectiveUserPath || path === MACOS_POLICY_PATH,
+              `hermetic filesystem received an unexpected path: ${path}`,
+            );
+            inspected.push(path);
+            throw Object.assign(new Error("not found"), { code: "ENOENT" });
+          },
+        },
+        run: async () => assert.fail("plutil must not run for absent policy files"),
+      });
+      assert.deepEqual(loaded, { settings: {}, sources: {} });
+      assert.deepEqual(inspected, [effectiveUserPath, MACOS_POLICY_PATH]);
+    },
   },
 };
 

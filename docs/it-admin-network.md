@@ -320,7 +320,7 @@ When none of the proxy variables above is set, `aiand` uses the proxy that the o
 
 | Order | Setting | Where aiand reads it |
 | --- | --- | --- |
-| 1 | Managed policy `proxyPac`: a PAC URL, or `auto` for WPAD | `/etc/aiand/policy.json`, `/Library/Managed Preferences/com.aiand.cli.plist`, `HKLM\Software\Policies\aiand\cli` / `HKCU\Software\Policies\aiand\cli` (REG_SZ) |
+| 1 | Managed policy `proxyPac`: a PAC URL, or `auto` for WPAD | `/etc/aiand/policy.json`, `/Library/Managed Preferences/<username>/com.aiand.cli.plist`, `/Library/Managed Preferences/com.aiand.cli.plist`, `HKLM\Software\Policies\aiand\cli` / `HKCU\Software\Policies\aiand\cli` (REG_SZ) |
 | 2 | `AIAND_PROXY_PAC`: a PAC URL, or `auto` for WPAD | The environment |
 | 3 | Windows proxy settings: automatic detection (WPAD), the automatic configuration script, then the proxy server and its exceptions | Group Policy (`Software\Policies\Microsoft\Windows\CurrentVersion\Internet Settings`) over the per-user Internet Settings, or the machine-wide ones when `ProxySettingsPerUser` is 0; then the WinHTTP proxy (`netsh winhttp set proxy`) |
 | 4 | macOS proxy settings: auto proxy discovery, the automatic proxy configuration URL, the HTTP and HTTPS proxies and their exceptions | `scutil --proxy`, the active network service's settings |
