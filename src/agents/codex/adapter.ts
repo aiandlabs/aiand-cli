@@ -218,10 +218,15 @@ const OWNED_KEYS = new Map<string, Set<string>>([
   ["analytics", new Set(Object.keys(ANALYTICS))],
 ]);
 
-const KEY_LINE = /^\s*([A-Za-z0-9_-]+)\s*=/;
+const KEY_LINE = /^\s*([A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*')\s*=/;
 
 function ownedKey(table: string, line: string): string | null {
-  const key = KEY_LINE.exec(line)?.[1];
+  const raw = KEY_LINE.exec(line)?.[1];
+  const key = raw?.startsWith('"')
+    ? (JSON.parse(raw) as string)
+    : raw?.startsWith("'")
+      ? raw.slice(1, -1)
+      : raw;
   return key !== undefined && OWNED_KEYS.get(table)?.has(key) ? key : null;
 }
 
