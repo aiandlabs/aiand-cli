@@ -1735,6 +1735,16 @@ INSERT INTO model_providers (id, name, type, settings_json) VALUES ('user-1', 'm
     JSON.stringify(launcherOnly) === JSON.stringify(["sakana"]),
     JSON.stringify(launcherOnly),
   );
+  if (process.platform === "win32") {
+    for (const command of ["sakana", "run-agent sakana"]) {
+      const result = cliOrNull(`--lang en ${command}`);
+      check(
+        `${command} reports the supported platforms on native Windows`,
+        !result.ok && result.err.includes("Sakana Code requires macOS or Linux"),
+        result.err.trim(),
+      );
+    }
+  }
 
   // --- uninstall (offline: fake launcher + fake checkout) ---------------------
   if (process.platform !== "win32") {

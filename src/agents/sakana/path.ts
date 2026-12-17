@@ -19,7 +19,16 @@ function canonical(path: string): string | undefined {
 // Sakana runs Git before asking about project trust. Exclude project tools
 // from the whole launch, including aiand's binary and keychain lookups.
 export async function withLaunchPath(args: string[], launch: () => Promise<void>): Promise<void> {
-  if (process.platform === "win32") return launch();
+  // Sakana ships for macOS and Linux. Stop before binary lookup or sign-in
+  // on native Windows, where these PATH and symlink rules do not apply.
+  if (process.platform === "win32") {
+    throw new CliError(
+      msg(
+        "Sakana Code requires macOS or Linux. Native Windows is unsupported.",
+        "Sakana Code には macOS または Linux が必要です。Windows 版はありません。",
+      ),
+    );
+  }
   const { values } = takeFlagValues(args, ["-C", "--cwd", "--cd"]);
   for (const arg of args) {
     if (/^-C[^=]/.test(arg)) values.push(arg.slice(2));

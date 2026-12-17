@@ -1,7 +1,7 @@
 // Run the real Sakana Code CLI against the loopback gateway. No account needed.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { auditRequestLog, startSmokeDouble } from "./smoke-double.mjs";
@@ -17,12 +17,14 @@ const toolCall = {
 
 for (const mode of ["read-only", "workspace-write"]) {
   const home = mkdtempSync(join(tmpdir(), "aiand-sakana-smoke-"));
+  const workspace = join(home, "project");
   const logPath = join(home, "requests.jsonl");
-  const output = join(home, "answer.txt");
+  const output = join(workspace, "answer.txt");
   const model = "zai-org/glm-5.3";
   const key = "sk-smoke-sakana";
   let gateway;
   try {
+    mkdirSync(workspace);
     gateway = await startSmokeDouble(home, { logPath, logAuthorization: true, toolCall });
     execFileSync(
       process.execPath,
@@ -39,7 +41,7 @@ for (const mode of ["read-only", "workspace-write"]) {
         "Say hi",
       ],
       {
-        cwd: home,
+        cwd: workspace,
         env: {
           PATH: process.env.PATH,
           HOME: home,
@@ -63,6 +65,15 @@ for (const mode of ["read-only", "workspace-write"]) {
     assert.equal(requests.length, 2);
     assert.match(requests[1].toolOutput, /credentials_absent/);
     assert.equal(readFileSync(output, "utf8").trim(), `echo:${model}:effort=max`);
+    // The temporary SAKANA_HOME has been removed. The transcript should
+    // still be in the project, separate from the user's session index.
+    const sessions = join(workspace, ".sakana", "sessions");
+    const transcript = readdirSync(sessions).find(
+      (name) => name.endsWith(".jsonl") && !name.endsWith(".events.jsonl"),
+    );
+    assert.ok(transcript, "missing workspace transcript after exit");
+    assert.match(readFileSync(join(sessions, transcript), "utf8"), /Say hi/);
+    console.log(`PASS Sakana Code keeps the ${mode} transcript in the workspace after exit`);
     console.log(
       `PASS Sakana Code uses the ai& model and effort and keeps the key out of ${mode} shell commands`,
     );

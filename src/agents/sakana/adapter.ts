@@ -172,14 +172,14 @@ export const sakanaAdapter: AgentAdapter = {
             "SAKANA_HOME の作成先が Git リポジトリ内のため、セッション名とプロジェクトの信頼設定は終了時に削除されます。",
           ),
         ]);
-      } else if (process.platform !== "win32") {
+      } else {
         await mkdir(home, { recursive: true, mode: 0o700 });
         for (const name of SESSION_FILES) {
           await symlink(join(home, name), join(overlay.dir, name));
         }
+        const skills = join(home, "skills");
+        if (existsSync(skills)) await symlink(skills, join(overlay.dir, "skills"));
       }
-      const skills = home && join(home, "skills");
-      if (skills && existsSync(skills)) await symlink(skills, join(overlay.dir, "skills"));
       if (interactive && isInteractive() && process.platform === "darwin") {
         printNotes([
           msg(

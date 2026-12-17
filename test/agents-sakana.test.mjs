@@ -16,6 +16,7 @@ import { run } from "../dist/commands/run-agent.js";
 import { saveConfig, saveCredential } from "../dist/config.js";
 import {
   assertMode,
+  asWin32,
   CLOSED_URL,
   catalogModel,
   cliEnv,
@@ -83,7 +84,18 @@ function fixture(baseUrl = CLOSED_URL) {
   };
 }
 
-test("native Sakana help and version run without a login or session setup", async () => {
+const sessionTest = process.platform === "win32" ? test.skip : test;
+
+test("native Windows stops before Sakana can look up executables or open a session", async () => {
+  await asWin32(async () => {
+    const unexpected = async () => assert.fail("entered the launch callback");
+    for (const args of [[], ["--", "--help"], ["exec", "hello"], ["resume", "--last"]]) {
+      await assert.rejects(run(["sakana", ...args], unexpected), /Sakana Code.*macOS or Linux/);
+    }
+  });
+});
+
+sessionTest("native Sakana help and version run without a login or session setup", async () => {
   const { env, read } = fixture();
   for (const flag of ["--version", "-V", "--help", "-h"]) {
     const { code, stdout, stderr } = await runCli(["sakana", "--", flag], {
@@ -114,7 +126,7 @@ test("native Sakana help and version run without a login or session setup", asyn
   });
 });
 
-test("leading aiand flags stay out of Sakana help and resume after --", async () => {
+sessionTest("leading aiand flags stay out of Sakana help and resume after --", async () => {
   const { env, read } = fixture();
   const args = ["--json", "--profile", "work", "--lang=en", "run-agent", "sakana", "--"];
   const help = await runCli([...args, "--help"], {
@@ -131,7 +143,7 @@ test("leading aiand flags stay out of Sakana help and resume after --", async ()
   assert.deepEqual(read().args, ["--no-web-search", "exec", "--json", "hello"]);
 });
 
-test("Sakana never creates or reads a persistent home in a Git work tree", async () => {
+sessionTest("Sakana never creates or reads a persistent home in a Git work tree", async () => {
   const { env } = fixture();
   const repo = join(dirname(env.SAKANA_HOME), "project");
   mkdirSync(join(repo, ".git"), { recursive: true });
@@ -152,7 +164,6 @@ test("Sakana never creates or reads a persistent home in a Git work tree", async
     writeFileSync(join(home, "providers.json"), "{not valid JSON");
     await assert.rejects(sakanaAdapter.sessionLaunch(input), /git repository/i);
   });
-  if (process.platform === "win32") return;
   mkdirSync(env.SAKANA_HOME);
   for (const name of ["sessions.db", "trusted_repos.json", "config.toml", "providers.json"]) {
     const dir = mkdtempSync(join(env.SAKANA_HOME, "case-"));
@@ -167,9 +178,7 @@ test("Sakana never creates or reads a persistent home in a Git work tree", async
   }
 });
 
-test("a first launch can create a linked state file outside Git", {
-  skip: process.platform === "win32",
-}, async () => {
+sessionTest("a first launch can create a linked state file outside Git", async () => {
   const { env } = fixture();
   const home = env.SAKANA_HOME;
   mkdirSync(home);
@@ -195,9 +204,7 @@ test("a first launch can create a linked state file outside Git", {
   });
 });
 
-test("Sakana reports circular links and missing parent directories", {
-  skip: process.platform === "win32",
-}, async () => {
+sessionTest("Sakana reports circular links and missing parent directories", async () => {
   const { env } = fixture();
   mkdirSync(env.SAKANA_HOME);
   const input = { catalog: [catalogModel("one")], apiKey: FAKE_API_KEY };
@@ -225,9 +232,7 @@ test("an unreadable Sakana home gives a normal CLI error", {
   }
 });
 
-test("Sakana checks both home directories even when every file links outside Git", {
-  skip: process.platform === "win32",
-}, async () => {
+sessionTest("Sakana checks both homes even when all files link outside Git", async () => {
   const { env } = fixture();
   const repo = join(dirname(env.SAKANA_HOME), "project");
   mkdirSync(join(repo, ".git"), { recursive: true });
@@ -250,7 +255,7 @@ test("Sakana checks both home directories even when every file links outside Git
   });
 });
 
-test("bare open uses the signed-in catalog, isolates routing and cleans up on failure", async () => {
+sessionTest("bare open uses the signed-in catalog and cleans up on failure", async () => {
   await withMockGateway(async ({ url }) => {
     const base = `${url}/stub/org-allowlist-catalog`;
     const { env, read } = fixture(base);
@@ -285,7 +290,7 @@ test("bare open uses the signed-in catalog, isolates routing and cleans up on fa
   });
 });
 
-test("only headless sessions can run with a device model allowlist", async () => {
+sessionTest("only headless sessions can run with a device model allowlist", async () => {
   const { env, read } = fixture();
   seedCatalogCache(env.AIAND_CONFIG_DIR, {
     models: [
@@ -330,7 +335,7 @@ test("only headless sessions can run with a device model allowlist", async () =>
   assert.equal(existsSync(result.home), false);
 });
 
-test("Sakana picker efforts are plain labels with the published default first", async () => {
+sessionTest("Sakana picker efforts are plain labels with the published default first", async () => {
   const { env, read } = fixture();
   const high = "\u001b[1mhigh\u001b[0m";
   seedCatalogCache(env.AIAND_CONFIG_DIR, {
@@ -349,9 +354,7 @@ test("Sakana picker efforts are plain labels with the published default first", 
   assert.deepEqual(overrides.two.reasoning_efforts, []);
 });
 
-test("profile default and skills survive a session without importing credentials or saved picks", {
-  skip: process.platform === "win32",
-}, async () => {
+sessionTest("Sakana keeps the profile default and skills separate from saved picks", async () => {
   const { env } = fixture();
   const home = env.SAKANA_HOME;
   mkdirSync(join(home, "skills"), { recursive: true });
@@ -403,7 +406,7 @@ test("profile default and skills survive a session without importing credentials
   });
 });
 
-test("Sakana opens and runs scripts with the saved login without asking for the key again", async () => {
+sessionTest("Sakana opens and runs scripts with the saved login without a prompt", async () => {
   await withMockGateway(async ({ url }) => {
     const { env, read } = fixture(url);
     const signedIn = cliEnv({
@@ -443,7 +446,7 @@ test("Sakana opens and runs scripts with the saved login without asking for the 
   });
 });
 
-test("switching profiles during key refresh keeps the original catalog and endpoint", async () => {
+sessionTest("a profile switch during refresh keeps the catalog and endpoint", async () => {
   const { env, read } = fixture();
   const profiles = {
     work: { apiUrl: CLOSED_URL, authUrl: CLOSED_URL },
@@ -482,9 +485,7 @@ test("switching profiles during key refresh keeps the original catalog and endpo
   });
 });
 
-test("Sakana and its startup helpers skip project executables on PATH", {
-  skip: process.platform === "win32",
-}, async () => {
+sessionTest("Sakana and its startup helpers skip project executables on PATH", async () => {
   const { env, read } = fixture();
   seedCatalogCache(env.AIAND_CONFIG_DIR);
   const cwd = mkdtempSync(join(box.dir, "cwd-"));
@@ -504,9 +505,7 @@ test("Sakana and its startup helpers skip project executables on PATH", {
   }
 });
 
-test("Sakana reads a saved login only through the system keychain helper", {
-  skip: process.platform === "win32",
-}, async () => {
+sessionTest("Sakana reads a saved login only through the system keychain helper", async () => {
   await withMockGateway(async ({ url }) => {
     const { env, read, capture } = fixture(url);
     const trusted = join(dirname(capture), "trusted");
@@ -549,7 +548,7 @@ test("resume guidance preserves the account without printing the key", async () 
   });
 });
 
-test("a scoped agent home also protects the native provider's key", async () => {
+sessionTest("a scoped agent home also protects the native provider's key", async () => {
   const { env, read } = fixture();
   seedCatalogCache(env.AIAND_CONFIG_DIR);
   const home = join(env.SAKANA_HOME, "native");
@@ -590,7 +589,7 @@ test("a scoped agent home also protects the native provider's key", async () => 
   assert.equal(existsSync(join(project, ".sakana")), false);
 });
 
-test("a Sakana session leaves tool manifests out and keeps unrelated settings", async () => {
+sessionTest("a Sakana session leaves tool manifests out and keeps unrelated settings", async () => {
   const { env } = fixture();
   const home = env.SAKANA_HOME;
   mkdirSync(home);
@@ -664,7 +663,7 @@ test("multiline component strings cannot hide the next table's tool manifests", 
   }
 });
 
-test("invalid provider settings stop launch before other providers' keys could leak", async () => {
+sessionTest("invalid provider settings stop launch before sharing other keys", async () => {
   const { env, capture } = fixture();
   seedCatalogCache(env.AIAND_CONFIG_DIR);
   mkdirSync(env.SAKANA_HOME);
@@ -675,7 +674,7 @@ test("invalid provider settings stop launch before other providers' keys could l
   assert.equal(existsSync(capture), false);
 });
 
-test("missing binary gives the official install hint before sign-in", async () => {
+sessionTest("missing binary gives the official install hint before sign-in", async () => {
   const { code, stderr } = await runCli(["sakana"], { env: cliEnv({ PATH: hermeticPath() }) });
   assert.equal(code, 127);
   assert.match(stderr, /https:\/\/dl\.code\.sakana\.ai\/cli\/install\.sh/);
@@ -705,7 +704,7 @@ test("session-only help, status and init do not offer permanent setup", async ()
   assert.equal(existsSync(capture), false);
 });
 
-test("unknown models, offline without a scoped cache, and account or install commands never start Sakana", async () => {
+sessionTest("bad models, missing offline data and account commands block launch", async () => {
   const { env, capture } = fixture();
   const cli = (...args) => runCli(["sakana", ...args], { env: cliEnv(env) });
   seedCatalogCache(env.AIAND_CONFIG_DIR, { skipScoped: true });
