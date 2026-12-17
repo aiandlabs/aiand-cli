@@ -985,6 +985,36 @@ sessionTest(
   },
 );
 
+sessionTest("Sakana validates each editor flag after a complete executable name", async () => {
+  const { env } = fixture();
+  const bin = join(dirname(env.SAKANA_HOME), "editors");
+  mkdirSync(bin);
+  const personal = join(bin, "my editor");
+  writeFileSync(personal, "", { mode: 0o700 });
+  writeFileSync(join(bin, "edit"), "", { mode: 0o700 });
+  const options = Array.from({ length: 128 }, (_, i) => `--option-${i}`).join("\t");
+  const allowed = {
+    EDITOR: `  edit\t-w  ${options}  `,
+    VISUAL: `'${personal}' --wait\t--reuse-window`,
+  };
+  for (const invalid of [
+    "edit -",
+    "edit --wait file.md",
+    "edit -w --reuse-window file.md",
+    `"${personal}"-w`,
+    "edit --wait\n",
+  ]) {
+    await withEnv({ ...env, ...allowed, PATH: bin, GIT_EDITOR: invalid }, async () => {
+      await sakanaAdapter.withLaunchPath([], async () => {
+        assert.equal(process.env.EDITOR, allowed.EDITOR);
+        assert.equal(process.env.VISUAL, allowed.VISUAL);
+        assert.equal(process.env.GIT_EDITOR, undefined);
+      });
+      assert.equal(process.env.GIT_EDITOR, invalid);
+    });
+  }
+});
+
 sessionTest("Sakana respects editor lookup order and Git's noninteractive setting", async () => {
   const { env } = fixture();
   const base = dirname(env.SAKANA_HOME);

@@ -52,13 +52,15 @@ function executable(file: string): boolean {
 // executable with simple flags (e.g. code --wait) without interpreting
 // shell expressions or letting a relative path select a project tool.
 function editorAllowed(value: string, dirs: string[], allowed: (dir: string) => boolean): boolean {
-  const match =
-    /^[ \t]*(?:"([^"$\x60\\\r\n]+)"|'([^'\r\n]+)'|([\w./@+-]+))(?:[ \t]+--?[\w-]+)*[ \t]*$/.exec(
-      value,
-    );
-  const bin = match?.[1] ?? match?.[2] ?? match?.[3];
+  const match = /^[ \t]*(?:"([^"$\x60\\\r\n]+)"|'([^'\r\n]+)'|([\w./@+-]+))(?=[ \t]|$)/.exec(value);
+  if (!match) return false;
+  const bin = match[1] ?? match[2] ?? match[3];
   if (!bin) return false;
   if (!isAbsolute(bin) && !/^\w[\w.+-]*$/.test(bin)) return false;
+  // Split once so a later argument cannot make the parser retry earlier flags.
+  for (const flag of value.slice(match[0].length).split(/[ \t]+/)) {
+    if (flag && !/^-[\w-]+$/.test(flag)) return false;
+  }
   // Match the shell's first executable. A link in a personal bin directory
   // can still point into the project even when its parent is allowed.
   const candidates = isAbsolute(bin) ? [bin] : dirs.map((dir) => join(dir, bin));
