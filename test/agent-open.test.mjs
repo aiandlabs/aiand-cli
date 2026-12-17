@@ -105,7 +105,19 @@ describe("aiand <agent> opens the agent", () => {
     const userPolicy = "HKCU\\Software\\Policies\\aiand\\cli";
     const machinePolicy = "HKLM\\Software\\Policies\\aiand\\cli";
     const machineOutput = `\r\n${machinePolicy}\r\n    telemetry    REG_DWORD    0x0\r\n`;
-    plantStub(localBin, "opencode", CAPTURE_STUB);
+    if (process.platform === "win32") {
+      plantWindowsTools(localBin, {
+        "opencode.exe": `
+const fs = await import("node:fs");
+const capture = process.env.AIAND_CAPTURE;
+fs.writeFileSync(capture + ".env", Object.entries(process.env).map(([key, value]) => key + "=" + value).join("\\n") + "\\n");
+fs.writeFileSync(capture + ".args", process.argv.slice(2).join("\\n") + "\\n");
+process.exit(42);
+`,
+      });
+    } else {
+      plantStub(localBin, "opencode", CAPTURE_STUB);
+    }
     plantWindowsTools(sysroot, {
       "System32/reg.exe": `
 const hive = process.argv[3];
@@ -116,6 +128,19 @@ if (hive === ${JSON.stringify(machinePolicy)}) {
 }
 process.exit(2);
 `,
+      ...(process.platform === "win32"
+        ? {
+            "System32/whoami.exe": `
+process.stdout.write('"host\\\\me","S-1-5-21-111-222-333-1001"\\r\\n');
+`,
+            "System32/icacls.exe": `
+const [target, ...args] = process.argv.slice(2);
+if (args.length === 0) {
+  process.stdout.write(target + " S-1-5-21-111-222-333-1001:(OI)(CI)(F)\\r\\n\\r\\n");
+}
+`,
+          }
+        : {}),
     });
     const preload = `--import=${
       pathToFileURL(join(import.meta.dirname, "fake-platform.mjs")).href
@@ -131,6 +156,7 @@ process.exit(2);
       HOME: state.home,
       NODE_OPTIONS: [process.env.NODE_OPTIONS, preload].filter(Boolean).join(" "),
       NO_COLOR: "1",
+      ...(process.platform === "win32" ? { PATHEXT: ".EXE" } : {}),
       PATH: hermeticPath(localBin, dirname(process.execPath), "/usr/bin", "/bin"),
       USERPROFILE: state.home,
       OPENCODE_CONFIG_CONTENT: undefined,
@@ -194,7 +220,19 @@ process.exit(2);
     ].join("\n");
     writeFileSync(modelsPath, userModels);
     writeFileSync(configPath, userConfig);
-    plantStub(localBin, "omp", CAPTURE_STUB);
+    if (process.platform === "win32") {
+      plantWindowsTools(localBin, {
+        "omp.exe": `
+const fs = await import("node:fs");
+const capture = process.env.AIAND_CAPTURE;
+fs.writeFileSync(capture + ".env", Object.entries(process.env).map(([key, value]) => key + "=" + value).join("\\n") + "\\n");
+fs.writeFileSync(capture + ".args", process.argv.slice(2).join("\\n") + "\\n");
+process.exit(42);
+`,
+      });
+    } else {
+      plantStub(localBin, "omp", CAPTURE_STUB);
+    }
 
     const userPolicy = "HKCU\\Software\\Policies\\aiand\\cli";
     const machinePolicy = "HKLM\\Software\\Policies\\aiand\\cli";
@@ -212,6 +250,19 @@ if (hive === ${JSON.stringify(machinePolicy)}) {
 }
 process.exit(2);
 `,
+      ...(process.platform === "win32"
+        ? {
+            "System32/whoami.exe": `
+process.stdout.write('"host\\\\me","S-1-5-21-111-222-333-1001"\\r\\n');
+`,
+            "System32/icacls.exe": `
+const [target, ...args] = process.argv.slice(2);
+if (args.length === 0) {
+  process.stdout.write(target + " S-1-5-21-111-222-333-1001:(OI)(CI)(F)\\r\\n\\r\\n");
+}
+`,
+          }
+        : {}),
     });
     const preload = `--import=${
       pathToFileURL(join(import.meta.dirname, "fake-platform.mjs")).href
@@ -228,6 +279,7 @@ process.exit(2);
       HOME: state.home,
       NODE_OPTIONS: [process.env.NODE_OPTIONS, preload].filter(Boolean).join(" "),
       NO_COLOR: "1",
+      ...(process.platform === "win32" ? { PATHEXT: ".EXE" } : {}),
       PATH: hermeticPath(localBin, dirname(process.execPath), "/usr/bin", "/bin"),
       PI_CODING_AGENT_DIR: undefined,
       PI_CONFIG_DIR: undefined,
