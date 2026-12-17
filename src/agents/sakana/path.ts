@@ -16,6 +16,12 @@ function canonical(path: string): string | undefined {
   }
 }
 
+// A package runner can leave its project's tools on PATH after a change
+// of directory. Check the entry as written and through directory links.
+function isPackageBin(dir: string): boolean {
+  return basename(dir) === ".bin" && basename(dirname(dir)) === "node_modules";
+}
+
 // Sakana runs Git before asking about project trust. Exclude project tools
 // from the whole launch, including aiand's binary and keychain lookups.
 export async function withLaunchPath(args: string[], launch: () => Promise<void>): Promise<void> {
@@ -37,9 +43,9 @@ export async function withLaunchPath(args: string[], launch: () => Promise<void>
   const roots = new Set<string>();
   for (const path of [process.cwd(), ...values]) {
     const dir = canonical(path);
-    if (!dir || dir === home || dir === sep) continue;
+    if (!dir || dir === sep) continue;
     roots.add(dir);
-    // Package runners can put an ancestor's node_modules/.bin on PATH.
+    // A project can provide tools anywhere in its work tree.
     for (let root = dir; root !== home && root !== sep; root = dirname(root)) {
       if (existsSync(join(root, ".git"))) {
         roots.add(root);
@@ -52,9 +58,11 @@ export async function withLaunchPath(args: string[], launch: () => Promise<void>
     .split(delimiter)
     .filter((dir) => {
       const real = canonical(dir);
-      if (!real) return false;
+      if (!real || isPackageBin(dir) || isPackageBin(real)) return false;
       for (const root of roots) {
-        if (real === root || real.startsWith(root + sep)) return false;
+        // At home, exclude the directory itself but keep personal tools
+        // such as ~/.local/bin, where Sakana normally installs.
+        if (real === root || (root !== home && real.startsWith(root + sep))) return false;
       }
       return true;
     });

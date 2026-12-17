@@ -33,6 +33,7 @@ import {
   withTestEnv,
 } from "./helpers.mjs";
 
+const sakanaStub = 'exec node "$STUB_PATH" "$@"';
 const box = withTestEnv("aiand-sakana-test-", (dir) => {
   process.env.AIAND_HOME = join(dir, "home");
   process.env.AIAND_CONFIG_DIR = join(dir, "config");
@@ -57,7 +58,7 @@ writeFileSync(env.AIAND_CAPTURE, JSON.stringify({
 }));
 process.exitCode = Number(env.STUB_EXIT || 0);`,
   );
-  plantStub(join(dir, "bin"), "sakana", 'exec node "$STUB_PATH" "$@"');
+  plantStub(join(dir, "bin"), "sakana", sakanaStub);
 });
 
 function fixture(baseUrl = CLOSED_URL) {
@@ -574,6 +575,44 @@ sessionTest("Sakana and its startup helpers skip project executables on PATH", a
     const entries = read().path.split(delimiter);
     for (const dir of [cwd, bin, alias]) assert.ok(!entries.includes(dir), dir);
   }
+});
+
+sessionTest("Sakana drops package bins at home and keeps personal tools on PATH", async () => {
+  const { env, read } = fixture();
+  seedCatalogCache(env.AIAND_CONFIG_DIR);
+  const home = join(dirname(env.SAKANA_HOME), "home");
+  const personal = join(home, ".local", "bin");
+  plantStub(personal, "sakana", sakanaStub);
+  const project = join(dirname(home), "project");
+  mkdirSync(join(project, ".git"), { recursive: true });
+  const bin = join(project, "node_modules", ".bin");
+  const local = join(home, "node_modules", ".bin");
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(join(home, "node_modules"));
+  symlinkSync(personal, local);
+  const alias = join(home, "linked-bin");
+  symlinkSync(bin, alias);
+  const path = hermeticPath(
+    home,
+    bin,
+    local,
+    alias,
+    personal,
+    dirname(process.execPath),
+    "/usr/bin",
+    "/bin",
+  );
+  const result = await runCli(["sakana"], {
+    cwd: home,
+    env: cliEnv({ ...env, HOME: home, PATH: path }),
+  });
+  assert.equal(result.code, 0, result.stderr);
+  const entries = read().path.split(delimiter);
+  assert.deepEqual(
+    entries.filter((dir) => [home, bin, local, alias].includes(dir)),
+    [],
+  );
+  assert.ok(entries.includes(personal));
 });
 
 sessionTest("Sakana reads a saved login only through the system keychain helper", async () => {
