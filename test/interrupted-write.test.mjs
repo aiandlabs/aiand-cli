@@ -952,7 +952,7 @@ describe("every observed interruption has a complete-file and status oracle", ()
 test("ENOSPC during temporary-file writes preserves the old target and removes staging files", {
   timeout: 480_000,
 }, async () => {
-  for (const spec of [CODEX_SPEC, OPENCODE_SPEC, CLAUDE_SPEC, PI_SPEC, OMP_SPEC]) {
+  for (const spec of [CODEX_SPEC, OPENCODE_SPEC, CLAUDE_SPEC, PI_SPEC, OMP_SPEC, COPILOT_SPEC]) {
     for (const verb of ["on", "off"]) {
       const control = await recordControl(caseRoot(`${spec.id}-enospc-${verb}`), spec, verb);
       for (const entry of control.journal) {
