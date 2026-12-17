@@ -33,71 +33,84 @@ const tokens =
   /#[^\r\n]*|"""(?:\\[\s\S]|[^"\\]|"(?!""))*"{3,5}|'''(?:[^']|'(?!''))*'{3,5}|"(?:[^"\\]|\\.)*"|'[^'\r\n]*'|[\w-]+|\n|\S/g;
 const key = (token: string): string => (/^["']/.test(token) ? stringValue(token) : token);
 
-function isManifestList(path: string[]): boolean {
-  return (
-    path.length === 3 &&
-    path[0] === "runtime" &&
-    (path[1] === "wasm_tools" || path[1] === "middleware") &&
-    path[2] === "manifests"
-  );
+// Split on newlines in the document and on commas inside an inline table.
+// Strings (including multiline strings) and comments are single tokens.
+function* entries(text: string, inline: boolean): Generator<string> {
+  const separator = inline ? "," : "\n";
+  let depth = 0;
+  let start = 0;
+  for (const { 0: token, index } of text.matchAll(tokens)) {
+    if (token === "[" || token === "{") depth++;
+    else if (token === "]" || token === "}") depth--;
+    else if (depth === 0 && token === separator) {
+      // Keep each line ending verbatim. Rejoin only the retained inline fields.
+      yield text.slice(start, inline ? index : index + 1);
+      start = index + 1;
+    }
+  }
+  if (depth !== 0) unsupported();
+  if (inline || start < text.length) yield text.slice(start);
+}
+
+function readEntry(text: string) {
+  const keys: string[] = [];
+  let header = false;
+  let inValue = false;
+  let leadingEnd = 0;
+  let start = -1;
+  let end = -1;
+  for (const { 0: token, index } of text.matchAll(tokens)) {
+    if (token === "\n" && !keys.length) leadingEnd = index + 1;
+    if (token.startsWith("#") || token === "\n") continue;
+    if (inValue) {
+      if (start === -1) start = index;
+      end = index + token.length;
+    } else if (token === "=") inValue = true;
+    else if (token === "[") header = true;
+    else if (token !== "]" && token !== ".") keys.push(key(token));
+  }
+  return { keys, header, leadingEnd, start, end };
+}
+
+function withoutManifests(text: string, parent?: string[]): string {
+  const inline = parent !== undefined;
+  const kept: string[] = [];
+  let table = parent ?? [];
+  let comments = "";
+  for (const raw of entries(text, inline)) {
+    const { keys, header, leadingEnd, start, end } = readEntry(raw);
+    if (header) table = keys;
+    const path = header || !keys.length ? keys : [...table, ...keys];
+    const tools = path[0] === "runtime" && (path[1] === "wasm_tools" || path[1] === "middleware");
+    let output = raw;
+    if (tools && path[2] === "manifests") {
+      // [table], [[array.of.tables]] and dotted keys can define the same
+      // subtree. Drop its headers and fields, empty direct assignments.
+      if (header || path.length > 3) {
+        // A comment after a comma belongs to the preceding inline field.
+        comments += raw.slice(0, leadingEnd);
+        continue;
+      }
+      if (start === -1) unsupported();
+      output = `${raw.slice(0, start)}[]${raw.slice(end)}`;
+    } else if (
+      raw[start] === "{" &&
+      ((path.length === 1 && path[0] === "runtime") || (path.length === 2 && tools))
+    ) {
+      if (raw[end - 1] !== "}") unsupported();
+      const fields = withoutManifests(raw.slice(start + 1, end - 1), path);
+      output = `${raw.slice(0, start + 1)}${fields}${raw.slice(end - 1)}`;
+    }
+    kept.push(comments ? comments + output.replace(/^\r?\n/, "") : output);
+    comments = "";
+  }
+  return kept.join(inline ? "," : "") + comments;
 }
 
 // A session must not load executable extensions from an environment-selected
-// home. Empty the two manifest lists in the copy, preserving unrelated settings.
+// home. Only rewrite the temporary copy, leaving unrelated settings intact.
 export async function sessionConfig(home: string): Promise<string> {
   const text = await readTextIfExists(join(home, "config.toml"));
   if (!/manifests|\\[xuU]/.test(text)) return text;
-  let result = "";
-  let offset = 0;
-  let table: string[] = [];
-  const scopes: string[][] = [];
-  let path: string[] = [];
-  let header = false;
-  let inValue = false;
-  let arrayDepth = 0;
-  // Tokenize strings and line breaks together. Multiline TOML strings can
-  // end in four or five quotes, and newlines inside them are not boundaries.
-  for (const { 0: token, index } of text.matchAll(tokens)) {
-    if (token.startsWith("#")) continue;
-    if (arrayDepth > 0) {
-      if (token === "[") arrayDepth++;
-      if (token === "]") {
-        arrayDepth--;
-        if (!arrayDepth && isManifestList(path)) offset = index;
-      }
-      continue;
-    }
-    if (token === "\n") {
-      if (!scopes.length) {
-        header = false;
-        inValue = false;
-        path = [...table];
-      }
-    } else if (header) {
-      if (token !== "[" && token !== "]" && token !== ".") table.push(key(token));
-    } else if (token === "[" && !inValue) {
-      header = true;
-      table = [];
-    } else if (token === "[") {
-      arrayDepth++;
-      if (isManifestList(path)) result += text.slice(offset, index + 1);
-    } else if (inValue && isManifestList(path) && /^["']/.test(token)) {
-      // Normalize a single quoted path to the same empty list as an array.
-      result += `${text.slice(offset, index)}[]`;
-      offset = index + token.length;
-    } else if (token === "=") inValue = true;
-    else if (token === "{") {
-      scopes.push(path);
-      path = [...path];
-      inValue = false;
-    } else if (token === "}") {
-      scopes.pop();
-      inValue = true;
-    } else if (token === ",") {
-      path = [...(scopes.at(-1) ?? table)];
-      inValue = false;
-    } else if (!inValue && token !== ".") path.push(key(token));
-  }
-  if (arrayDepth && isManifestList(path)) unsupported();
-  return result + text.slice(offset);
+  return withoutManifests(text);
 }

@@ -633,7 +633,7 @@ test("dotted keys, inline tables and quoted keys keep manifests out of the sessi
     '"\\U0000006Danifests"',
     '"\\x6danifests"',
   ]) {
-    for (const value of [entry, '"single.toml"', "'single.toml'"]) {
+    for (const value of [entry, '"single.toml"', "'single.toml'", '{ path = "single.toml" }']) {
       for (const field of [
         `runtime.wasm_tools.${key} = ${value}`,
         `[runtime]\nwasm_tools = { ${key} = ${value} }`,
@@ -644,6 +644,93 @@ test("dotted keys, inline tables and quoted keys keep manifests out of the sessi
         assert.equal(await sessionConfig(home), source.replace(value, "[]"));
       }
     }
+  }
+});
+
+test("Sakana omits manifest tables without changing neighboring settings", async () => {
+  const home = mkdtempSync(join(box.dir, "tables-"));
+  const config = join(home, "config.toml");
+  const before = 'label = """example\n[[runtime.wasm_tools.manifests]]\n"""\n';
+  const after = '\n# Unrelated settings\n  [runtime.tool_services."demo"]\n"manifests" = false\n';
+  const tables = `[runtime.middleware.manifests] # single table
+path = "one.toml"
+  [[runtime."wasm_tools".'manifests']]
+path = "two.toml"
+notes = [
+  "[unrelated]",
+]
+[runtime.wasm_tools.manifests.settings]
+enabled = true
+[[runtime.wasm_tools."\\u006danifests"]]
+path = "three.toml"
+`;
+  for (const eol of ["\n", "\r\n"]) {
+    const source = `${before}${tables}${after}`.replaceAll("\n", eol);
+    writeFileSync(config, source);
+    assert.equal(await sessionConfig(home), `${before}${after}`.replaceAll("\n", eol));
+    assert.equal(readFileSync(config, "utf8"), source);
+  }
+  writeFileSync(config, `${before}${tables.trimEnd()}`);
+  assert.equal(await sessionConfig(home), before);
+  writeFileSync(config, "[runtime.middleware.manifests]");
+  assert.equal(await sessionConfig(home), "");
+});
+
+test("Sakana removes dotted manifest fields and preserves their siblings", async () => {
+  const home = mkdtempSync(join(box.dir, "dotted-"));
+  const config = join(home, "config.toml");
+  for (const section of ["middleware", "wasm_tools"]) {
+    const prefix = `runtime.${section}`;
+    const before = `[${prefix}.manifests]\npath = "demo.toml"\n`;
+    const retained = "[runtime]\n";
+    const other = section === "middleware" ? "wasm_tools" : "middleware";
+    const start = `${other} = { enabled = true, `;
+    const end = 'label = "a, b" }\n';
+    writeFileSync(config, `${before}${retained}${start}manifests = { path = "tool.toml" }, ${end}`);
+    assert.equal(await sessionConfig(home), `${retained}${start}manifests = [], ${end}`);
+    for (const fields of [
+      'manifests.path = "one.toml", enabled = true',
+      'enabled = true, manifests."path" = "two.toml"',
+      'manifests.a = "a", enabled = true, manifests.b = "b"',
+    ]) {
+      writeFileSync(config, `${prefix} = { ${fields} }\n`);
+      assert.match(await sessionConfig(home), /^runtime\.\w+ = \{\s*enabled = true\s*\}\n$/);
+    }
+    const nested = 'label = "a, b", options = { items = [1, 2] }';
+    writeFileSync(
+      config,
+      `${prefix} = { ${nested}, manifests.path = "one.toml", enabled = true }\n`,
+    );
+    assert.equal(await sessionConfig(home), `${prefix} = { ${nested}, enabled = true }\n`);
+    writeFileSync(config, `[${prefix}]\nmanifests.path = "one.toml"\nenabled = true\n`);
+    assert.equal(await sessionConfig(home), `[${prefix}]\nenabled = true\n`);
+  }
+});
+
+test("Sakana keeps comments after a comma when dropping the next manifest field", async () => {
+  const home = mkdtempSync(join(box.dir, "comments-"));
+  const config = join(home, "config.toml");
+  const first = "runtime.middleware = {\n  enabled = true";
+  const comment = " # keep this explanation\n";
+  const field = '  manifests.path = "one.toml"';
+  const last = '  label = "demo"\n}\n';
+  for (const [source, expected] of [
+    [`${first},${comment}${field},\n${last}`, `${first},${comment}${last}`],
+    [`${first},${comment}${field}\n}\n`, `${first}${comment}}\n`],
+  ]) {
+    writeFileSync(config, source);
+    assert.equal(await sessionConfig(home), expected);
+  }
+});
+
+test("Sakana reports incomplete manifest settings without editing the source", async () => {
+  const home = mkdtempSync(join(box.dir, "partial-"));
+  const config = join(home, "config.toml");
+  for (const value of ["", '["one.toml"', '{ path = "two.toml"']) {
+    const text = `[runtime.middleware]\nmanifests = ${value}\n`;
+    writeFileSync(config, text);
+    await assert.rejects(sessionConfig(home), /config\.toml/);
+    assert.equal(readFileSync(config, "utf8"), text);
   }
 });
 
