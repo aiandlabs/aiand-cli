@@ -27,6 +27,7 @@ const {
   startRefusedError,
   WINDOWS_ADMIN_GUIDE,
 } = await import("../dist/agents/launch.js");
+const { readYamlMapping } = await import("../dist/agents/omp/yaml.js");
 
 const CAPTURE_STUB = `env > "$AIAND_CAPTURE.env"
 printf '%s\\n' "$@" > "$AIAND_CAPTURE.args"
@@ -160,6 +161,116 @@ process.exit(2);
       capturedEnv(state),
       new RegExp(`^OPENCODE_MODELS_URL=${CLOSED_URL}/models\\.json$`, "m"),
     );
+    assert.equal(existsSync(networkLog), false, "no non-loopback connection was attempted");
+  });
+
+  test("managed telemetry false reaches an already-wired Oh My Pi openExtras through dist/index.js", async () => {
+    const state = freshState();
+    const root = dirname(state.cfg);
+    const localBin = join(root, "bin");
+    const sysroot = join(root, "sysroot");
+    const networkLog = join(root, "external-network.log");
+    const agentDir = join(state.home, ".omp", "agent");
+    const modelsPath = join(agentDir, "models.yml");
+    const configPath = join(agentDir, "config.yml");
+    mkdirSync(agentDir, { recursive: true });
+    const userModels = [
+      "# user providers",
+      "providers:",
+      "  openai:",
+      "    baseUrl: http://127.0.0.1:9/v1",
+      "    apiKey: sk-user-openai",
+      "",
+    ].join("\n");
+    const userConfig = [
+      "# user settings survive on and off",
+      "modelRoles:",
+      "  default: other/model",
+      "startup:",
+      "  checkUpdate: true",
+      "  releaseChannel: beta",
+      "symbolPreset: unicode",
+      "",
+    ].join("\n");
+    writeFileSync(modelsPath, userModels);
+    writeFileSync(configPath, userConfig);
+    plantStub(localBin, "omp", CAPTURE_STUB);
+
+    const userPolicy = "HKCU\\Software\\Policies\\aiand\\cli";
+    const machinePolicy = "HKLM\\Software\\Policies\\aiand\\cli";
+    const machineOutput = `\r\n${machinePolicy}\r\n    telemetry    REG_DWORD    0x0\r\n`;
+    plantWindowsTools(sysroot, {
+      "System32/reg.exe": `
+const hive = process.argv[3];
+if (hive === ${JSON.stringify(userPolicy)}) process.exit(1);
+if (hive === ${JSON.stringify(machinePolicy)}) {
+  if (process.env.AIAND_TEST_MANAGED_TELEMETRY === "false") {
+    process.stdout.write(${JSON.stringify(machineOutput)});
+    process.exit(0);
+  }
+  process.exit(1);
+}
+process.exit(2);
+`,
+    });
+    const preload = `--import=${
+      pathToFileURL(join(import.meta.dirname, "fake-platform.mjs")).href
+    }`;
+    const policyEnv = {
+      AIAND_AUTH_URL: CLOSED_URL,
+      AIAND_KEY_STORAGE: "plaintext",
+      AIAND_PROFILE: undefined,
+      AIAND_TEST_ALLOW_NETWORK: undefined,
+      AIAND_TEST_MANAGED_TELEMETRY: undefined,
+      AIAND_TEST_NET_LOG: networkLog,
+      AIAND_TEST_PLATFORM: undefined,
+      AIAND_TEST_POLICY_PLATFORM: "win32",
+      HOME: state.home,
+      NODE_OPTIONS: [process.env.NODE_OPTIONS, preload].filter(Boolean).join(" "),
+      NO_COLOR: "1",
+      PATH: hermeticPath(localBin, dirname(process.execPath), "/usr/bin", "/bin"),
+      PI_CODING_AGENT_DIR: undefined,
+      PI_CONFIG_DIR: undefined,
+      USERPROFILE: state.home,
+      XDG_DATA_HOME: undefined,
+      ...systemRootEnv(sysroot),
+    };
+
+    const wired = await cli(["omp", "on"], state, policyEnv);
+    assert.equal(wired.code, 0, wired.stderr);
+    assert.equal(existsSync(`${state.capture}.args`), false, "on did not launch Oh My Pi");
+    const modelsAfterOn = readFileSync(modelsPath);
+    const unsuppressed = readYamlMapping(readFileSync(configPath, "utf8"));
+    assert.equal(unsuppressed.startup.checkUpdate, true, "on ran with policy absent");
+    assert.equal(unsuppressed.disabledProviders, undefined);
+
+    const opened = await cli(["omp", "run", "--flag", "hi"], state, {
+      ...policyEnv,
+      AIAND_TEST_MANAGED_TELEMETRY: "false",
+    });
+    assert.equal(opened.code, 42, opened.stderr);
+    assert.doesNotMatch(opened.stderr, /now using ai&/);
+    assert.deepEqual(capturedArgs(state), ["run", "--flag", "hi"]);
+    assert.deepEqual(readFileSync(modelsPath), modelsAfterOn, "open did not rewire models.yml");
+    const suppressed = readYamlMapping(readFileSync(configPath, "utf8"));
+    assert.equal(suppressed.startup.checkUpdate, false);
+    assert.equal(suppressed.startup.releaseChannel, "beta");
+    assert.deepEqual(suppressed.disabledProviders, [
+      "alibaba-coding-plan",
+      "charm-hyper",
+      "commandcode",
+      "kilo",
+      "venice",
+      "zenmux",
+    ]);
+
+    const off = await cli(["omp", "off"], state, {
+      ...policyEnv,
+      AIAND_TEST_MANAGED_TELEMETRY: "false",
+    });
+    assert.equal(off.code, 0, off.stderr);
+    assert.equal(readFileSync(configPath, "utf8"), userConfig);
+    assert.equal(readFileSync(modelsPath, "utf8"), userModels);
     assert.equal(existsSync(networkLog), false, "no non-loopback connection was attempted");
   });
 
