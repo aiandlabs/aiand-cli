@@ -101,7 +101,12 @@ function okApiJson() {
 }
 
 const enableInput = (overrides = {}) =>
-  baseEnableInput({ apiKey: "sk-enable-1", baseUrl: "https://api.aiand.com", ...overrides });
+  baseEnableInput({
+    apiKey: "sk-enable-1",
+    baseUrl: "https://api.aiand.com",
+    catalog: [catalogModel("zai-org/glm-5.3"), catalogModel("qwen/qwen3.8-27b")],
+    ...overrides,
+  });
 
 function readConfigJson() {
   return parseJsonc(readFileSync(configPath(), "utf8"));
