@@ -313,6 +313,27 @@ jobs:
           if [ -e "$AIAND_SMOKE_KEYCHAIN" ]; then
             security delete-keychain "$AIAND_SMOKE_KEYCHAIN"
           fi
+  # Windows: the full suite, as macos runs it. installer-windows covers the
+  # PS1 install path and the DPAPI smoke; this job is every test file on a
+  # Windows filesystem, PATHEXT lookup and process model. It holds no secret.
+  # Advisory until the suite's first Windows failures are worked through
+  # (78 of 3363 on the first run): remove continue-on-error once it is green.
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.23.4
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      # --ignore-scripts skips the pretest hook, which would build again.
+      - run: npm test --ignore-scripts
   installer-windows:
     runs-on: windows-latest
     timeout-minutes: 10
