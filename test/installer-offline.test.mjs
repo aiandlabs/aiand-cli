@@ -11,6 +11,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -76,6 +77,73 @@ const watchedEnv = () => ({
   AIAND_INSTALL_RELEASES_URL: `${double.base}/rel`,
   AIAND_INSTALL_NPM_REGISTRY: `${double.base}/npm`,
 });
+
+function symlinkOrSkip(t, target, path, type) {
+  try {
+    symlinkSync(target, path, type);
+    return true;
+  } catch (error) {
+    if (process.platform === "win32" && (error.code === "EPERM" || error.code === "EACCES")) {
+      t.skip("creating a symlink requires a privilege on Windows");
+      return false;
+    }
+    throw error;
+  }
+}
+
+const replaceOnce = (source, before, replacement) => {
+  assert.equal(source.split(before).length, 2, `expected one fixture replacement: ${before}`);
+  return source.replace(before, replacement);
+};
+
+/**
+ * A real installer copy with only its managed-file fixture relocated. The copy
+ * always takes the JSON-file branch, and the file's actual test-user uid takes
+ * root's place in the otherwise unchanged ownership check.
+ */
+function relocatedPolicyFixture(kind, dir, settings = {}) {
+  const sh = kind === "sh";
+  const name = sh ? "install.sh" : "install.ps1";
+  const installerPath = join(dir, `relocated-${name}`);
+  const policy = join(dir, "managed-policy.json");
+  writeFileSync(policy, JSON.stringify(settings));
+  const owner = String(statSync(policy).uid);
+  let source = readFileSync(join(INSTALLER_DIR, name), "utf8");
+  if (sh) {
+    const quote = `'${policy.replaceAll("'", "'\\''")}'`;
+    const fixedCase = /case "\$\(uname -s\)" in(\s+)Linux\) file='\/etc\/aiand\/policy\.json' ;;/;
+    assert.ok(fixedCase.test(source), "found install.sh's fixed managed JSON policy location");
+    source = source.replace(
+      fixedCase,
+      (_match, indentation) => `case 'Linux' in${indentation}Linux) file=${quote} ;;`,
+    );
+    source = replaceOnce(
+      source,
+      `if [[ "\${owner}" != 0 ]]; then`,
+      `if [[ "\${owner}" != ${owner} ]]; then`,
+    );
+  } else {
+    source = replaceOnce(
+      source,
+      "$file = ''\n    if ($env:OS -eq 'Windows_NT') {",
+      "$file = ''\n    if ($false) {",
+    );
+    source = replaceOnce(
+      source,
+      "} elseif (Test-Path -LiteralPath '/Library/Managed Preferences' -PathType Container) {",
+      "} elseif ($false) {",
+    );
+    const quotedPolicy = `'${policy.replaceAll("'", "''")}'`;
+    source = replaceOnce(source, "$file = '/etc/aiand/policy.json'", `$file = ${quotedPolicy}`);
+    source = replaceOnce(
+      source,
+      "if ([string]$owner -ne '0')",
+      `if ([string]$owner -ne '${owner}')`,
+    );
+  }
+  writeFileSync(installerPath, source);
+  return { installerPath, policy };
+}
 
 /** A release directory as publish.yml stages it, with all 6 platform prebuilts. */
 function stageRelease(dir, version, { omitPrebuilt = null } = {}) {
@@ -574,23 +642,58 @@ for (const [file, kind, skip] of HOSTS) {
     }
   });
 
+  test(`${file} ignores AIAND_INSTALL_POLICY_PATH and never queries its mirror`, {
+    skip,
+  }, async () => {
+    const c = caseDir();
+    try {
+      const version = nextVersion();
+      publishToDouble(double, version);
+      const fixture = relocatedPolicyFixture(kind, c.dir);
+      const attacker = join(c.dir, "attacker-policy.json");
+      writeFileSync(attacker, JSON.stringify({ downloadMirror: `${double.base}/attacker` }));
+      const before = double.requests.length;
+      const run = await runInstaller(kind, c.dir, {
+        installerPath: fixture.installerPath,
+        env: {
+          ...watchedEnv(),
+          AIAND_INSTALL_POLICY_PATH: attacker,
+          AIAND_VERSION: version,
+        },
+      });
+      assert.equal(run.status, 0, run.stderr);
+      assert.equal(installedVersion(run.home), version);
+      const requests = double.requests.slice(before);
+      assert.ok(requests.includes(`/rel/download/v${version}/SHA256SUMS`));
+      assert.equal(
+        requests.some((path) => path.includes("/attacker")),
+        false,
+        requests.join("\n"),
+      );
+    } finally {
+      c.cleanup();
+    }
+  });
+
   test(`${file} takes the mirror from the downloadMirror managed policy`, { skip }, async () => {
     const c = caseDir();
     try {
       const version = nextVersion();
       publishToDouble(double, version);
-      const policy = join(c.dir, "policy.json");
-      writeFileSync(
-        policy,
-        JSON.stringify({ baseUrl: "https://api.example", downloadMirror: `${double.base}/rel` }),
-      );
+      const fixture = relocatedPolicyFixture(kind, c.dir, {
+        baseUrl: "https://api.example",
+        downloadMirror: `${double.base}/rel`,
+      });
       const env = {
-        AIAND_INSTALL_POLICY_PATH: policy,
         AIAND_INSTALL_NPM_REGISTRY: `${double.base}/npm`,
         AIAND_VERSION: version,
       };
       const before = double.requests.length;
-      const run = await runInstaller(kind, c.dir, { args: ["update"], env });
+      const run = await runInstaller(kind, c.dir, {
+        args: ["update"],
+        env,
+        installerPath: fixture.installerPath,
+      });
       assert.equal(run.status, 0, run.stderr);
       assert.equal(installedVersion(run.home), version);
       assert.match(run.stderr, /the downloadMirror managed policy/);
@@ -599,15 +702,10 @@ for (const [file, kind, skip] of HOSTS) {
       const other = await runInstaller(kind, c.dir, {
         args: ["--mirror", `${double.base}/elsewhere`],
         env,
+        installerPath: fixture.installerPath,
       });
       assert.notEqual(other.status, 0);
       assert.match(other.stderr, /managed policy sets downloadMirror to .*--mirror names/);
-
-      // The tests' stand-in skips the root-owner check, so it may only name loopback.
-      writeFileSync(policy, JSON.stringify({ downloadMirror: "https://mirror.example.com/r" }));
-      const outside = await runInstaller(kind, c.dir, { env });
-      assert.notEqual(outside.status, 0);
-      assert.match(outside.stderr, /AIAND_INSTALL_POLICY_PATH is for the installer tests/);
     } finally {
       c.cleanup();
     }
@@ -623,17 +721,20 @@ for (const [file, kind, skip] of HOSTS) {
           : false),
   }, async () => {
     const c = caseDir();
-    const policy = join(c.dir, "unreadable-policy.json");
+    let policy;
     try {
       const version = nextVersion();
       publishToDouble(double, version);
-      writeFileSync(policy, JSON.stringify({ downloadMirror: `${double.base}/rel` }));
+      const fixture = relocatedPolicyFixture(kind, c.dir, {
+        downloadMirror: `${double.base}/rel`,
+      });
+      policy = fixture.policy;
       chmodSync(policy, 0o000);
       const before = double.requests.length;
       const run = await runInstaller(kind, c.dir, {
+        installerPath: fixture.installerPath,
         env: {
           ...watchedEnv(),
-          AIAND_INSTALL_POLICY_PATH: policy,
           AIAND_VERSION: version,
         },
       });
@@ -645,10 +746,12 @@ for (const [file, kind, skip] of HOSTS) {
         "an unreadable policy file must fail closed, never fall back to GitHub",
       );
     } finally {
-      try {
-        chmodSync(policy, 0o600);
-      } catch {
-        // Already removed or never created.
+      if (policy) {
+        try {
+          chmodSync(policy, 0o600);
+        } catch {
+          // Already removed or never created.
+        }
       }
       c.cleanup();
     }
@@ -801,7 +904,7 @@ test("offline bundles refuse a release missing any platform prebuilt", () => {
   }
 });
 
-test("offline bundles start from an empty output directory", () => {
+test("offline bundles start from an empty output directory", (t) => {
   const c = caseDir();
   try {
     const release = stageRelease(c.dir, "9.8.5");
@@ -811,7 +914,7 @@ test("offline bundles start from an empty output directory", () => {
     writeFileSync(join(out, "nested", "file"), "x\n");
     const outside = join(c.dir, "outside.txt");
     writeFileSync(outside, "kept\n");
-    symlinkSync(outside, join(out, "link"));
+    if (!symlinkOrSkip(t, outside, join(out, "link"), "file")) return;
     const built = buildOfflineBundles(release, out);
     // Only what this run wrote is there to publish; a link's target is untouched.
     assert.deepEqual(
@@ -828,7 +931,7 @@ test("offline bundles start from an empty output directory", () => {
     writeFileSync(join(release, "offline", "keep"), "x\n");
     assert.throws(() => buildOfflineBundles(release, join(release, "offline")), refused);
     assert.throws(() => buildOfflineBundles(release, join(release, "new", "offline")), refused);
-    symlinkSync(release, join(c.dir, "via-link"));
+    if (!symlinkOrSkip(t, release, join(c.dir, "via-link"), "dir")) return;
     assert.throws(() => buildOfflineBundles(release, join(c.dir, "via-link", "offline")), refused);
     assert.ok(existsSync(join(release, "offline", "keep")), "nothing in the release is touched");
     assert.equal(existsSync(join(release, "new")), false);
@@ -839,7 +942,7 @@ test("offline bundles start from an empty output directory", () => {
   }
 });
 
-test("offline bundles refuse a release whose files do not match its SHA256SUMS", () => {
+test("offline bundles refuse a release whose files do not match its SHA256SUMS", (t) => {
   const c = caseDir();
   try {
     const release = stageRelease(c.dir, "9.8.6");
@@ -864,7 +967,7 @@ test("offline bundles refuse a release whose files do not match its SHA256SUMS",
       /unexpected release asset: stray\.txt/,
     );
     const linked = stageRelease(c.dir, "9.8.9");
-    symlinkSync(linked, join(c.dir, "linked-release"));
+    if (!symlinkOrSkip(t, linked, join(c.dir, "linked-release"), "dir")) return;
     assert.throws(
       () => buildOfflineBundles(join(c.dir, "linked-release"), join(c.dir, "out-link")),
       /symbolic links/,

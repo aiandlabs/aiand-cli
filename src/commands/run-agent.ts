@@ -295,6 +295,7 @@ export async function run(
     profileName: profile.name,
     catalog,
     baseUrl,
+    telemetry: policy.settings.telemetry,
     args: models.passthrough,
   });
 

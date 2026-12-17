@@ -214,6 +214,7 @@ function assertEventStream(response: Response): void {
  * stream that never sends a newline would otherwise grow without bound. */
 const SSE_LINE_MAX_CHARS = 1024 * 1024;
 
+const SSE_READ_TIMEOUT_MS = 30_000;
 const POST_DONE_GRACE_MS = 250;
 
 function finiteMetricNumber(value: unknown): number | undefined {
@@ -256,8 +257,12 @@ async function* parseSse(response: Response, meta: ChatMeta): AsyncGenerator<Str
       let result: Awaited<ReturnType<typeof reader.read>> | null;
       try {
         if (doneAt === undefined) {
-          // Ordinary completion content has no read timeout.
-          result = await reader.read();
+          result = await Promise.race([
+            reader.read(),
+            new Promise<null>((resolve) => {
+              timer = setTimeout(() => resolve(null), SSE_READ_TIMEOUT_MS);
+            }),
+          ]);
         } else {
           const remaining = POST_DONE_GRACE_MS - (Date.now() - doneAt);
           if (remaining <= 0) return;
@@ -271,8 +276,18 @@ async function* parseSse(response: Response, meta: ChatMeta): AsyncGenerator<Str
       } finally {
         if (timer !== undefined) clearTimeout(timer);
       }
-      // A null race result is the bounded trailer wait expiring, not an abort.
-      if (result === null || result.done) return;
+      // A local read deadline is gateway failure, not a caller's Ctrl-C.
+      if (result === null) {
+        if (doneAt !== undefined) return;
+        throw gatewayNotJsonError(
+          response,
+          "server-sent event stream made no progress for 30 seconds",
+        );
+      }
+      if (result.done) {
+        if (doneAt !== undefined) return;
+        throw gatewayNotJsonError(response, "server-sent event stream ended before [DONE]");
+      }
       buffer += decoder.decode(result.value, { stream: true });
 
       // A gateway answering 200 with HTML under an SSE content-type would
@@ -349,7 +364,8 @@ async function* parseSse(response: Response, meta: ChatMeta): AsyncGenerator<Str
     if (cause instanceof Error && cause.name === "AbortError") {
       throw cancelled();
     }
-    throw cause;
+    if (cause instanceof ApiError) throw cause;
+    throw gatewayNotJsonError(response, "could not read the complete server-sent event stream");
   } finally {
     // Early returns after a trailer or grace expiry must not leave the body
     // socket open. Cancellation here is local cleanup, not a SIGINT abort.

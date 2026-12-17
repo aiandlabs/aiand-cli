@@ -272,10 +272,9 @@ async function enable(input: EnableInput): Promise<EnableResult> {
 
   const rawModels = await getApiModels(input.baseUrl);
   const allowedIds = new Set(input.catalog.map((m) => m.id));
-  const models: Record<string, OpencodeModelEntry> =
-    allowedIds.size > 0
-      ? Object.fromEntries(Object.entries(rawModels).filter(([id]) => allowedIds.has(id)))
-      : rawModels;
+  const models: Record<string, OpencodeModelEntry> = Object.fromEntries(
+    Object.entries(rawModels).filter(([id]) => allowedIds.has(id)),
+  );
   if (allowedIds.size > 0 && Object.keys(models).length === 0) {
     Object.assign(models, modelsFromCatalog(input.catalog));
   }
@@ -582,7 +581,7 @@ export const opencodeAdapter: AgentAdapter = {
     });
     return {
       env: {
-        ...opencodeNoModelsFetchEnv(),
+        ...opencodeNoModelsFetchEnv(input.telemetry),
         OPENCODE_CONFIG_CONTENT: JSON.stringify(config),
       },
       cleanup: async () => {
@@ -592,7 +591,7 @@ export const opencodeAdapter: AgentAdapter = {
   },
   async openExtras(input) {
     await enableGuard({ force: false });
-    const fetchEnv = opencodeNoModelsFetchEnv();
+    const fetchEnv = opencodeNoModelsFetchEnv(input.telemetry);
     // A user-named model stands; an ai& one takes titles and summaries too.
     const [named] = takeFlagValues(input.args, ["--model", "-m"]).values.slice(-1);
     if (named !== undefined) {
@@ -627,7 +626,8 @@ export const opencodeAdapter: AgentAdapter = {
  * already supplies the org-filtered model map, unless the user opted into
  * custom fetch or mirror settings.
  */
-function opencodeNoModelsFetchEnv(): Record<string, string> {
+function opencodeNoModelsFetchEnv(telemetry?: boolean): Record<string, string> {
+  if (telemetry === false) return { OPENCODE_DISABLE_MODELS_FETCH: "1" };
   if (process.env.OPENCODE_DISABLE_MODELS_FETCH || process.env.OPENCODE_MODELS_URL) {
     return {};
   }

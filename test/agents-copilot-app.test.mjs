@@ -8,6 +8,8 @@ import { delimiter, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { beforeEach, describe } from "node:test";
 import {
+  assertMode,
+  asWin32,
   enableInput as baseEnableInput,
   catalogModel,
   plantStub,
@@ -35,6 +37,8 @@ withTestEnv("aiand-copilot-app-test-", (dir) => {
 
 const { copilotAppAdapter, copilotDataDbPath, copilotAppProcessSpec, copilotAppProcessMatches } =
   await import("../dist/agents/copilot-app/adapter.js");
+const { resetOwnerRestriction } = await import("../dist/fsutil.js");
+const { hardenCopilotDbPermissions } = await import("../dist/agents/copilot-app/sqlite.js");
 
 const dbPath = () => join(process.env.COPILOT_HOME, "data.db");
 // Windows asks `tasklist.exe` under SystemRoot, not a PATH stub: a fake root whose tasklist lists the app.
@@ -134,6 +138,8 @@ describe("copilot-app adapter", () => {
     assert.equal(copilotAppAdapter.label, "GitHub Copilot app");
     assert.deepEqual(copilotAppAdapter.managedFiles(), []);
     assert.equal(copilotDataDbPath(), dbPath());
+    assert.deepEqual(copilotAppAdapter.keyScanFiles(), [copilotDataDbPath()]);
+    assert.deepEqual(copilotAppAdapter.keyScanFiles(), [dbPath()]);
     // No db and no app dir in this tree: not installed, on every host
     // (COPILOT_HOME gates the absolute install-dir probes, above).
     assert.equal(copilotAppAdapter.detect().installed, false);
@@ -146,9 +152,12 @@ describe("copilot-app adapter", () => {
   test("COPILOT_HOME relocates data.db", () => {
     const original = process.env.COPILOT_HOME;
     const elsewhere = join(process.env.AIAND_HOME, "elsewhere");
+    assert.deepEqual(copilotAppAdapter.keyScanFiles(), [dbPath()]);
     process.env.COPILOT_HOME = elsewhere;
     try {
-      assert.equal(copilotDataDbPath(), join(elsewhere, "data.db"));
+      const relocated = join(elsewhere, "data.db");
+      assert.equal(copilotDataDbPath(), relocated);
+      assert.deepEqual(copilotAppAdapter.keyScanFiles(), [relocated]);
       assert.deepEqual(copilotAppAdapter.managedFiles(), []);
     } finally {
       process.env.COPILOT_HOME = original;
@@ -594,5 +603,135 @@ describe("copilot-app db hygiene", () => {
     // A DELETE alone leaves the old settings_json bytes readable in freed
     // pages; off must rewrite the file so the key is gone from the bytes.
     assert.equal(readFileSync(dbPath()).includes(input.apiKey), false);
+  });
+
+  test("refreshKey leaves the previous session key unrecoverable in the db file", async () => {
+    createAppDb();
+    seedForeignProvider();
+    const previousKey = "sk-test-old-copilot-session";
+    const input = enableInput({ apiKey: previousKey });
+    await copilotAppAdapter.enable(input);
+    assert.equal(readFileSync(dbPath()).includes(previousKey), true, "key baked while on");
+    // Keep a copy in a freed page regardless of how the subsequent UPDATE
+    // lays out its replacement cell. Without VACUUM, this deleted canary makes
+    // the residual bearer deterministic rather than dependent on page packing.
+    const db = new DatabaseSync(dbPath());
+    db.prepare(
+      "INSERT INTO model_providers (id, name, type, settings_json) VALUES ('vacuum-canary', 'Canary', 'openai', ?)",
+    ).run(ourProviders()[0].settings_json);
+    db.exec("DELETE FROM model_providers WHERE id = 'vacuum-canary'");
+    db.close();
+    const foreignBefore = {
+      providers: rows("SELECT * FROM model_providers WHERE id = 'user-1'"),
+      models: rows("SELECT * FROM provider_models WHERE provider_id = 'user-1'"),
+    };
+
+    assert.equal(await copilotAppAdapter.refreshKey({ apiKey: "sk-refreshed", previousKey }), true);
+
+    const providers = ourProviders();
+    assert.equal(providers.length, 1);
+    const settings = JSON.parse(providers[0].settings_json);
+    assert.deepEqual(JSON.parse(settings.headersJson), {
+      Authorization: "Bearer sk-refreshed",
+    });
+    assert.equal(providers[0].settings_json.includes(input.apiKey), false);
+    // An UPDATE alone leaves the old settings_json bytes readable in freed
+    // pages; refresh must rewrite the file so the replaced key is gone.
+    assert.equal(readFileSync(dbPath()).includes(input.apiKey), false);
+    assert.deepEqual(
+      {
+        providers: rows("SELECT * FROM model_providers WHERE id = 'user-1'"),
+        models: rows("SELECT * FROM provider_models WHERE provider_id = 'user-1'"),
+      },
+      foreignBefore,
+      "the foreign provider and its model rows survive the refresh and vacuum",
+    );
+  });
+
+  test("enable() and refreshKey() re-tighten data.db to 0600 on POSIX", {
+    skip: process.platform === "win32" && "POSIX mode bits do not apply on Windows",
+  }, async () => {
+    createAppDb();
+    chmodSync(dbPath(), 0o644);
+    assertMode(dbPath(), 0o644);
+    await copilotAppAdapter.enable(enableInput());
+    assertMode(dbPath(), 0o600, "enable() makes the database owner-only");
+
+    chmodSync(dbPath(), 0o644);
+    assertMode(dbPath(), 0o644);
+    assert.equal(
+      await copilotAppAdapter.refreshKey({ apiKey: "sk-refreshed", previousKey: "sk-enable-1" }),
+      true,
+    );
+    assertMode(dbPath(), 0o600, "refreshKey() re-tightens the database");
+    await hardenCopilotDbPermissions(dbPath());
+    assertMode(dbPath(), 0o600, "permission hardening is idempotent");
+  });
+
+  test("enable() and refreshKey() restrict data.db to its owner on Windows", async () => {
+    createAppDb();
+    const sid = "S-1-5-21-111-222-333-1001";
+    const systemRoot = join(process.env.AIAND_HOME, "copilot-owner-sysroot");
+    const log = join(systemRoot, "calls.jsonl");
+    const thirdParty = join(process.env.AIAND_HOME, "third-party");
+    mkdirSync(thirdParty, { recursive: true });
+    plantWindowsTools(systemRoot, {
+      "System32/whoami.exe": String.raw`
+import { appendFileSync } from "node:fs";
+appendFileSync(process.env.AIAND_TEST_TOOL_LOG, JSON.stringify({ tool: "whoami", argv: process.argv.slice(2) }) + "\n");
+process.stdout.write('"host\\me","${sid}"\r\n');
+`,
+      "System32/icacls.exe": String.raw`
+import { appendFileSync } from "node:fs";
+const [path, ...rest] = process.argv.slice(2);
+appendFileSync(process.env.AIAND_TEST_TOOL_LOG, JSON.stringify({ tool: "icacls", argv: process.argv.slice(2) }) + "\n");
+if (rest.length === 0) {
+  process.stdout.write(path + ' host\\me:(F)\r\n\r\nSuccessfully processed 1 files; Failed processing 0 files\r\n');
+}
+`,
+      "System32/tasklist.exe": "",
+    });
+    const calls = () =>
+      readFileSync(log, "utf8")
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+    const assertOwnerOnlyDbCalls = (flow) => {
+      const seen = calls();
+      const grants = seen.filter(
+        (call) =>
+          call.tool === "icacls" && call.argv[0] === dbPath() && call.argv.includes("/grant:r"),
+      );
+      assert.ok(grants.length > 0, `${flow} did not restrict data.db: ${JSON.stringify(seen)}`);
+      for (const grant of grants) {
+        assert.deepEqual(grant.argv, [dbPath(), "/inheritance:r", "/grant:r", `*${sid}:F`]);
+      }
+      for (const forbidden of [process.env.COPILOT_HOME, thirdParty]) {
+        assert.equal(
+          seen.some((call) => call.tool === "icacls" && call.argv[0] === forbidden),
+          false,
+          `${flow} must not apply an ACL to ${forbidden}`,
+        );
+      }
+    };
+
+    await withEnv({ SystemRoot: systemRoot, AIAND_TEST_TOOL_LOG: log }, () =>
+      asWin32(async () => {
+        resetOwnerRestriction();
+        writeFileSync(log, "");
+        await copilotAppAdapter.enable(enableInput());
+        assertOwnerOnlyDbCalls("enable()");
+
+        writeFileSync(log, "");
+        assert.equal(
+          await copilotAppAdapter.refreshKey({
+            apiKey: "sk-refreshed",
+            previousKey: "sk-enable-1",
+          }),
+          true,
+        );
+        assertOwnerOnlyDbCalls("refreshKey()");
+      }),
+    );
   });
 });

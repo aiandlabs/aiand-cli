@@ -598,6 +598,7 @@ aiand config path                                # ファイルの場所
 | `managed-policy.macos` | `/Library/Managed Preferences/com.aiand.cli.plist` | macOS のシステム管理ポリシー |
 | `managed-policy.windows-user` | `HKCU\Software\Policies\aiand\cli` | Windows のユーザーごとの管理ポリシー |
 | `managed-policy.windows-machine` | `HKLM\Software\Policies\aiand\cli` | Windows のマシンごとの管理ポリシー |
+| `managed-policy.macos-user` | `/Library/Managed Preferences/<username>/com.aiand.cli.plist` | macOS のユーザースコープ管理ポリシー。`<username>` は環境変数やホームディレクトリ名ではなく有効な OS アカウントのユーザー名。設定が重複する場合は、従来どおり `managed-policy.macos` のデバイスポリシーが設定ごとに優先 |
 
 `credentials.json` には認証情報のメタデータが含まれます。選択されたストレージ層が秘密情報をどこに保持するかを約束するものではありません。
 
@@ -976,7 +977,7 @@ CLI、そのインストーラー、CLI が設定する各コーディングエ�
 
 `HTTPS_PROXY` または `HTTP_PROXY` のいずれかが設定されている場合、CLI はそのプロキシ経由でリクエストを送信します。`NO_PROXY` の設定も尊重します。
 
-どちらも設定されていない場合、CLI はシステム設定が指定するプロキシを使用します。Windows のプロキシ設定 (グループポリシーで配布された PAC ファイルや、WPAD による自動検出を含む)、macOS のプロキシ設定、Linux では GNOME の設定です。その他の環境では、`AIAND_PROXY_PAC` に PAC の URL (WPAD を使う場合は `auto`) を設定してください。Windows のサインイン (NTLM または Kerberos) を求めるプロキシには、パスワードを入力することなくサインインします。macOS と Linux では Kerberos チケットを使用します。ユーザー名とパスワードを求めるプロキシには、`AIAND_PROXY_USERNAME` と `AIAND_PROXY_PASSWORD` を設定してください。`AIAND_SYSTEM_PROXY=0` を設定すると、この動作は無効になります。このようなネットワークでは、コーディングエージェントを `aiand <agent>` で開くと、その通信も同じ経路を通ります。
+どちらも設定されていない場合、CLI はシステム設定が指定するプロキシを使用します。Windows のプロキシ設定 (グループポリシーで配布された PAC ファイルや、WPAD による自動検出を含む)、macOS のプロキシ設定、Linux では GNOME の設定です。その他の環境では、`AIAND_PROXY_PAC` に PAC の URL (WPAD を使う場合は `auto`) を設定してください。Windows のサインイン (NTLM または Kerberos) を求めるプロキシには、パスワードを入力することなくサインインします。macOS と Linux では Kerberos チケットを使用します。認証されていない HTTP 経由の WPAD で検出した PAC が指定するプロキシには、自動サインインを行いません。明示的に設定したプロキシと PAC の動作は変わりません。ユーザー名とパスワードを求めるプロキシには、`AIAND_PROXY_USERNAME` と `AIAND_PROXY_PASSWORD` を設定してください。`AIAND_SYSTEM_PROXY=0` を設定すると、この動作は無効になります。このようなネットワークでは、コーディングエージェントを `aiand <agent>` で開くと、その通信も同じ経路を通ります。
 
 CLI は、プロキシの有無にかかわらず、オペレーティングシステムの証明書ストアにインストールされている証明書を信頼します。そのため、企業の証明書で HTTPS を検査するネットワークでも、その証明書が証明書ストアにインストールされていれば利用できます。
 

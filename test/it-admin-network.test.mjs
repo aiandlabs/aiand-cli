@@ -15,23 +15,45 @@ const LIST = JSON.parse(
   readFileSync(new URL("../docs/network-egress.json", import.meta.url), "utf8"),
 );
 
+const MANAGED_DISCOVERY_PROVIDERS = [
+  "alibaba-coding-plan",
+  "charm-hyper",
+  "commandcode",
+  "kilo",
+  "venice",
+  "zenmux",
+];
+const managedProviderList = MANAGED_DISCOVERY_PROVIDERS.map((provider) => `\`${provider}\``).join(
+  ", ",
+);
+
 const guides = [
   {
     locale: "en",
     file: new URL("../docs/it-admin-network.md", import.meta.url),
+    deploymentFile: new URL("../docs/it-admin-deploy.md", import.meta.url),
     title: "# IT administrator network and proxy guide",
     languageLink: "[日本語](it-admin-network.ja.md)",
     systemStore: "system certificate store",
     noGlobalWarnings: "Do not use `NODE_NO_WARNINGS`, which hides every warning.",
     telemetryContract: [
       "no separate automatic telemetry reporter or telemetry destination",
+      "When managed telemetry is absent or `true`",
       "`aiand run` and `aiand chat`",
       "optional `X-Aiand-Metrics: true` inference request metadata",
-      "managed `telemetry: false` omits only that header",
-      "without blocking inference or explicit `aiand usage` reads",
-      "does not govern coding agents' independent traffic",
+      "managed `telemetry: false` omits that header, without blocking inference in `aiand run` or `aiand chat`, or explicit `aiand usage` reads",
+      "managed `telemetry: false` also sets `OPENCODE_DISABLE_MODELS_FETCH=1` for OpenCode Launcher sessions (`aiand run-agent opencode`) and already-wired bare opens (`aiand opencode`), even when discovery opt-ins are inherited",
+      `For Oh My Pi, managed \`telemetry: false\` makes \`aiand omp on\` and already-wired bare opens persist \`startup.checkUpdate: false\` and a \`disabledProviders\` list containing exactly these six managed additions: ${managedProviderList}`,
+      "Oh My Pi Launcher overlays retain those controls for every policy value",
+      "`aiand omp off` removes only aiand-owned additions",
+      "not a blanket block on every agent-owned connection",
       "unconditional Codex Statsig/OTEL shutdown",
       "Copilot launcher's `COPILOT_OFFLINE=true` safeguard remain in force",
+      "when managed `telemetry` is absent, `true`, or `false`",
+    ],
+    obsoleteTelemetryClaims: [
+      "omits only that header",
+      "does not govern coding agents' independent traffic",
     ],
     yes: "Yes",
     no: "No",
@@ -39,19 +61,29 @@ const guides = [
   {
     locale: "ja",
     file: new URL("../docs/it-admin-network.ja.md", import.meta.url),
+    deploymentFile: new URL("../docs/it-admin-deploy.ja.md", import.meta.url),
     title: "# IT 管理者向けネットワーク・プロキシガイド",
     languageLink: "[English](it-admin-network.md)",
     systemStore: "オペレーティングシステムの証明書ストア",
     noGlobalWarnings: "すべての警告を隠す `NODE_NO_WARNINGS` は使用しないでください。",
     telemetryContract: [
       "直接実行する CLI には、独立した自動テレメトリレポーターやテレメトリ送信先はありません",
+      "管理ポリシーの `telemetry` が未設定または `true` の場合",
       "`aiand run` と `aiand chat`",
       "オプションの `X-Aiand-Metrics: true` 推論リクエストメタデータ",
-      "管理ポリシーの `telemetry: false` はこのヘッダーだけを省略し",
-      "推論や明示的な `aiand usage` の読み取りをブロックしません",
-      "コーディングエージェントの独立した通信は制御しません",
+      "管理ポリシーの `telemetry: false` はそのヘッダーを省略しますが、`aiand run` と `aiand chat` の推論、および明示的な `aiand usage` の読み取りはブロックしません",
+      "OpenCode のランチャーセッション(`aiand run-agent opencode`)と、配線済みのエージェントをそのまま開く操作(`aiand opencode`)では、検出を有効にする設定を継承している場合でも `OPENCODE_DISABLE_MODELS_FETCH=1` を設定します",
+      `Oh My Pi では、管理ポリシーの \`telemetry: false\` により、\`aiand omp on\` と、配線済みのエージェントをそのまま開く操作(\`aiand omp\`)が \`startup.checkUpdate: false\` と、次のちょうど 6 つの aiand 管理の追加項目を含む \`disabledProviders\` リストを永続化します: ${managedProviderList}`,
+      "Oh My Pi のランチャーオーバーレイでは、ポリシーの値にかかわらず、これらの制御が維持されます",
+      "`aiand omp off` は aiand 所有の追加だけを削除します",
+      "エージェント自身のすべての接続を一律にブロックするものではありません",
       "Codex アダプターによる無条件の Statsig/OTEL シャットダウン",
-      "Copilot ランチャーの `COPILOT_OFFLINE=true` による保護は、この設定とは独立して引き続き有効です",
+      "Copilot ランチャーの `COPILOT_OFFLINE=true` による保護",
+      "管理ポリシーの `telemetry` が未設定、`true`、`false` のいずれの場合も",
+    ],
+    obsoleteTelemetryClaims: [
+      "このヘッダーだけを省略し",
+      "コーディングエージェントの独立した通信は制御しません",
     ],
     yes: "はい",
     no: "いいえ",
@@ -73,14 +105,50 @@ test("IT administrator guides are current and bilingual", () => {
   }
 });
 
+test("both system-proxy guides name macOS user and device managed-policy paths", () => {
+  for (const { locale, file } of guides) {
+    const rows = readFileSync(file, "utf8")
+      .split("\n")
+      .filter((line) => line.startsWith("| 1 |") && line.includes("`proxyPac`"));
+    assert.equal(rows.length, 1, `${locale} guide must have one managed proxyPac row`);
+    for (const path of [
+      "/Library/Managed Preferences/<username>/com.aiand.cli.plist",
+      "/Library/Managed Preferences/com.aiand.cli.plist",
+    ]) {
+      assert.ok(rows[0].includes(path), `${locale} managed proxyPac row must name ${path}`);
+    }
+  }
+});
+
 test("both IT administrator guides document the CLI telemetry contract and managed lock", () => {
-  for (const { locale, file, telemetryContract } of guides) {
+  for (const { locale, file, telemetryContract, obsoleteTelemetryClaims } of guides) {
     const guide = readFileSync(file, "utf8");
     for (const text of telemetryContract) {
       assert.ok(guide.includes(text), `${locale} guide must document: ${text}`);
     }
+    for (const text of obsoleteTelemetryClaims) {
+      assert.equal(guide.includes(text), false, `${locale} guide must not claim: ${text}`);
+    }
     for (const name of ["statsig_gates = false", 'metrics_exporter = "none"']) {
       assert.ok(guide.includes(name), `${locale} guide must preserve the Codex safeguard ${name}`);
+    }
+  }
+});
+
+test("both IT administrator deployment guides document coding-agent telemetry controls", () => {
+  for (const { locale, deploymentFile, telemetryContract, obsoleteTelemetryClaims } of guides) {
+    const guide = readFileSync(deploymentFile, "utf8");
+    const rows = guide.split("\n").filter((line) => line.startsWith("| `telemetry` |"));
+    assert.equal(rows.length, 1, `${locale} deployment guide must have one telemetry setting row`);
+    const [row] = rows;
+    for (const text of telemetryContract) {
+      assert.ok(row.includes(text), `${locale} deployment telemetry row must document: ${text}`);
+    }
+    for (const provider of MANAGED_DISCOVERY_PROVIDERS) {
+      assert.ok(row.includes(`\`${provider}\``), `${locale} deployment row must name ${provider}`);
+    }
+    for (const text of obsoleteTelemetryClaims) {
+      assert.equal(row.includes(text), false, `${locale} deployment row must not claim: ${text}`);
     }
   }
 });

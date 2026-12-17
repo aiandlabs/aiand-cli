@@ -14,9 +14,11 @@ import {
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { describe, test } from "node:test";
+import { pathToFileURL } from "node:url";
 import {
   assertMode,
   BIN,
+  CLOSED_URL,
   catalogModel,
   harnessEnv,
   hermeticPath,
@@ -34,6 +36,8 @@ import {
 
 const { run } = await import("../dist/commands/run-agent.js");
 const { registerAgent } = await import("../dist/agents/registry.js");
+const { OMP_UNAUTH_DISCOVERY_PROVIDERS } = await import("../dist/agents/omp/launch.js");
+const { readYamlMapping } = await import("../dist/agents/omp/yaml.js");
 
 // --- Stub-agent scaffolding ------------------------------------------------
 // A temp bin dir holds shell stub scripts that dump the child env + argv to
@@ -147,6 +151,91 @@ describe("run-agent launcher", () => {
       assert.match(readFileSync(join(capture, "capture.args"), "utf8"), /^--version\n/);
     } finally {
       rmSync(capture, { recursive: true, force: true });
+    }
+  });
+
+  test("managed telemetry false reaches OpenCode sessionLaunch through dist/index.js", async () => {
+    const root = mkdtempSync(join(env.dir, "opencode-telemetry-launch-"));
+    const localHome = join(root, "home");
+    const localCfg = join(root, "config");
+    const localBin = join(root, "bin");
+    const sysroot = join(root, "sysroot");
+    const capture = join(root, "capture");
+    const networkLog = join(root, "external-network.log");
+    const userPolicy = "HKCU\\Software\\Policies\\aiand\\cli";
+    const machinePolicy = "HKLM\\Software\\Policies\\aiand\\cli";
+    const machineOutput = `\r\n${machinePolicy}\r\n    telemetry    REG_DWORD    0x0\r\n`;
+    mkdirSync(localHome, { recursive: true });
+    plantStub(localBin, "opencode", CAPTURE_STUB);
+    seedCatalogCache(localCfg, {
+      baseUrl: CLOSED_URL,
+      models: CATALOG,
+      apiKey: "sk-test-aiand",
+    });
+    plantWindowsTools(sysroot, {
+      "System32/reg.exe": `
+const hive = process.argv[3];
+if (hive === ${JSON.stringify(userPolicy)}) process.exit(1);
+if (hive === ${JSON.stringify(machinePolicy)}) {
+  process.stdout.write(${JSON.stringify(machineOutput)});
+  process.exit(0);
+}
+process.exit(2);
+`,
+    });
+    const preload = `--import=${
+      pathToFileURL(join(import.meta.dirname, "fake-platform.mjs")).href
+    }`;
+    try {
+      const { code, stderr } = await runCli(
+        ["run-agent", "opencode", "--model", "aiand/other", "--", "run", "--flag", "hi"],
+        {
+          env: launcherEnv(root, {
+            AIAND_HOME: localHome,
+            AIAND_CONFIG_DIR: localCfg,
+            AIAND_ALLOW_KEY_TO: CLOSED_URL,
+            AIAND_AUTH_URL: CLOSED_URL,
+            AIAND_BASE_URL: CLOSED_URL,
+            AIAND_KEY_STORAGE: "plaintext",
+            AIAND_PROFILE: undefined,
+            AIAND_TEST_ALLOW_NETWORK: undefined,
+            AIAND_TEST_NET_LOG: networkLog,
+            AIAND_TEST_PLATFORM: undefined,
+            AIAND_TEST_POLICY_PLATFORM: "win32",
+            HOME: localHome,
+            NODE_OPTIONS: [process.env.NODE_OPTIONS, preload].filter(Boolean).join(" "),
+            NO_COLOR: "1",
+            PATH: hermeticPath(localBin, dirname(process.execPath), "/usr/bin", "/bin"),
+            USERPROFILE: localHome,
+            OPENCODE_DISABLE_MODELS_FETCH: "0",
+            OPENCODE_MODELS_URL: `${CLOSED_URL}/models.json`,
+            ...systemRootEnv(sysroot),
+          }),
+          cwd: root,
+        },
+      );
+      assert.equal(code, 42, stderr);
+      const envText = readFileSync(`${capture}.env`, "utf8");
+      assert.match(envText, /^OPENCODE_DISABLE_MODELS_FETCH=1$/m);
+      assert.match(envText, new RegExp(`^OPENCODE_MODELS_URL=${CLOSED_URL}/models\\.json$`, "m"));
+      const match = envText.match(/^OPENCODE_CONFIG_CONTENT=(.*)$/m);
+      assert.ok(match, "OPENCODE_CONFIG_CONTENT in child env");
+      const config = JSON.parse(match[1]);
+      assert.equal(config.provider.aiand.npm, "@ai-sdk/openai-compatible");
+      assert.equal(config.provider.aiand.name, "ai&");
+      assert.equal(config.provider.aiand.options.baseURL, `${CLOSED_URL}/v1`);
+      assert.equal(config.provider.aiand.options["x-aiand"], true);
+      assert.deepEqual(Object.keys(config.provider.aiand.models), ["aiand/glm-5.3", "aiand/other"]);
+      assert.equal(config.model, "aiand/aiand/other");
+      assert.equal(config.small_model, "aiand/aiand/other");
+      assert.deepEqual(readFileSync(`${capture}.args`, "utf8").trim().split("\n"), [
+        "run",
+        "--flag",
+        "hi",
+      ]);
+      assert.equal(existsSync(networkLog), false, "no non-loopback connection was attempted");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 
@@ -669,6 +758,103 @@ process.exit(42);
       assert.equal(args.at(-1), "--version");
     } finally {
       rmSync(capture, { recursive: true, force: true });
+    }
+  });
+
+  test("managed telemetry values retain Oh My Pi suppression through dist/index.js", async () => {
+    const preload = `--import=${pathToFileURL(join(import.meta.dirname, "fake-platform.mjs")).href}`;
+    for (const telemetry of [undefined, true, false]) {
+      const label = String(telemetry);
+      const root = mkdtempSync(join(env.dir, `omp-telemetry-${label}-`));
+      const localHome = join(root, "home");
+      const localCfg = join(root, "config");
+      const localBin = join(root, "bin");
+      const sysroot = join(root, "sysroot");
+      const capture = join(root, "capture");
+      const networkLog = join(root, "external-network.log");
+      const userPolicy = "HKCU\\Software\\Policies\\aiand\\cli";
+      const machinePolicy = "HKLM\\Software\\Policies\\aiand\\cli";
+      const machineOutput =
+        telemetry === undefined
+          ? undefined
+          : `\r\n${machinePolicy}\r\n    telemetry    REG_DWORD    0x${telemetry ? "1" : "0"}\r\n`;
+      mkdirSync(localHome, { recursive: true });
+      plantStub(
+        localBin,
+        "omp",
+        `env > "$AIAND_CAPTURE.env"
+printf '%s\\n' "$@" > "$AIAND_CAPTURE.args"
+cp "$PI_CODING_AGENT_DIR/config.yml" "$AIAND_CAPTURE.config.yml"
+exit 42`,
+      );
+      seedCatalogCache(localCfg, {
+        baseUrl: CLOSED_URL,
+        models: CATALOG,
+        apiKey: "sk-test-aiand",
+      });
+      plantWindowsTools(sysroot, {
+        "System32/reg.exe": `
+const hive = process.argv[3];
+if (hive === ${JSON.stringify(userPolicy)}) process.exit(1);
+if (hive === ${JSON.stringify(machinePolicy)}) {
+  const output = ${JSON.stringify(machineOutput)};
+  if (output === undefined) process.exit(1);
+  process.stdout.write(output);
+  process.exit(0);
+}
+process.exit(2);
+`,
+      });
+      try {
+        const { code, stderr } = await runCli(
+          ["run-agent", "omp", "--model", "aiand/other", "--", "run", "--flag", "hi"],
+          {
+            env: launcherEnv(root, {
+              AIAND_HOME: localHome,
+              AIAND_CONFIG_DIR: localCfg,
+              AIAND_ALLOW_KEY_TO: CLOSED_URL,
+              AIAND_AUTH_URL: CLOSED_URL,
+              AIAND_BASE_URL: CLOSED_URL,
+              AIAND_KEY_STORAGE: "plaintext",
+              AIAND_PROFILE: undefined,
+              AIAND_TEST_ALLOW_NETWORK: undefined,
+              AIAND_TEST_NET_LOG: networkLog,
+              AIAND_TEST_PLATFORM: undefined,
+              AIAND_TEST_POLICY_PLATFORM: "win32",
+              HOME: localHome,
+              NODE_OPTIONS: [process.env.NODE_OPTIONS, preload].filter(Boolean).join(" "),
+              NO_COLOR: "1",
+              PATH: hermeticPath(localBin, dirname(process.execPath), "/usr/bin", "/bin"),
+              USERPROFILE: localHome,
+              ...systemRootEnv(sysroot),
+            }),
+            cwd: root,
+          },
+        );
+        assert.equal(code, 42, `telemetry=${label}: ${stderr}`);
+        const envText = readFileSync(`${capture}.env`, "utf8");
+        const agentDir = envText.match(/^PI_CODING_AGENT_DIR=(.*)$/m)?.[1];
+        assert.ok(agentDir?.includes("aiand-omp-"), "PI_CODING_AGENT_DIR is the live overlay");
+        const sessionDir = envText.match(/^PI_CODING_AGENT_SESSION_DIR=(.*)$/m)?.[1];
+        assert.equal(sessionDir, join(localHome, ".omp", "agent", "sessions"));
+        assert.ok(!sessionDir.startsWith(agentDir), "session history is outside the overlay");
+        assert.doesNotMatch(envText, /sk-test-aiand/, "the session key is not in the child env");
+        assert.deepEqual(readFileSync(`${capture}.args`, "utf8").trim().split("\n"), [
+          "--model",
+          "aiand/aiand/other",
+          "--print",
+          "run",
+          "--flag",
+          "hi",
+        ]);
+        const overlay = readYamlMapping(readFileSync(`${capture}.config.yml`, "utf8"));
+        assert.equal(overlay.startup.checkUpdate, false);
+        assert.deepEqual(overlay.disabledProviders, [...OMP_UNAUTH_DISCOVERY_PROVIDERS]);
+        assert.equal(existsSync(agentDir), false, "the live overlay is removed after the command");
+        assert.equal(existsSync(networkLog), false, "no non-loopback connection was attempted");
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
     }
   });
 

@@ -75,6 +75,9 @@ export type SessionLaunchInput = {
   profileName: string; // the aiand profile, for adapters that ask aiand for the key themselves
   catalog: Model[]; // live /v1/models (adapters that build model maps)
   baseUrl?: string; // --base-url override; adapters fall back to their default
+  /** Only explicit false requests nonessential-telemetry/discovery suppression.
+   * Absent or true must never relax protections the agent already applies. */
+  telemetry?: boolean;
   args?: string[]; // agent passthrough after launchModelFlags are lifted (an alias --model stays)
 };
 
@@ -108,6 +111,9 @@ export type AgentAdapter = {
   aliases?: string[];
   detect(): DetectResult; // which/where probe
   managedFiles(): string[]; // absolute paths this adapter touches
+  /** Absolute paths additive to managedFiles(), consumed only by logoutAll()'s post-cleanup known-key scan. */
+  // Never used for snapshot creation or restore --force.
+  keyScanFiles?(): string[];
   carriesWiring?(text: string): boolean; // a managed file's text holds our marker
   // ^ Such a file is never snapshotted: it is not a pre-aiand state. Keys are
   // checked separately, so an adapter without a marker leaves this out.
@@ -140,7 +146,11 @@ export type AgentAdapter = {
   // ^ Adapters that read "native" as "leave the model unpinned" opt in;
   // every other adapter keeps the catalog-membership error for it.
   sessionLaunch?(input: SessionLaunchInput): Promise<SessionLaunch>;
-  openExtras?(input: { args: string[]; profileModel?: string }): Promise<OpenExtras>;
+  openExtras?(input: {
+    args: string[];
+    profileModel?: string;
+    telemetry?: boolean;
+  }): Promise<OpenExtras>;
   refreshModels?(input?: RefreshModelsInput): Promise<string[]>;
   // ^ Bring a baked model map or picker up to the org's allowed catalog,
   // touching nothing else and leaving a user-edited block alone. Never throws;

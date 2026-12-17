@@ -838,6 +838,7 @@ the selected directory, and `~` means the OS home directory.
 | `managed-policy.macos` | `/Library/Managed Preferences/com.aiand.cli.plist` | macOS system managed policy |
 | `managed-policy.windows-user` | `HKCU\Software\Policies\aiand\cli` | Windows per-user managed policy |
 | `managed-policy.windows-machine` | `HKLM\Software\Policies\aiand\cli` | Windows per-machine managed policy |
+| `managed-policy.macos-user` | `/Library/Managed Preferences/<username>/com.aiand.cli.plist` | macOS user-scope managed policy; `<username>` is the effective OS account name, not an environment variable or home-directory basename; device policy at the unchanged `managed-policy.macos` path wins setting by setting on overlaps |
 
 `credentials.json` contains credential metadata, not a promise about where the
 selected storage tier keeps secret material.
@@ -1398,8 +1399,11 @@ Windows proxy settings (including a PAC file from Group Policy, and automatic
 detection through WPAD), the macOS proxy settings, or GNOME's on Linux. Set
 `AIAND_PROXY_PAC` to a PAC URL (or `auto` for WPAD) on any other system. A
 proxy that asks for your Windows sign-in (NTLM or Kerberos) gets it without a
-password prompt; on macOS and Linux a Kerberos ticket is used. For a proxy that
-wants a user name and password, set `AIAND_PROXY_USERNAME` and
+password prompt; on macOS and Linux a Kerberos ticket is used. Proxies named by
+a PAC discovered through WPAD over unauthenticated HTTP get no automatic
+sign-in; sign-in behavior for explicitly configured proxies and PAC files is
+unchanged. For a proxy that wants a user name and password, set
+`AIAND_PROXY_USERNAME` and
 `AIAND_PROXY_PASSWORD`. `AIAND_SYSTEM_PROXY=0` turns this off. Open a coding
 agent with `aiand <agent>` on such a network, so its requests go the same way.
 
