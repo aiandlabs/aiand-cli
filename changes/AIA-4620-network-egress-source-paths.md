@@ -1,3 +1,3 @@
 ### Fixed
 
-- Normalize network-egress test source paths so the source-location checks also work on Windows.
+- Normalize network-egress test source-location paths to forward slashes on Windows.
