@@ -192,16 +192,17 @@ async function runSystemHousekeeping(): Promise<void> {
 /**
  * Split leading `--profile`/`--base-url`/`--json` (USAGE globals) off argv so
  * `aiand --profile foo status` works like `aiand status --profile foo`. The
- * leading flags are returned separately and re-appended to the command's argv
- * after dispatch, so per-command `parse()` still sees them.
+ * leading flags are returned separately so agent shorthands can keep them
+ * apart from arguments intended for the agent.
  */
 function splitLeadingGlobals(argv: string[]): { globalArgs: string[]; rest: string[] } {
   const globalArgs: string[] = [];
+  let json = false;
   let i = 0;
   while (i < argv.length) {
     const arg = argv[i]!;
     if (arg === "--json") {
-      globalArgs.push(arg);
+      json = true;
       i += 1;
     } else if (arg === "--profile" || arg === "--base-url" || arg === "--lang") {
       const value = argv[i + 1];
@@ -226,6 +227,9 @@ function splitLeadingGlobals(argv: string[]): { globalArgs: string[]; rest: stri
       break;
     }
   }
+  // run-agent streams the agent's own output. Only a --json supplied to
+  // the agent itself should select its native event format.
+  if (json && argv[i] !== "run-agent") globalArgs.push("--json");
   return { globalArgs, rest: argv.slice(i) };
 }
 
@@ -276,9 +280,7 @@ function findFlagValue(
   return found;
 }
 
-async function initLocale(globalArgs: readonly string[], rest: readonly string[]): Promise<void> {
-  // Match dispatch order (`[...rest, ...globalArgs]`): leading globals re-append after rest.
-  const effectiveArgs = [...rest, ...globalArgs];
+async function initLocale(effectiveArgs: readonly string[]): Promise<void> {
   const flagLang = findFlagValue(effectiveArgs, "--lang", true);
   if (flagLang !== undefined) {
     const parsed = parseStrictLocale(flagLang);
@@ -320,9 +322,13 @@ async function main(): Promise<number> {
   protectProcessEnv();
   const argv = process.argv.slice(2);
   const { globalArgs, rest } = splitLeadingGlobals(argv);
-  await initLocale(globalArgs, rest);
   const first = rest[0];
   const restArgs = rest.slice(1);
+  // Keep leading globals last among our flags, never in the agent's arguments.
+  const commandArgs = [...restArgs];
+  const separator = commandArgs.indexOf("--");
+  commandArgs.splice(separator === -1 ? commandArgs.length : separator, 0, ...globalArgs);
+  await initLocale(commandArgs);
 
   // Not listed in help.
   if (first === "banner") {
@@ -404,7 +410,7 @@ async function main(): Promise<number> {
     return EXIT.NOT_FOUND;
   }
 
-  await command.run([...restArgs, ...globalArgs]);
+  await command.run(commandArgs);
 
   // Housekeeping after a real command's output — never on the --version path,
   // which returns above after printing VERSION.

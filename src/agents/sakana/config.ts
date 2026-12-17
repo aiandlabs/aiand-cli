@@ -81,6 +81,10 @@ export async function sessionConfig(home: string): Promise<string> {
     } else if (token === "[") {
       arrayDepth++;
       if (isManifestList(path)) result += text.slice(offset, index + 1);
+    } else if (inValue && isManifestList(path) && /^["']/.test(token)) {
+      // Normalize a single quoted path to the same empty list as an array.
+      result += `${text.slice(offset, index)}[]`;
+      offset = index + token.length;
     } else if (token === "=") inValue = true;
     else if (token === "{") {
       scopes.push(path);

@@ -476,11 +476,14 @@ async function realTarget(path: string): Promise<string> {
  * the real target for a `.git` entry (a directory, or the file a worktree or
  * submodule uses), so a stow or chezmoi symlink into a dotfiles repo counts;
  * failing that, looks for a bare-style dotfiles repository in HOME whose work
- * tree covers the target.
+ * tree covers the target. For a directory, also check the directory itself.
  */
-export async function gitWorkTreeFor(path: string): Promise<{ real: string; repo: string } | null> {
+export async function gitWorkTreeFor(
+  path: string,
+  options: { directory?: boolean } = {},
+): Promise<{ real: string; repo: string } | null> {
   const real = await realTarget(path);
-  let dir = dirname(real);
+  let dir = options.directory ? real : dirname(real);
   for (;;) {
     if (existsSync(join(dir, ".git"))) return { real, repo: dir };
     const parent = dirname(dir);

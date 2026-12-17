@@ -5,27 +5,24 @@ import { join, resolve } from "node:path";
 import type { Model } from "../../api/models.js";
 import { CliError } from "../../cli/errors.js";
 import { msg } from "../../cli/i18n.js";
-import { printNotes } from "../../cli/output.js";
+import { printNotes, safeLine } from "../../cli/output.js";
 import { isInteractive } from "../../cli/prompt.js";
 import { agentHome, DEFAULT_BASE_URL, trimSlash } from "../../config.js";
 import { resolveDefault } from "../catalog.js";
 import { detectBinary } from "../detect.js";
 import { takeFlagValues } from "../launch.js";
-import {
-  asObject,
-  createSessionOverlay,
-  gitWorkTreeFor,
-  readJsoncObject,
-} from "../managed-file.js";
+import { asObject, createSessionOverlay, readJsoncObject } from "../managed-file.js";
 import type { AgentAdapter, SessionLaunchInput } from "../types.js";
 import { sessionConfig } from "./config.js";
-import { withLaunchPath } from "./path.js";
+import { persistentHome, SESSION_FILES, withLaunchPath } from "./path.js";
 
 // Sakana picks the first effort unless the user chooses one. Each model
 // advertises its own set, and some have no reasoning parameter at all.
 function efforts(model: Model): string[] {
-  const levels = model.reasoning_efforts ?? [];
-  const first = model.reasoning_effort_default;
+  if (!Array.isArray(model.reasoning_efforts)) return [];
+  const label = (value: unknown) => (typeof value === "string" ? safeLine(value).trim() : "");
+  const levels = [...new Set(model.reasoning_efforts.map(label).filter(Boolean))];
+  const first = label(model.reasoning_effort_default);
   return first && levels.includes(first)
     ? [first, ...levels.filter((level) => level !== first)]
     : levels;
@@ -149,26 +146,17 @@ export const sakanaAdapter: AgentAdapter = {
     const interactive = sessionMode(args) === "interactive";
     if (interactive) checkPicker(input);
     const model = input.model ?? resolveDefault(input.catalog, input.profileModel);
-    const home = resolve(process.env.SAKANA_HOME || join(agentHome(), ".sakana"));
-    // Check the destinations before creating the home or trusting any of
-    // its settings. A file can link into a checkout even when its parent does not.
-    for (const name of ["config.toml", "providers.json", "sessions.db", "trusted_repos.json"]) {
-      if (await gitWorkTreeFor(join(home, name))) {
-        throw new CliError(
-          msg(
-            "Sakana Code cannot use a home or session file inside a git repository. Set SAKANA_HOME outside the repository.",
-            "Git リポジトリ内のホームやセッションファイルは使えません。SAKANA_HOME をリポジトリの外に設定してください。",
-          ),
-        );
-      }
-    }
-    const stripEnv = await providerKeys(home);
-    // AIAND_HOME can scope agent settings separately from the OS home.
+    const home = await persistentHome(
+      resolve(process.env.SAKANA_HOME || join(agentHome(), ".sakana")),
+    );
+    const stripEnv = home ? await providerKeys(home) : [];
+    // AIAND_HOME and temporary sessions can both hide the native provider
+    // list. Keep its keys out of tools even when we use no saved settings.
     const nativeHome = join(homedir(), ".sakana");
-    if (!process.env.SAKANA_HOME && home !== nativeHome) {
+    if (!home || (!process.env.SAKANA_HOME && home !== nativeHome)) {
       stripEnv.push(...(await providerKeys(nativeHome)));
     }
-    const config = await sessionConfig(home);
+    const config = home ? await sessionConfig(home) : "";
     const aiand = provider(input);
     const overlay = await createSessionOverlay("aiand-sakana-", {
       "providers.json": JSON.stringify({ providers: [aiand] }),
@@ -177,14 +165,21 @@ export const sakanaAdapter: AgentAdapter = {
     try {
       // Keep names and project trust across launches, including the first
       // one. Sakana creates both files itself when they are first needed.
-      if (process.platform !== "win32") {
+      if (!home) {
+        printNotes([
+          msg(
+            "SAKANA_HOME would be created inside a Git repository. Session names and project trust will only last until you exit.",
+            "SAKANA_HOME の作成先が Git リポジトリ内のため、セッション名とプロジェクトの信頼設定は終了時に削除されます。",
+          ),
+        ]);
+      } else if (process.platform !== "win32") {
         await mkdir(home, { recursive: true, mode: 0o700 });
-        for (const name of ["sessions.db", "trusted_repos.json"]) {
+        for (const name of SESSION_FILES) {
           await symlink(join(home, name), join(overlay.dir, name));
         }
       }
-      const skills = join(home, "skills");
-      if (existsSync(skills)) await symlink(skills, join(overlay.dir, "skills"));
+      const skills = home && join(home, "skills");
+      if (skills && existsSync(skills)) await symlink(skills, join(overlay.dir, "skills"));
       if (interactive && isInteractive() && process.platform === "darwin") {
         printNotes([
           msg(
@@ -208,7 +203,7 @@ export const sakanaAdapter: AgentAdapter = {
         args: args.includes("--no-web-search") ? [] : ["--no-web-search"],
         async cleanup() {
           await overlay.cleanup();
-          if (interactive && isInteractive()) {
+          if (home && interactive && isInteractive()) {
             printNotes([resumeHint(input.profileName)]);
           }
         },

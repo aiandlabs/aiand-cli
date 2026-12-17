@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -113,27 +114,140 @@ test("native Sakana help and version run without a login or session setup", asyn
   });
 });
 
-test("Sakana refuses a home in a Git work tree before creating or reading it", async () => {
+test("leading aiand flags stay out of Sakana help and resume after --", async () => {
+  const { env, read } = fixture();
+  const args = ["--json", "--profile", "work", "--lang=en", "run-agent", "sakana", "--"];
+  const help = await runCli([...args, "--help"], {
+    env: cliEnv({ ...env, AIAND_API_KEY: undefined }),
+  });
+  assert.equal(help.code, 0, help.stderr);
+  assert.deepEqual(read().args, ["--help"]);
+  seedCatalogCache(env.AIAND_CONFIG_DIR);
+  const resume = await runCli([...args, "resume", "--last"], { env: cliEnv(env) });
+  assert.equal(resume.code, 0, resume.stderr);
+  assert.deepEqual(read().args, ["--no-web-search", "resume", "--last"]);
+  const exec = await runCli([...args, "exec", "--json", "hello"], { env: cliEnv(env) });
+  assert.equal(exec.code, 0, exec.stderr);
+  assert.deepEqual(read().args, ["--no-web-search", "exec", "--json", "hello"]);
+});
+
+test("Sakana never creates or reads a persistent home in a Git work tree", async () => {
   const { env } = fixture();
   const repo = join(dirname(env.SAKANA_HOME), "project");
   mkdirSync(join(repo, ".git"), { recursive: true });
   const home = join(repo, ".sakana");
   const input = { catalog: [catalogModel("one")], apiKey: FAKE_API_KEY };
   await withEnv({ ...env, SAKANA_HOME: home }, async () => {
-    await assert.rejects(sakanaAdapter.sessionLaunch(input), /git repository/i);
+    const launch = await sakanaAdapter.sessionLaunch(input);
+    const temporary = launch.env.SAKANA_HOME;
+    try {
+      writeFileSync(join(temporary, "trusted_repos.json"), "[]");
+      assert.equal(existsSync(home), false);
+    } finally {
+      await launch.cleanup();
+    }
+    assert.equal(existsSync(temporary), false);
     assert.equal(existsSync(home), false);
+    mkdirSync(home);
+    writeFileSync(join(home, "providers.json"), "{not valid JSON");
+    await assert.rejects(sakanaAdapter.sessionLaunch(input), /git repository/i);
   });
   if (process.platform === "win32") return;
   mkdirSync(env.SAKANA_HOME);
-  for (const name of ["sessions.db", "trusted_repos.json", "config.toml"]) {
+  for (const name of ["sessions.db", "trusted_repos.json", "config.toml", "providers.json"]) {
     const dir = mkdtempSync(join(env.SAKANA_HOME, "case-"));
     const file = join(repo, name);
-    writeFileSync(file, "");
     symlinkSync(file, join(dir, name));
     await withEnv({ ...env, SAKANA_HOME: dir }, async () => {
       await assert.rejects(sakanaAdapter.sessionLaunch(input), /git repository/i);
+      assert.equal(existsSync(file), false);
+      writeFileSync(file, "");
+      await assert.rejects(sakanaAdapter.sessionLaunch(input), /git repository/i);
     });
   }
+});
+
+test("a first launch can create a linked state file outside Git", {
+  skip: process.platform === "win32",
+}, async () => {
+  const { env } = fixture();
+  const home = env.SAKANA_HOME;
+  mkdirSync(home);
+  const state = join(dirname(home), "state");
+  mkdirSync(state);
+  // A link to missing optional settings behaves like an absent file.
+  symlinkSync("missing/providers.json", join(home, "providers.json"));
+  symlinkSync("missing/config.toml", join(home, "config.toml"));
+  symlinkSync("../state/trust.json", join(home, "trust"));
+  symlinkSync("trust", join(home, "trusted_repos.json"));
+  await withEnv(env, async () => {
+    const launch = await sakanaAdapter.sessionLaunch({
+      catalog: [catalogModel("one")],
+      apiKey: FAKE_API_KEY,
+    });
+    try {
+      assert.equal(existsSync(join(launch.env.SAKANA_HOME, "config.toml")), false);
+      writeFileSync(join(launch.env.SAKANA_HOME, "trusted_repos.json"), "[]");
+      assert.equal(readFileSync(join(state, "trust.json"), "utf8"), "[]");
+    } finally {
+      await launch.cleanup();
+    }
+  });
+});
+
+test("Sakana reports circular links and missing parent directories", {
+  skip: process.platform === "win32",
+}, async () => {
+  const { env } = fixture();
+  mkdirSync(env.SAKANA_HOME);
+  const input = { catalog: [catalogModel("one")], apiKey: FAKE_API_KEY };
+  for (const target of ["sessions.db", "missing/sessions.db"]) {
+    const dir = mkdtempSync(join(env.SAKANA_HOME, "case-"));
+    symlinkSync(target, join(dir, "sessions.db"));
+    await withEnv({ ...env, SAKANA_HOME: dir }, async () => {
+      await assert.rejects(sakanaAdapter.sessionLaunch(input), /cannot resolve the symbolic link/i);
+    });
+  }
+});
+
+test("an unreadable Sakana home gives a normal CLI error", {
+  skip: process.platform === "win32" || process.getuid?.() === 0,
+}, async () => {
+  const { env } = fixture();
+  seedCatalogCache(env.AIAND_CONFIG_DIR);
+  mkdirSync(env.SAKANA_HOME, { mode: 0o000 });
+  try {
+    const result = await runCli(["sakana"], { env: cliEnv(env) });
+    assert.equal(result.code, 1, result.stderr);
+    assert.match(result.stderr, /permission denied/i);
+  } finally {
+    chmodSync(env.SAKANA_HOME, 0o700);
+  }
+});
+
+test("Sakana checks both home directories even when every file links outside Git", {
+  skip: process.platform === "win32",
+}, async () => {
+  const { env } = fixture();
+  const repo = join(dirname(env.SAKANA_HOME), "project");
+  mkdirSync(join(repo, ".git"), { recursive: true });
+  const input = { catalog: [catalogModel("one")], apiKey: FAKE_API_KEY };
+  await withEnv({ ...env, TMPDIR: repo }, async () => {
+    await assert.rejects(
+      sakanaAdapter.sessionLaunch(input),
+      /temporary directory.*git repository/i,
+    );
+    assert.equal(existsSync(env.SAKANA_HOME), false);
+  });
+  mkdirSync(env.SAKANA_HOME);
+  for (const name of ["sessions.db", "trusted_repos.json", "config.toml", "providers.json"]) {
+    const file = join(env.SAKANA_HOME, name);
+    writeFileSync(file, "");
+    symlinkSync(file, join(repo, name));
+  }
+  await withEnv({ ...env, SAKANA_HOME: repo }, async () => {
+    await assert.rejects(sakanaAdapter.sessionLaunch(input), /git repository/i);
+  });
 });
 
 test("bare open uses the signed-in catalog, isolates routing and cleans up on failure", async () => {
@@ -214,6 +328,25 @@ test("only headless sessions can run with a device model allowlist", async () =>
     "other/audio": { disabled: true },
   });
   assert.equal(existsSync(result.home), false);
+});
+
+test("Sakana picker efforts are plain labels with the published default first", async () => {
+  const { env, read } = fixture();
+  const high = "\u001b[1mhigh\u001b[0m";
+  seedCatalogCache(env.AIAND_CONFIG_DIR, {
+    models: [
+      catalogModel("one", {
+        reasoning_efforts: ["low", high, "high", "\u009b31m", null, "max\n"],
+        reasoning_effort_default: high,
+      }),
+      catalogModel("two", { reasoning_efforts: "unexpected" }),
+    ],
+  });
+  const result = await runCli(["sakana"], { env: cliEnv(env) });
+  assert.equal(result.code, 0, result.stderr);
+  const { model_override: overrides } = JSON.parse(read().config).providers[0];
+  assert.deepEqual(overrides.one.reasoning_efforts, ["high", "low", "max"]);
+  assert.deepEqual(overrides.two.reasoning_efforts, []);
 });
 
 test("profile default and skills survive a session without importing credentials or saved picks", {
@@ -439,6 +572,22 @@ test("a scoped agent home also protects the native provider's key", async () => 
   });
   assert.equal(code, 0, stderr);
   assert.equal(read().leaks, false);
+
+  const project = join(scoped, "project");
+  mkdirSync(join(project, ".git"), { recursive: true });
+  const temporary = await runCli(["sakana"], {
+    env: cliEnv({
+      ...env,
+      HOME: home,
+      USERPROFILE: home,
+      AIAND_HOME: project,
+      ANOTHER_API_TOKEN: undefined,
+    }),
+  });
+  assert.equal(temporary.code, 0, temporary.stderr);
+  assert.match(temporary.stderr, /session names and project trust/i);
+  assert.equal(read().leaks, false);
+  assert.equal(existsSync(join(project, ".sakana")), false);
 });
 
 test("a Sakana session leaves tool manifests out and keeps unrelated settings", async () => {
@@ -485,14 +634,16 @@ test("dotted keys, inline tables and quoted keys keep manifests out of the sessi
     '"\\U0000006Danifests"',
     '"\\x6danifests"',
   ]) {
-    for (const field of [
-      `runtime.wasm_tools.${key} = ${entry}`,
-      `[runtime]\nwasm_tools = { ${key} = ${entry} }`,
-      `runtime = { middleware = { ${key} = ${entry} } }`,
-    ]) {
-      const source = `${example}\n${field}\n`;
-      writeFileSync(config, source);
-      assert.equal(await sessionConfig(home), source.replace(entry, "[]"));
+    for (const value of [entry, '"single.toml"', "'single.toml'"]) {
+      for (const field of [
+        `runtime.wasm_tools.${key} = ${value}`,
+        `[runtime]\nwasm_tools = { ${key} = ${value} }`,
+        `runtime = { middleware = { ${key} = ${value} } }`,
+      ]) {
+        const source = `${example}\n${field}\n`;
+        writeFileSync(config, source);
+        assert.equal(await sessionConfig(home), source.replace(value, "[]"));
+      }
     }
   }
 });
@@ -502,14 +653,13 @@ test("multiline component strings cannot hide the next table's tool manifests", 
   const config = join(home, "config.toml");
   for (const quote of ["'", '"']) {
     for (const count of [1, 2]) {
-      const value =
-        quote.repeat(3) + "Say\n" + quote.repeat(count) + "yes" + quote.repeat(3 + count);
+      const value = `${quote.repeat(3)}Say\n${quote.repeat(count)}yes${quote.repeat(3 + count)}`;
       const before = `[runtime.component_parameters.components]\n"demo-prompt" = { text = ${value} }\n`;
       writeFileSync(
         config,
-        before + '[runtime.wasm_tools]\nmanifests = ["""../tools/manifest.toml"""]\n',
+        `${before}[runtime.wasm_tools]\nmanifests = ["""../tools/manifest.toml"""]\n`,
       );
-      assert.equal(await sessionConfig(home), before + "[runtime.wasm_tools]\nmanifests = []\n");
+      assert.equal(await sessionConfig(home), `${before}[runtime.wasm_tools]\nmanifests = []\n`);
     }
   }
 });

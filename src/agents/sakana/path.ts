@@ -1,8 +1,12 @@
-import { existsSync, realpathSync } from "node:fs";
-import { homedir } from "node:os";
-import { delimiter, dirname, join, sep } from "node:path";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
+import { readlink, realpath } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { basename, delimiter, dirname, isAbsolute, join, sep } from "node:path";
+import { CliError } from "../../cli/errors.js";
+import { msg } from "../../cli/i18n.js";
 import { absolutePathOnly } from "../../cli/spawn-env.js";
 import { takeFlagValues } from "../launch.js";
+import { fsCliError, gitWorkTreeFor } from "../managed-file.js";
 
 function canonical(path: string): string | undefined {
   try {
@@ -52,4 +56,74 @@ export async function withLaunchPath(args: string[], launch: () => Promise<void>
     if (original === undefined) delete process.env.PATH;
     else process.env.PATH = original;
   }
+}
+
+export const SESSION_FILES = ["sessions.db", "trusted_repos.json"];
+
+// A linked state file may not exist until the first session. Resolve each
+// link's parent so we can check where Sakana will create the file.
+async function linkedTarget(file: string, optional: boolean): Promise<string | undefined> {
+  const unresolved = () =>
+    new CliError(
+      msg(
+        `Cannot resolve the symbolic link at ${file}. Check for a loop or a missing directory.`,
+        `${file} のシンボリックリンクを解決できません。循環参照や存在しないディレクトリがないか確認してください。`,
+      ),
+    );
+  let path = file;
+  try {
+    const seen = new Set<string>();
+    while (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      if (seen.has(path)) throw unresolved();
+      seen.add(path);
+      const link = await readlink(path);
+      // Let the filesystem resolve ".." after following directory links.
+      const target = isAbsolute(link) ? link : `${dirname(path)}${sep}${link}`;
+      path = join(await realpath(dirname(target)), basename(target));
+    }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    // The settings readers treat missing files as empty. Only session
+    // files need an existing directory for Sakana to write into.
+    if (code === "ENOENT" && optional) return undefined;
+    if (code === "ENOENT" || code === "ELOOP") throw unresolved();
+    throw fsCliError(file, error) ?? error;
+  }
+  return path === file ? undefined : path;
+}
+
+// Check both homes before creating or reading files. A linked file can
+// land in a different work tree, so check its destination separately.
+export async function persistentHome(home: string): Promise<string | undefined> {
+  if (await gitWorkTreeFor(tmpdir(), { directory: true })) {
+    throw new CliError(
+      msg(
+        "Sakana Code needs a temporary directory outside any Git repository.",
+        "Sakana Code には Git リポジトリの外にある一時ディレクトリが必要です。",
+      ),
+    );
+  }
+  if (await gitWorkTreeFor(home, { directory: true })) {
+    // A first launch can run entirely in the temporary home. Never
+    // silently ignore an existing home with settings or trust decisions.
+    if (!existsSync(home)) return undefined;
+    throw new CliError(
+      msg(
+        "Sakana Code cannot use a home inside a Git repository. Set SAKANA_HOME outside the repository.",
+        "Git リポジトリ内のホームは使えません。SAKANA_HOME をリポジトリの外に設定してください。",
+      ),
+    );
+  }
+  for (const name of ["config.toml", "providers.json", ...SESSION_FILES]) {
+    const target = await linkedTarget(join(home, name), !SESSION_FILES.includes(name));
+    if (target && (await gitWorkTreeFor(target))) {
+      throw new CliError(
+        msg(
+          `The link for ${name} in SAKANA_HOME points into a Git repository.`,
+          `SAKANA_HOME の ${name} のリンク先が Git リポジトリ内にあります。`,
+        ),
+      );
+    }
+  }
+  return home;
 }
