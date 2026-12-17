@@ -244,12 +244,12 @@ sessionTest(
     const { env } = fixture();
     const dir = dirname(env.SAKANA_HOME);
     const home = join(dir, "settings");
-    const state = join(dir, "state");
+    const state = join(home, "state");
     mkdirSync(home);
     mkdirSync(state);
     symlinkSync("settings", env.SAKANA_HOME);
-    symlinkSync("../state/db", join(home, "sessions.db"));
-    symlinkSync("../state/trust", join(home, "trusted_repos.json"));
+    symlinkSync("state/db", join(home, "sessions.db"));
+    symlinkSync("state/trust", join(home, "trusted_repos.json"));
     writeFileSync(join(state, "db"), "saved");
     await withEnv(env, async () => {
       const session = await sakanaAdapter.sessionLaunch({
@@ -291,13 +291,17 @@ sessionTest("Sakana checks the skills directory and its parents for a Git reposi
   });
 });
 
-sessionTest("Sakana uses the checked personal skills directory for the session", async () => {
+sessionTest("Sakana reads shared personal skills from a separate session copy", async () => {
   const { env } = fixture();
   const home = env.SAKANA_HOME;
   const personal = join(dirname(home), "personal");
   mkdirSync(join(personal, "demo"), { recursive: true });
   const file = join("demo", "SKILL.md");
   writeFileSync(join(personal, file), "demo");
+  writeFileSync(join(personal, "demo", "notes"), "private");
+  symlinkSync("demo", join(personal, "alias"));
+  mkdirSync(join(personal, "other"));
+  symlinkSync("../demo/SKILL.md", join(personal, "other", "SKILL.md"));
   mkdirSync(home);
   const skills = join(home, "skills");
   symlinkSync("../personal", skills);
@@ -308,7 +312,12 @@ sessionTest("Sakana uses the checked personal skills directory for the session",
     });
     try {
       unlinkSync(skills);
-      assert.equal(readFileSync(join(session.env.SAKANA_HOME, "skills", file), "utf8"), "demo");
+      const copy = join(session.env.SAKANA_HOME, "skills");
+      assert.notEqual(realpathSync(copy), realpathSync(personal));
+      assert.deepEqual(readdirSync(copy), ["demo"]);
+      assert.deepEqual(readdirSync(join(copy, "demo")), ["SKILL.md"]);
+      assert.equal(readFileSync(join(copy, file), "utf8"), "demo");
+      writeFileSync(join(copy, file), "session only");
     } finally {
       await session.cleanup();
     }
@@ -316,17 +325,69 @@ sessionTest("Sakana uses the checked personal skills directory for the session",
   });
 });
 
-sessionTest("a first launch can create a linked state file outside Git", async () => {
+test("Sakana warns about unreadable shared entries and keeps the other skills", {
+  skip: process.platform === "win32" || process.getuid?.() === 0,
+}, async () => {
+  const { env } = fixture();
+  seedCatalogCache(env.AIAND_CONFIG_DIR);
+  const shared = join(dirname(env.SAKANA_HOME), "personal");
+  mkdirSync(join(shared, "demo"), { recursive: true });
+  writeFileSync(join(shared, "demo", "SKILL.md"), "hello");
+  const privateDir = join(shared, "locked");
+  mkdirSync(privateDir, { mode: 0o000 });
+  mkdirSync(env.SAKANA_HOME);
+  symlinkSync(shared, join(env.SAKANA_HOME, "skills"));
+  try {
+    const result = await runCli(["sakana"], { env: cliEnv(env) });
+    assert.equal(result.code, 0, result.stderr);
+    assert.match(result.stderr, /skipping unreadable skill folder .*locked/i);
+    await withEnv(env, async () => {
+      const session = await sakanaAdapter.sessionLaunch({
+        catalog: [catalogModel("one")],
+        apiKey: FAKE_API_KEY,
+      });
+      try {
+        assert.deepEqual(readdirSync(join(session.env.SAKANA_HOME, "skills")), ["demo"]);
+      } finally {
+        await session.cleanup();
+      }
+    });
+  } finally {
+    chmodSync(privateDir, 0o700);
+  }
+});
+
+sessionTest("a failed shared skills copy closes the session and removes its files", async (t) => {
+  const { env } = fixture();
+  const source = join(dirname(env.SAKANA_HOME), "shared");
+  const temp = join(dirname(source), "temp");
+  mkdirSync(env.SAKANA_HOME);
+  mkdirSync(temp);
+  writeFileSync(source, "not a directory");
+  symlinkSync(source, join(env.SAKANA_HOME, "skills"));
+  const listen = t.mock.method(Server.prototype, "listen");
+  await withEnv({ ...env, TMPDIR: temp }, async () => {
+    await assert.rejects(
+      sakanaAdapter.sessionLaunch({ catalog: [catalogModel("one")], apiKey: FAKE_API_KEY }),
+      /not a directory/i,
+    );
+  });
+  assert.equal(listen.mock.calls.length, 1);
+  assert.equal(listen.mock.calls[0].this.listening, false);
+  assert.deepEqual(readdirSync(temp), []);
+});
+
+sessionTest("a first launch can create a linked state file inside the Sakana home", async () => {
   const { env } = fixture();
   const home = env.SAKANA_HOME;
   mkdirSync(home);
-  const state = join(dirname(home), "state");
+  const state = join(home, "state");
   mkdirSync(state);
   // A link to missing optional settings behaves like an absent file.
   symlinkSync("missing/providers.json", join(home, "providers.json"));
   symlinkSync("missing/config.toml", join(home, "config.toml"));
   symlinkSync("missing/skills", join(home, "skills"));
-  symlinkSync("../state/trust.json", join(home, "trust"));
+  symlinkSync("state/trust.json", join(home, "trust"));
   symlinkSync("trust", join(home, "trusted_repos.json"));
   await withEnv(env, async () => {
     const launch = await sakanaAdapter.sessionLaunch({
@@ -340,6 +401,35 @@ sessionTest("a first launch can create a linked state file outside Git", async (
       assert.equal(readFileSync(join(state, "trust.json"), "utf8"), "[]");
     } finally {
       await launch.cleanup();
+    }
+  });
+});
+
+sessionTest("Sakana keeps writable state inside the selected home", async () => {
+  const { env } = fixture();
+  const home = env.SAKANA_HOME;
+  const other = `${home}-other`;
+  mkdirSync(home);
+  mkdirSync(other);
+  symlinkSync(other, join(home, "state"));
+  await withEnv(env, async () => {
+    for (const name of ["sessions.db", "trusted_repos.json"]) {
+      const link = join(home, name);
+      const file = join(other, name);
+      symlinkSync(join("state", name), link);
+      for (const existing of [false, true]) {
+        if (existing) writeFileSync(file, "saved");
+        await assert.rejects(async () => {
+          const session = await sakanaAdapter.sessionLaunch({
+            catalog: [catalogModel("one")],
+            apiKey: FAKE_API_KEY,
+          });
+          await session.cleanup();
+        }, /inside SAKANA_HOME/i);
+        assert.equal(existsSync(file), existing);
+        if (existing) assert.equal(readFileSync(file, "utf8"), "saved");
+      }
+      unlinkSync(link);
     }
   });
 });
@@ -852,6 +942,82 @@ sessionTest(
     });
   },
 );
+
+sessionTest(
+  "Sakana checks editor commands for the whole launch and restores them on error",
+  async () => {
+    const { env } = fixture();
+    const project = join(dirname(env.SAKANA_HOME), "work tree");
+    const subdir = join(project, "app");
+    const editor = join(project, "editor");
+    const alias = join(dirname(project), "alias");
+    mkdirSync(join(project, ".git"), { recursive: true });
+    mkdirSync(subdir);
+    writeFileSync(editor, "", { mode: 0o700 });
+    symlinkSync(editor, alias);
+    const local = {
+      EDITOR: editor,
+      VISUAL: `"${editor}" --wait`,
+      GIT_EDITOR: alias,
+      GIT_SEQUENCE_EDITOR: "./editor",
+    };
+    await withEnv({ ...env, ...local }, async () => {
+      await assert.rejects(
+        sakanaAdapter.withLaunchPath(["-C", subdir], async () => {
+          for (const key of Object.keys(local)) assert.equal(process.env[key], undefined, key);
+          throw new Error("launch stopped");
+        }),
+        /launch stopped/,
+      );
+      for (const [key, value] of Object.entries(local)) assert.equal(process.env[key], value);
+    });
+    const personal = join(dirname(project), "my editor");
+    writeFileSync(personal, "", { mode: 0o700 });
+    const bin = join(dirname(project), "bin");
+    mkdirSync(bin);
+    for (const name of ["code", "vim"]) writeFileSync(join(bin, name), "", { mode: 0o700 });
+    const allowed = { EDITOR: "code --wait", VISUAL: `"${personal}" -w`, GIT_EDITOR: "vim -f" };
+    await withEnv({ ...env, ...allowed, PATH: bin }, async () => {
+      await sakanaAdapter.withLaunchPath(["--cwd", project], async () => {
+        for (const [key, value] of Object.entries(allowed)) assert.equal(process.env[key], value);
+      });
+    });
+  },
+);
+
+sessionTest("Sakana respects editor lookup order and Git's noninteractive setting", async () => {
+  const { env } = fixture();
+  const base = dirname(env.SAKANA_HOME);
+  const project = join(base, "project");
+  const first = join(base, "first");
+  const second = join(base, "second");
+  for (const dir of [project, first, second]) mkdirSync(dir);
+  writeFileSync(join(first, "edit"), "", { mode: 0o700 });
+  writeFileSync(join(project, "edit"), "", { mode: 0o700 });
+  writeFileSync(join(project, "only-here"), "", { mode: 0o700 });
+  symlinkSync(join(project, "edit"), join(second, "edit"));
+  const editors = {
+    EDITOR: "edit -w",
+    VISUAL: "only-here",
+    GIT_EDITOR: ":",
+    GIT_SEQUENCE_EDITOR: ":",
+  };
+  for (const [a, b] of [
+    [first, second],
+    [second, first],
+  ]) {
+    await withEnv({ ...env, ...editors, PATH: [project, a, b].join(delimiter) }, async () => {
+      await sakanaAdapter.withLaunchPath(["--cd", project], async () => {
+        assert.equal(process.env.EDITOR, a === first ? "edit -w" : undefined);
+        assert.equal(process.env.VISUAL, undefined);
+        assert.equal(process.env.GIT_EDITOR, ":");
+        assert.equal(process.env.GIT_SEQUENCE_EDITOR, ":");
+      });
+      assert.equal(process.env.EDITOR, editors.EDITOR);
+      assert.equal(process.env.VISUAL, editors.VISUAL);
+    });
+  }
+});
 
 sessionTest("Sakana and its startup helpers skip project executables on PATH", async () => {
   const { env, read } = fixture();

@@ -1,10 +1,11 @@
-import { existsSync, lstatSync, realpathSync } from "node:fs";
+import { accessSync, constants, existsSync, lstatSync, realpathSync, statSync } from "node:fs";
 import { readlink, realpath } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, sep } from "node:path";
 import { CliError } from "../../cli/errors.js";
 import { msg } from "../../cli/i18n.js";
 import { absolutePathOnly } from "../../cli/spawn-env.js";
+import { pathIsInside } from "../../fsutil.js";
 import { takeFlagValues } from "../launch.js";
 import { fsCliError, gitWorkTreeFor } from "../managed-file.js";
 
@@ -36,6 +37,37 @@ function checkoutRoot(dir: string, stop?: string): string | undefined {
   return undefined;
 }
 
+const EDITORS = ["VISUAL", "EDITOR", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR"];
+
+function executable(file: string): boolean {
+  try {
+    accessSync(file, constants.X_OK);
+    return statSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
+// Sakana and Git run editor settings through the shell. Keep a single
+// executable with simple flags (e.g. code --wait) without interpreting
+// shell expressions or letting a relative path select a project tool.
+function editorAllowed(value: string, dirs: string[], allowed: (dir: string) => boolean): boolean {
+  const match =
+    /^[ \t]*(?:"([^"$\x60\\\r\n]+)"|'([^'\r\n]+)'|([\w./@+-]+))(?:[ \t]+--?[\w-]+)*[ \t]*$/.exec(
+      value,
+    );
+  const bin = match?.[1] ?? match?.[2] ?? match?.[3];
+  if (!bin) return false;
+  if (!isAbsolute(bin) && !/^\w[\w.+-]*$/.test(bin)) return false;
+  // Match the shell's first executable. A link in a personal bin directory
+  // can still point into the project even when its parent is allowed.
+  const candidates = isAbsolute(bin) ? [bin] : dirs.map((dir) => join(dir, bin));
+  const file = candidates.find(executable);
+  if (!file) return false;
+  const real = canonical(file);
+  return !!real && allowed(dirname(file)) && allowed(dirname(real));
+}
+
 // Sakana runs Git before asking about project trust. Exclude project tools
 // from the whole launch, including aiand's binary and keychain lookups.
 export async function withLaunchPath(args: string[], launch: () => Promise<void>): Promise<void> {
@@ -64,25 +96,36 @@ export async function withLaunchPath(args: string[], launch: () => Promise<void>
     const checkout = checkoutRoot(dir);
     if (checkout) roots.add(checkout);
   }
+  function allowed(dir: string): boolean {
+    const real = canonical(dir);
+    if (!real || isPackageBin(dir) || isPackageBin(real)) return false;
+    for (const root of roots) {
+      if (real === root) return false;
+      if (!real.startsWith(root + sep)) continue;
+      // At home, keep personal tools but skip checkouts nested alongside
+      // them. Elsewhere restrict only the project being launched.
+      if (root !== personalHome || checkoutRoot(real, root)) return false;
+    }
+    return true;
+  }
   const original = process.env.PATH;
-  const safe = absolutePathOnly(original)
-    .split(delimiter)
-    .filter((dir) => {
-      const real = canonical(dir);
-      if (!real || isPackageBin(dir) || isPackageBin(real)) return false;
-      for (const root of roots) {
-        if (real === root) return false;
-        if (!real.startsWith(root + sep)) continue;
-        // At home, keep personal tools but skip checkouts nested alongside
-        // them. Elsewhere restrict only the project being launched.
-        if (root !== personalHome || checkoutRoot(real, root)) return false;
-      }
-      return true;
-    });
+  const safe = absolutePathOnly(original).split(delimiter).filter(allowed);
+  const removed = new Map<string, string>();
   try {
     process.env.PATH = absolutePathOnly(safe.join(delimiter));
+    const dirs = process.env.PATH.split(delimiter);
+    for (const key of EDITORS) {
+      const value = process.env[key];
+      // Git uses ":" to accept the current message without opening an editor.
+      if (key.startsWith("GIT_") && value === ":") continue;
+      if (value !== undefined && !editorAllowed(value, dirs, allowed)) {
+        removed.set(key, value);
+        delete process.env[key];
+      }
+    }
     await launch();
   } finally {
+    for (const [key, value] of removed) process.env[key] = value;
     if (original === undefined) delete process.env.PATH;
     else process.env.PATH = original;
   }
@@ -168,7 +211,7 @@ async function skillsDirectory(home: string): Promise<string | undefined> {
 }
 
 // Check both homes before creating or reading files.
-export async function persistentHome(requested: string, temp = tmpdir()) {
+export async function checkedHome(requested: string, temp: string): Promise<string | undefined> {
   const configured = tmpdir();
   if (
     (await gitWorkTreeFor(temp, { directory: true })) ||
@@ -194,15 +237,27 @@ export async function persistentHome(requested: string, temp = tmpdir()) {
       ),
     );
   }
+  return home;
+}
+
+// Only offer writable destinations inside the checked, physical home.
+// Keep links within it, including a file Sakana will create on first use.
+export async function persistentHome(home: string) {
   const state = [];
   for (const name of ["sessions.db", "trusted_repos.json"]) {
     const target = await checkedFile(home, name);
-    // We create the home, but Sakana needs an existing directory for
-    // linked state elsewhere. The file itself may still be missing.
+    if (target && !pathIsInside(home, target)) return undefined;
     if (!target || (dirname(target) !== home && !existsSync(dirname(target)))) {
       throw unresolvedLink(join(home, name));
     }
     state.push({ name, target });
   }
-  return { home, state, skills: await skillsDirectory(home) };
+  const skills = await skillsDirectory(home);
+  const shared = skills && !pathIsInside(home, skills);
+  return {
+    home,
+    state,
+    skills: shared ? undefined : skills,
+    sharedSkills: shared ? skills : undefined,
+  };
 }

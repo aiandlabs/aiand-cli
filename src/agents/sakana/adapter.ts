@@ -12,8 +12,15 @@ import { takeFlagValues } from "../launch.js";
 import { asObject, createSessionOverlay, readJsoncObject } from "../managed-file.js";
 import type { AgentAdapter } from "../types.js";
 import { sessionConfig } from "./config.js";
-import { checkedFile, nativeSakanaHome, persistentHome, withLaunchPath } from "./path.js";
+import {
+  checkedFile,
+  checkedHome,
+  nativeSakanaHome,
+  persistentHome,
+  withLaunchPath,
+} from "./path.js";
 import { startSakanaServer } from "./server.js";
+import { copySharedSkills } from "./skills.js";
 import { sakanaTempDir } from "./temp.js";
 
 const SESSION_TOKEN = "AIAND_SAKANA_SESSION_TOKEN";
@@ -149,8 +156,16 @@ export const sakanaAdapter: AgentAdapter = {
     const model = input.model ?? resolveDefault(input.catalog, input.profileModel);
     const requested = resolve(process.env.SAKANA_HOME || join(agentHome(), ".sakana"));
     const temp = await sakanaTempDir();
-    const persistent = await persistentHome(requested, temp.root);
-    const home = persistent?.home;
+    const home = await checkedHome(requested, temp.root);
+    const persistent = home ? await persistentHome(home) : undefined;
+    if (home && !persistent) {
+      throw new CliError(
+        msg(
+          "Keep sessions.db and trusted_repos.json inside SAKANA_HOME. Move the linked files there or point SAKANA_HOME at the directory that stores them.",
+          "sessions.db と trusted_repos.json は SAKANA_HOME 内に置いてください。リンク先のファイルを移動するか、保存先のディレクトリを SAKANA_HOME に指定してください。",
+        ),
+      );
+    }
     const stripEnv = home ? await providerKeys(home) : [];
     // Either home override can hide the native provider list. Preserve
     // its exclusions even when the selected home is temporary.
@@ -179,7 +194,7 @@ export const sakanaAdapter: AgentAdapter = {
       removeOverlay = overlay.cleanup;
       // Keep names and project trust across launches, including the first
       // one. Sakana creates both files itself when they are first needed.
-      if (!home) {
+      if (!persistent) {
         printNotes([
           msg(
             "SAKANA_HOME would be created inside a Git repository. Session names and project trust will only last until you exit.",
@@ -187,11 +202,12 @@ export const sakanaAdapter: AgentAdapter = {
           ),
         ]);
       } else {
-        await mkdir(home, { recursive: true, mode: 0o700 });
+        await mkdir(persistent.home, { recursive: true, mode: 0o700 });
         for (const { name, target } of persistent.state) {
           await symlink(target, join(overlay.dir, name));
         }
         if (persistent.skills) await symlink(persistent.skills, join(overlay.dir, "skills"));
+        if (persistent.sharedSkills) await copySharedSkills(persistent.sharedSkills, overlay.dir);
       }
       if (interactive && isInteractive() && process.platform === "darwin") {
         printNotes([

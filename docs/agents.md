@@ -613,6 +613,16 @@ session names in its normal index. Resume through aiand with the same
 profile or environment key, endpoint, directory and permission flags.
 Plain `sakana resume` uses your usual provider.
 
+Keep `sessions.db` and `trusted_repos.json` inside your Sakana home. Links
+within that directory work. To move both files elsewhere, set `SAKANA_HOME`
+to the directory that holds them. If `skills` links to a shared directory,
+aiand copies each `<name>/SKILL.md` into the session. It skips nested links
+and other files. Changes to the copies last only until you exit.
+
+For an external editor, use a program name or an absolute path with simple
+flags, such as `code --wait`. aiand ignores editor commands that refer to
+project tools, relative paths or shell expressions.
+
 Use `aiand sakana -- --help` or `aiand sakana -- --version` for Sakana's
 own help or version without signing in. Keep `SAKANA_HOME`, its session files,
 its `skills` directory and your temporary directory outside Git repositories.
