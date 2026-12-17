@@ -7,12 +7,12 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, parse, sep, win32 } from "node:path";
+import { delimiter, dirname, join, parse, sep, win32 } from "node:path";
 import test from "node:test";
 import { resumeHint, sakanaAdapter } from "../dist/agents/sakana/adapter.js";
 import { manifestPath, sessionConfig } from "../dist/agents/sakana/config.js";
-import { authorizeSessionKey } from "../dist/agents/sakana/credentials.js";
 import { run } from "../dist/commands/run-agent.js";
+import { saveConfig, saveCredential } from "../dist/config.js";
 import {
   assertMode,
   CLOSED_URL,
@@ -20,10 +20,12 @@ import {
   cliEnv,
   FAKE_API_KEY,
   hermeticPath,
+  plantKeychainStub,
   plantStub,
   runCli,
   seedCatalogCache,
   withEnv,
+  withFetch,
   withMockGateway,
   withTestEnv,
 } from "./helpers.mjs";
@@ -41,7 +43,7 @@ const env = process.env;
 const home = env.SAKANA_HOME;
 const config = readFileSync(join(home, "providers.json"), "utf8");
 writeFileSync(env.AIAND_CAPTURE, JSON.stringify({
-  args: process.argv.slice(2), home, config,
+  args: process.argv.slice(2), home, config, path: env.PATH,
   model: env.SAKANA_MODEL, base: env.SAKANA_BASE_URL,
   keyMatches: env.SAKANA_API_KEY === "${FAKE_API_KEY}",
   leaks: Boolean(env.AIAND_API_KEY || env.AIAND_SECRET_STORE_MASTER_KEY ||
@@ -213,22 +215,146 @@ test("profile default and skills survive a session without importing credentials
   });
 });
 
-test("exporting a stored key needs explicit consent and resume guidance preserves the account", async () => {
-  await withEnv({ AIAND_API_KEY: undefined }, async () => {
-    await assert.rejects(
-      authorizeSessionKey(FAKE_API_KEY, async () => false),
-      /permission/,
-    );
-    let asked = false;
-    await authorizeSessionKey(FAKE_API_KEY, async () => {
-      asked = true;
-      return true;
+test("Sakana opens and runs scripts with the saved login without asking for the key again", async () => {
+  await withMockGateway(async ({ url }) => {
+    const { env, read } = fixture(url);
+    const signedIn = cliEnv({
+      ...env,
+      AIAND_API_KEY: undefined,
+      AIAND_AUTH_URL: url,
+      AIAND_KEY_STORAGE: "file",
+      AIAND_SECRET_STORE_MASTER_KEY: "ab".repeat(32),
+      OTHER_API_TOKEN: undefined,
+      ANOTHER_API_TOKEN: undefined,
     });
-    assert.ok(asked);
+    const login = await runCli(["login", "--with-token"], {
+      env: signedIn,
+      input: `${FAKE_API_KEY}\n`,
+    });
+    assert.equal(login.code, 0, login.stderr);
+
+    const tty = new URL("./fake-tty.mjs", import.meta.url).href;
+    const interactive = {
+      ...signedIn,
+      AIAND_TEST_FAKE_TTY_STDIN: "1",
+      NODE_OPTIONS: `${signedIn.NODE_OPTIONS ?? ""} --import=${tty}`,
+    };
+    for (const args of [[], ["exec", "Say hi"]]) {
+      const { code, stdout, stderr } = await runCli(["sakana", ...args], {
+        env: args.length ? signedIn : interactive,
+      });
+      assert.equal(code, 0, stderr);
+      assert.doesNotMatch(stdout + stderr, /\[y\/N\]/i);
+      const result = read();
+      assert.equal(result.keyMatches, true);
+      assert.equal(result.leaks, false);
+      assert.deepEqual(result.args, ["--no-web-search", ...args]);
+      assert.ok(![result.config, stdout, stderr].some((value) => value.includes(FAKE_API_KEY)));
+      assert.equal(existsSync(result.home), false);
+    }
+  });
+});
+
+test("switching profiles during key refresh keeps the original catalog and endpoint", async () => {
+  const { env, read } = fixture();
+  const profiles = {
+    work: { apiUrl: CLOSED_URL, authUrl: CLOSED_URL },
+    other: { apiUrl: "https://other.invalid" },
+  };
+  delete env.AIAND_API_KEY;
+  delete env.AIAND_BASE_URL;
+  await withEnv({ ...env, AIAND_KEY_STORAGE: "file" }, async () => {
+    await saveConfig({ profile: "work", profiles });
+    await saveCredential("work", {
+      origin: "device",
+      access_token: "sk-before-refresh",
+      refresh_token: "rt-before-refresh",
+      expires_at: 1,
+    });
+    const requests = [];
+    await withFetch(
+      async (url) => {
+        requests.push(String(url));
+        if (String(url).endsWith("/auth/device/token")) {
+          await saveConfig({ profile: "other", profiles });
+          return Response.json({
+            access_token: FAKE_API_KEY,
+            refresh_token: "rt-after-refresh",
+            expires_in: 864000,
+            token_type: "Bearer",
+          });
+        }
+        return Response.json({ data: [catalogModel("one")] });
+      },
+      () => run(["sakana"]),
+    );
+    assert.deepEqual(requests, [`${CLOSED_URL}/auth/device/token`, `${CLOSED_URL}/v1/models`]);
+    assert.equal(read().base, `${CLOSED_URL}/v1`);
+    assert.equal(read().keyMatches, true);
+  });
+});
+
+test("Sakana and its startup helpers skip project executables on PATH", {
+  skip: process.platform === "win32",
+}, async () => {
+  const { env, read } = fixture();
+  seedCatalogCache(env.AIAND_CONFIG_DIR);
+  const cwd = mkdtempSync(join(box.dir, "cwd-"));
+  const project = mkdtempSync(join(box.dir, "workspace-"));
+  const bin = join(project, "node_modules", ".bin");
+  plantStub(bin, "sakana", "exit 37");
+  plantStub(bin, "which", 'echo called > "$AIAND_CAPTURE.which"\nexit 1');
+  const alias = join(box.dir, "linked-bin");
+  symlinkSync(bin, alias);
+  const path = [cwd, bin, alias, env.PATH].join(delimiter);
+  for (const args of [["-C", project], [`--cwd=${project}`], ["--cd", project], [`-C${project}`]]) {
+    const result = await runCli(["sakana", ...args], { cwd, env: cliEnv({ ...env, PATH: path }) });
+    assert.equal(existsSync(`${env.AIAND_CAPTURE}.which`), false);
+    assert.equal(result.code, 0, result.stderr);
+    const entries = read().path.split(delimiter);
+    for (const dir of [cwd, bin, alias]) assert.ok(!entries.includes(dir), dir);
+  }
+});
+
+test("Sakana reads a saved login only through the system keychain helper", {
+  skip: process.platform === "win32",
+}, async () => {
+  await withMockGateway(async ({ url }) => {
+    const { env, read, capture } = fixture(url);
+    const trusted = join(dirname(capture), "trusted");
+    plantKeychainStub(trusted);
+    const signedIn = cliEnv({
+      ...env,
+      AIAND_API_KEY: undefined,
+      AIAND_AUTH_URL: url,
+      AIAND_KEY_STORAGE: "keychain",
+      AIAND_TEST_KEYCHAIN_DIR: join(dirname(capture), "keychain"),
+      PATH: [trusted, env.PATH].join(delimiter),
+    });
+    const login = await runCli(["login", "--with-token"], {
+      env: signedIn,
+      input: `${FAKE_API_KEY}\n`,
+    });
+    assert.equal(login.code, 0, login.stderr);
+    const cwd = join(dirname(capture), "project");
+    const bin = join(cwd, "bin");
+    const helper = process.platform === "darwin" ? "security" : "secret-tool";
+    plantStub(bin, helper, 'echo called > "$AIAND_CAPTURE.called"\nexit 1');
+    const result = await runCli(["run-agent", "sakana", "--", "exec", "test"], {
+      cwd,
+      env: { ...signedIn, PATH: [bin, signedIn.PATH].join(delimiter) },
+    });
+    assert.equal(existsSync(`${capture}.called`), false);
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(read().keyMatches, true);
+  });
+});
+
+test("resume guidance preserves the account without printing the key", async () => {
+  await withEnv({ AIAND_API_KEY: undefined }, async () => {
     assert.match(resumeHint("work"), /profile \(work\).*directory and permission flags/);
   });
   await withEnv({ AIAND_API_KEY: FAKE_API_KEY }, async () => {
-    await authorizeSessionKey(FAKE_API_KEY, () => assert.fail("prompt"));
     const hint = resumeHint("work");
     assert.match(hint, /AIAND_API_KEY, endpoint, directory and permission flags/);
     assert.ok(!hint.includes(FAKE_API_KEY));
@@ -395,6 +521,10 @@ test("missing binary gives the official install hint before sign-in", async () =
 
 test("session-only help, status and init do not offer permanent setup", async () => {
   const { env, capture } = fixture();
+  // CI installs other agents beside Node. Only the Sakana stub should be
+  // detected here, or init --all will try to configure those agents too.
+  env.PATH = hermeticPath(join(box.dir, "bin"), "/usr/bin");
+  env.COPILOT_HOME = join(env.AIAND_CONFIG_DIR, "copilot");
   const cli = (...args) => runCli(args, { env: cliEnv(env) });
   for (const lang of ["en", "ja"]) {
     const { code, stdout } = await cli("--lang", lang, "sakana", "--help");
@@ -408,7 +538,7 @@ test("session-only help, status and init do not offer permanent setup", async ()
   assert.notEqual(on.code, 0);
   assert.match(on.stderr, /per session only/);
   const init = await cli("init", "--all", "--json");
-  assert.equal(init.code, 0, init.stderr);
+  assert.equal(init.code, 0, init.stderr || init.stdout);
   assert.equal(JSON.parse(init.stdout).agents.find((a) => a.agent === "sakana").state, "off");
   assert.equal(existsSync(capture), false);
 });

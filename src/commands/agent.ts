@@ -230,7 +230,8 @@ async function runOpen(
     profileVerbosity: resolveProfile(profile).verbosity,
   });
   if (adapter.openLaunchesSession) {
-    await installIfMissing(adapter);
+    // Session-only agents are detected in runSession under their restricted PATH.
+    if (!adapter.launcherOnly) await installIfMissing(adapter);
     // If a persistent config is also wired and has blocked slots, reconcile it
     // cleanly before starting the session so plain launches stay compliant too.
     const wiredProbe = await adapter.probe().catch(() => undefined);

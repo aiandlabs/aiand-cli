@@ -24,7 +24,7 @@ import { applyManagedEndpoint, requireSessionKey } from "../auth/session.js";
 import { CliError } from "../cli/errors.js";
 import { msg, parseStrictLocale, setLocale } from "../cli/i18n.js";
 import { out, style } from "../cli/output.js";
-import { assertHttpsBaseUrl, assertNoV1Suffix, resolveProfile } from "../config.js";
+import { assertHttpsBaseUrl, assertNoV1Suffix } from "../config.js";
 import { type LoadedPolicy, readManagedPolicy } from "../policy.js";
 
 // Aligns agent labels with the Options column below.
@@ -228,6 +228,15 @@ export async function run(
     });
   }
 
+  const launch = () => launchSession(adapter, split, readPolicy);
+  return adapter.withLaunchPath ? adapter.withLaunchPath(split.passthrough, launch) : launch();
+}
+
+async function launchSession(
+  adapter: AgentAdapter,
+  split: Invocation,
+  readPolicy: () => Promise<LoadedPolicy>,
+): Promise<void> {
   const policy = await readPolicy();
   assertAgentAllowedByPolicy(adapter, policy);
 
@@ -251,7 +260,9 @@ export async function run(
   applyManagedEndpoint(policy, split.profile);
   const session = await requireSessionKey(split.profile);
 
-  const profile = resolveProfile(split.profile);
+  // Another command can switch the active profile while the key is loading.
+  // Keep the catalog and agent on the endpoint that issued this key.
+  const { profile } = session;
   const baseUrl = profile.apiUrl;
   const signedIn = await requireSignedInCatalog(session.key, baseUrl);
   const servedCatalog = toolCallingCatalog(signedIn.models);

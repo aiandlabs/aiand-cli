@@ -614,8 +614,9 @@ session names in its normal index. Resume through aiand with the same
 profile or environment key, endpoint, directory and permission flags.
 Plain `sakana resume` uses your usual provider.
 
-aiand asks before passing a stored key through `SAKANA_API_KEY`. For scripts,
-supply `AIAND_API_KEY`. Sakana removes its key from shell tool commands, but
+After `aiand login`, run `aiand sakana` directly. You can also set
+`AIAND_API_KEY`. aiand passes the key to Sakana as `SAKANA_API_KEY` for the
+session. Sakana removes it from shell tool commands, but
 helpers such as Git and editors can inherit it. On macOS, Sakana's `/login`
 and `/logout` change your usual Keychain entry. Use only tools and projects
 you trust. Sakana's `exec` and `-p` skip the interactive project trust prompt.

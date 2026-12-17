@@ -65,10 +65,10 @@ export type DisableResult = {
 
 /** Everything a one-process session launcher needs to build its injection. */
 export type SessionLaunchInput = {
-  apiKey: string; // resolved session key; launchers must not put it in the child env
-  // (a throwaway file the agent reads itself is fine). Codex needs
-  // AIAND_API_KEY for env-key sessions. Sakana Code needs an
-  // env key or explicit permission to pass the stored key for one session.
+  // Keep the resolved key out of the child environment except for Codex
+  // (AIAND_API_KEY for env-key sessions) and Sakana Code (SAKANA_API_KEY
+  // for the session, removed by Sakana before running shell commands).
+  apiKey: string;
   model: string | undefined; // --model, catalog-validated; undefined = adapter picks
   fastModel?: string; // --fast-model, catalog-validated (adapters with fastModelFlag)
   profileModel?: string; // the profile's default, for adapters that must bake a concrete model
@@ -151,6 +151,8 @@ export type AgentAdapter = {
   allowUnpinnedModel?: boolean; // "--model native" skips catalog validation
   // ^ Adapters that read "native" as "leave the model unpinned" opt in;
   // every other adapter keeps the catalog-membership error for it.
+  withLaunchPath?(args: string[], launch: () => Promise<void>): Promise<void>;
+  // ^ Restrict PATH before binary detection and credential lookup.
   sessionLaunch?(input: SessionLaunchInput): Promise<SessionLaunch>;
   openExtras?(input: {
     args: string[];

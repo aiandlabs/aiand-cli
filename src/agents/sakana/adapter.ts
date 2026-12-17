@@ -14,7 +14,7 @@ import { takeFlagValues } from "../launch.js";
 import { asObject, createSessionOverlay, readJsoncObject } from "../managed-file.js";
 import type { AgentAdapter, SessionLaunchInput } from "../types.js";
 import { sessionConfig } from "./config.js";
-import { authorizeSessionKey } from "./credentials.js";
+import { withLaunchPath } from "./path.js";
 
 // Sakana picks the first effort unless the user chooses one. Each model
 // advertises its own set, and some have no reasoning parameter at all.
@@ -125,6 +125,7 @@ export const sakanaAdapter: AgentAdapter = {
   shadowEnv: ["OSC7577_TOKEN", "SAKANA_API_KEY"],
   launcherOnly: true,
   openLaunchesSession: true,
+  withLaunchPath,
   launchModelFlags: ["--model"],
   managedFiles: () => [],
   probe: async () => ({ active: false, model: null }),
@@ -151,7 +152,6 @@ export const sakanaAdapter: AgentAdapter = {
     }
     const config = await sessionConfig(home);
     const aiand = provider(input);
-    await authorizeSessionKey(input.apiKey);
     const overlay = await createSessionOverlay("aiand-sakana-", {
       "providers.json": JSON.stringify({ providers: [aiand] }),
       ...(config ? { "config.toml": config } : {}),
@@ -181,6 +181,8 @@ export const sakanaAdapter: AgentAdapter = {
           SAKANA_HOME: overlay.dir,
           SAKANA_MODEL: model,
           SAKANA_BASE_URL: aiand.base_url,
+          // Sakana strips this provider variable from shell commands. A key
+          // file in a temporary SAKANA_HOME would be readable by those tools.
           SAKANA_API_KEY: input.apiKey,
           SAKANA_DISABLE_AUTOUPDATE: "1",
           AIAND_AGENT_SESSION: "1",
