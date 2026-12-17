@@ -243,6 +243,10 @@ at it: one `SHA256SUMS` naming that tarball, which `install.sh --channel next`
 checks against npm. A re-run of an
 older commit never moves `next` backwards.
 
+Builds of main publish only while the repository variable `PUBLISH_NEXT` is
+`true` (see Settings outside the repository); otherwise a push to main skips
+the Publish workflow's jobs.
+
 `publish-next` runs in the GitHub environment `next`, which has no required
 reviewers. Main already takes a reviewed pull request, so a second approval on
 every merge would add a click but no review. What keeps a branch from
@@ -292,6 +296,11 @@ with admin rights sets them once:
       Allow direct publishing with `npm publish` on it: an entry made now
       allows only `npm stage publish` unless that is chosen, and
       `publish-next` runs `npm publish --tag next`.
+- [ ] GitHub, Settings, Secrets and variables, Actions, Variables: set
+      `PUBLISH_NEXT` to `true` once the `next` environment, the `main` branch
+      rule, and npm's `next` trusted publisher above are all in place. Until
+      then a push to `main` skips the whole Publish workflow rather than
+      failing at `npm publish` with `ENEEDAUTH`; tags publish as before.
 - [ ] GitHub, Settings, Rules: `release/1.x` protected like `main` (add
       `refs/heads/release/*.x` to the `main` ruleset's branches or create a
       dedicated ruleset for `release/*.x`). Leave the `next` tag out of every

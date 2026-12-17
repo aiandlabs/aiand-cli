@@ -208,7 +208,9 @@ A reader who wants no GitHub trust in the bootstrap installs from npm
 
 ### The next channel
 
-Every push to main that passes CI is published to npm as `next`, versioned
+While the repository variable `PUBLISH_NEXT` is `true` (set once the
+`next` settings above are in place), every push to main that passes CI is
+published to npm as `next`, versioned
 `<next patch>-next.<commit time>.g<short sha>`. `install.sh --channel next`
 (`install.ps1 -Channel next`) installs it with the same two-party check: it
 reads `SHA256SUMS` from the rolling `next` prerelease on GitHub
