@@ -2416,8 +2416,21 @@ POLICY_SOURCE=""
 POLICY_MIRROR=""
 policy_download_mirror() {
   local file="" dir="" owner json="" value="" reg hive line out rc found_value
+  local inherited="${AIAND_INSTALL_POLICY_PATH:-}" inherited_json="" inherited_value=""
   local reg_sz_re='^    downloadMirror    REG_SZ    (.*)$'
   local reg_other_re='^[[:space:]]+downloadMirror[[:space:]]+'
+  # The old test policy path cannot select the managed file, but its mirror
+  # remains restricted to the local release double.
+  if [[ -n "${inherited}" && -f "${inherited}" && -r "${inherited}" ]]; then
+    inherited_json="$(<"${inherited}")"
+    if [[ "${inherited_json}" =~ \"downloadMirror\"[[:space:]]*:[[:space:]]*\"([^\"\\]+)\" ]]; then
+      inherited_value="${BASH_REMATCH[1]}"
+    fi
+    if [[ -n "${inherited_value}" ]] && ! allowed_loopback_url "${inherited_value}"; then
+      prebuilt_error "AIAND_INSTALL_POLICY_PATH is for the installer tests' loopback double; its downloadMirror must be a loopback URL"
+      return 1
+    fi
+  fi
   case "$(uname -s)" in
     Linux) file='/etc/aiand/policy.json' ;;
     Darwin) file='/Library/Managed Preferences/com.aiand.cli.plist' ;;
