@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -1752,8 +1754,11 @@ exit 42`,
     ["SIGTERM", 143],
     ["SIGHUP", 129],
   ]) {
-    test(`${signal} to run-agent removes the throwaway key dir only after the agent exits`, async () => {
-      if (process.platform === "win32") return;
+    test(`${signal} to run-agent removes the throwaway key dir only after the agent exits`, async (t) => {
+      if (process.platform === "win32") {
+        t.skip("native Windows cannot emulate POSIX signal delivery and exit statuses");
+        return;
+      }
       plantLingerStub("opencode");
       const capture = captureDir();
       const doneFile = join(capture, "done");
@@ -1823,14 +1828,23 @@ describe("run-agent hermes launcher", () => {
   }
 
   test("overlay env/args/cleanup: HERMES_HOME overlay, stripped passthrough, real home intact", async () => {
-    // The overlay is removed when the CLI exits, so the stub snapshots it
-    // (`cp -a` keeps symlinks and modes) while the child is still running.
+    const capture = captureDir();
+    const snapshot = join(capture, "snapshot-overlay.mjs");
+    writeFileSync(
+      snapshot,
+      `import { cpSync } from "node:fs";
+const [source, destination] = process.argv.slice(2);
+cpSync(source, destination, { recursive: true, verbatimSymlinks: true });
+`,
+    );
+    // The overlay is removed when the CLI exits, so the stub snapshots it with
+    // Node (preserving links and modes) while the child is still running.
     plantStub(
       binDir,
       "hermes",
       `env > "$AIAND_CAPTURE.env"
 printf '%s\\n' "$@" > "$AIAND_CAPTURE.args"
-cp -a "$HERMES_HOME" "$AIAND_CAPTURE.overlay"
+"${process.execPath}" "${snapshot}" "$HERMES_HOME" "$AIAND_CAPTURE.overlay"
 exit 42`,
     );
     const real = plantHermesReal();
@@ -1839,7 +1853,6 @@ exit 42`,
       join(real, ".env"),
       join(real, "sessions", "s1.json"),
     ].map((path) => readFileSync(path));
-    const capture = captureDir();
     try {
       const { code } = await stubCli(
         [
@@ -1938,6 +1951,18 @@ exit 42`,
           join(real, "plugins", "extra-tool"),
           "user plugins symlinked back",
         );
+      } else {
+        for (const [captured, target, message] of [
+          [join(copy, "sessions"), join(real, "sessions"), "sessions junctioned back"],
+          [
+            join(copy, "plugins", "extra-tool"),
+            join(real, "plugins", "extra-tool"),
+            "user plugins junctioned back",
+          ],
+        ]) {
+          assert.equal(lstatSync(captured).isSymbolicLink(), true, message);
+          assert.equal(realpathSync(captured), realpathSync(target), message);
+        }
       }
       assert.ok(!existsSync(join(copy, "active_profile")));
 
@@ -2014,8 +2039,11 @@ exit 42`,
     }
   });
 
-  test("SIGTERM removes the hermes overlay before exit", async () => {
-    if (process.platform === "win32") return;
+  test("SIGTERM removes the hermes overlay before exit", async (t) => {
+    if (process.platform === "win32") {
+      t.skip("native Windows cannot emulate POSIX signal delivery and exit statuses");
+      return;
+    }
     plantLingerStub("hermes");
     const real = plantHermesReal();
     const capture = captureDir();
