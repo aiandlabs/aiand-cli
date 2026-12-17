@@ -146,6 +146,7 @@ const USER_NOTES = Buffer.from("Codex notes that aiand does not manage.\n", "utf
 const OPENCODE_USER_NOTES = Buffer.from("OpenCode notes that aiand does not manage.\n", "utf8");
 const CLAUDE_USER_NOTES = Buffer.from("Claude Code notes that aiand does not manage.\n", "utf8");
 const PI_USER_NOTES = Buffer.from("Pi notes that aiand does not manage.\n", "utf8");
+const JOUZU_USER_NOTES = Buffer.from("Jouzu notes that aiand does not manage.\n", "utf8");
 const OMP_USER_NOTES = Buffer.from("Oh My Pi notes that aiand does not manage.\n", "utf8");
 const COPILOT_USER_NOTES = Buffer.from(
   "GitHub Copilot notes that aiand does not manage.\n",
@@ -191,6 +192,18 @@ const PI_SPEC = {
   notes: PI_USER_NOTES,
   stub: "printf 'pi 0.87.1\\n'",
 };
+const JOUZU_SPEC = {
+  id: "jouzu",
+  label: "Jouzu",
+  managedHome: [".jouzu", "agent"],
+  managedFiles: [
+    { name: "models.json", preexisting: PREEXISTING_PI_MODELS },
+    { name: "auth.json", preexisting: PREEXISTING_PI_AUTH },
+    { name: "settings.json", preexisting: PREEXISTING_PI_SETTINGS },
+  ],
+  notes: JOUZU_USER_NOTES,
+  stub: "printf 'jouzu 0.2.5\\n'",
+};
 const OMP_SPEC = {
   id: "omp",
   label: "Oh My Pi",
@@ -215,7 +228,7 @@ const COPILOT_SPEC = {
   notes: COPILOT_USER_NOTES,
   stub: "printf 'copilot 1.0.89\\n'",
 };
-const SPECS = [CODEX_SPEC, OPENCODE_SPEC, CLAUDE_SPEC, PI_SPEC, OMP_SPEC, COPILOT_SPEC];
+const SPECS = [CODEX_SPEC, OPENCODE_SPEC, CLAUDE_SPEC, PI_SPEC, JOUZU_SPEC, OMP_SPEC, COPILOT_SPEC];
 
 const scratch = withTestEnv("aiand-interrupted-write-", () => {});
 let fixedAssets;
@@ -282,6 +295,7 @@ function environment(paths) {
     COPILOT_OFFLINE: undefined,
     CI: "1",
     CLAUDECODE: undefined,
+    JOUZU_HOME: paths.spec.id === "jouzu" ? join(paths.home, ".jouzu") : undefined,
     OMP_PROFILE: undefined,
     OPENCODE: undefined,
     PI_CODING_AGENT_DIR: undefined,
@@ -751,12 +765,12 @@ async function recordControl(root, spec, verb) {
       "Claude Code uninterrupted off restores exact pre-existing bytes",
     );
   }
-  if (spec.id === "pi" && verb === "off") {
+  if ((spec.id === "pi" || spec.id === "jouzu") && verb === "off") {
     for (const file of paths.managedFiles) {
       assertGeneration(
         final.files.get(normalized(root, file.path)),
         Buffer.from(file.preexisting),
-        `Pi uninterrupted off restores exact pre-existing ${file.name} bytes`,
+        `${spec.label} uninterrupted off restores exact pre-existing ${file.name} bytes`,
       );
     }
   }
