@@ -49,10 +49,10 @@ function checkoutRoot(dir: string, stop?: string): string | undefined {
 // through a link in the project. Resolve components in filesystem order so
 // that ".." after a link refers to the destination's parent.
 function linksAllowed(
-  dir: string,
+  entry: string,
   allowed: (location: string, parent: string) => boolean,
 ): boolean {
-  const parts = dir.split(sep).reverse();
+  const parts = entry.split(sep).reverse();
   let parent: string = sep;
   let links = 0;
   try {
@@ -60,7 +60,14 @@ function linksAllowed(
       const part = parts.pop();
       if (!part || part === ".") continue;
       const path = join(parent, part);
-      if (!lstatSync(path).isSymbolicLink()) {
+      const stat = lstatSync(path, { throwIfNoEntry: false });
+      if (!stat) {
+        // An uninstalled tool may leave a dangling link. Keep its siblings
+        // only if the walk up to the missing component was safe.
+        const source = canonical(parent);
+        return !!source && allowed(join(source, part), source);
+      }
+      if (!stat.isSymbolicLink()) {
         parent = path;
         continue;
       }
@@ -77,6 +84,17 @@ function linksAllowed(
   }
 }
 
+// Check the commands used for lookup, authentication and launch without
+// excluding a personal bin directory for an unrelated development link.
+const LAUNCH_TOOLS = [
+  "which",
+  "sakana",
+  "git",
+  "sh",
+  "bash",
+  "node",
+  process.platform === "darwin" ? "security" : "secret-tool",
+];
 const EDITORS = ["VISUAL", "EDITOR", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR"];
 
 function executable(file: string): boolean {
@@ -91,7 +109,11 @@ function executable(file: string): boolean {
 // Sakana and Git run editor settings through the shell. Keep a single
 // executable with simple flags (e.g. code --wait) without interpreting
 // shell expressions or letting a relative path select a project tool.
-function editorAllowed(value: string, dirs: string[], allowed: (dir: string) => boolean): boolean {
+function editorAllowed(
+  value: string,
+  dirs: string[],
+  allowedFile: (file: string) => boolean,
+): boolean {
   const match = /^[ \t]*(?:"([^"$\x60\\\r\n]+)"|'([^'\r\n]+)'|([\w./@+-]+))(?=[ \t]|$)/.exec(value);
   if (!match) return false;
   const bin = match[1] ?? match[2] ?? match[3];
@@ -105,9 +127,7 @@ function editorAllowed(value: string, dirs: string[], allowed: (dir: string) => 
   // can still point into the project even when its parent is allowed.
   const candidates = isAbsolute(bin) ? [bin] : dirs.map((dir) => join(dir, bin));
   const file = candidates.find(executable);
-  if (!file) return false;
-  const real = canonical(file);
-  return !!real && allowed(dirname(file)) && allowed(dirname(real));
+  return !!file && allowedFile(file);
 }
 
 // Sakana runs Git before asking about project trust. Exclude project tools
@@ -139,7 +159,7 @@ export async function withLaunchPath(args: string[], launch: () => Promise<void>
     if (checkout) roots.add(checkout);
   }
   function allowedLocation(path: string, checkoutDir = path): boolean {
-    if (isPackageBin(path)) return false;
+    if (isPackageBin(path) || isPackageBin(checkoutDir)) return false;
     for (const root of roots) {
       if (path === root) return false;
       if (!path.startsWith(root + sep)) continue;
@@ -151,22 +171,46 @@ export async function withLaunchPath(args: string[], launch: () => Promise<void>
     }
     return true;
   }
-  function allowed(dir: string): boolean {
+  function allowedFile(file: string): boolean {
+    const real = canonical(file);
+    if (isPackageBin(dirname(file)) || (real && !allowedLocation(dirname(real)))) return false;
+    return real === file || linksAllowed(file, allowedLocation);
+  }
+  function allowedDirectory(dir: string): boolean {
     const real = canonical(dir);
     if (!real || isPackageBin(dir) || !allowedLocation(real)) return false;
-    return real === dir || linksAllowed(dir, allowedLocation);
+    if (real !== dir && !linksAllowed(dir, allowedLocation)) return false;
+    try {
+      for (const name of LAUNCH_TOOLS) {
+        const file = join(real, name);
+        if (lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink() && !allowedFile(file)) {
+          return false;
+        }
+      }
+      return true;
+    } catch {
+      return false;
+    }
   }
   const original = process.env.PATH;
-  const safe = absolutePathOnly(original).split(delimiter).filter(allowed);
+  let dirs = absolutePathOnly(original).split(delimiter).filter(allowedDirectory);
+  if (!dirs.length) dirs = absolutePathOnly(undefined).split(delimiter).filter(allowedDirectory);
+  if (!dirs.length) {
+    throw new CliError(
+      msg(
+        "No safe directories on PATH for Sakana Code.",
+        "Sakana Code で使える安全な PATH がありません。",
+      ),
+    );
+  }
   const removed = new Map<string, string>();
   try {
-    process.env.PATH = absolutePathOnly(safe.join(delimiter));
-    const dirs = process.env.PATH.split(delimiter);
+    process.env.PATH = dirs.join(delimiter);
     for (const key of EDITORS) {
       const value = process.env[key];
       // Git uses ":" to accept the current message without opening an editor.
       if (key.startsWith("GIT_") && value === ":") continue;
-      if (value !== undefined && !editorAllowed(value, dirs, allowed)) {
+      if (value !== undefined && !editorAllowed(value, dirs, allowedFile)) {
         removed.set(key, value);
         delete process.env[key];
       }

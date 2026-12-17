@@ -1176,6 +1176,65 @@ sessionTest(
   },
 );
 
+sessionTest(
+  "Sakana checks links to individual launch tools and keeps unrelated personal links",
+  async () => {
+    const { env } = fixture();
+    const parent = dirname(env.HOME);
+    const project = join(env.HOME, "project");
+    const personal = join(env.HOME, "bin");
+    const target = join(parent, "installed");
+    const chained = join(parent, "chained");
+    mkdirSync(join(project, ".git"), { recursive: true });
+    mkdirSync(personal);
+    mkdirSync(chained);
+    writeFileSync(target, "", { mode: 0o700 });
+    writeFileSync(join(project, "app"), "");
+    symlinkSync(target, join(personal, "git"));
+    symlinkSync(join(project, "app"), join(personal, "dev-tool"));
+    symlinkSync(target, join(project, "link"));
+    symlinkSync(join(project, "link"), join(chained, "git"));
+    symlinkSync(join(project, "link"), join(personal, "edit"));
+    const entries = [
+      "git",
+      "sakana",
+      "which",
+      process.platform === "darwin" ? "security" : "secret-tool",
+    ].map((name) => {
+      const dir = join(parent, name);
+      mkdirSync(dir);
+      symlinkSync(join("..", basename(env.HOME), "project", "app"), join(dir, name));
+      return dir;
+    });
+    const path = [...entries, chained, personal].join(delimiter);
+    const editor = join(personal, "edit");
+    await withEnv({ ...env, PATH: path, EDITOR: editor }, async () => {
+      for (const cwd of [project, env.HOME]) {
+        await sakanaAdapter.withLaunchPath(["-C", cwd], async () => {
+          assert.equal(process.env.PATH, personal);
+          assert.equal(process.env.EDITOR, undefined);
+        });
+        assert.equal(process.env.PATH, path);
+        assert.equal(process.env.EDITOR, editor);
+      }
+    });
+  },
+);
+
+sessionTest("a stale Node link does not hide a personal Sakana installation", async () => {
+  const { env, read } = fixture();
+  const bin = join(env.HOME, ".local", "bin");
+  plantStub(bin, "sakana", sakanaStub);
+  symlinkSync(join(env.HOME, "old-node", "bin", "node"), join(bin, "node"));
+  const result = await runCli(["sakana", "--", "--version"], {
+    cwd: env.HOME,
+    env: cliEnv({ ...env, PATH: hermeticPath(bin, dirname(process.execPath), "/usr/bin", "/bin") }),
+  });
+  assert.equal(result.code, 0, result.stderr);
+  assert.ok(read().path.split(delimiter).includes(bin));
+  assert.deepEqual(read().args, ["--version"]);
+});
+
 sessionTest("Sakana and its startup helpers skip project executables on PATH", async () => {
   const { env, read } = fixture();
   seedCatalogCache(env.AIAND_CONFIG_DIR);

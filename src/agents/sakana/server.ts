@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { pipeline } from "node:stream/promises";
-import { retryAfterSeconds } from "../../api/agent-response.js";
+import { agentStream, retryAfterSeconds } from "../../api/agent-response.js";
 import { TokenRefreshError } from "../../api/device.js";
 import { ApiError, CliError, EXIT } from "../../cli/errors.js";
 import { msg } from "../../cli/i18n.js";
@@ -106,8 +106,10 @@ export async function startSakanaServer({
       if (value) res.setHeader(name, value);
     }
     res.writeHead(response.status);
-    if (response.body) await pipeline(response.body, res);
-    else res.end();
+    // Process the stream exactly once, at the boundary with the native client.
+    if (response.body) {
+      await pipeline(response.ok ? agentStream(response.body) : response.body, res);
+    } else res.end();
   }
 
   const server = createServer((req, res) => {

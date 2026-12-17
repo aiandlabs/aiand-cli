@@ -1,4 +1,5 @@
 import { STATUS_CODES } from "node:http";
+import { safeLine, TerminalSanitizer } from "../cli/output.js";
 import { redactSecrets } from "../cli/redact.js";
 
 /** Native clients use the delay in seconds. Do not echo arbitrary header text. */
@@ -91,30 +92,78 @@ const STREAM_CODES = new Set([
 type EventError = { code?: string; message?: string };
 type ResponseEvent = EventError & {
   type?: string;
+  delta?: string;
+  item_id?: string;
+  output_index?: number;
+  content_index?: number;
+  summary_index?: number;
   error?: EventError;
   response?: { error?: EventError; incomplete_details?: { reason?: string } };
 };
 
-// HTTP 200 streams can fail after delivering text. Sakana reads one data
-// line at a time and uses the terminal error code to decide whether to retry.
-function agentLine(line: string): string {
+// Only the deltas Sakana displays go through the terminal sanitizer.
+// Completed items and tool arguments are replayed verbatim on later turns.
+class DisplayChannel {
+  private readonly sanitizer = new TerminalSanitizer();
+  private source: ResponseEvent = {};
+
+  render(event: ResponseEvent, line: string): string {
+    if (typeof event.delta !== "string") return line;
+    const { type, item_id, output_index, content_index, summary_index } = event;
+    this.source = { type, item_id, output_index, content_index, summary_index };
+    const delta = this.sanitizer.push(event.delta);
+    return delta === event.delta ? line : `data: ${JSON.stringify({ ...event, delta })}`;
+  }
+
+  // A trailing CR can still be the first half of CRLF. Emit pending text
+  // with its item identity before the client stops reading.
+  flush(): string {
+    const delta = this.sanitizer.flush();
+    return delta ? `data: ${JSON.stringify({ ...this.source, delta })}\n\n` : "";
+  }
+}
+
+function agentLine(line: string, text: DisplayChannel, reasoning: DisplayChannel): string {
   const trimmed = line.trimStart();
-  if (!trimmed.startsWith("data:")) return line;
+  if (!trimmed.startsWith("data:")) return safeLine(line);
   const data = trimmed.slice(5).trim();
-  if (!data.startsWith("{")) return line;
+  if (data === "[DONE]") return text.flush() + reasoning.flush() + line;
+  if (!data.startsWith("{")) return safeLine(line);
   let event: ResponseEvent;
   try {
     event = JSON.parse(data);
   } catch {
-    return line;
+    // Sakana ignores malformed events. Never forward their raw control bytes.
+    return "";
   }
+  if (
+    typeof event.type === "string" &&
+    /^response\.(?:output_text|refusal)\.delta$/.test(event.type)
+  ) {
+    return text.render(event, line);
+  }
+  switch (event.type) {
+    case "response.reasoning_summary_text.delta":
+      return reasoning.render(event, line);
+    case "response.completed":
+      return text.flush() + reasoning.flush() + line;
+    case "response.incomplete":
+    case "response.failed":
+    case "error":
+      return text.flush() + reasoning.flush() + failureLine(event);
+    default:
+      return line;
+  }
+}
+
+function failureLine(event: ResponseEvent): string {
   const { type } = event;
+  // Sakana uses the terminal error code to decide whether to retry.
   if (type === "response.incomplete") {
     const value = event.response?.incomplete_details?.reason;
     const reason = value === "content_filter" || value === "max_output_tokens" ? value : "unknown";
     return `data: ${JSON.stringify({ type, response: { incomplete_details: { reason } } })}`;
   }
-  if (type !== "response.failed" && type !== "error") return line;
   const code = event.response?.error?.code ?? event.error?.code ?? event.code;
   const message = event.response?.error?.message ?? event.error?.message ?? event.message;
   // Without a message field, Sakana searches the whole event for overflow.
@@ -129,9 +178,16 @@ function agentLine(line: string): string {
   return `data: ${JSON.stringify(type === "error" ? { type, ...error } : { type, response: { error } })}`;
 }
 
-// Forward complete lines immediately. An unfinished line is the only
-// state retained between reads, even for long-running tool sessions.
-function agentStream(body: ReadableStream<Uint8Array>) {
+// Forward complete lines immediately, buffering at most one unfinished line.
+export function agentStream(body: ReadableStream<Uint8Array>) {
+  // A formatting sequence can span events. Keep the two display channels
+  // independent and preserve the original event framing.
+  const text = new DisplayChannel();
+  const reasoning = new DisplayChannel();
+  function render(line: string): string {
+    if (line.endsWith("\r")) return `${agentLine(line.slice(0, -1), text, reasoning)}\r`;
+    return agentLine(line, text, reasoning);
+  }
   let pending = "";
   const lines = new TransformStream<string, string>({
     transform(chunk, controller) {
@@ -139,10 +195,12 @@ function agentStream(body: ReadableStream<Uint8Array>) {
       parts[0] = pending + parts[0];
       pending = parts.pop() ?? "";
       if (pending.length > 16 * 1024 * 1024) throw new Error("Gateway event is too long.");
-      if (parts.length) controller.enqueue(`${parts.map(agentLine).join("\n")}\n`);
+      if (parts.length) controller.enqueue(`${parts.map(render).join("\n")}\n`);
     },
     flush(controller) {
-      if (pending) controller.enqueue(agentLine(pending));
+      if (pending) controller.enqueue(render(pending));
+      const tail = text.flush() + reasoning.flush();
+      if (tail) controller.enqueue(pending ? `\n\n${tail}` : tail);
     },
   });
   return body
@@ -179,5 +237,5 @@ export async function agentResponse(
   if (type === "text/event-stream" || type === "application/json") {
     headers.set("content-type", type);
   }
-  return new Response(body && agentStream(body), { status, headers });
+  return new Response(body, { status, headers });
 }

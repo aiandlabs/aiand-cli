@@ -343,6 +343,89 @@ test("Sakana keeps stream retry decisions without repeating the gateway's explan
   }
 });
 
+test("Sakana strips terminal formatting from displayed text and preserves tool input", async (t) => {
+  const tool = JSON.stringify({ text: "literal \\u001b[31m", code: "a\n\tb\u2028c" });
+  const events = [
+    { type: "response.output_text.delta", delta: "世界 \x1b[3" },
+    { type: "response.reasoning_summary_text.delta", delta: "thinking…\t" },
+    { type: "response.output_text.delta", delta: "1mred\x1b[0m\n" },
+    { type: "response.refusal.delta", delta: "try\u202e again" },
+    { type: "response.function_call_arguments.delta", delta: tool },
+    { type: "response.output_item.done", item: { type: "function_call", arguments: tool } },
+    {
+      type: "response.output_item.done",
+      item: { type: "reasoning", id: "r1", summary: [{ text: "first\u2028second" }] },
+    },
+  ];
+  const server = await session(t, (_req, res) => {
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    for (const event of events) res.write(`data: ${JSON.stringify(event)}\r\n\r\n`);
+    res.end("data: [DONE]\r\n\r\n");
+  });
+  const reply = await (await server.send()).text();
+  const lines = reply.split("\r\n\r\n");
+  assert.deepEqual(lines.splice(-2), ["data: [DONE]", ""]);
+  const actual = lines.map((line) => JSON.parse(line.slice(6)));
+  assert.deepEqual(
+    actual.map(({ type }) => type),
+    events.map(({ type }) => type),
+  );
+  assert.deepEqual(
+    actual.slice(0, 4).map(({ delta }) => delta),
+    ["世界 ", "thinking…\t", "red\n", "try again"],
+  );
+  assert.deepEqual(actual.slice(4), events.slice(4));
+  assert.equal(lines[6], `data: ${JSON.stringify(events[6])}`);
+});
+
+test("Sakana finishes pending display text before a terminal event", async (t) => {
+  const endings = ['{"type":"response.completed"}', "[DONE]"];
+  const gateway = await session(t, (_req, res) => {
+    res.write(
+      'data: {"type":"response.reasoning_summary_text.delta","item_id":"r1","summary_index":1,"delta":"why\\r"}\n\n',
+    );
+    res.write('data: {"type":"response.output_text.delta","delta":"line\\r"}\n\n');
+    res.end(`data: ${endings.shift()}\n\n`);
+  });
+  for (const end of ['{"type":"response.completed"}', "[DONE]"]) {
+    const frames = (await (await gateway.send()).text()).trim().split("\n\n");
+    assert.equal(frames.pop(), `data: ${end}`);
+    const events = frames.map((frame) => JSON.parse(frame.slice(6)));
+    const text = events.filter((event) => event.type === "response.output_text.delta");
+    const reasoning = events.filter((event) => event.item_id === "r1" && event.summary_index === 1);
+    assert.equal(text.map((event) => event.delta).join(""), "line\n");
+    assert.equal(reasoning.map((event) => event.delta).join(""), "why\n");
+  }
+});
+
+test("Sakana finishes an unterminated display line without joining two events", async (t) => {
+  const server = await session(t, (_req, res) => {
+    res.end('data: {"type":"response.output_text.delta","delta":"line\\r"}');
+  });
+  const frames = (await (await server.send()).text()).trim().split("\n\n");
+  assert.deepEqual(
+    frames.map((frame) => JSON.parse(frame.slice(6)).delta),
+    ["line", "\n"],
+  );
+});
+
+test("Sakana discards malformed events at the local listener and continues streaming", async (t) => {
+  const server = await startSakanaServer({
+    catalog: [catalogModel(model)],
+    gatewayRequest: async () =>
+      new Response(
+        'data: {"type":"response.output_text.delta","delta":"\x1b[31m"}\n\ndata: [DONE]\n\n',
+      ),
+  });
+  t.after(() => server.close());
+  const reply = await sakanaRequest(`${server.baseUrl}/responses`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${server.token}` },
+    body: prompt,
+  });
+  assert.equal((await reply.text()).trim(), "data: [DONE]");
+});
+
 test("Sakana keeps gateway error details and private headers out of the session", async (t) => {
   const server = await session(t, (_req, res) => {
     res.writeHead(500, {
