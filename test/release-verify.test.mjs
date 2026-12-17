@@ -1,9 +1,18 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import test, { describe } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { cliEnv, withTestEnv } from "./helpers.mjs";
 
 const script = fileURLToPath(new URL("../scripts/release-verify.mjs", import.meta.url));
@@ -27,10 +36,16 @@ function fixture(filename, contents) {
   return directory;
 }
 
-function run(directory, command, ...extra) {
+function childEnvironment() {
   const home = mkdtempSync(join(box.dir, "home-"));
   const aiandHome = mkdtempSync(join(box.dir, "aiand-home-"));
   const configDir = mkdtempSync(join(box.dir, "config-"));
+  const cache = mkdtempSync(join(box.dir, "npm-cache-"));
+  const userNpmConfig = join(configDir, "user.npmrc");
+  const globalNpmConfig = join(configDir, "global.npmrc");
+  writeFileSync(userNpmConfig, "");
+  writeFileSync(globalNpmConfig, "");
+
   const env = cliEnv({
     HOME: home,
     USERPROFILE: home,
@@ -40,14 +55,55 @@ function run(directory, command, ...extra) {
     AIAND_TEST_LIVE_API_KEY: undefined,
     OPENAI_API_KEY: undefined,
     ANTHROPIC_API_KEY: undefined,
+    NODE_AUTH_TOKEN: undefined,
+    NPM_TOKEN: undefined,
     AIAND_PROFILE: undefined,
     AIAND_BASE_URL: undefined,
     AIAND_AUTH_URL: undefined,
     OPENAI_BASE_URL: undefined,
     ANTHROPIC_BASE_URL: undefined,
   });
+  for (const name of Object.keys(env)) {
+    if (name.toLowerCase().startsWith("npm_config_")) delete env[name];
+  }
+  return Object.assign(env, {
+    NPM_CONFIG_CACHE: cache,
+    NPM_CONFIG_USERCONFIG: userNpmConfig,
+    NPM_CONFIG_GLOBALCONFIG: globalNpmConfig,
+    NPM_CONFIG_REGISTRY: "http://127.0.0.1:9/",
+    NPM_CONFIG_OFFLINE: "true",
+    NPM_CONFIG_AUDIT: "false",
+    NPM_CONFIG_FUND: "false",
+    NPM_CONFIG_UPDATE_NOTIFIER: "false",
+    GIT_CONFIG_GLOBAL: join(configDir, "gitconfig"),
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_ALLOW_PROTOCOL: "file",
+    GIT_TERMINAL_PROMPT: "0",
+  });
+}
+
+function fixtureCommand(directory, command, ...args) {
+  const result = spawnSync(command, args, {
+    cwd: directory,
+    env: childEnvironment(),
+    encoding: "utf8",
+  });
+  assert.equal(result.error, undefined, result.error?.message);
+  assert.equal(
+    result.status,
+    0,
+    `${command} ${args.join(" ")} failed:\n${result.stderr}\n${result.stdout}`,
+  );
+  return result;
+}
+
+function run(directory, command, ...extra) {
   const args = command === undefined ? [script] : [script, command, ...extra];
-  return spawnSync(process.execPath, args, { cwd: directory, env, encoding: "utf8" });
+  return spawnSync(process.execPath, args, {
+    cwd: directory,
+    env: childEnvironment(),
+    encoding: "utf8",
+  });
 }
 
 function assertSuccess(result) {
@@ -90,6 +146,73 @@ function lockWithArtifact(packagePath, resolved, integrity) {
   const artifact = { version: "1.0.0", resolved };
   if (integrity !== undefined) artifact.integrity = integrity;
   return { lockfileVersion: 3, packages: { "": {}, [packagePath]: artifact } };
+}
+
+const PREPACK_FIXTURE = `import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+if (existsSync("node_modules/stale.txt")) {
+  throw new Error("npm ci did not clean the checkout");
+}
+mkdirSync("dist", { recursive: true });
+writeFileSync("dist/built.txt", "built during prepack\\n");
+`;
+
+function plantStaleNodeModules(directory) {
+  mkdirSync(join(directory, "node_modules"), { recursive: true });
+  writeFileSync(join(directory, "node_modules", "stale.txt"), "npm ci must remove this\n");
+}
+
+function packageFixture() {
+  const directory = mkdtempSync(join(box.dir, "package-"));
+  const manifest = {
+    name: "release-rebuild-fixture",
+    version: "1.0.0",
+    private: true,
+    files: ["dist", "payload.txt", "extra.txt"],
+    scripts: { prepack: "node prepack.mjs" },
+  };
+  const lock = {
+    name: manifest.name,
+    version: manifest.version,
+    lockfileVersion: 3,
+    requires: true,
+    packages: { "": { name: manifest.name, version: manifest.version } },
+  };
+  writeFileSync(join(directory, "package.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+  writeFileSync(join(directory, "package-lock.json"), `${JSON.stringify(lock, null, 2)}\n`);
+  writeFileSync(join(directory, "prepack.mjs"), PREPACK_FIXTURE);
+  writeFileSync(join(directory, "payload.txt"), "original payload\n");
+  plantStaleNodeModules(directory);
+  return directory;
+}
+
+function packFixture(directory) {
+  fixtureCommand(directory, "npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund");
+  const packDirectory = mkdtempSync(join(box.dir, "pack-"));
+  fixtureCommand(directory, "npm", "pack", "--pack-destination", packDirectory);
+  const tarballs = readdirSync(packDirectory).filter((name) => name.endsWith(".tgz"));
+  assert.deepEqual(tarballs.length, 1);
+  rmSync(join(directory, "node_modules"), { recursive: true, force: true });
+  rmSync(join(directory, "dist"), { recursive: true, force: true });
+  plantStaleNodeModules(directory);
+  return join(packDirectory, tarballs[0]);
+}
+
+function rewriteTarMtimes(filename, mtime) {
+  const archive = gunzipSync(readFileSync(filename));
+  for (let offset = 0; offset + 512 <= archive.length; ) {
+    const header = archive.subarray(offset, offset + 512);
+    if (header.every((byte) => byte === 0)) break;
+    const sizeText = header.toString("utf8", 124, 136).replaceAll("\0", "").trim();
+    const size = Number.parseInt(sizeText || "0", 8);
+    const field = `${mtime.toString(8).padStart(11, "0")}\0`;
+    header.write(field, 136, 12, "ascii");
+    header.fill(0x20, 148, 156);
+    let checksum = 0;
+    for (const byte of header) checksum += byte;
+    header.write(`${checksum.toString(8).padStart(6, "0")}\0 `, 148, 8, "ascii");
+    offset += 512 + Math.ceil(size / 512) * 512;
+  }
+  writeFileSync(filename, gzipSync(archive));
 }
 
 describe("release-verify manifest", () => {
@@ -189,11 +312,86 @@ describe("release-verify lockfile", () => {
   });
 });
 
+describe("release-verify rebuild", () => {
+  test("accepts a matching clean rebuild with --here", () => {
+    const directory = packageFixture();
+    const tarball = packFixture(directory);
+    assertSuccess(run(directory, "rebuild", "--here", tarball));
+  });
+
+  test("clones the version tag when --here is absent", () => {
+    const directory = packageFixture();
+    const manifestFile = join(directory, "package.json");
+    const manifest = JSON.parse(readFileSync(manifestFile, "utf8"));
+    manifest.repository = {
+      type: "git",
+      url: `git+${pathToFileURL(directory).href}`,
+    };
+    writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`);
+
+    fixtureCommand(directory, "git", "init", "--quiet");
+    fixtureCommand(directory, "git", "config", "user.name", "Release Verify Fixture");
+    fixtureCommand(directory, "git", "config", "user.email", "release-verify@example.invalid");
+    fixtureCommand(
+      directory,
+      "git",
+      "add",
+      "package.json",
+      "package-lock.json",
+      "prepack.mjs",
+      "payload.txt",
+    );
+    fixtureCommand(directory, "git", "commit", "--quiet", "-m", "Tagged release fixture");
+    fixtureCommand(directory, "git", "tag", "v1.0.0");
+    const tarball = packFixture(directory);
+    writeFileSync(join(directory, "payload.txt"), "uncommitted working-tree change\n");
+
+    assertSuccess(run(directory, "rebuild", tarball));
+  });
+
+  test("ignores tar entry mtimes", () => {
+    const directory = packageFixture();
+    const original = packFixture(directory);
+    const changedMtimes = join(box.dir, "changed-mtimes.tgz");
+    copyFileSync(original, changedMtimes);
+    rewriteTarMtimes(changedMtimes, 1_700_000_000);
+    assert.notDeepEqual(readFileSync(original), readFileSync(changedMtimes));
+
+    assertSuccess(run(directory, "rebuild", "--here", original));
+    assertSuccess(run(directory, "rebuild", "--here", changedMtimes));
+  });
+
+  test("rejects a tarball with one extra file", () => {
+    const directory = packageFixture();
+    writeFileSync(join(directory, "extra.txt"), "extra file\n");
+    const tarball = packFixture(directory);
+    rmSync(join(directory, "extra.txt"));
+
+    const result = run(directory, "rebuild", "--here", tarball);
+    assertFailure(result, "package/extra.txt");
+    assert.equal(result.stderr, "release-verify: rebuild differs at package/extra.txt\n");
+  });
+
+  test("rejects a tarball with one changed byte", () => {
+    const directory = packageFixture();
+    const tarball = packFixture(directory);
+    writeFileSync(join(directory, "payload.txt"), "original payloae\n");
+
+    const result = run(directory, "rebuild", "--here", tarball);
+    assertFailure(result, "package/payload.txt");
+    assert.equal(result.stderr, "release-verify: rebuild differs at package/payload.txt\n");
+  });
+});
+
 test("reports invalid usage and malformed JSON as one clear line", () => {
   const valid = fixture("package.json", validManifest());
   for (const [command, extra] of [
     ["unknown", []],
     ["manifest", ["extra"]],
+    ["rebuild", []],
+    ["rebuild", ["--here"]],
+    ["rebuild", ["one.tgz", "extra"]],
+    ["rebuild", ["--here", "one.tgz", "extra"]],
     [undefined, []],
   ]) {
     assertFailure(run(valid, command, ...extra), "usage:");
