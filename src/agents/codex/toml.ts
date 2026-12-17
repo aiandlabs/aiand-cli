@@ -72,14 +72,32 @@ export function logicalLines(text: string): string[] {
 const HEADER = /^\s*\[\[?\s*([^\],=]+?)\s*\]\]?\s*(?:#.*)?\s*$/;
 const KEY_TOKEN = String.raw`(?:[A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*')`;
 const KEY_EXPRESSION = new RegExp(String.raw`^\s*${KEY_TOKEN}(?:\s*\.\s*${KEY_TOKEN})*\s*$`);
+const BASIC_KEY_ESCAPES: Record<string, string> = {
+  b: "\b",
+  t: "\t",
+  n: "\n",
+  f: "\f",
+  r: "\r",
+  '"': '"',
+  "\\": "\\",
+};
+
+/** Decode a bare, literal, or basic TOML key. */
+export function unquoteKey(part: string): string {
+  if (part.startsWith("'")) return part.slice(1, -1);
+  if (!part.startsWith('"')) return part;
+  return part
+    .slice(1, -1)
+    .replace(/\\(u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|.)/g, (raw, escaped: string) => {
+      if (escaped.length === 1) return BASIC_KEY_ESCAPES[escaped] ?? raw;
+      const codePoint = Number.parseInt(escaped.slice(1), 16);
+      return codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : raw;
+    });
+}
 
 function keyParts(raw: string): string[] | null {
   if (!KEY_EXPRESSION.test(raw)) return null;
-  return raw.match(new RegExp(KEY_TOKEN, "g"))!.map((part) => {
-    if (part.startsWith('"')) return JSON.parse(part) as string;
-    if (part.startsWith("'")) return part.slice(1, -1);
-    return part;
-  });
+  return raw.match(new RegExp(KEY_TOKEN, "g"))!.map(unquoteKey);
 }
 
 const canonicalName = (raw: string): string => keyParts(raw)?.map(renderKey).join(".") ?? raw;

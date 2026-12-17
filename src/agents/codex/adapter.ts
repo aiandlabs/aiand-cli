@@ -46,6 +46,7 @@ import {
   splitSections,
   type TomlSection,
   type TomlTable,
+  unquoteKey,
 } from "./toml.js";
 
 const CODEX_ID = "codex";
@@ -222,11 +223,7 @@ const KEY_LINE = /^\s*([A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*')\s*=/;
 
 function ownedKey(table: string, line: string): string | null {
   const raw = KEY_LINE.exec(line)?.[1];
-  const key = raw?.startsWith('"')
-    ? (JSON.parse(raw) as string)
-    : raw?.startsWith("'")
-      ? raw.slice(1, -1)
-      : raw;
+  const key = raw === undefined ? undefined : unquoteKey(raw);
   return key !== undefined && OWNED_KEYS.get(table)?.has(key) ? key : null;
 }
 
