@@ -370,11 +370,11 @@ for (const [file, kind, skip] of HOSTS) {
         path: fixture.path,
       });
       assert.notEqual(run.status, 0);
-      assert.match(
-        run.stderr,
-        new RegExp(
-          `release v${version.replaceAll(".", "\\.")} has no aiand-\\S+, the prebuilt this machine needs without Node 22\\.21\\. Install Node 22\\.21 or newer`,
+      assert.ok(
+        run.stderr.includes(
+          `release v${version} has no ${hostPrebuiltAssetName()}, the prebuilt this machine needs without Node 22.21. Install Node 22.21 or newer`,
         ),
+        run.stderr,
       );
       assert.equal(existsSync(installDir(run.home)), false);
     } finally {

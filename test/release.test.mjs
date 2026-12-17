@@ -185,7 +185,7 @@ describe("prebuiltReleaseManifest", () => {
       rmSync(join(directory, name));
       assert.throws(
         () => prebuiltReleaseManifest(directory, "1.2.3"),
-        new RegExp(name.replace(/[.]/g, "\\.")),
+        (error) => error.message.includes(name),
         `${name} must be required`,
       );
     }

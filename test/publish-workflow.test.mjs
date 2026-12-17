@@ -1146,11 +1146,9 @@ describe("the prebuilt workflow steps, run for real", () => {
     const run = runStep(script, { RUNNER_TEMP: temp, GITHUB_REF_NAME: "v1.2.3" });
     assert.equal(run.status, 0, run.stdout + run.stderr);
     const sums = readFileSync(join(out, "SHA256SUMS"), "utf8");
+    const lines = sums.split("\n");
     for (const [, name] of PREBUILT_PLATFORMS) {
-      assert.match(
-        sums,
-        new RegExp(`^${digest(`binary ${name}`)}  ${name.replace(".", "\\.")}$`, "m"),
-      );
+      assert.ok(lines.includes(`${digest(`binary ${name}`)}  ${name}`), `SHA256SUMS lists ${name}`);
     }
     assert.equal(
       readFileSync(join(temp, "prebuilts.list"), "utf8"),
