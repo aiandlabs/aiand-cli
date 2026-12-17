@@ -241,7 +241,7 @@ Jouzu is built on Pi and inherits Pi's hosts. `aiand jouzu on` sets `enableInsta
 
 ### Sakana Code
 
-Sakana Code uses ai& for one session. Background updates are off during that session.
+Sakana Code connects to aiand on a temporary port on 127.0.0.1. Only aiand sends the ai& key to the gateway. The port closes on exit. Background updates are off during the session.
 
 | Host | What it is for | Needed | How to turn it off |
 | --- | --- | --- | --- |

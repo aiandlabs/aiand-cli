@@ -53,7 +53,7 @@
   "hero": {
     "eyebrow": "ai& CLI v1.0 · Open source · Zero runtime dependencies",
     "title": "One sign-in. Every coding agent. Your org's rules.",
-    "lead": "Install the ai& CLI, sign in through your browser, and wire your coding agents directly to ai& — no proxy, no daemon, no copied API keys, and automatic model-policy enforcement.",
+    "lead": "Install the ai& CLI, sign in through your browser, and connect your coding agents to ai&. The CLI applies your model policy automatically. No need to copy API keys or run a background service.",
     "terminalTitle": "~/your-project",
     "termInstallNote": "Installed aiand 1.0.0 to ~/.aiand/cli",
     "termLoginNote": "Signed in as dev@example.com (Acme Corp)",
@@ -139,7 +139,7 @@
       "badge": "One session",
       "command": "aiand sakana",
       "quickstartTitle": "Start Sakana Code",
-      "writes": "Uses a temporary provider. Choose an ai& model with /model.",
+      "writes": "Connects through aiand on this computer for one session. Choose an ai& model with /model.",
       "docSlug": "sakana-code"
     }
   },

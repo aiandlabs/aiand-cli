@@ -4,7 +4,7 @@
 
 **Less setup. More building.**
 
-`aiand` は ai& の推論 API を使うためのコマンドラインツールです。ブラウザでサインインし、そのあとで Claude Code、OpenCode、Codex などのコーディングエージェントを ai& につなぎます。プロキシやデーモンは使いません。プロンプトの送信、モデルと料金の一覧表示、リクエストと使用量の確認もできます。
+`aiand` は ai& の推論 API を使うためのコマンドラインツールです。ブラウザでサインインし、そのあとで Claude Code、OpenCode、Codex などのコーディングエージェントを ai& につなぎます。通常は ai& に直接接続します。[Sakana Code](docs/agents.ja.md#sakana-code) だけは、キーを aiand 内に保つため、セッション中のみ同じ端末の aiand を経由します。プロンプトの送信、モデルと料金の一覧表示、リクエストと使用量の確認もできます。
 
 ガイド: [docs.aiand.com/ja/cli](https://docs.aiand.com/ja/cli/) · 概要: [code.aiand.com](https://code.aiand.com/)
 

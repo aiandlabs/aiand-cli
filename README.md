@@ -5,9 +5,10 @@
 **Less setup. More building.**
 
 `aiand` is the command line for ai& inference. It signs you in through your
-browser, then points your coding agent at ai& (Claude Code, OpenCode, Codex and
-others) without a proxy or a daemon. It also sends prompts, lists models and
-prices, and shows your requests and usage.
+browser and connects coding agents like Claude Code, OpenCode and Codex
+directly to ai&. [Sakana Code](docs/agents.md#sakana-code) connects through
+aiand on your computer for one session so your key stays in aiand.
+You can also send prompts, list models and prices, and see your requests and usage.
 
 Guide: [docs.aiand.com/cli](https://docs.aiand.com/cli/) · Overview: [code.aiand.com](https://code.aiand.com/)
 

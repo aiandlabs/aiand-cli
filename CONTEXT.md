@@ -8,8 +8,11 @@ these words exactly.
 ## The gateway
 
 **Gateway** - api.aiand.com, the ai& inference endpoint. It speaks every
-agent's native wire format, so the CLI never runs a local proxy, translator,
-or daemon to serve one. _Avoid:_ relay, proxy.
+agent's native wire format. Agents normally connect directly. For Sakana Code
+only, aiand listens on 127.0.0.1 for the lifetime of one session. It serves
+the allowed catalog and authenticates Responses requests at the gateway.
+Sakana gets a temporary session token and the gateway key stays in aiand.
+No daemon remains after exit.
 
 **Proxy bridge** - a loopback listener an `aiand` command runs, only while it
 runs, when the corporate proxy comes from system settings (PAC, WPAD, a fixed
@@ -25,7 +28,7 @@ any agent wire format. Lives in `src/net/`. _Avoid:_ local proxy, relay.
 (OpenCode, Pi, Jouzu, Oh My Pi, the Copilot CLI, the Copilot app, and Hermes through
 its dedicated `aiand` provider) or Anthropic Messages
 (Claude Code) or OpenAI Responses (Codex and Sakana Code).
-The CLI points the agent at the gateway in its own dialect; it never translates between dialects.
+The CLI uses the agent's own dialect throughout, including Sakana's local connection.
 
 **Org** - the account scope a key is minted against and spend is reported
 for. `logs` and `usage` are org-scoped.
@@ -72,7 +75,7 @@ opens through the Launcher instead, never `on`: Claude Code re-applies
 `settings.json` to sessions already running, so wiring it would move every
 open session to ai&. Sakana Code only supports one-session routing. Its
 first provider applies to the whole process, so the Launcher gives it a
-temporary home and lets it fetch the signed-in catalog for `/model`. _Avoid:_ launch (the Launcher's word).
+temporary home and serves the signed-in, filtered catalog for `/model`. _Avoid:_ launch (the Launcher's word).
 
 **on** - wire the agent permanently so the stock binary reaches the gateway
 afterwards, with no wrapper process required. The adapter adds to the

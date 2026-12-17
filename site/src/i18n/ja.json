@@ -53,7 +53,7 @@
   "hero": {
     "eyebrow": "ai& CLI v1.0 · オープンソース · ランタイム依存ゼロ",
     "title": "一度のサインイン。すべてのエージェント。組織のルール通りに。",
-    "lead": "ai& CLI をインストールしてブラウザでサインインするだけで、お使いのコーディングエージェントを ai& へ直接接続できます。プロキシやデーモン、API キーの手動管理は不要で、組織のモデルポリシーを自動で守ります。",
+    "lead": "ai& CLI をインストールしてブラウザでサインインするだけで、お使いのコーディングエージェントを ai& に接続できます。常駐サービスや API キーの手動管理は不要で、組織のモデルポリシーを自動で守ります。",
     "terminalTitle": "~/your-project",
     "termInstallNote": "aiand 1.0.0 を ~/.aiand/cli にインストールしました",
     "termLoginNote": "dev@example.com（Acme Corp）としてサインインしました",
@@ -139,7 +139,7 @@
       "badge": "セッション単位",
       "command": "aiand sakana",
       "quickstartTitle": "Sakana Code を起動",
-      "writes": "一時的なプロバイダーで起動します。/model で ai& のモデルを選べます。",
+      "writes": "セッション中だけ同じ端末の aiand を経由して接続します。/model で ai& のモデルを選べます。",
       "docSlug": "sakana-code"
     }
   },

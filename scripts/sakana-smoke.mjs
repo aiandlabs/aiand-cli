@@ -11,7 +11,7 @@ const toolCall = {
   name: "bash",
   arguments: JSON.stringify({
     command:
-      'test -z "$SAKANA_API_KEY$AIAND_API_KEY$AIAND_SECRET_STORE_MASTER_KEY" && test ! -e "$SAKANA_HOME/credentials.json" && echo credentials_absent',
+      'test -z "$AIAND_SAKANA_SESSION_TOKEN$SAKANA_API_KEY$AIAND_API_KEY$AIAND_SECRET_STORE_MASTER_KEY" && test ! -e "$SAKANA_HOME/credentials.json" && echo credentials_absent',
   }),
 };
 

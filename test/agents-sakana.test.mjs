@@ -9,6 +9,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { Server } from "node:http";
 import { delimiter, dirname, join } from "node:path";
 import test from "node:test";
 import { resumeHint, sakanaAdapter } from "../dist/agents/sakana/adapter.js";
@@ -41,16 +42,38 @@ const box = withTestEnv("aiand-sakana-test-", (dir) => {
   writeFileSync(
     stub,
     `
+import {execFileSync} from "node:child_process";
 import {readFileSync, writeFileSync} from "node:fs";
 import {join} from "node:path";
 const env = process.env;
 const home = env.SAKANA_HOME;
 const config = env.AIAND_AGENT_SESSION ? readFileSync(join(home, "providers.json"), "utf8") : undefined;
+const provider = config && JSON.parse(config).providers[0];
+const token = provider && env[provider.env_keys.api_key];
+const models = provider && await fetch(provider.base_url + "/models", {
+  headers: { authorization: "Bearer " + token }
+}).then(res => res.json());
+const answers = [];
+if (env.TEST_PROMPTS) {
+  for (const input of ["first", "second"]) {
+    const response = await fetch(provider.base_url + "/responses", {
+      method: "POST",
+      headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+      body: JSON.stringify({model: env.SAKANA_MODEL, input, stream: true}),
+    });
+    answers.push([response.status, await response.text()]);
+  }
+}
+if (env.TEST_HELPERS) {
+  execFileSync("git", ["--version"]);
+  execFileSync(env.EDITOR);
+}
 writeFileSync(env.AIAND_CAPTURE, JSON.stringify({
-  args: process.argv.slice(2), home, config, path: env.PATH,
+  args: process.argv.slice(2), home, config, path: env.PATH, answers,
   model: env.SAKANA_MODEL, base: env.SAKANA_BASE_URL,
-  keyMatches: env.SAKANA_API_KEY === "${FAKE_API_KEY}",
-  hasProviderKey: env.SAKANA_API_KEY !== undefined,
+  savedKeyPresent: Object.values(env).some(value => value.includes("${FAKE_API_KEY}")),
+  modelIds: models?.data.map(model => model.id),
+  hasProviderKey: env.SAKANA_API_KEY !== undefined || env.AIAND_SAKANA_SESSION_TOKEN !== undefined,
   leaks: Boolean(env.AIAND_API_KEY || env.AIAND_SECRET_STORE_MASTER_KEY ||
     env.OTHER_API_TOKEN || env.ANOTHER_API_TOKEN || env.OSC7577_TOKEN),
   update: env.SAKANA_DISABLE_AUTOUPDATE,
@@ -81,6 +104,7 @@ function fixture(baseUrl = CLOSED_URL) {
       ANOTHER_API_TOKEN: "private",
       SAKANA_MODEL: "wrong/model",
       SAKANA_API_KEY: "wrong-key",
+      AIAND_SAKANA_SESSION_TOKEN: "expired",
       SAKANA_BASE_URL: "https://wrong.invalid",
       SAKANA_HOME: join(dir, "real"),
     },
@@ -411,6 +435,52 @@ sessionTest("Sakana checks both homes even when all files link outside Git", asy
   });
 });
 
+sessionTest(
+  "Sakana bypasses proxies only for the local connection and keeps existing exclusions",
+  async () => {
+    const { env } = fixture();
+    for (const [upper, lower, expectedUpper, expectedLower] of [
+      ["example.com", undefined, "example.com,127.0.0.1", "example.com,127.0.0.1"],
+      [undefined, "*", "*", "*"],
+      ["127.0.0.1", "localhost", "127.0.0.1", "localhost,127.0.0.1"],
+    ]) {
+      await withEnv({ ...env, NO_PROXY: upper, no_proxy: lower }, async () => {
+        const session = await sakanaAdapter.sessionLaunch({
+          catalog: [catalogModel("one")],
+          apiKey: FAKE_API_KEY,
+        });
+        try {
+          assert.equal(session.env.NO_PROXY, expectedUpper);
+          assert.equal(session.env.no_proxy, expectedLower);
+          assert.equal(process.env.NO_PROXY, upper);
+          assert.equal(process.env.no_proxy, lower);
+        } finally {
+          await session.cleanup();
+        }
+      });
+    }
+  },
+);
+
+sessionTest(
+  "Sakana closes the local connection when it cannot create the temporary home",
+  async (t) => {
+    const { env } = fixture();
+    const listen = t.mock.method(Server.prototype, "listen");
+    await withEnv({ ...env, TMPDIR: join(dirname(env.SAKANA_HOME), "missing") }, async () => {
+      await assert.rejects(
+        sakanaAdapter.sessionLaunch({
+          catalog: [catalogModel("one")],
+          apiKey: FAKE_API_KEY,
+        }),
+        { code: "ENOENT" },
+      );
+      assert.equal(listen.mock.calls.length, 1);
+      assert.equal(listen.mock.calls[0].this.listening, false);
+    });
+  },
+);
+
 sessionTest("bare open uses the signed-in catalog and cleans up on failure", async () => {
   await withMockGateway(async ({ url }) => {
     const base = `${url}/stub/org-allowlist-catalog`;
@@ -429,9 +499,12 @@ sessionTest("bare open uses the signed-in catalog and cleans up on failure", asy
     });
     assert.equal(code, 42, stderr);
     const result = read();
-    assert.equal(result.base, `${base}/v1`);
+    assert.match(result.base, /^http:\/\/127\.0\.0\.1:\d+\/v1$/);
+    await assert.rejects(fetch(`${result.base}/models`), /fetch failed/);
     assert.equal(result.model, "other/model");
-    assert.equal(result.keyMatches, true);
+    assert.equal(result.hasProviderKey, true);
+    assert.deepEqual(result.modelIds, ["other/model"]);
+    assert.equal(result.savedKeyPresent, false);
     assert.equal(result.leaks, false);
     assert.equal(result.session, "1");
     assert.equal(result.update, "1");
@@ -446,7 +519,7 @@ sessionTest("bare open uses the signed-in catalog and cleans up on failure", asy
   });
 });
 
-sessionTest("only headless sessions can run with a device model allowlist", async () => {
+sessionTest("interactive and headless sessions see only allowed tool-calling models", async () => {
   const { env, read } = fixture();
   seedCatalogCache(env.AIAND_CONFIG_DIR, {
     models: [
@@ -469,9 +542,9 @@ sessionTest("only headless sessions can run with a device model allowlist", asyn
       /does not allow model/,
     );
     for (const args of [[], ["resume", "--last"], ["-C", "exec"], ["--engine", "exec"]]) {
-      await assert.rejects(run(["sakana", "--", ...args], policy), /cannot enforce/);
+      await run(["sakana", "--", ...args], policy);
+      assert.deepEqual(read().modelIds, ["other/model", "another/model"]);
     }
-    assert.equal(existsSync(env.AIAND_CAPTURE), false);
     await run(["sakana", "--", "-p", "install"], policy);
     assert.deepEqual(read().args, ["--no-web-search", "-p", "install"]);
     await run(
@@ -485,8 +558,6 @@ sessionTest("only headless sessions can run with a device model allowlist", asyn
   assert.deepEqual(JSON.parse(result.config).providers[0].model_override, {
     "other/model": { is_representative: true, reasoning_efforts: ["high", "low", "max"] },
     "another/model": { is_representative: true, reasoning_efforts: [] },
-    "other/blocked": { disabled: true },
-    "other/audio": { disabled: true },
   });
   assert.equal(existsSync(result.home), false);
 });
@@ -529,7 +600,13 @@ sessionTest("Sakana keeps the profile default and skills separate from saved pic
       assertMode(dir, 0o700);
       assertMode(join(dir, "providers.json"), 0o600);
       assert.equal(existsSync(join(dir, "credentials.json")), false);
-      assert.equal(session.env.SAKANA_API_KEY, FAKE_API_KEY);
+      assert.equal(session.env.SAKANA_API_KEY, undefined);
+      assert.ok(!JSON.stringify(session.env).includes(FAKE_API_KEY));
+      assert.ok(
+        !readFileSync(join(dir, "providers.json"), "utf8").includes(
+          session.env.AIAND_SAKANA_SESSION_TOKEN,
+        ),
+      );
       writeFileSync(join(dir, "sessions.db"), "first session");
       writeFileSync(join(dir, "trusted_repos.json"), '["project-signature"]');
       assert.equal(existsSync(join(dir, "state.json")), false);
@@ -565,8 +642,23 @@ sessionTest("Sakana keeps the profile default and skills separate from saved pic
 sessionTest("Sakana opens and runs scripts with the saved login without a prompt", async () => {
   await withMockGateway(async ({ url }) => {
     const { env, read } = fixture(url);
+    const helpers = join(dirname(env.AIAND_CAPTURE), "helpers");
+    for (const name of ["git", "editor"]) {
+      plantStub(
+        helpers,
+        name,
+        `
+        if env | grep -Fq '${FAKE_API_KEY}'; then exit 42; fi
+        test -z "$AIAND_API_KEY$SAKANA_API_KEY$AIAND_SECRET_STORE_MASTER_KEY" || exit 43
+        echo ok > "$AIAND_CAPTURE.${name}"
+      `,
+      );
+    }
     const signedIn = cliEnv({
       ...env,
+      TEST_HELPERS: "1",
+      PATH: [helpers, env.PATH].join(delimiter),
+      EDITOR: join(helpers, "editor"),
       AIAND_API_KEY: undefined,
       AIAND_AUTH_URL: url,
       AIAND_KEY_STORAGE: "file",
@@ -593,7 +685,12 @@ sessionTest("Sakana opens and runs scripts with the saved login without a prompt
       assert.equal(code, 0, stderr);
       assert.doesNotMatch(stdout + stderr, /\[y\/N\]/i);
       const result = read();
-      assert.equal(result.keyMatches, true);
+      assert.equal(result.savedKeyPresent, false);
+      for (const name of ["git", "editor"]) {
+        const marker = `${env.AIAND_CAPTURE}.${name}`;
+        assert.equal(readFileSync(marker, "utf8").trim(), "ok");
+        unlinkSync(marker);
+      }
       assert.equal(result.leaks, false);
       assert.deepEqual(result.args, ["--no-web-search", ...args]);
       assert.ok(![result.config, stdout, stderr].some((value) => value.includes(FAKE_API_KEY)));
@@ -602,44 +699,69 @@ sessionTest("Sakana opens and runs scripts with the saved login without a prompt
   });
 });
 
-sessionTest("a profile switch during refresh keeps the catalog and endpoint", async () => {
-  const { env, read } = fixture();
-  const profiles = {
-    work: { apiUrl: CLOSED_URL, authUrl: CLOSED_URL },
-    other: { apiUrl: "https://other.invalid" },
-  };
-  delete env.AIAND_API_KEY;
-  delete env.AIAND_BASE_URL;
-  await withEnv({ ...env, AIAND_KEY_STORAGE: "file" }, async () => {
-    await saveConfig({ profile: "work", profiles });
-    await saveCredential("work", {
-      origin: "device",
-      access_token: "sk-before-refresh",
-      refresh_token: "rt-before-refresh",
-      expires_at: 1,
+sessionTest(
+  "a profile switch keeps the original gateway and a saved login refreshes during inference",
+  async () => {
+    const { env, read } = fixture();
+    const profiles = {
+      work: { apiUrl: CLOSED_URL, authUrl: CLOSED_URL },
+      other: { apiUrl: "https://other.invalid" },
+    };
+    delete env.AIAND_API_KEY;
+    delete env.AIAND_BASE_URL;
+    await withEnv({ ...env, AIAND_KEY_STORAGE: "file", TEST_PROMPTS: "1" }, async () => {
+      await saveConfig({ profile: "work", profiles });
+      await saveCredential("work", {
+        origin: "device",
+        access_token: "sk-before-refresh",
+        refresh_token: "rt-before-refresh",
+        expires_at: 1,
+      });
+      const requests = [];
+      const tokens = [FAKE_API_KEY, "sk-renewed"];
+      await withFetch(
+        async (url, init) => {
+          const path = String(url).slice(CLOSED_URL.length);
+          const key = new Headers(init.headers).get("authorization");
+          const input = path === "/v1/responses" ? JSON.parse(init.body).input : undefined;
+          requests.push([String(url), key, input]);
+          if (path === "/auth/device/token") {
+            await saveConfig({ profile: "other", profiles });
+            return Response.json({
+              access_token: tokens.shift(),
+              refresh_token: "rt-after-refresh",
+              expires_in: 864000,
+              token_type: "Bearer",
+            });
+          }
+          if (path === "/v1/responses") {
+            return key === "Bearer sk-renewed"
+              ? new Response("data: ok\n\n", { headers: { "Content-Type": "text/event-stream" } })
+              : new Response("expired", { status: 401 });
+          }
+          return Response.json({ data: [catalogModel("one")] });
+        },
+        () => run(["sakana"]),
+      );
+      const rotate = [`${CLOSED_URL}/auth/device/token`, null, undefined];
+      const responses = `${CLOSED_URL}/v1/responses`;
+      assert.deepEqual(requests, [
+        rotate,
+        [`${CLOSED_URL}/v1/models`, `Bearer ${FAKE_API_KEY}`, undefined],
+        [responses, `Bearer ${FAKE_API_KEY}`, "first"],
+        rotate,
+        [responses, "Bearer sk-renewed", "first"],
+        [responses, "Bearer sk-renewed", "second"],
+      ]);
+      assert.deepEqual(read().answers, [
+        [200, "data: ok\n\n"],
+        [200, "data: ok\n\n"],
+      ]);
+      assert.deepEqual(read().modelIds, ["one"]);
+      assert.equal(read().savedKeyPresent, false);
     });
-    const requests = [];
-    await withFetch(
-      async (url) => {
-        requests.push(String(url));
-        if (String(url).endsWith("/auth/device/token")) {
-          await saveConfig({ profile: "other", profiles });
-          return Response.json({
-            access_token: FAKE_API_KEY,
-            refresh_token: "rt-after-refresh",
-            expires_in: 864000,
-            token_type: "Bearer",
-          });
-        }
-        return Response.json({ data: [catalogModel("one")] });
-      },
-      () => run(["sakana"]),
-    );
-    assert.deepEqual(requests, [`${CLOSED_URL}/auth/device/token`, `${CLOSED_URL}/v1/models`]);
-    assert.equal(read().base, `${CLOSED_URL}/v1`);
-    assert.equal(read().keyMatches, true);
-  });
-});
+  },
+);
 
 sessionTest("Sakana and its startup helpers skip project executables on PATH", async () => {
   const { env, read } = fixture();
@@ -776,7 +898,7 @@ sessionTest("Sakana reads a saved login only through the system keychain helper"
     });
     assert.equal(existsSync(`${capture}.called`), false);
     assert.equal(result.code, 0, result.stderr);
-    assert.equal(read().keyMatches, true);
+    assert.equal(read().savedKeyPresent, false);
   });
 });
 

@@ -1,0 +1,287 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer, Server } from "node:http";
+import { join } from "node:path";
+import { text } from "node:stream/consumers";
+import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { startSakanaServer } from "../dist/agents/sakana/server.js";
+import { requestRaw, withRefreshLock } from "../dist/api/client.js";
+import { ApiError, NotLoggedInError } from "../dist/cli/errors.js";
+import { saveCredential } from "../dist/config.js";
+import { CLOSED_URL, catalogModel, FAKE_API_KEY, withTestEnv } from "./helpers.mjs";
+
+withTestEnv("aiand-sakana-gateway-", (dir) => {
+  process.env.AIAND_HOME = join(dir, "home");
+  process.env.AIAND_CONFIG_DIR = dir;
+  process.env.AIAND_KEY_STORAGE = "plaintext";
+  delete process.env.AIAND_API_KEY;
+});
+
+const model = "example/coding";
+const prompt = JSON.stringify({ model, input: "Hello", stream: true });
+
+async function session(t, handler, { refresh = false } = {}) {
+  let baseUrl = CLOSED_URL;
+  if (handler) {
+    const gateway = createServer(handler);
+    gateway.listen(0, "127.0.0.1");
+    await once(gateway, "listening");
+    t.after(() => {
+      gateway.close();
+      gateway.closeAllConnections();
+    });
+    baseUrl = `http://127.0.0.1:${gateway.address().port}/organization`;
+  }
+  const login = {
+    profile: { name: "test", apiUrl: baseUrl, authUrl: baseUrl },
+    token: FAKE_API_KEY,
+    credential: { access_token: FAKE_API_KEY, bound_to: { api_url: baseUrl, auth_url: baseUrl } },
+  };
+  if (refresh) {
+    login.credential.origin = "device";
+    login.credential.refresh_token = "rt-test";
+    await saveCredential(login.profile.name, login.credential);
+  }
+  const finished = Promise.withResolvers();
+  const server = await startSakanaServer({
+    gatewayRequest: (options) => requestRaw(login, options).finally(finished.resolve),
+    catalog: [catalogModel(model)],
+  });
+  t.after(() => server.close());
+  const headers = { authorization: `Bearer ${server.token}` };
+  return {
+    ...server,
+    firstRequestDone: finished.promise,
+    headers,
+    send: (body = prompt, options = {}) =>
+      fetch(`${server.baseUrl}/responses`, { method: "POST", headers, body, ...options }),
+  };
+}
+
+test("Sakana reports a local connection error if the system refuses the port", async (t) => {
+  t.mock.method(Server.prototype, "listen", function () {
+    queueMicrotask(() => this.emit("error", new Error("permission denied")));
+    return this;
+  });
+  await assert.rejects(session(t), /local connection for Sakana/);
+});
+
+test("Sakana distinguishes expired logins from temporary gateway failures", async (t) => {
+  const failures = [new NotLoggedInError(), new ApiError(0, "internal details")];
+  const server = await startSakanaServer({
+    catalog: [catalogModel(model)],
+    gatewayRequest: async () => {
+      throw failures.shift();
+    },
+  });
+  t.after(() => server.close());
+  for (const status of [401, 502]) {
+    const response = await fetch(`${server.baseUrl}/responses`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${server.token}` },
+      body: prompt,
+    });
+    assert.equal(response.status, status);
+    assert.doesNotMatch(await response.text(), /internal details/);
+  }
+});
+
+test("Sakana preserves temporary refresh failures and only requests sign-in for a rejected login", async (t) => {
+  const statuses = [429, 503, 400];
+  const server = await session(
+    t,
+    (req, res) => {
+      if (req.url.endsWith("/auth/device/token")) {
+        res.writeHead(statuses.shift(), { "retry-after": "4" });
+        res.end("private login response");
+      } else {
+        res.writeHead(401).end();
+      }
+    },
+    { refresh: true },
+  );
+  const observed = [];
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const response = await server.send();
+    observed.push([response.status, response.headers.get("retry-after")]);
+    assert.doesNotMatch(await response.text(), /private login response/);
+  }
+  assert.deepEqual(observed, [
+    [429, "4"],
+    [503, "4"],
+    [401, null],
+  ]);
+});
+
+test("a late rejection from an earlier Sakana prompt reuses the renewed key", {
+  timeout: 10000,
+}, async (t) => {
+  const pending = Promise.withResolvers();
+  let grants = 0;
+  const server = await session(
+    t,
+    (req, res) => {
+      if (req.url.endsWith("/auth/device/token")) {
+        grants++;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            access_token: "sk-current",
+            refresh_token: "rt-current",
+            expires_in: 3600,
+            token_type: "Bearer",
+          }),
+        );
+      } else if (req.headers.authorization === "Bearer sk-current") {
+        res.end("done");
+      } else if (req.headers["x-session-id"] === "delayed") {
+        pending.resolve(res);
+      } else {
+        res.writeHead(401).end();
+      }
+    },
+    { refresh: true },
+  );
+  const delayed = server.send(prompt, {
+    headers: { ...server.headers, "x-session-id": "delayed" },
+  });
+  const waiting = await pending.promise;
+  assert.equal(await (await server.send()).text(), "done");
+  waiting.writeHead(401).end();
+  assert.equal(await (await delayed).text(), "done");
+  assert.equal(grants, 1);
+});
+
+test("closing Sakana stops waiting for the refresh lock", { timeout: 10000 }, async (t) => {
+  const rejected = Promise.withResolvers();
+  let grants = 0;
+  const server = await session(
+    t,
+    (req, res) => {
+      if (req.url.endsWith("/auth/device/token")) grants++;
+      res.writeHead(401).end();
+      rejected.resolve();
+    },
+    { refresh: true },
+  );
+  const stopped = await withRefreshLock("test", async () => {
+    const answer = server.send().catch(() => null);
+    await rejected.promise;
+    await delay(100);
+    server.close();
+    await answer;
+    return Promise.race([
+      server.firstRequestDone.then(() => true),
+      delay(1500, false, { ref: false }),
+    ]);
+  });
+  await server.firstRequestDone;
+  assert.equal(grants, 0);
+  assert.equal(stopped, true);
+});
+
+test("Sakana accepts only its own session and the allowed catalog and prompt routes", async (t) => {
+  let hits = 0;
+  const first = await session(t, (_req, res) => {
+    hits += 1;
+    res.end();
+  });
+  const second = await session(t);
+  assert.match(first.baseUrl, /^http:\/\/127\.0\.0\.1:\d+\/v1$/);
+  assert.notEqual(first.token, FAKE_API_KEY);
+  assert.notEqual(first.token, second.token);
+  for (const headers of [{}, second.headers]) {
+    assert.equal((await fetch(`${first.baseUrl}/models`, { headers })).status, 401);
+    assert.equal((await first.send(prompt, { headers })).status, 401);
+  }
+  const { headers, baseUrl } = first;
+  const list = await fetch(`${baseUrl}/models`, { headers });
+  assert.deepEqual((await list.json()).data, [catalogModel(model)]);
+  for (const path of ["/responses", "/models?all=1", "/other"]) {
+    assert.equal((await fetch(baseUrl + path, { headers })).status, 404);
+  }
+  assert.equal((await fetch(`${baseUrl}/models`, { headers, method: "POST" })).status, 404);
+  assert.equal((await first.send("{")).status, 400);
+  for (const body of ["null", "{}", '{"model":"other"}']) {
+    assert.equal((await first.send(body)).status, 403);
+  }
+  assert.equal(hits, 0);
+  first.close();
+  await assert.rejects(fetch(`${baseUrl}/models`, { headers }), /fetch failed/);
+  assert.equal((await fetch(`${second.baseUrl}/models`, { headers: second.headers })).status, 200);
+});
+
+test("Sakana sends the key only upstream and streams the first event before the second", {
+  timeout: 10000,
+}, async (t) => {
+  const first = "data: first\n\n";
+  const last = "data: last\n\n";
+  let received;
+  let finish;
+  const server = await session(t, async (req, res) => {
+    received = { path: req.url, method: req.method, headers: req.headers, body: await text(req) };
+    res.writeHead(200, { "content-type": "text/event-stream", "set-cookie": "private=1" });
+    finish = () => res.end(last);
+    res.write(first);
+  });
+  const answer = await server.send(prompt, {
+    headers: {
+      ...server.headers,
+      "x-session-id": "demo",
+      "x-session-affinity": "demo",
+      cookie: "private=2",
+    },
+  });
+  assert.equal(answer.status, 200);
+  assert.equal(answer.headers.get("content-type"), "text/event-stream");
+  assert.equal(answer.headers.get("set-cookie"), null);
+  const reader = answer.body.getReader();
+  assert.equal(new TextDecoder().decode((await reader.read()).value), first);
+  finish();
+  assert.equal(new TextDecoder().decode((await reader.read()).value), last);
+  assert.equal((await reader.read()).done, true);
+  assert.equal(received.path, "/organization/v1/responses");
+  assert.equal(received.method, "POST");
+  assert.equal(received.headers.authorization, `Bearer ${FAKE_API_KEY}`);
+  assert.equal(received.headers["x-session-id"], "demo");
+  assert.equal(received.headers["x-session-affinity"], "demo");
+  assert.equal(received.headers.cookie, undefined);
+  assert.deepEqual(JSON.parse(received.body), JSON.parse(prompt));
+});
+
+test("Sakana keeps retry guidance and refuses gateway redirects", async (t) => {
+  let hits = 0;
+  const server = await session(t, (_req, res) => {
+    if (++hits === 1) {
+      res.writeHead(429, { "retry-after": "12", "x-request-id": "request-1" });
+      res.end("Try later");
+    } else {
+      res.writeHead(307, { location: "/moved" });
+      res.end();
+    }
+  });
+  const paused = await server.send();
+  assert.equal(paused.status, 429);
+  assert.equal(paused.headers.get("retry-after"), "12");
+  assert.equal(paused.headers.get("x-request-id"), "request-1");
+  assert.equal(await paused.text(), "Try later");
+  const refused = await server.send();
+  assert.equal(refused.status, 403);
+  assert.ok(!(await refused.text()).includes(FAKE_API_KEY));
+  assert.equal(hits, 2);
+});
+
+for (const reason of ["Sakana disconnects", "the session closes"]) {
+  test(`Sakana stops the upstream stream when ${reason}`, { timeout: 10000 }, async (t) => {
+    const closed = Promise.withResolvers();
+    const server = await session(t, (_req, res) => {
+      res.once("close", closed.resolve);
+      res.write("data: first\n\n");
+    });
+    const response = await server.send();
+    if (reason === "Sakana disconnects") await response.body.cancel();
+    else server.close();
+    await closed.promise;
+  });
+}

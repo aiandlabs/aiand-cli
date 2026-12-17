@@ -1,6 +1,4 @@
-import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
-import { join } from "node:path";
 import { getAsset, isSea } from "node:sea";
 import {
   ApiError,
@@ -18,7 +16,6 @@ import {
   untrustedCertificateHint,
 } from "../cli/system-ca.js";
 import {
-  assertSafeProfileName,
   bindCredential,
   bindingFor,
   type CredentialBinding,
@@ -34,13 +31,13 @@ import {
   storedBinding,
   unprovenIssuer,
 } from "../config.js";
-import { withFileLock } from "../filelock.js";
-import { configDir } from "../fsutil.js";
 import { DAY_SECONDS, nowSeconds } from "../time.js";
 
-const ROTATE_BEFORE_SECONDS = 3 * DAY_SECONDS;
+import { refreshOnce } from "./refresh-lock.js";
 
-const refreshInflight = new Map<string, Promise<{ token: string; credential: LoadedCredential }>>();
+export { withRefreshLock } from "./refresh-lock.js";
+
+const ROTATE_BEFORE_SECONDS = 3 * DAY_SECONDS;
 
 export const HEADERS = {
   METRICS: "X-Aiand-Metrics",
@@ -241,33 +238,12 @@ function assertTargetBound(session: Session, base: string): void {
 const sameBinding = (a: CredentialBinding, b: CredentialBinding): boolean =>
   a.auth_url === b.auth_url && a.api_url === b.api_url;
 
-const SAFE_LOCK_PROFILE = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/;
-
-function refreshLockName(profileName: string): string {
-  if (SAFE_LOCK_PROFILE.test(profileName)) {
-    return `refresh-${profileName}`;
-  }
-  return `refresh-h-${createHash("sha256").update(profileName).digest("hex").slice(0, 24)}`;
-}
-
-export function withRefreshLock<T>(profileName: string, fn: () => Promise<T>): Promise<T> {
-  // The name becomes a file name under locks/.
-  assertSafeProfileName(profileName);
-  const lock = join(configDir(), "locks", refreshLockName(profileName));
-  return withFileLock(lock, fn);
-}
-
-async function refresh(
+function refresh(
   profile: ResolvedProfile,
   stored: LoadedCredential,
-  { expiring = false }: { expiring?: boolean } = {},
+  { expiring = false, signal }: { expiring?: boolean; signal?: AbortSignal } = {},
 ): Promise<{ token: string; credential: LoadedCredential }> {
-  const inflight = refreshInflight.get(profile.name);
-  if (inflight) return inflight;
-
-  // Across processes too: Codex runs `aiand key export` in every session, and two
-  // rotations with one refresh token can get the whole grant revoked for reuse.
-  const promise = withRefreshLock(profile.name, async () => {
+  const rotate = async () => {
     // Another process may have rotated since this session loaded `stored`;
     // the persisted credential is what agents were last baked with.
     const reloaded = await loadCredential(profile.name);
@@ -299,6 +275,9 @@ async function refresh(
     const { rotateTokens } = await import("./device.js");
     // The issuer, never profile.authUrl: openSession checked they agree, and
     // this keeps a refresh token from following any override that slips past.
+    // After the issuer rotates the token we must save it, even if the
+    // session exits. Honour cancellation only before starting the grant.
+    signal?.throwIfAborted();
     const tokens = await rotateTokens(binding.auth_url, refreshToken);
     const next: LoadedCredential = {
       ...current,
@@ -316,14 +295,9 @@ async function refresh(
       }),
     );
     return { token: next.access_token, credential: next };
-  });
+  };
 
-  refreshInflight.set(profile.name, promise);
-  try {
-    return await promise;
-  } finally {
-    refreshInflight.delete(profile.name);
-  }
+  return refreshOnce(profile.name, rotate, signal);
 }
 
 export type RequestOptions = {
@@ -334,6 +308,8 @@ export type RequestOptions = {
   baseUrl?: string;
   headers?: Record<string, string>;
   signal?: AbortSignal;
+  /** A refresh is shared by concurrent requests. Only session exit may stop its lock wait. */
+  sessionSignal?: AbortSignal;
 };
 
 function buildUrl(baseUrl: string, path: string, query?: RequestOptions["query"]): string {
@@ -344,7 +320,9 @@ function buildUrl(baseUrl: string, path: string, query?: RequestOptions["query"]
   return url.toString();
 }
 
-export async function request(session: Session, options: RequestOptions): Promise<Response> {
+/** Keep the gateway's status, headers and body intact for a native agent.
+ * Target checks, redirect refusal and the one refresh attempt still apply. */
+export async function requestRaw(session: Session, options: RequestOptions): Promise<Response> {
   const send = async (token: string): Promise<Response> => {
     const headers: Record<string, string> = {
       Authorization: `Bearer ${token}`,
@@ -365,7 +343,8 @@ export async function request(session: Session, options: RequestOptions): Promis
     });
   };
 
-  let response = await send(session.token);
+  const sent = session.token;
+  let response = await send(sent);
 
   if (response.status === 401 && session.credential?.refresh_token) {
     if (response.body?.cancel) {
@@ -373,12 +352,22 @@ export async function request(session: Session, options: RequestOptions): Promis
     } else {
       await response.arrayBuffer().catch(() => {});
     }
-    const rotated = await refresh(session.profile, session.credential);
-    session.token = rotated.token;
-    session.credential = rotated.credential;
+    // Another request may have renewed the login while this 401 was in flight.
+    if (session.token === sent) {
+      const rotated = await refresh(session.profile, session.credential, {
+        signal: options.sessionSignal,
+      });
+      session.token = rotated.token;
+      session.credential = rotated.credential;
+    }
     response = await send(session.token);
   }
 
+  return response;
+}
+
+export async function request(session: Session, options: RequestOptions): Promise<Response> {
+  const response = await requestRaw(session, options);
   if (!response.ok) throw await toApiError(response, session.credential === null);
   return response;
 }

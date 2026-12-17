@@ -171,8 +171,8 @@
       "agent": true,
       "version": null,
       "note": {
-        "en": "Sakana Code uses ai& for one session. Background updates are off during that session.",
-        "ja": "Sakana Code はセッションごとに ai& を使います。その間、バックグラウンド更新は無効です。"
+        "en": "Sakana Code connects to aiand on a temporary port on 127.0.0.1. Only aiand sends the ai& key to the gateway. The port closes on exit. Background updates are off during the session.",
+        "ja": "Sakana Code は 127.0.0.1 の一時ポートで aiand に接続します。ai& のキーをゲートウェイに送るのは aiand だけです。ポートは終了時に閉じます。セッション中はバックグラウンド更新が無効です。"
       }
     }
   ],

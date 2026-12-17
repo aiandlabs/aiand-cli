@@ -1,3 +1,4 @@
+import type { RequestOptions } from "../api/client.js";
 import type { Model } from "../api/models.js";
 
 export type Verb = "on" | "off" | "status";
@@ -66,18 +67,15 @@ export type DisableResult = {
 /** Everything a one-process session launcher needs to build its injection. */
 export type SessionLaunchInput = {
   // Keep the resolved key out of the child environment except for Codex
-  // (AIAND_API_KEY for env-key sessions) and Sakana Code (SAKANA_API_KEY
-  // for the session, removed by Sakana before running shell commands).
+  // (AIAND_API_KEY for env-key sessions).
   apiKey: string;
+  /** Send through the signed-in session without passing refresh credentials to an adapter. */
+  gatewayRequest: (options: RequestOptions) => Promise<Response>;
   model: string | undefined; // --model, catalog-validated; undefined = adapter picks
   fastModel?: string; // --fast-model, catalog-validated (adapters with fastModelFlag)
   profileModel?: string; // the profile's default, for adapters that must bake a concrete model
   profileName: string; // the aiand profile, for adapters that ask aiand for the key themselves
   catalog: Model[]; // allowed tool-calling models
-  /** Models to hide in agents that fetch the signed-in catalog again themselves. */
-  excludedModelIds?: string[];
-  /** A native picker must not discover models outside a device allowlist. */
-  managedModels?: boolean;
   baseUrl?: string; // --base-url override; adapters fall back to their default
   /** Only explicit false requests nonessential-telemetry/discovery suppression.
    * Absent or true must never relax protections the agent already applies. */

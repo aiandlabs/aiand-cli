@@ -599,12 +599,9 @@ aiand sakana resume --last
 
 Open `/model` to choose from your organization's tool-calling models.
 For models with reasoning levels, the first option is the published default.
-Sakana fetches the list at startup. If you see only Sakana's built-in choices,
-reopen the picker after the list loads. If discovery fails, use `aiand models`
-and start with `--model <id>`.
-
-On a device with an `allowedModels` policy, use `exec` or `-p`. The interactive
-picker fetches its own list and cannot enforce a device allowlist.
+aiand applies your device's `allowedModels` policy to the list at launch and
+checks each request against that list. Restart the session to refresh it.
+If you see only Sakana's built-in choices, reopen the picker after the list loads.
 
 `aiand sakana` and `aiand run-agent sakana` use a temporary `SAKANA_HOME`.
 Your provider and saved model stay unchanged. There is no permanent `on`
@@ -624,8 +621,12 @@ blocks launch. The session omits tool and middleware manifest lists.
 Your original `config.toml` stays unchanged.
 
 After `aiand login`, run `aiand sakana` directly. You can also set
-`AIAND_API_KEY`. aiand passes the key to Sakana as `SAKANA_API_KEY` for the
-session. Sakana removes it from shell tool commands, but
-helpers such as Git and editors can inherit it. On macOS, Sakana's `/login`
-and `/logout` change your usual Keychain entry. Use only tools and projects
-you trust. Sakana's `exec` and `-p` skip the interactive project trust prompt.
+`AIAND_API_KEY`. Your ai& key stays in aiand. Sakana connects to aiand on
+`127.0.0.1` with a temporary token. Helpers such as Git and editors can inherit
+that token and use the session while it is open. When Sakana exits, aiand
+closes the connection and the token stops working. Each request, including
+images, can be up to 64 MiB.
+
+Use only tools and projects you trust. Sakana's `exec` and `-p` skip the
+interactive project trust prompt. On macOS, Sakana's `/login` and `/logout`
+change your usual Keychain entry.

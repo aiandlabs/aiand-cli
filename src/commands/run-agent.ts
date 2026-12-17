@@ -19,6 +19,7 @@ import {
   requireSignedInCatalog,
 } from "../agents/setup.js";
 import type { AgentAdapter } from "../agents/types.js";
+import { requestRaw } from "../api/client.js";
 import type { Model } from "../api/models.js";
 import { applyManagedEndpoint, requireSessionKey } from "../auth/session.js";
 import { CliError } from "../cli/errors.js";
@@ -311,25 +312,24 @@ async function launchSession(
   // whose aiand process is gone qualifies, so a parallel launch is safe.
   await sweepOverlays({ minAgeMs: STALE_OVERLAY_MS }).catch(() => {});
 
-  const allowedIds = new Set(catalog.map((entry) => entry.id));
+  // Keep one mutable login for the entire launch so a refresh carries over
+  // to later requests, even if the active profile changes in the meantime.
+  const gateway = { profile, token: session.key, credential: session.credential };
   const launch = await adapter.sessionLaunch({
     apiKey: session.key,
+    gatewayRequest: (options) => requestRaw(gateway, options),
     model: models.model,
     ...(models.fastModel !== undefined ? { fastModel: models.fastModel } : {}),
     profileModel: profile.model,
     profileName: profile.name,
     catalog,
-    managedModels: policy.settings.allowedModels !== undefined,
-    excludedModelIds: signedIn.models
-      .filter((entry) => !allowedIds.has(entry.id))
-      .map((entry) => entry.id),
     baseUrl,
     telemetry: policy.settings.telemetry,
     args: models.passthrough,
   });
 
   // Child env = inherited, plus the adapter's own injection.
-  // The adapter's own injection carries the key; a leaked AIAND_API_KEY would hand it to every process the agent spawns.
+  // An inherited AIAND_API_KEY would reach every process the agent spawns.
   const env = sessionEnv(adapter);
   for (const k of launch.stripEnv ?? []) delete env[k];
   Object.assign(env, launch.env);
