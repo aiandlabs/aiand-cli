@@ -166,7 +166,19 @@ describe("run-agent launcher", () => {
     const machinePolicy = "HKLM\\Software\\Policies\\aiand\\cli";
     const machineOutput = `\r\n${machinePolicy}\r\n    telemetry    REG_DWORD    0x0\r\n`;
     mkdirSync(localHome, { recursive: true });
-    plantStub(localBin, "opencode", CAPTURE_STUB);
+    if (process.platform === "win32") {
+      plantWindowsTools(localBin, {
+        "opencode.exe": `
+const fs = await import("node:fs");
+const capture = process.env.AIAND_CAPTURE;
+fs.writeFileSync(capture + ".env", Object.entries(process.env).map(([key, value]) => key + "=" + value).join("\\n") + "\\n");
+fs.writeFileSync(capture + ".args", process.argv.slice(2).join("\\n") + "\\n");
+process.exit(42);
+`,
+      });
+    } else {
+      plantStub(localBin, "opencode", CAPTURE_STUB);
+    }
     seedCatalogCache(localCfg, {
       baseUrl: CLOSED_URL,
       models: CATALOG,
@@ -182,6 +194,19 @@ if (hive === ${JSON.stringify(machinePolicy)}) {
 }
 process.exit(2);
 `,
+      ...(process.platform === "win32"
+        ? {
+            "System32/whoami.exe": `
+process.stdout.write('"host\\\\me","S-1-5-21-111-222-333-1001"\\r\\n');
+`,
+            "System32/icacls.exe": `
+const [target, ...args] = process.argv.slice(2);
+if (args.length === 0) {
+  process.stdout.write(target + " S-1-5-21-111-222-333-1001:(OI)(CI)(F)\\r\\n\\r\\n");
+}
+`,
+          }
+        : {}),
     });
     const preload = `--import=${
       pathToFileURL(join(import.meta.dirname, "fake-platform.mjs")).href
@@ -205,10 +230,12 @@ process.exit(2);
             HOME: localHome,
             NODE_OPTIONS: [process.env.NODE_OPTIONS, preload].filter(Boolean).join(" "),
             NO_COLOR: "1",
+            ...(process.platform === "win32" ? { PATHEXT: ".EXE" } : {}),
             PATH: hermeticPath(localBin, dirname(process.execPath), "/usr/bin", "/bin"),
             USERPROFILE: localHome,
             OPENCODE_DISABLE_MODELS_FETCH: "0",
             OPENCODE_MODELS_URL: `${CLOSED_URL}/models.json`,
+            SystemRoot: process.env.SystemRoot,
             ...systemRootEnv(sysroot),
           }),
           cwd: root,
@@ -779,14 +806,28 @@ process.exit(42);
           ? undefined
           : `\r\n${machinePolicy}\r\n    telemetry    REG_DWORD    0x${telemetry ? "1" : "0"}\r\n`;
       mkdirSync(localHome, { recursive: true });
-      plantStub(
-        localBin,
-        "omp",
-        `env > "$AIAND_CAPTURE.env"
+      if (process.platform === "win32") {
+        plantWindowsTools(localBin, {
+          "omp.exe": `
+const fs = await import("node:fs");
+const path = await import("node:path");
+const capture = process.env.AIAND_CAPTURE;
+fs.writeFileSync(capture + ".env", Object.entries(process.env).map(([key, value]) => key + "=" + value).join("\\n") + "\\n");
+fs.writeFileSync(capture + ".args", process.argv.slice(2).join("\\n") + "\\n");
+fs.copyFileSync(path.join(process.env.PI_CODING_AGENT_DIR, "config.yml"), capture + ".config.yml");
+process.exit(42);
+`,
+        });
+      } else {
+        plantStub(
+          localBin,
+          "omp",
+          `env > "$AIAND_CAPTURE.env"
 printf '%s\\n' "$@" > "$AIAND_CAPTURE.args"
 cp "$PI_CODING_AGENT_DIR/config.yml" "$AIAND_CAPTURE.config.yml"
 exit 42`,
-      );
+        );
+      }
       seedCatalogCache(localCfg, {
         baseUrl: CLOSED_URL,
         models: CATALOG,
@@ -804,6 +845,19 @@ if (hive === ${JSON.stringify(machinePolicy)}) {
 }
 process.exit(2);
 `,
+        ...(process.platform === "win32"
+          ? {
+              "System32/whoami.exe": `
+process.stdout.write('"host\\\\me","S-1-5-21-111-222-333-1001"\\r\\n');
+`,
+              "System32/icacls.exe": `
+const [target, ...args] = process.argv.slice(2);
+if (args.length === 0) {
+  process.stdout.write(target + " S-1-5-21-111-222-333-1001:(OI)(CI)(F)\\r\\n\\r\\n");
+}
+`,
+            }
+          : {}),
       });
       try {
         const { code, stderr } = await runCli(
@@ -824,8 +878,10 @@ process.exit(2);
               HOME: localHome,
               NODE_OPTIONS: [process.env.NODE_OPTIONS, preload].filter(Boolean).join(" "),
               NO_COLOR: "1",
+              ...(process.platform === "win32" ? { PATHEXT: ".EXE" } : {}),
               PATH: hermeticPath(localBin, dirname(process.execPath), "/usr/bin", "/bin"),
               USERPROFILE: localHome,
+              SystemRoot: process.env.SystemRoot,
               ...systemRootEnv(sysroot),
             }),
             cwd: root,
