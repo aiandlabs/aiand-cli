@@ -33,6 +33,7 @@ import {
 } from "../config.js";
 import { DAY_SECONDS, nowSeconds } from "../time.js";
 
+import { agentResponse } from "./agent-response.js";
 import { refreshOnce } from "./refresh-lock.js";
 
 export { withRefreshLock } from "./refresh-lock.js";
@@ -320,9 +321,8 @@ function buildUrl(baseUrl: string, path: string, query?: RequestOptions["query"]
   return url.toString();
 }
 
-/** Keep the gateway's status, headers and body intact for a native agent.
- * Target checks, redirect refusal and the one refresh attempt still apply. */
-export async function requestRaw(session: Session, options: RequestOptions): Promise<Response> {
+/** Both CLI and native requests use the same endpoint checks and single refresh attempt. */
+async function sendWithRefresh(session: Session, options: RequestOptions): Promise<Response> {
   const send = async (token: string): Promise<Response> => {
     const headers: Record<string, string> = {
       Authorization: `Bearer ${token}`,
@@ -366,8 +366,15 @@ export async function requestRaw(session: Session, options: RequestOptions): Pro
   return response;
 }
 
+/** Keep the native agent's stream and retry signals, with local error messages. */
+export async function requestRaw(session: Session, options: RequestOptions): Promise<Response> {
+  const original = session.token;
+  const response = await sendWithRefresh(session, options);
+  return agentResponse(response, original, session.token);
+}
+
 export async function request(session: Session, options: RequestOptions): Promise<Response> {
-  const response = await requestRaw(session, options);
+  const response = await sendWithRefresh(session, options);
   if (!response.ok) throw await toApiError(response, session.credential === null);
   return response;
 }

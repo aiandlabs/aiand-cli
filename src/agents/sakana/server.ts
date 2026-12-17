@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { pipeline } from "node:stream/promises";
+import { retryAfterSeconds } from "../../api/agent-response.js";
 import { TokenRefreshError } from "../../api/device.js";
 import { ApiError, CliError, EXIT } from "../../cli/errors.js";
 import { msg } from "../../cli/i18n.js";
@@ -114,7 +115,8 @@ export async function startSakanaServer({
       if (res.headersSent || res.destroyed) {
         res.destroy();
       } else if (error instanceof TokenRefreshError && error.retryStatus) {
-        if (error.retryAfter) res.setHeader("Retry-After", error.retryAfter);
+        const delay = retryAfterSeconds(error.retryAfter);
+        if (delay) res.setHeader("Retry-After", delay);
         fail(res, error.retryStatus, "Could not renew the ai& session. Try again shortly.");
       } else if (error instanceof CliError && error.exitCode === EXIT.NOT_SIGNED_IN) {
         fail(res, 401, "Your session expired. Run `aiand login` again.");

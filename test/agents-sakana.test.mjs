@@ -1110,6 +1110,72 @@ sessionTest("Sakana respects editor lookup order and Git's noninteractive settin
   }
 });
 
+sessionTest(
+  "Sakana checks where a tool directory is linked as well as where it resolves",
+  async () => {
+    const { env } = fixture();
+    const project = join(env.HOME, "project");
+    const workspace = join(project, "workspace");
+    const personal = join(env.HOME, "personal");
+    const bin = join(personal, "bin");
+    mkdirSync(join(project, ".git"), { recursive: true });
+    mkdirSync(workspace);
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "edit"), "", { mode: 0o700 });
+    const tools = join(project, "tools");
+    const direct = join(project, "bin");
+    const alias = join(dirname(env.HOME), "project-link");
+    const personalLink = join(env.HOME, "my-bin");
+    symlinkSync(personal, tools);
+    symlinkSync(bin, direct);
+    symlinkSync(project, alias);
+    symlinkSync(bin, personalLink);
+    const nested = join(tools, "bin");
+    const chained = join(env.HOME, "other-bin");
+    symlinkSync(join("project", "tools", "bin"), chained);
+    const path = [direct, nested, join(alias, "tools", "bin"), chained, personalLink, bin].join(
+      delimiter,
+    );
+    const editor = join(nested, "edit");
+    const gitEditor = join(chained, "edit");
+    await withEnv(
+      { ...env, PATH: path, EDITOR: editor, GIT_EDITOR: gitEditor, VISUAL: "edit -w" },
+      async () => {
+        for (const cwd of [workspace, env.HOME]) {
+          await sakanaAdapter.withLaunchPath(["-C", cwd], async () => {
+            assert.deepEqual(process.env.PATH.split(delimiter), [personalLink, bin]);
+            assert.equal(process.env.EDITOR, undefined);
+            assert.equal(process.env.GIT_EDITOR, undefined);
+            assert.equal(process.env.VISUAL, "edit -w");
+          });
+          assert.equal(process.env.EDITOR, editor);
+          assert.equal(process.env.GIT_EDITOR, gitEditor);
+          assert.equal(process.env.PATH, path);
+        }
+      },
+    );
+  },
+);
+
+sessionTest(
+  "home launches keep personal shims linked to a Git installation outside home",
+  async () => {
+    const { env } = fixture();
+    const install = join(dirname(env.HOME), "pyenv");
+    const link = join(env.HOME, ".pyenv");
+    mkdirSync(env.HOME);
+    mkdirSync(join(install, ".git"), { recursive: true });
+    mkdirSync(join(install, "shims"));
+    symlinkSync(install, link);
+    const path = [join(link, "shims"), join(install, "shims")].join(delimiter);
+    await withEnv({ ...env, PATH: path }, async () => {
+      await sakanaAdapter.withLaunchPath(["-C", env.HOME], async () => {
+        assert.equal(process.env.PATH, path);
+      });
+    });
+  },
+);
+
 sessionTest("Sakana and its startup helpers skip project executables on PATH", async () => {
   const { env, read } = fixture();
   seedCatalogCache(env.AIAND_CONFIG_DIR);

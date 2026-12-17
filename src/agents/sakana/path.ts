@@ -1,4 +1,12 @@
-import { accessSync, constants, existsSync, lstatSync, realpathSync, statSync } from "node:fs";
+import {
+  accessSync,
+  constants,
+  existsSync,
+  lstatSync,
+  readlinkSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import { readlink, realpath } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, sep } from "node:path";
@@ -35,6 +43,38 @@ function checkoutRoot(dir: string, stop?: string): string | undefined {
     if (existsSync(join(root, ".git"))) return root;
   }
   return undefined;
+}
+
+// realpath returns only the destination. A personal directory can get there
+// through a link in the project. Resolve components in filesystem order so
+// that ".." after a link refers to the destination's parent.
+function linksAllowed(
+  dir: string,
+  allowed: (location: string, parent: string) => boolean,
+): boolean {
+  const parts = dir.split(sep).reverse();
+  let parent: string = sep;
+  let links = 0;
+  try {
+    while (parts.length) {
+      const part = parts.pop();
+      if (!part || part === ".") continue;
+      const path = join(parent, part);
+      if (!lstatSync(path).isSymbolicLink()) {
+        parent = path;
+        continue;
+      }
+      // Bound the walk even if a link changes after realpath succeeded.
+      const source = canonical(parent);
+      if (++links > 40 || !source || !allowed(join(source, part), source)) return false;
+      const target = readlinkSync(path);
+      if (isAbsolute(target)) parent = sep;
+      parts.push(...target.split(sep).reverse());
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 const EDITORS = ["VISUAL", "EDITOR", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR"];
@@ -98,17 +138,23 @@ export async function withLaunchPath(args: string[], launch: () => Promise<void>
     const checkout = checkoutRoot(dir);
     if (checkout) roots.add(checkout);
   }
-  function allowed(dir: string): boolean {
-    const real = canonical(dir);
-    if (!real || isPackageBin(dir) || isPackageBin(real)) return false;
+  function allowedLocation(path: string, checkoutDir = path): boolean {
+    if (isPackageBin(path)) return false;
     for (const root of roots) {
-      if (real === root) return false;
-      if (!real.startsWith(root + sep)) continue;
+      if (path === root) return false;
+      if (!path.startsWith(root + sep)) continue;
       // At home, keep personal tools but skip checkouts nested alongside
       // them. Elsewhere restrict only the project being launched.
-      if (root !== personalHome || checkoutRoot(real, root)) return false;
+      // A link belongs to its parent. Checking for .git inside the link
+      // would inspect the destination, which we check separately.
+      if (root !== personalHome || checkoutRoot(checkoutDir, root)) return false;
     }
     return true;
+  }
+  function allowed(dir: string): boolean {
+    const real = canonical(dir);
+    if (!real || isPackageBin(dir) || !allowedLocation(real)) return false;
+    return real === dir || linksAllowed(dir, allowedLocation);
   }
   const original = process.env.PATH;
   const safe = absolutePathOnly(original).split(delimiter).filter(allowed);

@@ -89,12 +89,13 @@ test("Sakana distinguishes expired logins from temporary gateway failures", asyn
 });
 
 test("Sakana preserves temporary refresh failures and only requests sign-in for a rejected login", async (t) => {
-  const statuses = [429, 503, 400];
+  const statuses = [429, 503, 502, 400];
   const server = await session(
     t,
     (req, res) => {
       if (req.url.endsWith("/auth/device/token")) {
-        res.writeHead(statuses.shift(), { "retry-after": "4" });
+        const status = statuses.shift();
+        res.writeHead(status, { "retry-after": status === 502 ? "private" : "4" });
         res.end("private login response");
       } else {
         res.writeHead(401).end();
@@ -103,7 +104,7 @@ test("Sakana preserves temporary refresh failures and only requests sign-in for 
     { refresh: true },
   );
   const observed = [];
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < 4; attempt++) {
     const response = await server.send();
     observed.push([response.status, response.headers.get("retry-after")]);
     assert.doesNotMatch(await response.text(), /private login response/);
@@ -111,6 +112,7 @@ test("Sakana preserves temporary refresh failures and only requests sign-in for 
   assert.deepEqual(observed, [
     [429, "4"],
     [503, "4"],
+    [502, null],
     [401, null],
   ]);
 });
@@ -276,6 +278,120 @@ test("Sakana sends the key only upstream and streams the first event before the 
   assert.deepEqual(JSON.parse(received.body), JSON.parse(prompt));
 });
 
+test("Sakana streams text immediately and replaces a split failure with a local error", {
+  timeout: 10000,
+}, async (t) => {
+  const first = 'data: {"type":"response.output_text.delta","delta":"hello 世界"}\r\n\r\n';
+  const failure = {
+    type: "response.failed",
+    response: { error: { code: "invalid_prompt", message: `private ${FAKE_API_KEY}` } },
+  };
+  const line = `data: ${JSON.stringify(failure)}\n\n`;
+  const split = line.indexOf("private");
+  let finish;
+  const server = await session(t, (_req, res) => {
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    finish = () => res.end(line.slice(split));
+    res.write(first + line.slice(0, split));
+  });
+  const response = await server.send();
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  assert.equal(decoder.decode((await reader.read()).value), first);
+  finish();
+  let remaining = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    remaining += decoder.decode(value, { stream: true });
+  }
+  assert.ok(!remaining.includes(FAKE_API_KEY));
+  assert.doesNotMatch(remaining, /private/);
+  assert.match(remaining, /^data: /);
+  const event = JSON.parse(remaining.slice(6));
+  assert.equal(event.type, "response.failed");
+  assert.equal(event.response.error.code, "invalid_prompt");
+});
+
+test("Sakana keeps stream retry decisions without repeating the gateway's explanation", async (t) => {
+  const events = [
+    { type: "error", message: "private: too many tokens" },
+    { type: "error", error: "private: prompt too long" },
+    { type: "error", error: { code: "invalid_api_key", message: "private" } },
+    { type: "error", code: "private", message: "private" },
+    {
+      type: "response.incomplete",
+      response: { incomplete_details: { reason: "max_output_tokens" } },
+    },
+    { type: "response.incomplete", response: { incomplete_details: { reason: "private" } } },
+  ];
+  const server = await session(t, (_req, res) => {
+    res.end(`data: ${JSON.stringify(events.shift())}`);
+  });
+  for (const code of [
+    "context_length_exceeded",
+    "context_length_exceeded",
+    "invalid_api_key",
+    "server_error",
+    "max_output_tokens",
+    "unknown",
+  ]) {
+    const body = await (await server.send()).text();
+    assert.doesNotMatch(body, /private/);
+    const event = JSON.parse(body.slice(6));
+    assert.equal(event.code ?? event.response.incomplete_details.reason, code);
+  }
+});
+
+test("Sakana keeps gateway error details and private headers out of the session", async (t) => {
+  const server = await session(t, (_req, res) => {
+    res.writeHead(500, {
+      "content-type": "application/json",
+      "x-request-id": FAKE_API_KEY,
+      "retry-after": FAKE_API_KEY,
+    });
+    res.end(JSON.stringify({ error: { message: `private details ${FAKE_API_KEY}` } }));
+  });
+  const response = await server.send();
+  assert.equal(response.status, 500);
+  assert.equal(response.headers.get("x-request-id"), null);
+  assert.equal(response.headers.get("retry-after"), null);
+  const body = await response.text();
+  assert.ok(!body.includes(FAKE_API_KEY));
+  assert.doesNotMatch(body, /private details/);
+});
+
+test("Sakana recognizes context and usage limits without quoting gateway messages", async (t) => {
+  const longMessage = 'private"\\'.repeat(12000);
+  const replies = [
+    [400, JSON.stringify({ error: { code: "context_length_exceeded", message: "private" } })],
+    [413, `${longMessage}Prompt too long`],
+    [
+      429,
+      JSON.stringify({
+        error: { message: longMessage, type: "usage_limit_reached", resets_at: 1800000000 },
+      }),
+    ],
+  ];
+  const server = await session(t, (_req, res) => {
+    const [status, body] = replies.shift();
+    res.writeHead(status).end(body);
+  });
+  for (const status of [400, 413, 429]) {
+    const response = await server.send();
+    assert.equal(response.status, status);
+    const body = await response.text();
+    assert.doesNotMatch(body, /private/);
+    const { error } = JSON.parse(body);
+    if (status === 429) {
+      assert.equal(error.type, "usage_limit_reached");
+      assert.equal(error.resets_at, 1800000000);
+    } else {
+      assert.equal(error.code, "context_length_exceeded");
+    }
+  }
+});
+
 test("Sakana keeps retry guidance and refuses gateway redirects", async (t) => {
   let hits = 0;
   const server = await session(t, (_req, res) => {
@@ -291,7 +407,7 @@ test("Sakana keeps retry guidance and refuses gateway redirects", async (t) => {
   assert.equal(paused.status, 429);
   assert.equal(paused.headers.get("retry-after"), "12");
   assert.equal(paused.headers.get("x-request-id"), "request-1");
-  assert.equal(await paused.text(), "Try later");
+  assert.equal((await paused.json()).error.message, "Too Many Requests");
   const refused = await server.send();
   assert.equal(refused.status, 403);
   assert.ok(!(await refused.text()).includes(FAKE_API_KEY));
