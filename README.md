@@ -838,6 +838,7 @@ the selected directory, and `~` means the OS home directory.
 | `managed-policy.macos` | `/Library/Managed Preferences/com.aiand.cli.plist` | macOS system managed policy |
 | `managed-policy.windows-user` | `HKCU\Software\Policies\aiand\cli` | Windows per-user managed policy |
 | `managed-policy.windows-machine` | `HKLM\Software\Policies\aiand\cli` | Windows per-machine managed policy |
+| `managed-policy.macos-user` | `/Library/Managed Preferences/<username>/com.aiand.cli.plist` | macOS user-scope managed policy; `<username>` is the effective OS account name, not an environment variable or home-directory basename; device policy at the unchanged `managed-policy.macos` path wins setting by setting on overlaps |
 
 `credentials.json` contains credential metadata, not a promise about where the
 selected storage tier keeps secret material.

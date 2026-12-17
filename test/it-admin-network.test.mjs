@@ -105,6 +105,21 @@ test("IT administrator guides are current and bilingual", () => {
   }
 });
 
+test("both system-proxy guides name macOS user and device managed-policy paths", () => {
+  for (const { locale, file } of guides) {
+    const rows = readFileSync(file, "utf8")
+      .split("\n")
+      .filter((line) => line.startsWith("| 1 |") && line.includes("`proxyPac`"));
+    assert.equal(rows.length, 1, `${locale} guide must have one managed proxyPac row`);
+    for (const path of [
+      "/Library/Managed Preferences/<username>/com.aiand.cli.plist",
+      "/Library/Managed Preferences/com.aiand.cli.plist",
+    ]) {
+      assert.ok(rows[0].includes(path), `${locale} managed proxyPac row must name ${path}`);
+    }
+  }
+});
+
 test("both IT administrator guides document the CLI telemetry contract and managed lock", () => {
   for (const { locale, file, telemetryContract, obsoleteTelemetryClaims } of guides) {
     const guide = readFileSync(file, "utf8");

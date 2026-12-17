@@ -598,6 +598,7 @@ aiand config path                                # ファイルの場所
 | `managed-policy.macos` | `/Library/Managed Preferences/com.aiand.cli.plist` | macOS のシステム管理ポリシー |
 | `managed-policy.windows-user` | `HKCU\Software\Policies\aiand\cli` | Windows のユーザーごとの管理ポリシー |
 | `managed-policy.windows-machine` | `HKLM\Software\Policies\aiand\cli` | Windows のマシンごとの管理ポリシー |
+| `managed-policy.macos-user` | `/Library/Managed Preferences/<username>/com.aiand.cli.plist` | macOS のユーザースコープ管理ポリシー。`<username>` は環境変数やホームディレクトリ名ではなく有効な OS アカウントのユーザー名。設定が重複する場合は、従来どおり `managed-policy.macos` のデバイスポリシーが設定ごとに優先 |
 
 `credentials.json` には認証情報のメタデータが含まれます。選択されたストレージ層が秘密情報をどこに保持するかを約束するものではありません。
 

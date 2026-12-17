@@ -8,6 +8,7 @@ import { runTool } from "./fsutil.js";
 
 export const LINUX_POLICY_PATH = "/etc/aiand/policy.json";
 export const MACOS_POLICY_PATH = "/Library/Managed Preferences/com.aiand.cli.plist";
+export const MACOS_USER_POLICY_PATH = "/Library/Managed Preferences/<username>/com.aiand.cli.plist";
 export const WINDOWS_MACHINE_POLICY_KEY = "HKLM\\Software\\Policies\\aiand\\cli";
 export const WINDOWS_USER_POLICY_KEY = "HKCU\\Software\\Policies\\aiand\\cli";
 
@@ -292,7 +293,7 @@ export async function readMacOSPolicy(options?: {
   const path = options?.path ?? MACOS_POLICY_PATH;
   const userPath =
     options?.userPath ??
-    `/Library/Managed Preferences/${(options?.userInfo ?? userInfo)().username}/com.aiand.cli.plist`;
+    MACOS_USER_POLICY_PATH.replace("<username>", () => (options?.userInfo ?? userInfo)().username);
   const fileSystem = options?.fileSystem ?? {
     lstat: (filePath: string) => lstatSync(filePath),
   };
