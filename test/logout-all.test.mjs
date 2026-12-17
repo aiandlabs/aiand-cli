@@ -1608,7 +1608,8 @@ describe("logout sweeps session overlays (serial)", { concurrency: 1 }, () => {
 });
 
 describe("sweepOverlays", () => {
-  test("only marked, finished, old-enough overlays go", async () => {
+  test("only marked, finished, old-enough overlays go", async (t) => {
+    if (!requireDirectorySymlink(t)) return;
     const fresh = plantOverlay(DEAD_PID, { age: 0 });
     const old = plantOverlay(DEAD_PID, { age: 2 * 24 * 60 * 60 * 1000 });
     const abandoned = plantOverlay(process.ppid, { age: 8 * 24 * 60 * 60 * 1000 });
@@ -1617,7 +1618,7 @@ describe("sweepOverlays", () => {
     const badMarker = mkdtempSync(join(tmpdir(), "aiand-bad-"));
     writeFileSync(join(badMarker, ".aiand-overlay"), "not json");
     const linked = join(tmpdir(), `aiand-link-${process.pid}`);
-    symlinkSync(old, linked);
+    symlinkSync(old, linked, "dir");
 
     const result = await sweepOverlays({ minAgeMs: 24 * 60 * 60 * 1000 });
     assert.equal(existsSync(fresh), true, "younger than minAge");
