@@ -205,9 +205,9 @@ function Get-AppControlMessage {
     param([Parameter(Mandatory = $true)][string]$Program, [switch]$Prebuilt)
     $text = "error: Windows application control (AppLocker, App Control for Business, or a Software Restriction Policy) would not start $Program, so the existing installation was left unchanged."
     if ($Prebuilt) {
-        $text += ' It is the prebuilt aiand.exe, already checked against the release SHA256SUMS. Ask IT to allow it, or install Node.js 22+ for all users (under Program Files) and run the installer again: it then installs the Node.js build instead.'
+        $text += ' It is the prebuilt aiand.exe, already checked against the release SHA256SUMS. Ask IT to allow it, or install Node.js 22.21 or later for all users (under Program Files) and run the installer again: it then installs the Node.js build instead.'
     } else {
-        $text += ' Node.js installed for one user (nvm-windows, a per-user installer) runs from a folder application control does not allow. Install Node.js 22+ for all users (under Program Files), or ask IT to allow it.'
+        $text += ' Node.js installed for one user (nvm-windows, a per-user installer) runs from a folder application control does not allow. Install Node.js 22.21 or later for all users (under Program Files), or ask IT to allow it.'
     }
     return "$text What IT needs to allow: $AdminGuideUrl"
 }
@@ -635,12 +635,13 @@ const tls = require("tls");
 const zlib = require("zlib");
 
 // A company that inspects HTTPS installs its root in the OS certificate store,
-// which Node reads only when asked. The tls calls below came in Node 22.19;
-// the CLI itself needs 22.21, but this helper also runs on the older Node the
-// installer accepts, which keeps its own roots and NODE_EXTRA_CA_CERTS. On
-// Linux the store is the distribution's bundle, read here directly: Node's
-// own read follows SSL_CERT_FILE and SSL_CERT_DIR, which a project's
-// environment can set (the same rule as the CLI's src/cli/system-ca.ts).
+// which Node reads only when asked. The tls calls below came in Node 22.19,
+// and the installer runs this helper only on Node 22.21 or later, the CLI's
+// own floor; the typeof checks below only guard a Node started some other
+// way, which keeps its own roots and NODE_EXTRA_CA_CERTS. On Linux the
+// store is the distribution's bundle, read here directly: Node's own read
+// follows SSL_CERT_FILE and SSL_CERT_DIR, which a project's environment can
+// set (the same rule as the CLI's src/cli/system-ca.ts).
 const LINUX_BUNDLES = [
   "/etc/ssl/certs/ca-certificates.crt",
   "/etc/pki/tls/certs/ca-bundle.crt",
@@ -1254,6 +1255,25 @@ function Test-ReparseItem {
     param($Item)
     return ([string]$Item.Attributes) -match 'ReparsePoint'
 }
+# NODE_USE_ENV_PROXY=1 makes the helper send non-loopback fetches through
+# HTTPS_PROXY/HTTP_PROXY, as the CLI does. Node reads no_proxy, and NO_PROXY only
+# when no_proxy is unset (they are one variable on Windows, two elsewhere), so
+# return one list holding both plus the loopback names (IPv6 in brackets, the
+# form Node compares) for both variables: a loopback mirror or registry stays
+# direct, and an uppercase-only NO_PROXY still applies. Plain arrays keep it
+# working in ConstrainedLanguage mode.
+function Get-NoProxyWithLoopback {
+    $merged = @()
+    foreach ($list in @($env:no_proxy, $env:NO_PROXY, '127.0.0.1,localhost,::1,[::1]')) {
+        if (-not $list) { continue }
+        foreach ($entry in $list.Split(',')) {
+            $entry = $entry.Trim()
+            if ($entry -ne '' -and $merged -notcontains $entry) { $merged += $entry }
+        }
+    }
+    return ($merged -join ',')
+}
+
 # Stage 3, release path: resolve the release, then download, verify, and
 # unpack it into a staging sibling. Sets StagingDir and ReleaseVersion; any
 # failure throws with the old install untouched.
@@ -1288,10 +1308,10 @@ function Fetch-ReleaseToStaging {
     $prevNoProxy = $env:NO_PROXY
     $hadNoProxyLower = Test-Path env:no_proxy
     $prevNoProxyLower = $env:no_proxy
-    $loopbackBypass = '127.0.0.1,localhost,::1'
+    $bypass = Get-NoProxyWithLoopback
     $env:NODE_USE_ENV_PROXY = '1'
-    $env:NO_PROXY = if ($prevNoProxy) { "$prevNoProxy,$loopbackBypass" } else { $loopbackBypass }
-    $env:no_proxy = if ($prevNoProxyLower) { "$prevNoProxyLower,$loopbackBypass" } else { $loopbackBypass }
+    $env:NO_PROXY = $bypass
+    $env:no_proxy = $bypass
     $ErrorActionPreference = 'Continue'
     $lines = @()
     $code = 1
@@ -1607,6 +1627,9 @@ function Fetch-PrebuiltToStaging {
     }
     if ($script:FromDir -ne '' -and $assetHashes.Count -eq 0) {
         throw (Format-PrebuiltText "error: the offline bundle at $($script:FromDir) has no $asset, the prebuilt this machine needs without Node $MinNodeVersion. Use the bundle for this platform, or install Node $MinNodeVersion or newer and run this again.")
+    }
+    if ($assetHashes.Count -eq 0) {
+        throw (Format-PrebuiltText "error: release v$version has no $asset, the prebuilt this machine needs without Node $MinNodeVersion. Install Node $MinNodeVersion or newer and run this again.")
     }
     if ($assetHashes.Count -ne 1 -or $shHashes.Count -ne 1 -or $psHashes.Count -ne 1) {
         throw (Format-PrebuiltText "error: $sumsUrl must contain exactly one SHA-256 line each for $asset, install.sh, and install.ps1")

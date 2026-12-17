@@ -573,12 +573,13 @@ const tls = require("tls");
 const zlib = require("zlib");
 
 // A company that inspects HTTPS installs its root in the OS certificate store,
-// which Node reads only when asked. The tls calls below came in Node 22.19;
-// the CLI itself needs 22.21, but this helper also runs on the older Node the
-// installer accepts, which keeps its own roots and NODE_EXTRA_CA_CERTS. On
-// Linux the store is the distribution's bundle, read here directly: Node's
-// own read follows SSL_CERT_FILE and SSL_CERT_DIR, which a project's
-// environment can set (the same rule as the CLI's src/cli/system-ca.ts).
+// which Node reads only when asked. The tls calls below came in Node 22.19,
+// and the installer runs this helper only on Node 22.21 or later, the CLI's
+// own floor; the typeof checks below only guard a Node started some other
+// way, which keeps its own roots and NODE_EXTRA_CA_CERTS. On Linux the
+// store is the distribution's bundle, read here directly: Node's own read
+// follows SSL_CERT_FILE and SSL_CERT_DIR, which a project's environment can
+// set (the same rule as the CLI's src/cli/system-ca.ts).
 const LINUX_BUNDLES = [
   "/etc/ssl/certs/ca-certificates.crt",
   "/etc/pki/tls/certs/ca-bundle.crt",
@@ -1186,6 +1187,29 @@ prepare_offline_bundle() {
   log "Installing from the offline bundle at ${from}; nothing is downloaded"
 }
 
+# NODE_USE_ENV_PROXY=1 makes the helper send non-loopback fetches through
+# HTTPS_PROXY/HTTP_PROXY, as the CLI does. Node reads no_proxy, and NO_PROXY only
+# when no_proxy is unset, so print one list holding both plus the loopback
+# names (IPv6 in brackets, the form Node compares) for both variables: a
+# loopback mirror or registry stays direct, and an uppercase-only NO_PROXY
+# still applies.
+no_proxy_with_loopback() {
+  local rest="${no_proxy:-},${NO_PROXY:-},127.0.0.1,localhost,::1,[::1]," merged="" entry
+  while [[ -n "${rest}" ]]; do
+    entry="${rest%%,*}"
+    rest="${rest#*,}"
+    entry="${entry//[[:space:]]/}"
+    if [[ -z "${entry}" ]]; then
+      continue
+    fi
+    case ",${merged}," in
+      *",${entry},"*) continue ;;
+    esac
+    merged="${merged:+${merged},}${entry}"
+  done
+  printf '%s\n' "${merged}"
+}
+
 # Stage 3, release path: resolve the release, then download, verify, and
 # unpack it into a staging sibling. Sets STAGING_DIR and RELEASE_VERSION;
 # any failure exits 1 with the old install untouched.
@@ -1215,10 +1239,9 @@ fetch_release_to_staging() {
   if [[ -n "${SUMS_PIN}" ]]; then
     args+=("--sums-sha256=${SUMS_PIN}")
   fi
-  local loopback_bypass="127.0.0.1,localhost,::1"
-  local eff_no_proxy="${NO_PROXY:+${NO_PROXY},}${loopback_bypass}"
-  local eff_no_proxy_lower="${no_proxy:+${no_proxy},}${loopback_bypass}"
-  if ! RELEASE_VERSION="$(NO_PROXY="${eff_no_proxy}" no_proxy="${eff_no_proxy_lower}" NODE_USE_ENV_PROXY=1 node --disable-warning=UNDICI-EHPA "${DOWNLOAD_DIR}/fetch-release.cjs" "${args[@]}")" || [[ -z "${RELEASE_VERSION}" ]]; then
+  local bypass
+  bypass="$(no_proxy_with_loopback)"
+  if ! RELEASE_VERSION="$(NO_PROXY="${bypass}" no_proxy="${bypass}" NODE_USE_ENV_PROXY=1 node --disable-warning=UNDICI-EHPA "${DOWNLOAD_DIR}/fetch-release.cjs" "${args[@]}")" || [[ -z "${RELEASE_VERSION}" ]]; then
     echo "error: no verified release was installed; the existing installation was left unchanged." >&2
     exit 1
   fi
@@ -1604,6 +1627,10 @@ fetch_prebuilt_to_staging() {
   fi
   if [[ -n "${FROM_DIR}" ]] && ((asset_count == 0)); then
     prebuilt_error "the offline bundle at ${FROM_DIR} has no ${asset}, the prebuilt this machine needs without Node ${MIN_NODE_VERSION}. Use the bundle for this platform, or install Node ${MIN_NODE_VERSION} or newer and run this again."
+    stop_prebuilt_install
+  fi
+  if ((asset_count == 0)); then
+    prebuilt_error "release v${version} has no ${asset}, the prebuilt this machine needs without Node ${MIN_NODE_VERSION}. Install Node ${MIN_NODE_VERSION} or newer and run this again."
     stop_prebuilt_install
   fi
   if ((asset_count != 1 || sh_count != 1 || ps_count != 1)); then

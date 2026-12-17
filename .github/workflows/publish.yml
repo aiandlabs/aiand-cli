@@ -244,17 +244,19 @@ jobs:
         run: |
           set -euo pipefail
           DIR="$RUNNER_TEMP/prebuilts"
-          bash .github/scripts/check-prebuilt.sh "$DIR/prebuilt-darwin-arm64" aiand-darwin-arm64 "$SHA256_DARWIN_ARM64"
-          bash .github/scripts/check-prebuilt.sh "$DIR/prebuilt-darwin-x64" aiand-darwin-x64 "$SHA256_DARWIN_X64"
-          bash .github/scripts/check-prebuilt.sh "$DIR/prebuilt-linux-x64" aiand-linux-x64 "$SHA256_LINUX_X64"
-          bash .github/scripts/check-prebuilt.sh "$DIR/prebuilt-linux-arm64" aiand-linux-arm64 "$SHA256_LINUX_ARM64"
-          bash .github/scripts/check-prebuilt.sh "$DIR/prebuilt-win32-x64" aiand-win32-x64.exe "$SHA256_WIN32_X64"
-          bash .github/scripts/check-prebuilt.sh "$DIR/prebuilt-win32-arm64" aiand-win32-arm64.exe "$SHA256_WIN32_ARM64"
+          node scripts/release.mjs prebuilt-platforms > "$RUNNER_TEMP/prebuilt-platforms"
+          EXPECTED=()
+          while read -r platform name; do
+            # SHA256_<PLATFORM> below, e.g. SHA256_WIN32_ARM64 for win32-arm64.
+            var="SHA256_$(printf '%s' "$platform" | tr 'a-z-' 'A-Z_')"
+            bash .github/scripts/check-artifact.sh "$DIR/prebuilt-$platform" "$name" "${!var:-}"
+            EXPECTED+=("prebuilt-$platform")
+          done < "$RUNNER_TEMP/prebuilt-platforms"
           EXTRA=()
           while IFS= read -r -d '' entry; do
             name="${entry#"$DIR"/}"
-            case "$name" in
-              prebuilt-darwin-arm64|prebuilt-darwin-x64|prebuilt-linux-x64|prebuilt-linux-arm64|prebuilt-win32-x64|prebuilt-win32-arm64) ;;
+            case " ${EXPECTED[*]} " in
+              *" $name "*) ;;
               *) EXTRA+=("$name") ;;
             esac
           done < <(find "$DIR" -mindepth 1 -maxdepth 1 -print0)
@@ -401,18 +403,9 @@ jobs:
           set -euo pipefail
           VERSION="${GITHUB_REF_NAME#v}"
           OUT="$RUNNER_TEMP/release"
-          PREBUILTS=(
-            "darwin-arm64:aiand-darwin-arm64"
-            "darwin-x64:aiand-darwin-x64"
-            "linux-x64:aiand-linux-x64"
-            "linux-arm64:aiand-linux-arm64"
-            "win32-x64:aiand-win32-x64.exe"
-            "win32-arm64:aiand-win32-arm64.exe"
-          )
+          node scripts/release.mjs prebuilt-platforms > "$RUNNER_TEMP/prebuilt-platforms"
           : > "$RUNNER_TEMP/prebuilts.list"
-          for entry in "${PREBUILTS[@]}"; do
-            platform="${entry%%:*}"
-            name="${entry#*:}"
+          while read -r platform name; do
             src="$RUNNER_TEMP/prebuilts/prebuilt-$platform/$name"
             if [ ! -f "$src" ]; then
               echo "::error::the packages job did not produce $name; nothing was published"
@@ -420,7 +413,7 @@ jobs:
             fi
             cp "$src" "$OUT/$name"
             printf '%s\n' "$name" >> "$RUNNER_TEMP/prebuilts.list"
-          done
+          done < "$RUNNER_TEMP/prebuilt-platforms"
           node scripts/release.mjs prebuilt-sums "$OUT" "$VERSION" > "$RUNNER_TEMP/SHA256SUMS.tmp"
           mv "$RUNNER_TEMP/SHA256SUMS.tmp" "$OUT/SHA256SUMS"
           cat "$OUT/SHA256SUMS"

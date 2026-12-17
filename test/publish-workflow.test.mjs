@@ -24,6 +24,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { describe } from "node:test";
 import { buildOfflineBundles } from "../scripts/offline-bundle.mjs";
+import { PREBUILT_PLATFORMS } from "../scripts/release.mjs";
 
 const root = join(import.meta.dirname, "..");
 const workflow = readFileSync(join(root, ".github", "workflows", "publish.yml"), "utf8");
@@ -529,7 +530,6 @@ test("offline bundles build from a release directory that includes packages and 
     assert.equal(prebuiltRun.status, 0, prebuiltRun.stderr + prebuiltRun.stdout);
     const written = buildOfflineBundles(out, offline);
     assert.equal(written.length, 6);
-    assert.ok(written.every(({ prebuilt }) => prebuilt));
     assert.ok(written.some(({ name }) => name === "aiand-offline-1.2.3-win32-arm64.zip"));
     assert.ok(existsSync(join(offline, "SHA256SUMS.offline")));
   } finally {
@@ -688,16 +688,15 @@ describe("job layout", () => {
       if (name === "publish") {
         assert.match(job, /pattern: packages-\*/);
         assert.match(job, /pattern: prebuilt-\*/);
-        assert.match(job, /\.github\/scripts\/check-prebuilt\.sh/);
-        for (const platform of [
-          "darwin-arm64",
-          "darwin-x64",
-          "linux-x64",
-          "linux-arm64",
-          "win32-x64",
-          "win32-arm64",
-        ]) {
-          assert.match(job, new RegExp(`needs\\.packages\\.outputs\\.sha256-${platform}`));
+        assert.match(job, /node scripts\/release\.mjs prebuilt-platforms/);
+        for (const [platform] of PREBUILT_PLATFORMS) {
+          const variable = `SHA256_${platform.toUpperCase().replaceAll("-", "_")}`;
+          assert.match(
+            job,
+            new RegExp(
+              `${variable}: \\$\\{\\{ needs\\.packages\\.outputs\\.sha256-${platform} \\}\\}`,
+            ),
+          );
         }
       } else {
         assert.doesNotMatch(job, /packages-\*/);
@@ -724,14 +723,8 @@ describe("job layout", () => {
     );
     assert.ok(packageJobs["prebuilt-digests"], "packages.yml defines prebuilt-digests");
     assert.match(packageJobs["prebuilt-digests"], /needs: \[windows, macos-binary, linux-binary\]/);
-    for (const platform of [
-      "darwin-arm64",
-      "darwin-x64",
-      "linux-x64",
-      "linux-arm64",
-      "win32-x64",
-      "win32-arm64",
-    ]) {
+    assert.match(packageJobs["prebuilt-digests"], /node scripts\/release\.mjs prebuilt-platforms/);
+    for (const [platform] of PREBUILT_PLATFORMS) {
       assert.match(
         packagesYml,
         new RegExp(
@@ -952,28 +945,45 @@ describe("check-artifact.sh", () => {
     assert.notEqual(r.status, 0);
     assert.match(r.stdout, /must hold only/);
   });
-  test("stops on a name that is not an aiand-cli tarball", () => {
-    const r = check({ "x.tgz": "honest bytes" }, { name: "x.tgz" });
-    assert.notEqual(r.status, 0);
-    assert.match(r.stdout, /not an aiand-cli-<version>\.tgz/);
+  test("stops on a name that is not an aiand-cli tarball or a prebuilt", () => {
+    for (const name of [
+      "x.tgz",
+      "../aiand-cli-1.2.3.tgz",
+      "aiand-win32-x64",
+      "aiand-linux-x64.exe",
+    ]) {
+      const r = check({ "x.tgz": "honest bytes" }, { name });
+      assert.notEqual(r.status, 0, name);
+      assert.match(
+        r.stdout,
+        /path, not a file name|neither an aiand-cli-<version>\.tgz nor a prebuilt/,
+      );
+    }
   });
 });
 
-describe("check-prebuilt.sh", () => {
-  const SCRIPT = join(root, ".github", "scripts", "check-prebuilt.sh");
+describe("check-artifact.sh with a prebuilt", () => {
+  const SCRIPT = join(root, ".github", "scripts", "check-artifact.sh");
   const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
-  function check(files, { name = "aiand-win32-arm64.exe", of = "honest binary", sha256 } = {}) {
+  function check(
+    files,
+    { name = "aiand-win32-arm64.exe", of = "honest binary", sha256, args } = {},
+  ) {
     const dir = mkdtempSync(join(tmpdir(), "aiand-prebuilt-artifact-"));
     try {
       for (const [file, bytes] of Object.entries(files)) writeFileSync(join(dir, file), bytes);
-      return spawnSync("bash", [SCRIPT, dir, name, sha256 ?? digest(of)], { encoding: "utf8" });
+      return spawnSync("bash", [SCRIPT, ...(args ?? [dir, name, sha256 ?? digest(of)])], {
+        encoding: "utf8",
+      });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   }
-  test("passes a valid prebuilt artifact matching its packages job sha256", () => {
-    const r = check({ "aiand-win32-arm64.exe": "honest binary" });
-    assert.equal(r.status, 0, r.stdout + r.stderr);
+  test("passes every PREBUILT_PLATFORMS name matching its packages job sha256", () => {
+    for (const [, name] of PREBUILT_PLATFORMS) {
+      const r = check({ [name]: "honest binary" }, { name });
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+    }
   });
   test("stops on other bytes under the same name", () => {
     const r = check({ "aiand-win32-arm64.exe": "tampered binary" });
@@ -985,15 +995,166 @@ describe("check-prebuilt.sh", () => {
     assert.notEqual(r.status, 0);
     assert.match(r.stdout, /must hold only aiand-win32-arm64\.exe/);
   });
-  test("stops on a missing file or an unknown prebuilt name", () => {
+  test("stops on a missing file, an unknown name, a bad sha256, or a sha512 it does not take", () => {
     const missing = check({});
     assert.notEqual(missing.status, 0);
     assert.match(missing.stdout, /must hold only/);
-    const unknown = check({ "aiand-plan9-x64": "honest binary" }, { name: "aiand-plan9-x64" });
+    const unknown = check({ "aiand-plan9.x64": "honest binary" }, { name: "aiand-plan9.x64" });
     assert.notEqual(unknown.status, 0);
-    assert.match(unknown.stdout, /unexpected prebuilt asset name/);
+    assert.match(unknown.stdout, /neither an aiand-cli-<version>\.tgz nor a prebuilt/);
     const badHash = check({ "aiand-win32-arm64.exe": "honest binary" }, { sha256: "not-hex" });
     assert.notEqual(badHash.status, 0);
     assert.match(badHash.stdout, /expected a 64-character lowercase hex sha256/);
+    const dir = mkdtempSync(join(tmpdir(), "aiand-prebuilt-artifact-"));
+    try {
+      writeFileSync(join(dir, "aiand-linux-x64"), "honest binary");
+      const extra = check({}, { args: [dir, "aiand-linux-x64", digest("honest binary"), "x"] });
+      assert.notEqual(extra.status, 0);
+      assert.match(extra.stdout, /a prebuilt takes only a sha256/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  test("--print-sha256 prints the digest of the one file, and refuses anything else", () => {
+    const dir = mkdtempSync(join(tmpdir(), "aiand-prebuilt-artifact-"));
+    try {
+      writeFileSync(join(dir, "aiand-darwin-arm64"), "honest binary");
+      const ok = spawnSync("bash", [SCRIPT, "--print-sha256", dir, "aiand-darwin-arm64"], {
+        encoding: "utf8",
+      });
+      assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+      assert.equal(ok.stdout, `${digest("honest binary")}\n`);
+      writeFileSync(join(dir, "extra"), "x");
+      const extra = spawnSync("bash", [SCRIPT, "--print-sha256", dir, "aiand-darwin-arm64"], {
+        encoding: "utf8",
+      });
+      assert.notEqual(extra.status, 0);
+      assert.equal(extra.stdout, "");
+      assert.match(extra.stderr, /::error::the artifact must hold only aiand-darwin-arm64/);
+      const tarball = spawnSync("bash", [SCRIPT, "--print-sha256", dir, TGZ], { encoding: "utf8" });
+      assert.notEqual(tarball.status, 0);
+      assert.match(tarball.stderr, /usage: check-artifact\.sh --print-sha256/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+/** The `run: |` body of the step named `name` in a workflow file. */
+function stepScript(file, name) {
+  const text = readFileSync(join(root, ".github", "workflows", file), "utf8");
+  const at = text.indexOf(`- name: ${name}\n`);
+  assert.ok(at >= 0, `${file} has the step ${name}`);
+  const body = /\n {8}run: \|\n((?: {10}.*\n|\n)+)/.exec(text.slice(at))?.[1];
+  assert.ok(body, `${file} step ${name} has a run block`);
+  return body.replace(/^ {10}/gm, "");
+}
+
+describe("the prebuilt workflow steps, run for real", () => {
+  const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
+  /** RUNNER_TEMP with one prebuilt-<platform>/<name> artifact per platform. */
+  function prebuiltArtifacts(dir, { skip = null, extra = null } = {}) {
+    const temp = join(dir, "tmp");
+    for (const [platform, name] of PREBUILT_PLATFORMS) {
+      if (platform === skip) continue;
+      mkdirSync(join(temp, "prebuilts", `prebuilt-${platform}`), { recursive: true });
+      writeFileSync(join(temp, "prebuilts", `prebuilt-${platform}`, name), `binary ${name}`);
+    }
+    if (extra) mkdirSync(join(temp, "prebuilts", extra), { recursive: true });
+    return temp;
+  }
+  function runStep(script, env) {
+    return spawnSync("bash", ["-c", script], {
+      cwd: root,
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, ...env },
+    });
+  }
+  const digestEnv = (override = {}) =>
+    Object.fromEntries(
+      PREBUILT_PLATFORMS.map(([platform, name]) => [
+        `SHA256_${platform.toUpperCase().replaceAll("-", "_")}`,
+        override[platform] ?? digest(`binary ${name}`),
+      ]),
+    );
+
+  test("packages.yml prebuilt-digests prints one output per platform", (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "aiand-prebuilt-steps-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const script = stepScript("packages.yml", "Compute prebuilt SHA-256 digests");
+    const output = join(dir, "output");
+    writeFileSync(output, "");
+    const run = runStep(script, { RUNNER_TEMP: prebuiltArtifacts(dir), GITHUB_OUTPUT: output });
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.equal(
+      readFileSync(output, "utf8"),
+      PREBUILT_PLATFORMS.map(([p, n]) => `sha256-${p}=${digest(`binary ${n}`)}\n`).join(""),
+    );
+    const missing = join(dir, "missing");
+    mkdirSync(missing);
+    const short = runStep(script, {
+      RUNNER_TEMP: prebuiltArtifacts(missing, { skip: "win32-arm64" }),
+      GITHUB_OUTPUT: join(missing, "output"),
+    });
+    assert.notEqual(short.status, 0);
+    assert.match(
+      short.stderr,
+      /::error::the artifact directory for aiand-win32-arm64\.exe is missing/,
+    );
+    assert.doesNotMatch(readFileSync(join(missing, "output"), "utf8"), /error/);
+  });
+
+  test("publish.yml checks every prebuilt against the packages job's digest", (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "aiand-prebuilt-steps-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const script = stepScript("publish.yml", "Check the prebuilt artifacts match the packages job");
+    const temp = prebuiltArtifacts(dir);
+    const ok = runStep(script, { RUNNER_TEMP: temp, ...digestEnv() });
+    assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+    assert.equal(ok.stdout.match(/matches the sha256/g)?.length, PREBUILT_PLATFORMS.length);
+
+    const wrong = runStep(script, {
+      RUNNER_TEMP: temp,
+      ...digestEnv({ "linux-arm64": digest("other") }),
+    });
+    assert.notEqual(wrong.status, 0);
+    assert.match(wrong.stdout, /aiand-linux-arm64 is not the file the packages job built/);
+
+    const unset = runStep(script, { RUNNER_TEMP: temp, ...digestEnv({ "darwin-x64": "" }) });
+    assert.notEqual(unset.status, 0);
+    assert.match(unset.stdout, /64-character lowercase hex sha256 for aiand-darwin-x64/);
+
+    const extraDir = join(dir, "extra");
+    mkdirSync(extraDir);
+    const extra = runStep(script, {
+      RUNNER_TEMP: prebuiltArtifacts(extraDir, { extra: "prebuilt-plan9-x64" }),
+      ...digestEnv(),
+    });
+    assert.notEqual(extra.status, 0);
+    assert.match(extra.stdout, /unexpected prebuilt artifacts: prebuilt-plan9-x64/);
+  });
+
+  test("publish.yml stages every prebuilt and writes SHA256SUMS listing them", (t) => {
+    // release.mjs refuses a staging path through a symlink (macOS's /var).
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "aiand-prebuilt-steps-")));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const script = stepScript("publish.yml", "Add the prebuilt executables to the release files");
+    const temp = prebuiltArtifacts(dir);
+    const out = join(temp, "release");
+    mkdirSync(out);
+    for (const name of [TGZ, "install.sh", "install.ps1"]) writeFileSync(join(out, name), name);
+    const run = runStep(script, { RUNNER_TEMP: temp, GITHUB_REF_NAME: "v1.2.3" });
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    const sums = readFileSync(join(out, "SHA256SUMS"), "utf8");
+    for (const [, name] of PREBUILT_PLATFORMS) {
+      assert.match(
+        sums,
+        new RegExp(`^${digest(`binary ${name}`)}  ${name.replace(".", "\\.")}$`, "m"),
+      );
+    }
+    assert.equal(
+      readFileSync(join(temp, "prebuilts.list"), "utf8"),
+      PREBUILT_PLATFORMS.map(([, n]) => `${n}\n`).join(""),
+    );
   });
 });

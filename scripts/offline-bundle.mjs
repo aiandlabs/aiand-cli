@@ -9,9 +9,9 @@
  * publish.yml attaches to the GitHub release). Every file is checked against
  * that SHA256SUMS before it is bundled. Each bundle is a single top-level
  * directory `aiand-offline-<version>-<platform>/` with the SHA256SUMS
- * verbatim, the npm tarball, install.sh, install.ps1 and, when the release has
- * one, that platform's prebuilt executable: `.zip` for Windows, `.tar.gz`
- * elsewhere. `SHA256SUMS.offline` lists the bundles' own digests.
+ * verbatim, the npm tarball, install.sh, install.ps1 and that platform's
+ * prebuilt executable, which the release must have: `.zip` for Windows,
+ * `.tar.gz` elsewhere. `SHA256SUMS.offline` lists the bundles' own digests.
  * `install.sh --from` and `install.ps1 --from` read the archive or its
  * unpacked directory (docs/it-admin-install.md).
  */
@@ -71,7 +71,7 @@ function readRelease(releaseDir) {
   }
   const tarball = tarballs[0];
   const version = tarball.slice("aiand-cli-".length, -".tgz".length);
-  const manifest = prebuiltReleaseManifest(root, version, { requirePrebuilts: true });
+  const manifest = prebuiltReleaseManifest(root, version);
   const actual = parseSums(manifest.sha256sums);
   for (const [name, digest] of actual) {
     if (!listed.has(name)) throw new Error(`SHA256SUMS does not list ${name}`);
@@ -97,8 +97,7 @@ function readRelease(releaseDir) {
 
 /** The entries of one platform's bundle, in archive order. */
 function bundleEntries(release, prebuilt) {
-  const names = [release.tarball, "install.sh", "install.ps1"];
-  if (release.files.has(prebuilt)) names.push(prebuilt);
+  const names = [release.tarball, "install.sh", "install.ps1", prebuilt];
   return [
     { name: "SHA256SUMS", bytes: release.sums },
     ...names.map((name) => ({ name, bytes: release.files.get(name) })),
@@ -269,7 +268,7 @@ export function buildOfflineBundles(releaseDir, outDir) {
     const name = `${top}${windows ? ".zip" : ".tar.gz"}`;
     const bytes = windows ? zip(top, entries) : tarGz(top, entries);
     writeFileSync(join(outDir, name), bytes);
-    written.push({ name, sha256: sha256(bytes), prebuilt: release.files.has(prebuilt) });
+    written.push({ name, sha256: sha256(bytes) });
   }
   writeFileSync(
     join(outDir, BUNDLE_SUMS),
@@ -285,9 +284,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     process.exit(2);
   }
   try {
-    for (const { name, prebuilt } of buildOfflineBundles(releaseDir, outDir)) {
-      process.stdout.write(`${name}${prebuilt ? "" : " (no prebuilt: needs Node 22 or newer)"}\n`);
-    }
+    for (const { name } of buildOfflineBundles(releaseDir, outDir))
+      process.stdout.write(`${name}\n`);
   } catch (error) {
     process.stderr.write(`error: ${error.message}\n`);
     process.exit(1);

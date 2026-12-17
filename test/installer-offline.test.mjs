@@ -220,7 +220,7 @@ for (const [file, kind, skip] of HOSTS) {
       const out = join(c.dir, "bundles");
       buildOfflineBundles(stageRelease(c.dir, version), out);
       const before = double.requests.length;
-      // Any bundle installs where Node 22 or newer is on PATH: the npm tarball is the same.
+      // Any bundle installs where Node 22.21 or newer is on PATH: the npm tarball is the same.
       const run = await runInstaller(kind, c.dir, {
         args: ["--from", join(out, `aiand-offline-${version}-win32-x64.zip`)],
         env: watchedEnv(),
@@ -759,10 +759,6 @@ test("offline bundles: one per platform, each checked against the release", () =
         `aiand-offline-${version}-win32-arm64.zip`,
       ],
     );
-    assert.ok(
-      built.every(({ prebuilt }) => prebuilt),
-      "every offline bundle includes its platform prebuilt executable",
-    );
     assert.equal(
       readFileSync(join(out, "SHA256SUMS.offline"), "utf8"),
       built.map(({ name }) => `${sha256(readFileSync(join(out, name)))}  ${name}\n`).join(""),
@@ -771,6 +767,7 @@ test("offline bundles: one per platform, each checked against the release", () =
     const again = buildOfflineBundles(release, join(c.dir, "again"));
     assert.deepEqual(again, built);
 
+    // Every bundle holds its platform's prebuilt executable.
     for (const [index, { name }] of built.entries()) {
       const [, prebuiltAsset] = PREBUILT_PLATFORMS[index];
       const unpacked = join(c.dir, `x-${name}`);
