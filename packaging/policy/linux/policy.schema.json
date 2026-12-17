@@ -22,7 +22,7 @@
       }
     },
     "allowedAgents": {
-      "description": "The coding agents that \"aiand <agent> on\", \"aiand init\" and opening an agent may set up. Enter one agent id per line, with no blank lines: opencode, claude, codex, pi, omp, copilot, copilot-app, hermes, jouzu. Enabled: only these agents can be set up. An empty list blocks all setup. Turning an agent off and \"aiand status\" stay available. Disabled or Not configured: every agent.",
+      "description": "The coding agents that \"aiand <agent> on\", \"aiand init\" and opening an agent may set up. Enter one agent id per line, with no blank lines: opencode, claude, codex, pi, omp, copilot, copilot-app, hermes, jouzu, sakana. Enabled: only these agents can be set up. An empty list blocks all setup. Turning an agent off and \"aiand status\" stay available. Disabled or Not configured: every agent.",
       "type": "array",
       "items": {
         "type": "string",

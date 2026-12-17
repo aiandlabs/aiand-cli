@@ -14,11 +14,11 @@
     <meta property="og:locale" content="en_US" />
     <meta property="og:locale:alternate" content="ja_JP" />
     <meta property="og:title" content="ai&amp; code — One sign-in. Every coding agent. Your org&#39;s rules." />
-    <meta property="og:description" content="Connect Claude Code, OpenCode, Codex, Pi, Oh My Pi, GitHub Copilot, Hermes Agent, and Jouzu to ai&amp; with one browser login and automatic policy compliance." />
+    <meta property="og:description" content="Connect Claude Code, OpenCode, Codex, Pi, Oh My Pi, GitHub Copilot, Hermes Agent, Jouzu, and Sakana Code to ai&amp; with one browser login and automatic policy compliance." />
     <meta property="og:url" content="https://code.aiand.com/" />
     <meta name="twitter:card" content="summary" />
     <meta name="twitter:title" content="ai&amp; code — One sign-in. Every coding agent. Your org&#39;s rules." />
-    <meta name="twitter:description" content="Connect Claude Code, OpenCode, Codex, Pi, Oh My Pi, GitHub Copilot, Hermes Agent, and Jouzu to ai&amp; with one browser login and automatic policy compliance." />
+    <meta name="twitter:description" content="Connect Claude Code, OpenCode, Codex, Pi, Oh My Pi, GitHub Copilot, Hermes Agent, Jouzu, and Sakana Code to ai&amp; with one browser login and automatic policy compliance." />
     <meta name="theme-color" media="(prefers-color-scheme: light)" content="#fdfdfc" />
     <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f0f12" />
     <link rel="icon" type="image/png" href="favicon.png" />
@@ -1048,6 +1048,7 @@
             <button type="button" class="tab" role="tab" id="tab-agent-copilot-app" aria-selected="false" aria-controls="panel-agent-copilot-app" tabindex="-1" data-agent-id="copilot-app"><span>GitHub Copilot app</span> <span class="tab-tag">Wires the desktop app</span></button>
             <button type="button" class="tab" role="tab" id="tab-agent-hermes" aria-selected="false" aria-controls="panel-agent-hermes" tabindex="-1" data-agent-id="hermes"><span>Hermes Agent</span></button>
             <button type="button" class="tab" role="tab" id="tab-agent-jouzu" aria-selected="false" aria-controls="panel-agent-jouzu" tabindex="-1" data-agent-id="jouzu"><span>Jouzu</span></button>
+            <button type="button" class="tab" role="tab" id="tab-agent-sakana" aria-selected="false" aria-controls="panel-agent-sakana" tabindex="-1" data-agent-id="sakana"><span>Sakana Code</span></button>
           </div>
 
           <div class="agent-panels" aria-live="polite">
@@ -1225,6 +1226,25 @@
               </div>
               <div class="agent-links">
                 <a href="https://github.com/aiandlabs/aiand-cli/blob/main/docs/agents.md#jouzu">Agent guide &rarr;</a>
+                <a href="https://docs.aiand.com/cli/#coding-agents">CLI docs &rarr;</a>
+              </div>
+            </div>
+            <div id="panel-agent-sakana" class="panel-card agent-panel" role="tabpanel" aria-labelledby="tab-agent-sakana" hidden>
+              <div class="agent-header">
+                <div class="agent-title-group">
+                  <h3 class="agent-name">Sakana Code</h3>
+                  <span class="badge">One session</span>
+                </div>
+              </div>
+              <div class="cmd">
+                <div class="cmd-text"><span class="prompt" aria-hidden="true">$</span><code id="cmd-agent-sakana">aiand sakana</code></div>
+                <button type="button" class="copy" data-target="cmd-agent-sakana">Copy</button>
+              </div>
+              <div class="agent-meta">
+                <p class="agent-writes inline-code"><strong>What <code>on</code> writes:</strong> Uses a temporary provider. Choose an ai&amp; model with /model.</p>
+              </div>
+              <div class="agent-links">
+                <a href="https://github.com/aiandlabs/aiand-cli/blob/main/docs/agents.md#sakana-code">Agent guide &rarr;</a>
                 <a href="https://docs.aiand.com/cli/#coding-agents">CLI docs &rarr;</a>
               </div>
             </div>
@@ -1518,7 +1538,7 @@ policy     <span class="ok">verified</span>
     </div>
 
     <div id="copy-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
-    <script id="site-config" type="application/json">{"lang":"en","ui":{"copy":"Copy","copied":"Copied","copyFailed":"Copy failed"},"a11y":{"copySuccess":"Copied to clipboard","copyError":"Copy failed. Select the command and copy manually.","copyRetry":"Copy failed. Select the current command and try again."},"agents":{"opencode":{"command":"aiand opencode","quickstartTitle":"Start OpenCode"},"claude":{"command":"aiand claude","quickstartTitle":"Start Claude Code"},"codex":{"command":"aiand codex","quickstartTitle":"Start Codex"},"pi":{"command":"aiand pi","quickstartTitle":"Start Pi"},"omp":{"command":"aiand omp","quickstartTitle":"Start Oh My Pi"},"copilot":{"command":"aiand copilot","quickstartTitle":"Start GitHub Copilot"},"copilot-app":{"command":"aiand copilot-app","quickstartTitle":"Wire GitHub Copilot app"},"hermes":{"command":"aiand hermes","quickstartTitle":"Start Hermes Agent"},"jouzu":{"command":"aiand jouzu","quickstartTitle":"Start Jouzu"}},"agentAliases":{"opencode":"opencode","code":"opencode","claude":"claude","claude-code":"claude","codex":"codex","pi":"pi","omp":"omp","oh-my-pi":"omp","copilot":"copilot","copilot-app":"copilot-app","hermes":"hermes","hermes-agent":"hermes","jouzu":"jouzu","jz":"jouzu"}}</script>
+    <script id="site-config" type="application/json">{"lang":"en","ui":{"copy":"Copy","copied":"Copied","copyFailed":"Copy failed"},"a11y":{"copySuccess":"Copied to clipboard","copyError":"Copy failed. Select the command and copy manually.","copyRetry":"Copy failed. Select the current command and try again."},"agents":{"opencode":{"command":"aiand opencode","quickstartTitle":"Start OpenCode"},"claude":{"command":"aiand claude","quickstartTitle":"Start Claude Code"},"codex":{"command":"aiand codex","quickstartTitle":"Start Codex"},"pi":{"command":"aiand pi","quickstartTitle":"Start Pi"},"omp":{"command":"aiand omp","quickstartTitle":"Start Oh My Pi"},"copilot":{"command":"aiand copilot","quickstartTitle":"Start GitHub Copilot"},"copilot-app":{"command":"aiand copilot-app","quickstartTitle":"Wire GitHub Copilot app"},"hermes":{"command":"aiand hermes","quickstartTitle":"Start Hermes Agent"},"jouzu":{"command":"aiand jouzu","quickstartTitle":"Start Jouzu"},"sakana":{"command":"aiand sakana","quickstartTitle":"Start Sakana Code"}},"agentAliases":{"opencode":"opencode","code":"opencode","claude":"claude","claude-code":"claude","codex":"codex","pi":"pi","omp":"omp","oh-my-pi":"omp","copilot":"copilot","copilot-app":"copilot-app","hermes":"hermes","hermes-agent":"hermes","jouzu":"jouzu","jz":"jouzu","sakana":"sakana"}}</script>
     <script>
       (() => {
         const config = JSON.parse(document.getElementById("site-config").textContent);

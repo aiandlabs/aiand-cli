@@ -161,6 +161,19 @@
         "en": "Jouzu is built on Pi and inherits Pi's hosts. `aiand jouzu on` sets `enableInstallTelemetry: false` in Jouzu's own `settings.json`.",
         "ja": "Jouzu は Pi をベースにしており、Pi のホストを引き継ぎます。`aiand jouzu on` は Jouzu 自身の `settings.json` に `enableInstallTelemetry: false` を設定します。"
       }
+    },
+    {
+      "id": "sakana",
+      "name": {
+        "en": "Sakana Code",
+        "ja": "Sakana Code"
+      },
+      "agent": true,
+      "version": null,
+      "note": {
+        "en": "Sakana Code uses ai& for one session. Background updates are off during that session.",
+        "ja": "Sakana Code はセッションごとに ai& を使います。その間、バックグラウンド更新は無効です。"
+      }
     }
   ],
   "hosts": [
@@ -1683,6 +1696,44 @@
       "disable": {
         "en": "Used only when someone signs in to Shisa.",
         "ja": "Shisa にサインインした場合だけ使われます。"
+      }
+    },
+    {
+      "host": "sakana.ai",
+      "component": "links",
+      "required": false,
+      "contact": "code",
+      "purpose": {
+        "en": "Sakana Code installation instructions.",
+        "ja": "Sakana Code のインストール手順。"
+      },
+      "disable": {
+        "en": "Only needed to open the guide.",
+        "ja": "手順を開く場合のみ必要です。"
+      }
+    },
+    {
+      "host": "api.aiand.com",
+      "component": "sakana",
+      "required": true,
+      "contact": "code",
+      "purpose": {
+        "en": "The ai& model picker and model requests.",
+        "ja": "ai& のモデル一覧の取得と推論リクエスト。"
+      }
+    },
+    {
+      "host": "dl.code.sakana.ai",
+      "component": "sakana",
+      "required": false,
+      "contact": "code",
+      "purpose": {
+        "en": "The Sakana Code installer and CLI download.",
+        "ja": "Sakana Code のインストーラーと CLI のダウンロード。"
+      },
+      "disable": {
+        "en": "Only needed to install or update Sakana Code.",
+        "ja": "Sakana Code のインストールまたは更新時のみ必要です。"
       }
     }
   ]

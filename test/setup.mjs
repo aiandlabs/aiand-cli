@@ -112,6 +112,8 @@ delete process.env.CLAUDE_CONFIG_DIR;
 delete process.env.CODEX_HOME;
 delete process.env.HERMES_HOME;
 delete process.env.JOUZU_HOME;
+delete process.env.SAKANA_HOME;
+delete process.env.SAKANA_API_KEY;
 delete process.env.PI_CODING_AGENT_DIR;
 delete process.env.PI_CODING_AGENT_SESSION_DIR;
 delete process.env.PI_CONFIG_DIR;

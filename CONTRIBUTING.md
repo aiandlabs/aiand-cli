@@ -56,8 +56,9 @@ npm run test:coverage               # same suite, fails below the coverage floor
 npm run check:dist                  # asserts on the built binary
 npm run check:public                # repository hygiene checks
 node scripts/e2e.mjs                # agent-adapter and uninstall changes
+node scripts/sakana-smoke.mjs       # with Sakana Code on PATH, test both shell modes against a local gateway
 node scripts/install-behavior.mjs   # install.sh / install.ps1 changes
-node scripts/policy-metaharness/run.mjs  # 4-phase policy metaharness across all 8 launchable agents
+node scripts/policy-metaharness/run.mjs  # 4-phase policy metaharness across the 8 agents with persistent CLI setup
 ```
 
 ### Writing Japanese strings (`msg(en, ja)`)
@@ -133,7 +134,7 @@ when coverage goes up; never lower it to land a change.
   applied.
 - Policy verification metaharness (`scripts/policy-metaharness/run.mjs`):
   verifies clean launch, config drift, managed policy, and offline fail-closed
-  behavior across all 8 launchable coding agents against a strict egress double
+  behavior across the 8 coding agents with persistent CLI setup against a strict egress double
   (also supports `--live-binaries` against real agent binaries).
 - Nightly real-binary compatibility audits (`claude-contract.yml`,
   `opencode-codex-nightly.yml`, `copilot-nightly.yml`, `omp-nightly.yml`,

@@ -15,7 +15,8 @@ Every agent takes the same commands:
 | `aiand run-agent <agent>` | Use ai& for one session and write nothing to the agent's config |
 | `aiand restore <agent> --force` | Put the agent's config back byte for byte as it was before aiand first touched it |
 
-Three agents do not fit the table. The GitHub Copilot app is a desktop app with
+Four agents differ. [Sakana Code](#sakana-code) runs one session at a time.
+It needs no permanent setup. The GitHub Copilot app is a desktop app with
 no session launch, so `aiand run-agent copilot-app` does not apply: it stops
 with "GitHub Copilot app does not support session launches", and
 `aiand copilot-app on` is the only way to wire it. Jouzu has no session launch
@@ -43,8 +44,8 @@ turn them off).
   afterwards too. A plain `jouzu` has ai& available afterwards, but starts on
   its own last-used or project model when it has one; `aiand jouzu` starts on
   the ai& model. That is the difference from `aiand run-agent <agent>`,
-  which changes nothing. `aiand claude` is the exception: it runs one session,
-  the same as `aiand run-agent claude`, and wires nothing.
+  which changes nothing. `aiand claude` and `aiand sakana` open a single
+  session, just like `aiand run-agent`.
 - Everything after the agent name goes to the agent as typed, such as
   `aiand claude -p "explain this repo"`. Put aiand's own flags before the agent
   name (`aiand --profile work codex`), and put `--` before an argument aiand
@@ -80,8 +81,9 @@ The agent CLIs are the vendors' own. Their install commands and docs:
 [Oh My Pi](https://omp.sh),
 [GitHub Copilot CLI](https://docs.github.com/en/copilot/get-started/cli-quickstart),
 the [GitHub Copilot app](https://github.com/features/ai/github-app),
-[Hermes Agent](https://hermes-agent.nousresearch.com/docs/) (Nous Research) and
-[Jouzu](https://github.com/shisa-ai/jouzu) (Shisa AI).
+[Hermes Agent](https://hermes-agent.nousresearch.com/docs/) (Nous Research),
+[Jouzu](https://github.com/shisa-ai/jouzu) (Shisa AI) and
+[Sakana Code](https://sakana.ai/code/).
 
 ## OpenCode
 
@@ -582,3 +584,38 @@ Jouzu's sessions and state, so a one-session overlay would hide your history.
 Jouzu is third-party software that ai& does not control. ai&'s data residency
 and retention commitments cover only the data our API receives, not what Jouzu
 itself stores, sends or does on your machine.
+
+## Sakana Code
+
+Install the [Sakana Code CLI](https://sakana.ai/code/) on macOS or Linux.
+Make sure `sakana` is on your PATH. Sign in to ai&.
+
+```bash
+aiand sakana
+aiand sakana --model <id>
+aiand sakana exec "Explain this project"
+aiand sakana resume --last
+```
+
+Open `/model` to choose from your organization's tool-calling models.
+For models with reasoning levels, the first option is the published default.
+Sakana fetches the list at startup. If you see only Sakana's built-in choices,
+reopen the picker after the list loads. If discovery fails, use `aiand models`
+and start with `--model <id>`.
+
+On a device with an `allowedModels` policy, use `exec` or `-p`. The interactive
+picker fetches its own list and cannot enforce a device allowlist.
+
+`aiand sakana` and `aiand run-agent sakana` use a temporary `SAKANA_HOME`.
+Your provider and saved model stay unchanged. There is no permanent `on`
+setting. Background updates and provider web search are off. Run
+`sakana update` separately. Sakana keeps transcripts in the workspace and
+session names in its normal index. Resume through aiand with the same
+profile or environment key, endpoint, directory and permission flags.
+Plain `sakana resume` uses your usual provider.
+
+aiand asks before passing a stored key through `SAKANA_API_KEY`. For scripts,
+supply `AIAND_API_KEY`. Sakana removes its key from shell tool commands, but
+helpers such as Git and editors can inherit it. On macOS, Sakana's `/login`
+and `/logout` change your usual Keychain entry. Use only tools and projects
+you trust. Sakana's `exec` and `-p` skip the interactive project trust prompt.

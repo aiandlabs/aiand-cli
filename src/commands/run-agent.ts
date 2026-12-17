@@ -287,6 +287,7 @@ export async function run(
   // whose aiand process is gone qualifies, so a parallel launch is safe.
   await sweepOverlays({ minAgeMs: STALE_OVERLAY_MS }).catch(() => {});
 
+  const allowedIds = new Set(catalog.map((entry) => entry.id));
   const launch = await adapter.sessionLaunch({
     apiKey: session.key,
     model: models.model,
@@ -294,6 +295,10 @@ export async function run(
     profileModel: profile.model,
     profileName: profile.name,
     catalog,
+    managedModels: policy.settings.allowedModels !== undefined,
+    excludedModelIds: signedIn.models
+      .filter((entry) => !allowedIds.has(entry.id))
+      .map((entry) => entry.id),
     baseUrl,
     telemetry: policy.settings.telemetry,
     args: models.passthrough,
@@ -305,6 +310,7 @@ export async function run(
   // Adapters that route outside the child env list the inherited names that
   // would shadow that routing; the launcher drops them so its own injection wins.
   for (const k of adapter.shadowEnv ?? []) delete env[k];
+  for (const k of launch.stripEnv ?? []) delete env[k];
   Object.assign(env, launch.env);
 
   // The adapter may own routing flags in the passthrough (e.g. Pi's

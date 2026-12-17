@@ -12,7 +12,8 @@
     "copilot",
     "copilot-app",
     "hermes",
-    "jouzu"
+    "jouzu",
+    "sakana"
   ],
   "telemetry": false,
   "selfUpdate": false,

@@ -32,6 +32,7 @@
 				<string>copilot-app</string>
 				<string>hermes</string>
 				<string>jouzu</string>
+				<string>sakana</string>
 			</array>
 			<key>telemetry</key>
 			<false/>

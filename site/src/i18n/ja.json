@@ -27,7 +27,7 @@
     "title": "ai& code — 一度のサインインで、すべてのコーディングエージェントを",
     "description": "一度のサインイン。すべてのコーディングエージェント。組織のルール通りに。aiand をインストールして Claude Code、OpenCode、Codex などをプロキシ不要・モデルポリシー準拠で ai& へ接続します。",
     "ogTitle": "ai& code — 一度のサインイン。すべてのエージェント。組織のルール通りに。",
-    "ogDescription": "Claude Code、OpenCode、Codex、Pi、Oh My Pi、GitHub Copilot、Hermes Agent、Jouzu を一度のブラウザサインインと自動ポリシーチェックで ai& に接続します。"
+    "ogDescription": "Claude Code、OpenCode、Codex、Pi、Oh My Pi、GitHub Copilot、Hermes Agent、Jouzu、Sakana Code を一度のブラウザサインインと自動ポリシーチェックで ai& に接続します。"
   },
   "a11y": {
     "skipToContent": "本文へスキップ",
@@ -134,6 +134,13 @@
       "quickstartTitle": "Jouzu を起動",
       "writes": "Jouzu の設定ディレクトリ配下の agent/models.json にプロバイダー、auth.json にキー、settings.json に既定モデルを追加します。",
       "docSlug": "jouzu"
+    },
+    "sakana": {
+      "badge": "セッション単位",
+      "command": "aiand sakana",
+      "quickstartTitle": "Sakana Code を起動",
+      "writes": "一時的なプロバイダーで起動します。/model で ai& のモデルを選べます。",
+      "docSlug": "sakana-code"
     }
   },
   "install": {

@@ -27,7 +27,7 @@
     "title": "ai& code — One sign-in for every coding agent",
     "description": "One sign-in. Every coding agent. Your org's rules. Install aiand to connect Claude Code, OpenCode, Codex, and more to ai& with zero proxies and built-in model policy enforcement.",
     "ogTitle": "ai& code — One sign-in. Every coding agent. Your org's rules.",
-    "ogDescription": "Connect Claude Code, OpenCode, Codex, Pi, Oh My Pi, GitHub Copilot, Hermes Agent, and Jouzu to ai& with one browser login and automatic policy compliance."
+    "ogDescription": "Connect Claude Code, OpenCode, Codex, Pi, Oh My Pi, GitHub Copilot, Hermes Agent, Jouzu, and Sakana Code to ai& with one browser login and automatic policy compliance."
   },
   "a11y": {
     "skipToContent": "Skip to content",
@@ -134,6 +134,13 @@
       "quickstartTitle": "Start Jouzu",
       "writes": "Adds the aiand provider to Jouzu's agent/models.json, the key to auth.json, and the default model to settings.json.",
       "docSlug": "jouzu"
+    },
+    "sakana": {
+      "badge": "One session",
+      "command": "aiand sakana",
+      "quickstartTitle": "Start Sakana Code",
+      "writes": "Uses a temporary provider. Choose an ai& model with /model.",
+      "docSlug": "sakana-code"
     }
   },
   "install": {

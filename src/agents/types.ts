@@ -66,14 +66,18 @@ export type DisableResult = {
 /** Everything a one-process session launcher needs to build its injection. */
 export type SessionLaunchInput = {
   apiKey: string; // resolved session key; launchers must not put it in the child env
-  // (a throwaway file the agent reads itself is fine). The one exception:
-  // Codex asks `aiand key export` for the key, so when it came from
-  // AIAND_API_KEY the launcher hands that variable back.
+  // (a throwaway file the agent reads itself is fine). Codex needs
+  // AIAND_API_KEY for env-key sessions. Sakana Code needs an
+  // env key or explicit permission to pass the stored key for one session.
   model: string | undefined; // --model, catalog-validated; undefined = adapter picks
   fastModel?: string; // --fast-model, catalog-validated (adapters with fastModelFlag)
   profileModel?: string; // the profile's default, for adapters that must bake a concrete model
   profileName: string; // the aiand profile, for adapters that ask aiand for the key themselves
-  catalog: Model[]; // live /v1/models (adapters that build model maps)
+  catalog: Model[]; // allowed tool-calling models
+  /** Models to hide in agents that fetch the signed-in catalog again themselves. */
+  excludedModelIds?: string[];
+  /** A native picker must not discover models outside a device allowlist. */
+  managedModels?: boolean;
   baseUrl?: string; // --base-url override; adapters fall back to their default
   /** Only explicit false requests nonessential-telemetry/discovery suppression.
    * Absent or true must never relax protections the agent already applies. */
@@ -88,6 +92,8 @@ type SessionLaunch = {
   // and `--flag=value` forms of these are dropped so the launcher's
   // routing cannot be overridden. Everything else passes verbatim.
   stripPassthroughFlags?: string[];
+  /** Inherited names read from the user's config to drop before injection. */
+  stripEnv?: string[];
   // Always run by the launcher after the child exits, success or failure:
   // remove throwaway overlays, close ephemeral servers. The launcher owns
   // this lifecycle because sessionLaunch is async — ephemeral servers can

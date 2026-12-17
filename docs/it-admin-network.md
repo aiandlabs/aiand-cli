@@ -71,6 +71,7 @@ Help text, install hints and error messages name these pages. The CLI never fetc
 | `omp.sh` | Oh My Pi's site. | Optional | Not needed by the CLI; block it if people should not open the page. |
 | `docs.github.com` | The GitHub Copilot CLI's documentation. | Optional | Not needed by the CLI; block it if people should not open the page. |
 | `hermes-agent.nousresearch.com` | Hermes Agent's documentation. | Optional | Not needed by the CLI; block it if people should not open the page. |
+| `sakana.ai` | Sakana Code installation instructions. | Optional | Only needed to open the guide. |
 
 ### OpenCode
 
@@ -238,6 +239,15 @@ Jouzu is built on Pi and inherits Pi's hosts. `aiand jouzu on` sets `enableInsta
 | `api.shisa.ai` | Shisa AI's model catalog, only with a Shisa API key or sign-in. ([source](https://unpkg.com/jouzu@0.2.5/dist/catalog-sources.js)) | Optional | Do not sign in to Shisa, or turn the source off in `/catalogs`. |
 | `gateway.shisa.ai` | Shisa sign-in (`/login shisa`). ([source](https://unpkg.com/jouzu@0.2.5/dist/shisa-link/device-flow.js)) | Optional | Used only when someone signs in to Shisa. |
 
+### Sakana Code
+
+Sakana Code uses ai& for one session. Background updates are off during that session.
+
+| Host | What it is for | Needed | How to turn it off |
+| --- | --- | --- | --- |
+| `api.aiand.com` | The ai& model picker and model requests. | Required | Cannot be turned off |
+| `dl.code.sakana.ai` | The Sakana Code installer and CLI download. | Optional | Only needed to install or update Sakana Code. |
+
 ### Every host
 
 Every host in this guide, required or optional, for every component:
@@ -265,6 +275,7 @@ copilot-telemetry.githubusercontent.com
 deb.nodesource.com
 default.exp-tas.com
 developers.openai.com
+dl.code.sakana.ai
 docs.github.com
 downloads.claude.ai
 ffmpeg.martin-riedl.de
@@ -291,6 +302,7 @@ qa.omp.sh
 raw.githubusercontent.com
 registry.npmjs.org
 release-assets.githubusercontent.com
+sakana.ai
 storage.googleapis.com
 unofficial-builds.nodejs.org
 ```
@@ -363,6 +375,7 @@ Node.js cannot call SSPI or GSS-API, so `aiand` has the operating system's own c
 | GitHub Copilot app (`copilot-app`) | Desktop app | No | Unverified: not yet measured | Unverified: not yet measured | Unverified: not yet measured | Unverified: not yet measured | Unverified: not yet measured |
 | Hermes Agent (`hermes`) | Python | Yes | Yes | Yes | Unverified: not yet measured | No | No |
 | Jouzu (`jouzu`) | Node.js | Yes | With `NODE_USE_ENV_PROXY=1` | Yes | No | No | No |
+| Sakana Code (`sakana`) | Rust | Yes | Yes | Yes | Unverified: not yet measured | No | No |
 
 ## Coding agents have independent traffic
 

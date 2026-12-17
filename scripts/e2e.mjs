@@ -1713,7 +1713,7 @@ INSERT INTO model_providers (id, name, type, settings_json) VALUES ('user-1', 'm
   const { AGENTS } = await import(pathToFileURL(join(ROOT, "dist", "agents", "registry.js")).href);
   const agentIds = AGENTS.map((row) => row.id).sort();
   check(
-    "registry ships exactly claude, codex, copilot, copilot-app, hermes, jouzu, omp, opencode and pi",
+    "registry ships exactly claude, codex, copilot, copilot-app, hermes, jouzu, omp, opencode, pi and sakana",
     JSON.stringify(agentIds) ===
       JSON.stringify([
         "claude",
@@ -1725,13 +1725,14 @@ INSERT INTO model_providers (id, name, type, settings_json) VALUES ('user-1', 'm
         "omp",
         "opencode",
         "pi",
+        "sakana",
       ]),
     JSON.stringify(agentIds),
   );
   const launcherOnly = AGENTS.filter((row) => row.launcherOnly).map((row) => row.id);
   check(
-    "no shipped adapter is launcher-only",
-    JSON.stringify(launcherOnly) === JSON.stringify([]),
+    "Sakana Code runs one session at a time",
+    JSON.stringify(launcherOnly) === JSON.stringify(["sakana"]),
     JSON.stringify(launcherOnly),
   );
 

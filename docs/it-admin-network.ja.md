@@ -71,6 +71,7 @@ release-assets.githubusercontent.com
 | `omp.sh` | Oh My Pi のサイト。 | 任意 | CLI には不要です。利用者にページを開かせない場合はブロックしてください。 |
 | `docs.github.com` | GitHub Copilot CLI のドキュメント。 | 任意 | CLI には不要です。利用者にページを開かせない場合はブロックしてください。 |
 | `hermes-agent.nousresearch.com` | Hermes Agent のドキュメント。 | 任意 | CLI には不要です。利用者にページを開かせない場合はブロックしてください。 |
+| `sakana.ai` | Sakana Code のインストール手順。 | 任意 | 手順を開く場合のみ必要です。 |
 
 ### OpenCode
 
@@ -238,6 +239,15 @@ Jouzu は Pi をベースにしており、Pi のホストを引き継ぎます�
 | `api.shisa.ai` | Shisa AI のモデルカタログ。Shisa の API キーまたはサインインがある場合だけ使われます。 ([出典](https://unpkg.com/jouzu@0.2.5/dist/catalog-sources.js)) | 任意 | Shisa にサインインしないか、`/catalogs` でそのソースを無効にしてください。 |
 | `gateway.shisa.ai` | Shisa へのサインイン(`/login shisa`)。 ([出典](https://unpkg.com/jouzu@0.2.5/dist/shisa-link/device-flow.js)) | 任意 | Shisa にサインインした場合だけ使われます。 |
 
+### Sakana Code
+
+Sakana Code はセッションごとに ai& を使います。その間、バックグラウンド更新は無効です。
+
+| ホスト | 用途 | 要否 | 無効にする方法 |
+| --- | --- | --- | --- |
+| `api.aiand.com` | ai& のモデル一覧の取得と推論リクエスト。 | 必須 | 無効にできません |
+| `dl.code.sakana.ai` | Sakana Code のインストーラーと CLI のダウンロード。 | 任意 | Sakana Code のインストールまたは更新時のみ必要です。 |
+
 ### すべてのホスト
 
 このガイドに記載したすべてのコンポーネントの、必須・任意を問わないすべてのホストです。
@@ -265,6 +275,7 @@ copilot-telemetry.githubusercontent.com
 deb.nodesource.com
 default.exp-tas.com
 developers.openai.com
+dl.code.sakana.ai
 docs.github.com
 downloads.claude.ai
 ffmpeg.martin-riedl.de
@@ -291,6 +302,7 @@ qa.omp.sh
 raw.githubusercontent.com
 registry.npmjs.org
 release-assets.githubusercontent.com
+sakana.ai
 storage.googleapis.com
 unofficial-builds.nodejs.org
 ```
@@ -363,6 +375,7 @@ Node.js からは SSPI や GSS-API を呼び出せないため、`aiand` は Neg
 | GitHub Copilot app (`copilot-app`) | Desktop app | いいえ | 未検証 (未計測) | 未検証 (未計測) | 未検証 (未計測) | 未検証 (未計測) | 未検証 (未計測) |
 | Hermes Agent (`hermes`) | Python | はい | はい | はい | 未検証 (未計測) | いいえ | いいえ |
 | Jouzu (`jouzu`) | Node.js | はい | `NODE_USE_ENV_PROXY=1` が必要 | はい | いいえ | いいえ | いいえ |
+| Sakana Code (`sakana`) | Rust | はい | はい | はい | 未検証 (未計測) | いいえ | いいえ |
 
 ## コーディングエージェントの独立した通信
 

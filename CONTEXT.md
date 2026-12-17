@@ -24,7 +24,7 @@ any agent wire format. Lives in `src/net/`. _Avoid:_ local proxy, relay.
 **Wire format** - the request/response dialect an agent speaks: OpenAI-compatible chat
 (OpenCode, Pi, Jouzu, Oh My Pi, the Copilot CLI, the Copilot app, and Hermes through
 its dedicated `aiand` provider) or Anthropic Messages
-(Claude Code) or OpenAI Responses (Codex).
+(Claude Code) or OpenAI Responses (Codex and Sakana Code).
 The CLI points the agent at the gateway in its own dialect; it never translates between dialects.
 
 **Org** - the account scope a key is minted against and spend is reported
@@ -37,8 +37,8 @@ primary product surface; `init` and the launcher are conveniences layered
 over the same adapters.
 
 **Agent** - a local coding-agent CLI (or desktop app) identified by its short id;
-9 registered adapters ship today — 8 launchable coding agents (`opencode`,
-`claude`, `codex`, `pi`, `omp`, `copilot`, `hermes`, `jouzu`) plus the
+10 registered adapters ship today — 9 launchable coding agents (`opencode`,
+`claude`, `codex`, `pi`, `omp`, `copilot`, `hermes`, `jouzu`, `sakana`) plus the
 config-only desktop app (`copilot-app`).
 One adapter per agent. _Avoid:_ harness, integration, connector.
 
@@ -70,13 +70,14 @@ fails or stalls the open.
 `aiand code` opens the default agent, OpenCode. Claude Code
 opens through the Launcher instead, never `on`: Claude Code re-applies
 `settings.json` to sessions already running, so wiring it would move every
-open session to ai&. Other agents move over the same way once it has been
-tried on Claude Code. _Avoid:_ launch (the Launcher's word).
+open session to ai&. Sakana Code only supports one-session routing. Its
+first provider applies to the whole process, so the Launcher gives it a
+temporary home and lets it fetch the signed-in catalog for `/model`. _Avoid:_ launch (the Launcher's word).
 
 **on** - wire the agent permanently so the stock binary reaches the gateway
 afterwards, with no wrapper process required. The adapter adds to the
 agent's own native config, marking what is ours. `open` runs it for an
-agent not routed yet (Claude Code excepted). Claude Code applies `on` and
+agent not routed yet (except Claude Code and Sakana Code). Claude Code applies `on` and
 `off` to sessions already running, but keeps a value that disappears from
 `settings.json`; Claude Code's `off` therefore first writes what it removes
 as empty (read as unset), waits for running sessions to reload, then
@@ -190,7 +191,7 @@ injected into its environment or a throwaway overlay, leaving user files
 untouched. Each overlay carries a marker file naming the aiand process that
 made it, so a launch (for day-old ones) and logout can sweep an overlay a
 crashed session left, and never a temp dir that is not ours. Works without a prior `on`; an optional convenience beside
-permanent `on`, never a replacement. _Avoid:_ wrapper, session alias.
+permanent `on` for agents that support both. _Avoid:_ wrapper, session alias.
 
 **Store shims** - the executables in a Hermes checkout's `.hermes/bin`
 (`hermes` and `hermes-acp`) that the user's PATH reaches. Hermes
