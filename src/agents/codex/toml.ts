@@ -70,33 +70,77 @@ export function logicalLines(text: string): string[] {
 }
 
 const HEADER = /^\s*\[\[?\s*([^\],=]+?)\s*\]\]?\s*(?:#.*)?\s*$/;
+const KEY_TOKEN = String.raw`(?:[A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*')`;
+const KEY_EXPRESSION = new RegExp(String.raw`^\s*${KEY_TOKEN}(?:\s*\.\s*${KEY_TOKEN})*\s*$`);
+const BASIC_KEY_ESCAPES: Record<string, string> = {
+  b: "\b",
+  t: "\t",
+  n: "\n",
+  f: "\f",
+  r: "\r",
+  '"': '"',
+  "\\": "\\",
+};
+
+/** Decode a bare, literal, or basic TOML key. */
+export function unquoteKey(part: string): string {
+  if (part.startsWith("'")) return part.slice(1, -1);
+  if (!part.startsWith('"')) return part;
+  return part
+    .slice(1, -1)
+    .replace(/\\(u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|.)/g, (raw, escaped: string) => {
+      if (escaped.length === 1) return BASIC_KEY_ESCAPES[escaped] ?? raw;
+      const codePoint = Number.parseInt(escaped.slice(1), 16);
+      return codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : raw;
+    });
+}
+
+function keyParts(raw: string): string[] | null {
+  if (!KEY_EXPRESSION.test(raw)) return null;
+  return raw.match(new RegExp(KEY_TOKEN, "g"))!.map(unquoteKey);
+}
+
+const canonicalName = (raw: string): string => keyParts(raw)?.map(renderKey).join(".") ?? raw;
 
 export function splitSections(text: string): TomlSection[] {
   const sections: TomlSection[] = [{ name: "", text: "" }];
   for (const line of logicalLines(text)) {
     const header = HEADER.exec(line);
-    if (header) sections.push({ name: header[1]!.replace(/\s*\.\s*/g, "."), text: "" });
+    if (header) sections.push({ name: canonicalName(header[1]!), text: "" });
     sections.at(-1)!.text += line;
   }
   return sections;
 }
 
-const KEY_VALUE = /^\s*([A-Za-z0-9_-]+)\s*=\s*(.+?)\s*$/;
+const KEY_VALUE = new RegExp(
+  String.raw`^\s*(${KEY_TOKEN}(?:\s*\.\s*${KEY_TOKEN})*)\s*=\s*([\s\S]+?)\s*$`,
+);
 const OWN_VALUE = /^("(?:[^"\\]|\\.)*"|\[(?:"(?:[^"\\]|\\.)*"|[^\]"])*\]|true|false)\s*(?:#.*)?$/;
 
 export function readKeys(sections: TomlSection[]): Record<string, Record<string, unknown>> {
   const keys: Record<string, Record<string, unknown>> = {};
   for (const section of sections) {
-    const table: Record<string, unknown> = {};
+    const table: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
     for (const line of logicalLines(section.text)) {
       const pair = KEY_VALUE.exec(line);
       if (!pair) continue;
       const raw = pair[2]!;
+      let value: unknown;
       try {
-        table[pair[1]!] = JSON.parse(OWN_VALUE.exec(raw)?.[1] ?? raw);
+        value = JSON.parse(OWN_VALUE.exec(raw)?.[1] ?? raw);
       } catch {
-        table[pair[1]!] = raw;
+        value = raw;
       }
+      const parts = keyParts(pair[1]!)!;
+      let target = table;
+      for (const part of parts.slice(0, -1)) {
+        const current = Object.hasOwn(target, part) ? target[part] : undefined;
+        if (typeof current !== "object" || current === null || Array.isArray(current)) {
+          target[part] = Object.create(null);
+        }
+        target = target[part] as Record<string, unknown>;
+      }
+      target[parts.at(-1)!] = value;
     }
     keys[section.name] = { ...keys[section.name], ...table };
   }

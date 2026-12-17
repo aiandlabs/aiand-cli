@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import { execFile, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import test, { beforeEach, describe } from "node:test";
@@ -9,7 +17,11 @@ import { promisify } from "node:util";
 import {
   enableInput as baseEnableInput,
   catalogModel,
+  cliEnv,
   hermeticPath,
+  plantStub,
+  runCli,
+  withMockGateway,
   withTestEnv,
 } from "./helpers.mjs";
 
@@ -30,6 +42,7 @@ withTestEnv("aiand-codex-test-", (dir) => {
 });
 
 const { codexAdapter, resolveAuthLauncher } = await import("../dist/agents/codex/adapter.js");
+const { splitSections } = await import("../dist/agents/codex/toml.js");
 const { CliError } = await import("../dist/cli/errors.js");
 const { hasSnapshot, snapshotFiles } = await import("../dist/agents/snapshot.js");
 
@@ -452,6 +465,137 @@ describe("codex on, the profile's own shapes", () => {
     assert.doesNotMatch(text, /^features\./m);
     assert.match(text, /^\[features\]\n(?:.+\n)*my_flag = true$/m);
     assert.equal(text.match(/^\[features\]/gm).length, 1);
+  });
+
+  test("aiand codex on/off preserve multi-line and quoted user TOML through dist/index.js", async () => {
+    const root = mkdtempSync(join(process.env.AIAND_HOME, "codex-real-cli-"));
+    const home = join(root, "home");
+    const config = join(root, "config");
+    const codexHome = join(root, "codex");
+    const bin = join(root, "bin");
+    for (const dir of [home, config, codexHome]) mkdirSync(dir, { recursive: true });
+    plantStub(bin, "codex", 'printf "codex-cli 0.177.0\\n"');
+    const note = [
+      'notes = """',
+      "[features]",
+      'model = "user"',
+      'AIAND_API_KEY = "include"',
+      "features.user_key = true",
+      '"""',
+    ].join("\r\n");
+    const fixture = [
+      "# user's root settings",
+      note,
+      '"user.key" = "model = \\"user\\""',
+      "",
+      '["features"]',
+      "\"user.key\" = 'features user'",
+      "",
+      '["unrelated_table"]',
+      'command = "docs-mcp" # user\'s comment',
+      'args = ["one", "two"]',
+      "",
+    ].join("\r\n");
+    const profile = join(codexHome, "aiand.config.toml");
+    writeFileSync(profile, fixture);
+
+    await withMockGateway(async ({ url }) => {
+      const env = cliEnv({
+        HOME: home,
+        USERPROFILE: home,
+        AIAND_HOME: home,
+        AIAND_CONFIG_DIR: config,
+        AIAND_API_KEY: "sk-test-codex-real-cli",
+        AIAND_ALLOW_KEY_TO: url,
+        AIAND_AUTH_URL: url,
+        AIAND_BASE_URL: url,
+        AIAND_KEY_STORAGE: "plaintext",
+        AIAND_PROFILE: undefined,
+        CODEX_HOME: codexHome,
+        PATH: hermeticPath(bin, ...(WIN ? [] : ["/usr/bin", "/bin"])),
+      });
+      const on = await runCli(["codex", "on", "--model", GLM], { env, stdin: "ignore" });
+      assert.equal(on.code, 0, on.stderr);
+      const onText = readFileSync(profile, "utf8");
+      assert.match(onText, new RegExp(`^model = "${literal(GLM)}"$`, "m"));
+      assert.match(onText, /^model_provider = "aiand"$/m);
+      assert.match(onText, /^\[model_providers\.aiand\]$/m);
+      assert.ok(onText.includes(`base_url = "${url}/v1"`));
+      assert.match(onText, /^\[model_providers\.aiand\.auth\]$/m);
+      assert.ok(onText.includes(note), "on kept the CRLF multi-line decoy intact");
+      assert.ok(onText.includes('"user.key" = "model = \\"user\\""'));
+      assert.equal(
+        splitSections(onText).filter((section) => ["features", '"features"'].includes(section.name))
+          .length,
+        1,
+        "the decoy is not a table and the quoted header is not duplicated",
+      );
+      assert.ok(onText.includes("\"user.key\" = 'features user'"));
+      assert.ok(onText.includes('["unrelated_table"]'));
+      assert.ok(onText.includes('command = "docs-mcp" # user\'s comment'));
+
+      const off = await runCli(["codex", "off"], { env, stdin: "ignore" });
+      assert.equal(off.code, 0, off.stderr);
+      const offText = readFileSync(profile, "utf8");
+      // Ignore only section ordering and blank space around complete sections;
+      // interior CRLF bytes and every nonblank user line remain byte-for-byte.
+      const blocks = (text) =>
+        text
+          .replace(/^(?:(?:\r\n|\n)[ \t]*)+/, "")
+          .replace(/(?:\r\n|\n)+$/, "")
+          .split(/(?:\r\n|\n)[ \t]*(?:\r\n|\n)/)
+          .map((block) => block.replace(/(?:\r\n|\n)+$/, ""))
+          .filter((block) => block.trim() !== "")
+          .sort();
+      assert.deepEqual(blocks(offText), blocks(fixture));
+      assert.ok(offText.includes(note));
+      assert.doesNotMatch(offText, /^model_provider = "aiand"$/m);
+      assert.doesNotMatch(offText, /^\[model_providers\.aiand(?:\.auth)?\]$/m);
+      assert.doesNotMatch(offText, /AIAND_(?:API_KEY|SECRET_STORE_MASTER_KEY) = "exclude"/);
+    });
+  });
+
+  // Matching real-command deferral for deterministic seed=169494021,
+  // iteration=0. Minimal literal counterexample: "features.user_key = true\n"
+  // currently comes back from on/off as "[features]\nuser_key = true\n".
+  test.todo("aiand codex on/off preserves root dotted user TOML through dist/index.js", async () => {
+    const root = mkdtempSync(join(process.env.AIAND_HOME, "codex-dotted-real-cli-"));
+    const home = join(root, "home");
+    const config = join(root, "config");
+    const codexHome = join(root, "codex");
+    const bin = join(root, "bin");
+    for (const dir of [home, config, codexHome]) mkdirSync(dir, { recursive: true });
+    plantStub(bin, "codex", 'printf "codex-cli 0.177.0\\n"');
+    const fixture = "features.user_key = true\n";
+    const profile = join(codexHome, "aiand.config.toml");
+    writeFileSync(profile, fixture);
+
+    await withMockGateway(async ({ url }) => {
+      const env = cliEnv({
+        HOME: home,
+        USERPROFILE: home,
+        AIAND_HOME: home,
+        AIAND_CONFIG_DIR: config,
+        AIAND_API_KEY: "sk-test-codex-dotted-real-cli",
+        AIAND_ALLOW_KEY_TO: url,
+        AIAND_AUTH_URL: url,
+        AIAND_BASE_URL: url,
+        AIAND_KEY_STORAGE: "plaintext",
+        AIAND_PROFILE: undefined,
+        CODEX_HOME: codexHome,
+        PATH: hermeticPath(bin, ...(WIN ? [] : ["/usr/bin", "/bin"])),
+      });
+      const on = await runCli(["codex", "on", "--model", GLM], { env, stdin: "ignore" });
+      assert.equal(on.code, 0, on.stderr);
+      const onText = readFileSync(profile, "utf8");
+      assert.match(onText, /^model_provider = "aiand"$/m);
+      assert.match(onText, /^\[features\]$/m);
+      assert.match(onText, /^user_key = true$/m);
+
+      const off = await runCli(["codex", "off"], { env, stdin: "ignore" });
+      assert.equal(off.code, 0, off.stderr);
+      assert.equal(readFileSync(profile, "utf8"), fixture);
+    });
   });
 
   test("off keeps trust tables that were there before on, and drops Codex's", async () => {

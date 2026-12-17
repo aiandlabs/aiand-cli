@@ -46,6 +46,7 @@ import {
   splitSections,
   type TomlSection,
   type TomlTable,
+  unquoteKey,
 } from "./toml.js";
 
 const CODEX_ID = "codex";
@@ -218,10 +219,11 @@ const OWNED_KEYS = new Map<string, Set<string>>([
   ["analytics", new Set(Object.keys(ANALYTICS))],
 ]);
 
-const KEY_LINE = /^\s*([A-Za-z0-9_-]+)\s*=/;
+const KEY_LINE = /^\s*([A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*')\s*=/;
 
 function ownedKey(table: string, line: string): string | null {
-  const key = KEY_LINE.exec(line)?.[1];
+  const raw = KEY_LINE.exec(line)?.[1];
+  const key = raw === undefined ? undefined : unquoteKey(raw);
   return key !== undefined && OWNED_KEYS.get(table)?.has(key) ? key : null;
 }
 
@@ -231,6 +233,11 @@ function theirLines(section: TomlSection, keep: (line: string) => boolean = () =
     .filter((line) => line !== HEADER && (ownedKey(section.name, line) === null || keep(line)))
     .join("")
     .replace(/\s+$/, "");
+}
+
+function originalHeader(section: TomlSection): string {
+  const header = logicalLines(section.text)[0]!;
+  return header.endsWith("\n") ? header : `${header}\n`;
 }
 
 function ownedText(sections: TomlSection[]): string {
@@ -252,7 +259,7 @@ const hasContent = (text: string): boolean =>
 function leftover(section: TomlSection, keep?: (line: string) => boolean): string {
   const lines = OWNED_KEYS.has(section.name) ? theirLines(section, keep) : section.text.trim();
   if (!hasContent(lines)) return "";
-  const header = OWNED_KEYS.has(section.name) && section.name ? `[${section.name}]\n` : "";
+  const header = OWNED_KEYS.has(section.name) && section.name ? originalHeader(section) : "";
   return `${header}${lines.trim()}\n`;
 }
 
@@ -450,7 +457,9 @@ async function enable(input: EnableInput): Promise<EnableResult> {
   const owned = tables.map(([name, table]) => {
     const section = byName.get(name);
     const theirs = section ? theirLines(section) : "";
-    return `${renderTable(name, table)}${theirs.trim() ? `${theirs.trim()}\n` : ""}`;
+    const header = section?.name ? originalHeader(section) : "";
+    const rendered = header ? `${header}${renderTable("", table)}` : renderTable(name, table);
+    return `${rendered}${theirs.trim() ? `${theirs.trim()}\n` : ""}`;
   });
   const kept = sections.filter((section) => !OWNED_KEYS.has(section.name));
   const text = `${HEADER}${owned.join("\n")}${kept.map((section) => `\n${section.text.trim()}\n`).join("")}`;

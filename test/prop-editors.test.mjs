@@ -1,6 +1,18 @@
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import test from "node:test";
+import { codexAdapter } from "../dist/agents/codex/adapter.js";
+import { logicalLines, readKeys, splitSections } from "../dist/agents/codex/toml.js";
 import { jsoncDelete, jsoncSet, parseJsonc } from "../dist/agents/managed-file.js";
+import {
+  enableInput as baseEnableInput,
+  CLOSED_URL,
+  catalogModel,
+  hermeticPath,
+  withEnv,
+  withTestEnv,
+} from "./helpers.mjs";
 import { forAll } from "./prop.mjs";
 
 // This is a deliberately independent recursive-descent JSONC parser. Besides
@@ -552,6 +564,381 @@ test.todo("property: JSONC insert/delete restores the original bytes", async () 
       const inserted = jsoncSet(text, path, value);
       assert.deepEqual(referenceValue(inserted), setSemantic(referenceValue(text), path, value));
       assert.equal(jsoncDelete(inserted, path), text);
+    },
+  );
+});
+
+const codexPropertyEnv = withTestEnv("aiand-codex-properties-", (dir) => {
+  process.env.HOME = join(dir, "host-home");
+  process.env.USERPROFILE = process.env.HOME;
+  process.env.AIAND_HOME = join(dir, "home");
+  process.env.AIAND_CONFIG_DIR = join(dir, "config");
+  process.env.AIAND_API_KEY = "sk-test-codex-properties";
+  process.env.AIAND_KEY_STORAGE = "plaintext";
+  process.env.PATH = hermeticPath();
+  mkdirSync(process.env.AIAND_HOME, { recursive: true });
+  mkdirSync(process.env.AIAND_CONFIG_DIR, { recursive: true });
+});
+
+const CODEX_MODEL = "zai-org/glm-5.3";
+const CODEX_TABLES = [
+  "features",
+  "model_providers.aiand",
+  "model_providers.aiand.auth",
+  "shell_environment_policy.filters",
+  "otel",
+  "analytics",
+];
+const CODEX_USER_TABLES = ["features_user", "model_providers.aiand_user"];
+
+function referenceSet(table, path, value) {
+  let target = table;
+  for (const part of path.slice(0, -1)) {
+    target[part] ??= Object.create(null);
+    target = target[part];
+  }
+  target[path.at(-1)] = value;
+}
+
+function referenceGet(table, path) {
+  let value = table;
+  for (const part of path) value = value?.[part];
+  return value;
+}
+
+function codexHeader(random, name) {
+  const joiner = pick(random, [".", " . ", ". "]);
+  const parts = name
+    .split(".")
+    .map((part) => pick(random, [part, JSON.stringify(part), `'${part}'`]));
+  return `[${pick(random, ["", " "])}${parts.join(joiner)}${pick(random, ["", " "])}]`;
+}
+
+function codexSimpleValue(random, tag) {
+  return pick(random, [
+    { text: JSON.stringify(`basic ${tag}: model = "user"`), value: `basic ${tag}: model = "user"` },
+    { text: `'literal ${tag}: [features]'`, value: `'literal ${tag}: [features]'` },
+    { text: "true", value: true },
+    { text: '["one", "two"]', value: ["one", "two"] },
+    {
+      text: `{ note = "AIAND_API_KEY = \\"include\\"", enabled = true }`,
+      value: `{ note = "AIAND_API_KEY = \\"include\\"", enabled = true }`,
+    },
+  ]);
+}
+
+// The generator, rather than the production scanner, records each decoded key
+// path, its owning table, and the either decoded or raw value readKeys exposes.
+function makeCodexCase(random, iteration) {
+  const eol = iteration % 2 === 0 ? "\n" : "\r\n";
+  const pairs = [];
+  const sections = [];
+  const root = [];
+  const comments = [`# independent user root ${iteration}`];
+  const foldFeatures = iteration % 3 === 0;
+  const add = ({
+    table,
+    key,
+    path,
+    value,
+    lines = table === "" ? root : sections.at(-1).lines,
+    onTable = table,
+    onPath = path,
+    fold = false,
+  }) => {
+    const line = `${key} = ${value.text}${eol}`;
+    lines.push(line);
+    pairs.push({ table, path, onTable, onPath, value: value.value, line, fold });
+  };
+  const value = (tag) => codexSimpleValue(random, tag);
+
+  root.push(`${comments[0]}${eol}`);
+  add({ table: "", key: "root_user", path: ["root_user"], value: value("root") });
+  add({
+    table: "",
+    key: '"root.user"',
+    path: ["root.user"],
+    value: value("quoted root"),
+  });
+  add({
+    table: "",
+    key: 'workspace."setting"',
+    path: ["workspace", "setting"],
+    value: { text: "false", value: false },
+  });
+  add({
+    table: "",
+    key: '"literal.root"',
+    path: ["literal.root"],
+    value: { text: "'kept'", value: "'kept'" },
+  });
+  const arrayText = [
+    "[",
+    '  "[features]",',
+    '  "model = \\"user\\"", # an array comment, not a TOML key',
+    "  true,",
+    "]",
+  ].join(eol);
+  add({
+    table: "",
+    key: "root_array",
+    path: ["root_array"],
+    value: { text: arrayText, value: arrayText },
+  });
+  const inlineText =
+    '{ note = "features.user_key = true", "literal.dot" = "AIAND_API_KEY = \\"include\\"", enabled = true }';
+  add({
+    table: "",
+    key: "root_inline",
+    path: ["root_inline"],
+    value: { text: inlineText, value: inlineText },
+  });
+  const basicText = [
+    '"""',
+    "[features]",
+    'model = "user"',
+    'AIAND_API_KEY = "include"',
+    "features.user_key = true",
+    '"""',
+  ].join(eol);
+  add({
+    table: "",
+    key: "root_basic_multiline",
+    path: ["root_basic_multiline"],
+    value: { text: basicText, value: basicText },
+  });
+  const literalText = [
+    "'''",
+    'model = "user"',
+    "[features]",
+    "features.user_key = true",
+    'AIAND_API_KEY = "include"',
+    "'''",
+  ].join(eol);
+  add({
+    table: "",
+    key: "root_literal_multiline",
+    path: ["root_literal_multiline"],
+    value: { text: literalText, value: literalText },
+  });
+
+  if (foldFeatures) {
+    add({
+      table: "",
+      onTable: "features",
+      key: "features.user_folded",
+      path: ["features", "user_folded"],
+      onPath: ["user_folded"],
+      value: { text: "true", value: true },
+      fold: true,
+    });
+  }
+
+  for (const name of [
+    ...CODEX_TABLES.filter((table) => !(foldFeatures && table === "features")),
+    ...CODEX_USER_TABLES,
+  ]) {
+    const section = { name, header: codexHeader(random, name), lines: [] };
+    comments.push(`# user table ${name}`);
+    section.lines.push(`${section.header}${eol}`, `${comments.at(-1)}${eol}`);
+    sections.push(section);
+    add({
+      table: name,
+      key: "user_bare",
+      path: ["user_bare"],
+      value: value(name),
+    });
+    add({
+      table: name,
+      key: '"user.key"',
+      path: ["user.key"],
+      value: value(`quoted ${name}`),
+    });
+    add({
+      table: name,
+      key: "user.branch",
+      path: ["user", "branch"],
+      value: pick(random, [
+        { text: "true", value: true },
+        { text: '{ retained = "yes" }', value: '{ retained = "yes" }' },
+      ]),
+    });
+  }
+
+  const expected = {};
+  for (const pair of pairs) {
+    expected[pair.table] ??= {};
+    referenceSet(expected[pair.table], pair.path, pair.value);
+  }
+  const blocks = [root.join(""), ...sections.map((section) => section.lines.join(""))];
+  const text = blocks.join(eol);
+  assert.ok(text.includes(eol));
+  return { comments, eol, expected, foldFeatures, pairs, sections, text };
+}
+
+const withoutEdgeEol = (text) => text.replace(/(?:\r\n|\n)+$/, "");
+
+// The only accepted round-trip normalization is removal of surrounding blank
+// lines and reordering of complete blank-line-delimited sections. Interior
+// CRLF/LF bytes, key spellings, strings, comments, and values remain significant.
+function codexNormalizedBlocks(text) {
+  return withoutEdgeEol(text)
+    .replace(/^(?:(?:\r\n|\n)[ \t]*)+/, "")
+    .split(/(?:\r\n|\n)[ \t]*(?:\r\n|\n)/)
+    .map(withoutEdgeEol)
+    .filter((block) => block.trim() !== "")
+    .sort();
+}
+
+async function withCodexProfile(text, check) {
+  const dir = mkdtempSync(join(codexPropertyEnv.dir, "case-"));
+  const home = join(dir, "home");
+  const config = join(dir, "config");
+  const codex = join(dir, "codex");
+  for (const path of [home, config, codex]) mkdirSync(path, { recursive: true });
+  const profile = join(codex, "aiand.config.toml");
+  writeFileSync(profile, text);
+  return withEnv(
+    {
+      HOME: home,
+      USERPROFILE: home,
+      AIAND_HOME: home,
+      AIAND_CONFIG_DIR: config,
+      AIAND_API_KEY: "sk-test-codex-properties",
+      AIAND_AUTH_URL: CLOSED_URL,
+      AIAND_BASE_URL: CLOSED_URL,
+      AIAND_ALLOW_KEY_TO: CLOSED_URL,
+      AIAND_KEY_STORAGE: "plaintext",
+      AIAND_PROFILE: undefined,
+      CODEX_HOME: codex,
+      PATH: hermeticPath(),
+    },
+    async () => {
+      try {
+        return await check(profile);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+}
+
+function codexEnableInput() {
+  return baseEnableInput({
+    model: CODEX_MODEL,
+    catalog: [catalogModel(CODEX_MODEL)],
+    baseUrl: CLOSED_URL,
+    profileName: "default",
+  });
+}
+
+test("Codex TOML dotted keys cannot pollute Object.prototype", () => {
+  const marker = "aiandCodexPolluted";
+  assert.equal(Object.hasOwn(Object.prototype, marker), false);
+  try {
+    const root = readKeys(
+      splitSections(
+        `__proto__.${marker} = "proto"\nconstructor.prototype.${marker} = "constructor"\n`,
+      ),
+    )[""];
+    assert.equal(Object.hasOwn(Object.prototype, marker), false);
+    assert.equal(Reflect.get(root, "__proto__")[marker], "proto");
+    assert.equal(root.constructor.prototype[marker], "constructor");
+  } finally {
+    delete Object.prototype[marker];
+  }
+});
+
+test("property: Codex TOML scanning keeps user values in their owning tables", async () => {
+  await forAll(
+    (random, iteration) => makeCodexCase(random, iteration),
+    ({ eol, expected, pairs, text }) => {
+      const lines = logicalLines(text);
+      for (const pair of pairs) {
+        assert.ok(
+          lines.includes(pair.line),
+          `a generated logical line was split for ${JSON.stringify(eol)}`,
+        );
+      }
+      assert.deepEqual(readKeys(splitSections(text)), expected);
+    },
+  );
+});
+
+test("property: Codex dotted-key folding changes only aiand-owned locations", async () => {
+  await forAll(
+    (random, iteration) => makeCodexCase(random, iteration),
+    async ({ comments, pairs, sections, text }) => {
+      await withCodexProfile(text, async (profile) => {
+        await codexAdapter.enable(codexEnableInput());
+        const onText = readFileSync(profile, "utf8");
+        const onSections = splitSections(onText);
+        const keys = readKeys(onSections);
+        for (const pair of pairs) {
+          if (!pair.fold) {
+            assert.ok(
+              onText.includes(withoutEdgeEol(pair.line)),
+              `on rewrote or dropped user logical line ${JSON.stringify(pair.line)}`,
+            );
+          }
+          assert.deepEqual(
+            referenceGet(keys[pair.onTable], pair.onPath),
+            pair.value,
+            `on moved ${pair.key} out of ${pair.onTable}`,
+          );
+        }
+        for (const comment of comments) {
+          assert.ok(onText.includes(comment), "on dropped a standalone user comment");
+        }
+        for (const section of sections) {
+          assert.ok(onText.includes(section.header), "a user table header changed");
+        }
+        for (const table of CODEX_TABLES) {
+          assert.equal(
+            onSections.filter((section) => section.name === table).length,
+            1,
+            `equivalent spellings produced duplicate ${table} tables`,
+          );
+        }
+        assert.deepEqual(readKeys(onSections)[""].model, CODEX_MODEL);
+        assert.deepEqual(readKeys(onSections)[""].model_provider, "aiand");
+      });
+    },
+  );
+});
+
+// Known defect at deterministic seed=169494021, iteration=0. Minimal literal
+// counterexample: "features.user_key = true\n" comes back from on/off as
+// "[features]\nuser_key = true\n". Restoring arbitrary original dotted-key
+// placement needs persisted reverse-fold state beyond the scanner/header fix.
+test.todo("property: Codex on/off preserves random valid user TOML", async () => {
+  await forAll(
+    (random, iteration) => makeCodexCase(random, iteration),
+    async ({ pairs, text }) => {
+      await withCodexProfile(text, async (profile) => {
+        await codexAdapter.enable(codexEnableInput());
+        const result = await codexAdapter.disable();
+        assert.equal(result.stripped, true);
+        const offText = readFileSync(profile, "utf8");
+        assert.deepEqual(codexNormalizedBlocks(offText), codexNormalizedBlocks(text));
+        for (const pair of pairs.filter((entry) => !entry.fold)) {
+          assert.ok(offText.includes(withoutEdgeEol(pair.line)));
+        }
+        const keys = readKeys(splitSections(offText));
+        assert.equal(keys[""].model, undefined);
+        assert.equal(keys[""].model_provider, undefined);
+        assert.equal(keys[""].web_search, undefined);
+        assert.equal(keys["model_providers.aiand"].name, undefined);
+        assert.equal(keys["model_providers.aiand"].base_url, undefined);
+        assert.equal(keys["model_providers.aiand.auth"].command, undefined);
+        assert.equal(keys["shell_environment_policy.filters"].AIAND_API_KEY, undefined);
+        assert.equal(keys["model_providers.aiand.auth"].args, undefined);
+        assert.equal(keys.features?.in_app_browser, undefined);
+        assert.equal(keys[""].features?.in_app_browser, undefined);
+        assert.equal(keys.otel.metrics_exporter, undefined);
+        assert.equal(keys.analytics.enabled, undefined);
+        assert.ok(!offText.includes("Managed by aiand"));
+      });
     },
   );
 });
