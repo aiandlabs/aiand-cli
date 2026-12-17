@@ -967,9 +967,13 @@ async function readOnlyAttempt(control, selection) {
       directory,
       `${context}: failpoint selected the requested destination directory`,
     );
+    const cachedModelWarning =
+      control.spec.id === "opencode" && control.verb === "on"
+        ? "OpenCode model map unreachable; using the last cached map.\n"
+        : "";
     assert.equal(
       running.stderr().trim(),
-      `Cannot write ${destination}: permission denied.`,
+      `${cachedModelWarning}Cannot write ${destination}: permission denied.`,
       `${context}: concise read-only diagnostic names the destination without a stack`,
     );
     assert.doesNotMatch(running.stderr(), /Unexpected error:|^\s+at\s/m, context);
@@ -1076,16 +1080,18 @@ test("ENOSPC during temporary-file writes preserves the old target and removes s
 test("read-only agent and config directories fail without changing other files", {
   timeout: 480_000,
 }, async () => {
-  for (const verb of ["on", "off"]) {
-    const control = await recordControl(caseRoot(`codex-read-only-${verb}`), CODEX_SPEC, verb);
-    for (const entry of control.journal) {
-      await readOnlyAttempt(control, {
-        seed: 0,
-        verb,
-        writeIndex: entry.writeIndex,
-        boundary: "open",
-        mode: "read-only",
-      });
+  for (const spec of [CODEX_SPEC, OPENCODE_SPEC]) {
+    for (const verb of ["on", "off"]) {
+      const control = await recordControl(caseRoot(`${spec.id}-read-only-${verb}`), spec, verb);
+      for (const entry of control.journal) {
+        await readOnlyAttempt(control, {
+          seed: 0,
+          verb,
+          writeIndex: entry.writeIndex,
+          boundary: "open",
+          mode: "read-only",
+        });
+      }
     }
   }
 });
