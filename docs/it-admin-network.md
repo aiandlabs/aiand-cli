@@ -297,7 +297,7 @@ unofficial-builds.nodejs.org
 
 ## Telemetry and managed policy
 
-The direct CLI has no separate automatic telemetry reporter or telemetry destination. When managed telemetry is absent or `true`, `aiand run` and `aiand chat` send optional `X-Aiand-Metrics: true` inference request metadata. A managed `telemetry: false` omits only that header, without blocking inference or explicit `aiand usage` reads. It does not govern coding agents' independent traffic.
+The direct CLI has no separate automatic telemetry reporter or telemetry destination. When managed telemetry is absent or `true`, `aiand run` and `aiand chat` send optional `X-Aiand-Metrics: true` inference request metadata. A managed `telemetry: false` omits that header, without blocking inference in `aiand run` or `aiand chat`, or explicit `aiand usage` reads. A managed `telemetry: false` also sets `OPENCODE_DISABLE_MODELS_FETCH=1` for OpenCode Launcher sessions (`aiand run-agent opencode`) and already-wired bare opens (`aiand opencode`), even when discovery opt-ins are inherited. For Oh My Pi, managed `telemetry: false` makes `aiand omp on` and already-wired bare opens persist `startup.checkUpdate: false` and a `disabledProviders` list containing exactly these six managed additions: `alibaba-coding-plan`, `charm-hyper`, `commandcode`, `kilo`, `venice`, `zenmux`. Oh My Pi Launcher overlays retain those controls for every policy value, and `aiand omp off` removes only aiand-owned additions. These targeted suppressions are not a blanket block on every agent-owned connection.
 
 ## Corporate proxy and CA certificates
 
@@ -366,7 +366,7 @@ Node.js cannot call SSPI or GSS-API, so `aiand` has the operating system's own c
 
 ## Coding agents have independent traffic
 
-Coding agents have their own HTTP clients. Variables inherited by an opened agent do not make aiand's proxy relaunch a guarantee about that agent's independent traffic. Configure each agent's proxy and CA according to that agent's documentation. Beyond the hosts listed for it, an agent also reaches any URL its web-fetch tool or an MCP server you add is pointed at. The unconditional Codex Statsig/OTEL shutdown (`statsig_gates = false` and `metrics_exporter = "none"`) and the Copilot launcher's `COPILOT_OFFLINE=true` safeguard remain in force independently of managed `telemetry`.
+Coding agents have their own HTTP clients. Variables inherited by an opened agent do not make aiand's proxy relaunch a guarantee about that agent's independent traffic. Configure each agent's proxy and CA according to that agent's documentation. Beyond the hosts listed for it, an agent also reaches any URL its web-fetch tool or an MCP server you add is pointed at. The unconditional Codex Statsig/OTEL shutdown (`statsig_gates = false` and `metrics_exporter = "none"`) and the Copilot launcher's `COPILOT_OFFLINE=true` safeguard remain in force when managed `telemetry` is absent, `true`, or `false`.
 
 ## Installing without admin rights or the public internet
 

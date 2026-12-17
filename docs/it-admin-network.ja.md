@@ -297,7 +297,7 @@ unofficial-builds.nodejs.org
 
 ## テレメトリと管理ポリシー
 
-直接実行する CLI には、独立した自動テレメトリレポーターやテレメトリ送信先はありません。managed telemetry が未設定または `true` の場合、`aiand run` と `aiand chat` はオプションの `X-Aiand-Metrics: true` 推論リクエストメタデータを送信します。管理ポリシーの `telemetry: false` はこのヘッダーだけを省略し、推論や明示的な `aiand usage` の読み取りをブロックしません。この設定で、コーディングエージェントの独立した通信は制御しません。
+直接実行する CLI には、独立した自動テレメトリレポーターやテレメトリ送信先はありません。管理ポリシーの `telemetry` が未設定または `true` の場合、`aiand run` と `aiand chat` はオプションの `X-Aiand-Metrics: true` 推論リクエストメタデータを送信します。管理ポリシーの `telemetry: false` はそのヘッダーを省略しますが、`aiand run` と `aiand chat` の推論、および明示的な `aiand usage` の読み取りはブロックしません。管理ポリシーの `telemetry: false` はまた、OpenCode のランチャーセッション(`aiand run-agent opencode`)と、配線済みのエージェントをそのまま開く操作(`aiand opencode`)では、検出を有効にする設定を継承している場合でも `OPENCODE_DISABLE_MODELS_FETCH=1` を設定します。Oh My Pi では、管理ポリシーの `telemetry: false` により、`aiand omp on` と、配線済みのエージェントをそのまま開く操作(`aiand omp`)が `startup.checkUpdate: false` と、次のちょうど 6 つの aiand 管理の追加項目を含む `disabledProviders` リストを永続化します: `alibaba-coding-plan`, `charm-hyper`, `commandcode`, `kilo`, `venice`, `zenmux`。Oh My Pi のランチャーオーバーレイでは、ポリシーの値にかかわらず、これらの制御が維持されます。`aiand omp off` は aiand 所有の追加だけを削除します。これらは対象を限定した抑制であり、エージェント自身のすべての接続を一律にブロックするものではありません。
 
 ## 企業プロキシと CA 証明書
 
@@ -366,7 +366,7 @@ Node.js からは SSPI や GSS-API を呼び出せないため、`aiand` は Neg
 
 ## コーディングエージェントの独立した通信
 
-コーディングエージェントには、それぞれ独自の HTTP クライアントがあります。開いたエージェントが環境変数を継承しても、aiand のプロキシ再起動が、そのエージェント自身の独立した通信まで保証するわけではありません。各エージェントのプロキシと CA は、そのエージェントのドキュメントに従って設定してください。また、エージェントは一覧のホストに加えて、Web 取得ツールや追加した MCP サーバーが指す任意の URL にも接続します。Codex アダプターによる無条件の Statsig/OTEL シャットダウン(`statsig_gates = false` と `metrics_exporter = "none"`)と、Copilot ランチャーの `COPILOT_OFFLINE=true` による保護は、この設定とは独立して引き続き有効です。
+コーディングエージェントには、それぞれ独自の HTTP クライアントがあります。開いたエージェントが環境変数を継承しても、aiand のプロキシ再起動が、そのエージェント自身の独立した通信まで保証するわけではありません。各エージェントのプロキシと CA は、そのエージェントのドキュメントに従って設定してください。また、エージェントは一覧のホストに加えて、Web 取得ツールや追加した MCP サーバーが指す任意の URL にも接続します。Codex アダプターによる無条件の Statsig/OTEL シャットダウン(`statsig_gates = false` と `metrics_exporter = "none"`)と、Copilot ランチャーの `COPILOT_OFFLINE=true` による保護は、管理ポリシーの `telemetry` が未設定、`true`、`false` のいずれの場合も引き続き有効です。
 
 ## 管理者権限やインターネット接続なしでのインストール
 
