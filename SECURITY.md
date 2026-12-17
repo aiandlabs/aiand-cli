@@ -14,7 +14,7 @@ Please include:
   (`aiand status`)
 - any mitigation you know of
 
-Fixes ship in the next release on `latest`; see [SUPPORT.md](SUPPORT.md) for
+Fixes ship in a later release on `latest`; see [SUPPORT.md](SUPPORT.md) for
 how fixes and backports reach each channel.
 
 ## Trust boundary

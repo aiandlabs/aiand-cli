@@ -14,8 +14,8 @@ for install, update, and verification details.
 
 ## Fixes and backports
 
-Fixes land on `main` first, reach `next` once CI passes, and ship in the next
-release on `latest`. Maintainers may backport a fix to an older
+Fixes land on `main` first, then reach a `next` build and a later release on
+`latest`. Maintainers may backport a fix to an older
 `release/<major>.x` line.
 
 - When a newer major version is already `latest`, a backported fix publishes
