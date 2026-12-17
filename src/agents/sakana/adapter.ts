@@ -1,5 +1,4 @@
 import { mkdir, symlink } from "node:fs/promises";
-import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Model } from "../../api/models.js";
 import { CliError } from "../../cli/errors.js";
@@ -13,7 +12,7 @@ import { takeFlagValues } from "../launch.js";
 import { asObject, createSessionOverlay, readJsoncObject } from "../managed-file.js";
 import type { AgentAdapter, SessionLaunchInput } from "../types.js";
 import { sessionConfig } from "./config.js";
-import { persistentHome, SESSION_FILES, withLaunchPath } from "./path.js";
+import { checkedFile, nativeSakanaHome, persistentHome, withLaunchPath } from "./path.js";
 
 // Sakana picks the first effort unless the user chooses one. Each model
 // advertises its own set, and some have no reasoning parameter at all.
@@ -80,7 +79,9 @@ function sessionMode(args: string[]): "interactive" | "headless" {
 // Sakana normally hides the API-key variables of *all* configured providers
 // from tools. Preserve that protection when replacing the provider file.
 async function providerKeys(home: string): Promise<string[]> {
-  const { providers } = await readJsoncObject(join(home, "providers.json"));
+  const file = await checkedFile(home, "providers.json");
+  if (!file) return [];
+  const { providers } = await readJsoncObject(file);
   if (!Array.isArray(providers)) return [];
   return providers.flatMap((entry) => {
     const name = asObject(asObject(entry)?.env_keys)?.api_key;
@@ -145,15 +146,14 @@ export const sakanaAdapter: AgentAdapter = {
     const interactive = sessionMode(args) === "interactive";
     if (interactive) checkPicker(input);
     const model = input.model ?? resolveDefault(input.catalog, input.profileModel);
-    const persistent = await persistentHome(
-      resolve(process.env.SAKANA_HOME || join(agentHome(), ".sakana")),
-    );
+    const requested = resolve(process.env.SAKANA_HOME || join(agentHome(), ".sakana"));
+    const persistent = await persistentHome(requested);
     const home = persistent?.home;
     const stripEnv = home ? await providerKeys(home) : [];
-    // AIAND_HOME and temporary sessions can both hide the native provider
-    // list. Keep its keys out of tools even when we use no saved settings.
-    const nativeHome = join(homedir(), ".sakana");
-    if (!home || (!process.env.SAKANA_HOME && home !== nativeHome)) {
+    // Either home override can hide the native provider list. Preserve
+    // its exclusions even when the selected home is temporary.
+    const nativeHome = nativeSakanaHome();
+    if (requested !== nativeHome && home !== nativeHome) {
       stripEnv.push(...(await providerKeys(nativeHome)));
     }
     const config = home ? await sessionConfig(home) : "";
@@ -174,8 +174,8 @@ export const sakanaAdapter: AgentAdapter = {
         ]);
       } else {
         await mkdir(home, { recursive: true, mode: 0o700 });
-        for (const name of SESSION_FILES) {
-          await symlink(join(home, name), join(overlay.dir, name));
+        for (const { name, target } of persistent.state) {
+          await symlink(target, join(overlay.dir, name));
         }
         if (persistent.skills) await symlink(persistent.skills, join(overlay.dir, "skills"));
       }

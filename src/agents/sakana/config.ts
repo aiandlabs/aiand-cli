@@ -1,7 +1,7 @@
-import { join } from "node:path";
 import { CliError } from "../../cli/errors.js";
 import { msg } from "../../cli/i18n.js";
 import { readTextIfExists } from "../managed-file.js";
+import { checkedFile } from "./path.js";
 
 function unsupported(): never {
   throw new CliError(
@@ -110,7 +110,9 @@ function withoutManifests(text: string, parent?: string[]): string {
 // A session must not load executable extensions from an environment-selected
 // home. Only rewrite the temporary copy, leaving unrelated settings intact.
 export async function sessionConfig(home: string): Promise<string> {
-  const text = await readTextIfExists(join(home, "config.toml"));
+  const file = await checkedFile(home, "config.toml");
+  if (!file) return "";
+  const text = await readTextIfExists(file);
   if (!/manifests|\\[xuU]/.test(text)) return text;
   return withoutManifests(text);
 }

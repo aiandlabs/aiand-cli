@@ -16,6 +16,13 @@ function canonical(path: string): string | undefined {
   }
 }
 
+// A system alias such as /var -> /private/var is part of the home
+// directory, not a link from the provider file into a different project.
+export function nativeSakanaHome(): string {
+  const home = homedir();
+  return join(canonical(home) ?? home, ".sakana");
+}
+
 // A package runner can leave its project's tools on PATH after a change
 // of directory. Check the entry as written and through directory links.
 function isPackageBin(dir: string): boolean {
@@ -40,13 +47,14 @@ export async function withLaunchPath(args: string[], launch: () => Promise<void>
     if (/^-C[^=]/.test(arg)) values.push(arg.slice(2));
   }
   const home = canonical(homedir());
+  const personalHome = home && !existsSync(join(home, ".git")) ? home : undefined;
   const roots = new Set<string>();
   for (const path of [process.cwd(), ...values]) {
     const dir = canonical(path);
     if (!dir || dir === sep) continue;
     roots.add(dir);
     // A project can provide tools anywhere in its work tree.
-    for (let root = dir; root !== home && root !== sep; root = dirname(root)) {
+    for (let root = dir; root !== sep; root = dirname(root)) {
       if (existsSync(join(root, ".git"))) {
         roots.add(root);
         break;
@@ -60,9 +68,9 @@ export async function withLaunchPath(args: string[], launch: () => Promise<void>
       const real = canonical(dir);
       if (!real || isPackageBin(dir) || isPackageBin(real)) return false;
       for (const root of roots) {
-        // At home, exclude the directory itself but keep personal tools
-        // such as ~/.local/bin, where Sakana normally installs.
-        if (real === root || (root !== home && real.startsWith(root + sep))) return false;
+        // Keep ~/.local/bin on an ordinary home launch. A checkout at
+        // home has the same rules as any other project.
+        if (real === root || (root !== personalHome && real.startsWith(root + sep))) return false;
       }
       return true;
     });
@@ -75,8 +83,6 @@ export async function withLaunchPath(args: string[], launch: () => Promise<void>
   }
 }
 
-export const SESSION_FILES = ["sessions.db", "trusted_repos.json"];
-
 function unresolvedLink(file: string): CliError {
   return new CliError(
     msg(
@@ -86,45 +92,66 @@ function unresolvedLink(file: string): CliError {
   );
 }
 
-// A linked state file may not exist until the first session. Resolve each
-// link's parent so we can check where Sakana will create the file.
-async function linkedTarget(file: string, optional: boolean): Promise<string | undefined> {
+// realpath alone cannot resolve a link to a home or state file that
+// Sakana will create on first use. Keep the missing tail while following
+// links, including links in a parent of the missing directory.
+async function resolvedTarget(file: string): Promise<string | undefined> {
   let path = file;
+  const tail: string[] = [];
+  const seen = new Set<string>();
   try {
-    const seen = new Set<string>();
-    while (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
-      if (seen.has(path)) throw unresolvedLink(file);
-      seen.add(path);
-      const link = await readlink(path);
+    for (;;) {
+      const stat = lstatSync(path, { throwIfNoEntry: false });
+      if (!stat) {
+        if (dirname(path) === path) throw unresolvedLink(file);
+        // A trailing slash can hide a dangling directory link from lstat.
+        if (path.endsWith(sep)) {
+          path = path.slice(0, -1);
+          continue;
+        }
+        // The filesystem cannot traverse ".." through a missing directory.
+        // Normalizing it away would select a different, possibly real file.
+        if (basename(path) === "..") return undefined;
+        tail.push(basename(path));
+        path = dirname(path);
+        continue;
+      }
+      if (!stat.isSymbolicLink()) return join(await realpath(path), ...tail.reverse());
+      const parent = await realpath(dirname(path));
+      const current = join(parent, basename(path));
+      if (seen.has(current)) throw unresolvedLink(file);
+      seen.add(current);
+      const link = await readlink(current);
       // Let the filesystem resolve ".." after following directory links.
-      const target = isAbsolute(link) ? link : `${dirname(path)}${sep}${link}`;
-      path = join(await realpath(dirname(target)), basename(target));
+      path = isAbsolute(link) ? link : `${parent}${sep}${link}`;
     }
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    // The settings readers treat missing files as empty. Only session
-    // files need an existing directory for Sakana to write into.
-    if (code === "ENOENT" && optional) return undefined;
     if (code === "ENOENT" || code === "ELOOP") throw unresolvedLink(file);
     throw fsCliError(file, error) ?? error;
   }
-  return path === file ? undefined : path;
 }
 
-// Use the directory we checked even if the user's skills link changes.
-// A dangling link is optional, but its destination must also be outside Git.
-async function skillsDirectory(home: string): Promise<string | undefined> {
-  const dir = join(home, "skills");
-  let skills: string | undefined;
-  try {
-    skills = await realpath(dir);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ELOOP") throw unresolvedLink(dir);
-    if (code !== "ENOENT") throw fsCliError(dir, error) ?? error;
+// Return the checked destination so readers and the session never need
+// to follow the user's original link a second time.
+export async function checkedFile(home: string, name: string): Promise<string | undefined> {
+  const file = join(home, name);
+  const target = await resolvedTarget(file);
+  if (target && target !== file && (await gitWorkTreeFor(target))) {
+    throw new CliError(
+      msg(
+        `The link for ${name} in SAKANA_HOME points into a Git repository.`,
+        `SAKANA_HOME の ${name} のリンク先が Git リポジトリ内にあります。`,
+      ),
+    );
   }
-  const target = skills ?? (await linkedTarget(dir, true));
-  if (target && (await gitWorkTreeFor(target, { directory: true }))) {
+  return target;
+}
+
+async function skillsDirectory(home: string): Promise<string | undefined> {
+  const target = await resolvedTarget(join(home, "skills"));
+  if (!target) return undefined;
+  if (await gitWorkTreeFor(target, { directory: true })) {
     throw new CliError(
       msg(
         "Sakana Code cannot use a skills directory inside a Git repository. Keep SAKANA_HOME/skills outside the repository.",
@@ -132,14 +159,11 @@ async function skillsDirectory(home: string): Promise<string | undefined> {
       ),
     );
   }
-  return skills;
+  return existsSync(target) ? target : undefined;
 }
 
-// Check both homes before creating or reading files. A linked file can
-// land in a different work tree, so check its destination separately.
-export async function persistentHome(
-  home: string,
-): Promise<{ home: string; skills?: string } | undefined> {
+// Check both homes before creating or reading files.
+export async function persistentHome(requested: string) {
   if (await gitWorkTreeFor(tmpdir(), { directory: true })) {
     throw new CliError(
       msg(
@@ -148,6 +172,8 @@ export async function persistentHome(
       ),
     );
   }
+  const home = await resolvedTarget(requested);
+  if (!home) throw unresolvedLink(requested);
   if (await gitWorkTreeFor(home, { directory: true })) {
     // A first launch can run entirely in the temporary home. Never
     // silently ignore an existing home with settings or trust decisions.
@@ -159,16 +185,15 @@ export async function persistentHome(
       ),
     );
   }
-  for (const name of ["config.toml", "providers.json", ...SESSION_FILES]) {
-    const target = await linkedTarget(join(home, name), !SESSION_FILES.includes(name));
-    if (target && (await gitWorkTreeFor(target))) {
-      throw new CliError(
-        msg(
-          `The link for ${name} in SAKANA_HOME points into a Git repository.`,
-          `SAKANA_HOME の ${name} のリンク先が Git リポジトリ内にあります。`,
-        ),
-      );
+  const state = [];
+  for (const name of ["sessions.db", "trusted_repos.json"]) {
+    const target = await checkedFile(home, name);
+    // We create the home, but Sakana needs an existing directory for
+    // linked state elsewhere. The file itself may still be missing.
+    if (!target || (dirname(target) !== home && !existsSync(dirname(target)))) {
+      throw unresolvedLink(join(home, name));
     }
+    state.push({ name, target });
   }
-  return { home, skills: await skillsDirectory(home) };
+  return { home, state, skills: await skillsDirectory(home) };
 }
