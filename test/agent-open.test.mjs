@@ -899,7 +899,8 @@ cp "$CLAUDE_CONFIG_DIR/settings.json" "$AIAND_CAPTURE.during"`,
     assert.match(again.stderr, /had no Copilot access/, "an app wired before still says so");
     assert.match(again.stdout, /New sessions start on /);
     const json = JSON.parse((await cli(["copilot-app", "status", "--json"], state, env)).stdout);
-    assert.match(json.warnings[0], /no Copilot access/);
+    assert.match(json.notes[0], /no Copilot access/);
+    assert.equal(json.warnings, undefined, "no slot warnings: the access note is in notes");
     assert.ok(json.model);
     const all = await cli(["status"], state, env);
     assert.match(

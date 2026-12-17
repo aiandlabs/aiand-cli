@@ -471,7 +471,9 @@ subscription" and will not start a session. Copilot Free is enough: turn it on
 at <https://github.com/settings/copilot>, then reopen the app. `on` and `status`
 read the access the app cached for each signed-in account (github.com and
 GitHub Enterprise Server) when it last ran, and say when one has none or when
-no account is signed in; they never read the app's tokens and make no network
+no account is signed in. Copilot Free is not offered on GitHub Enterprise
+Server, so an account there without access is told to ask its administrator
+for a seat; they never read the app's tokens and make no network
 call. The app picks an account for each project, so when only some accounts
 lack access, only projects using one of them are affected.
 
@@ -481,7 +483,10 @@ transaction as the provider rows; `status` shows it. Sessions you already have
 keep their own model, and you can still pick another provider or model in any
 session. `off` puts back the model the app had selected before `on`, unless you
 picked another provider's model since, in which case it leaves yours and says
-so (an ai& model picked since goes with the ai& provider `off` removes).
+so. An ai& model you picked since cannot stay, since its provider goes with
+`off`: `off` replaces it with the earlier pick and says so. When the earlier
+pick named a provider the app no longer has, `off` lets the app fall back to
+its own default.
 `--model native` leaves the app's selection alone. An older app with no
 selected-model store starts new sessions on Copilot Fusion (GitHub's own
 model): `on` says so, and you pick the ai& model in the app's model menu before

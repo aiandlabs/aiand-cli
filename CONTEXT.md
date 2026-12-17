@@ -88,6 +88,13 @@ place. `off` never replays the snapshot; that is `aiand restore <agent>
 that write; when the user already had a model, `on` left it and `off` leaves
 it. A model `on` set aside because the gateway cannot serve it, `off` puts
 back. A value the user changed in between is theirs, and `off` says so.
+The Copilot app is the exception (see Managed file): `on` replaced the
+model its new sessions start on, so `off` puts the replaced one back while
+the selection still names an ai& model, even one the user picked since,
+because that model's provider goes with `off`; `off` then says it replaced
+that pick. Only a pick of another provider's model, made since, stays as
+the user's. A previous pick names a provider the app has (or is `auto`),
+otherwise `off` lets the app fall back to its own default.
 
 **status** - report an agent's actual routing state by probing its real
 config files, plus live compliance verification (`verified` / `needs sync` in

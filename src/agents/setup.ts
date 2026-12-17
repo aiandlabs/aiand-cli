@@ -71,8 +71,10 @@ export type AgentStatusResult = {
   baseUrl?: string;
   /** Every model slot the wired config holds (adapters with more than one). */
   slots?: ModelSlots["slots"];
-  /** Notes from the probe, and any slot holding a model the user did not choose. */
+  /** A slot holding a model the user did not choose. */
   warnings?: string[];
+  /** The probe's own notes: a known reason the wired agent still cannot work. */
+  notes?: string[];
   /** Online compliance verification against the org's allowed catalog and managed policy. */
   compliance?: AgentCompliance;
 };
@@ -397,9 +399,7 @@ export async function agentStatus(adapter: AgentAdapter): Promise<AgentStatusRes
     state: probe.changedOutsideAiand ? "changed" : probe.active ? "on" : "off",
     model: probe.model,
     ...(probe.changedOutsideAiand ? { baseUrl: redactUrl(probe.changedOutsideAiand.baseUrl) } : {}),
-    ...(slots ? { slots: slots.slots } : {}),
-    ...(probe.warnings?.length || slots?.warnings?.length
-      ? { warnings: [...(probe.warnings ?? []), ...(slots?.warnings ?? [])] }
-      : {}),
+    ...(slots ? { slots: slots.slots, warnings: slots.warnings } : {}),
+    ...(probe.warnings?.length ? { notes: probe.warnings } : {}),
   };
 }

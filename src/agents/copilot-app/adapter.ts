@@ -21,6 +21,7 @@ import {
   accessWarning,
   copilotAccess,
   hasAppState,
+  isPlainValue,
   previousSelection,
   readSelectedModel,
   restoreSelection,
@@ -372,9 +373,12 @@ async function enable(input: EnableInput): Promise<EnableResult> {
   // ownership proof off deletes by, recorded only
   // after the write succeeded.
   const record = await getAddedState<CopilotAppRecord>(COPILOT_APP_ID);
-  // Only a model `on` writes a row for can be the one new sessions start on.
+  // Only a model `on` writes a row for can be the one new sessions start on,
+  // and only a plain one is stored in the app's selection and aiand's record.
   const selectModel =
-    input.model !== "native" && input.catalog.some((model) => model.id === input.model);
+    input.model !== "native" &&
+    isPlainValue(input.model) &&
+    input.catalog.some((model) => model.id === input.model);
   let previousSelectedModel = record?.previousSelectedModel;
   // A native re-on writes no selection, so the one an earlier `on` wrote
   // stays the one `off` recognises, even when its row has since been replaced.
@@ -403,7 +407,7 @@ async function enable(input: EnableInput): Promise<EnableResult> {
     // old to keep one (no app_state) gets the advice below instead.
     if (selectModel && (await hasAppState(dbPath))) {
       const current = await readSelectedModel(dbPath);
-      previousSelectedModel = previousSelection(current, providerId, record);
+      previousSelectedModel = await previousSelection(dbPath, current, providerId, record);
       selection = selectionFor(providerId, input.model);
       statements.push(setSelectedModelSql(selection));
       selectionWritten = true;

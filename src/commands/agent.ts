@@ -524,6 +524,7 @@ async function runStatus(adapter: AgentAdapter, parsed: Parsed, jsonOut: boolean
   printNotes([
     ...(result.error ? [result.error] : []),
     ...(result.hint ? [result.hint] : []),
+    ...(result.notes ?? []),
     ...(result.warnings ?? []),
   ]);
   if (result.state === "changed") {

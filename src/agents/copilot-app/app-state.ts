@@ -17,7 +17,7 @@ import { queryCopilotSql, sqlString } from "./sqlite.js";
  * shows or keeps.
  */
 const PLAIN_VALUE = /^[\x21-\x7e]{1,512}$/;
-const isPlainValue = (value: unknown): value is string =>
+export const isPlainValue = (value: unknown): value is string =>
   typeof value === "string" && PLAIN_VALUE.test(value);
 
 /**
@@ -76,6 +76,22 @@ export function setSelectedModelSql(value: string): string {
   return `INSERT INTO app_state (key, value, updated_at) VALUES (${sqlString(SELECTED_MODEL_KEY)}, ${sqlString(value)}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at;`;
 }
 
+/**
+ * The rows a pick can name: a selection is `<model_providers row id>/<model
+ * id>` (GitHub's own models included, under the app's `github_copilot:` row),
+ * or the app's `auto`. A pick naming no row is one the app falls back from
+ * anyway, so it is never worth keeping.
+ */
+async function appProviderIds(dbPath: string): Promise<string[]> {
+  const rows = await queryCopilotSql(dbPath, "SELECT id FROM model_providers;");
+  return rows.map((row) => String(row.id));
+}
+
+/** True when `value` is a plain pick the app could start a session on, given its rows. */
+const isAppPick = (value: unknown, providerIds: string[]): value is string =>
+  isPlainValue(value) &&
+  (value === "auto" || providerIds.some((id) => selectionModel(value, id) !== null));
+
 /** What `on` records about the selection it wrote, for the next `on` and `off`. */
 export type SelectionRecord = {
   /** The row `on` last wrote (it may since be gone from the app). */
@@ -107,25 +123,30 @@ function selectionIsOurs(
  * The pick `off` should hand back, given what `on` finds now. A selection of
  * ours (even one naming a row the app has since removed, after which `on`
  * mints a new row) keeps the recorded pick. Anything else is the user's own
- * pick, made since the last `on`: kept when plain, otherwise recorded as
- * none, so `off` leaves the app to fall back to its own default.
+ * pick, made since the last `on`: kept only when it is plain and names a
+ * row the app has now (or is `auto`), otherwise recorded as none, so `off`
+ * leaves the app to fall back to its own default.
  */
-export function previousSelection(
+export async function previousSelection(
+  dbPath: string,
   current: string | null,
   providerId: string,
   record: SelectionRecord | null | undefined,
-): string | null {
+): Promise<string | null> {
   const ids = [providerId, ...(record?.providerId !== undefined ? [record.providerId] : [])];
   if (selectionIsOurs(current, record, ids)) return record?.previousSelectedModel ?? null;
-  return isPlainValue(current) ? current : null;
+  return isAppPick(current, await appProviderIds(dbPath)) ? current : null;
 }
 
 /**
  * The app_state change that hands the selected model back: only while the
  * selection is still ours (see `selectionIsOurs`). The pick `on` replaced
- * comes back; with none recorded, the key goes and the app falls back to
- * its own default. A pick of another provider's model, made since, is the
- * user's: it stays, and the note says so without quoting it.
+ * comes back while its row is still there (`ids` are about to go); with
+ * none, the key goes and the app falls back to its own default. An ai&
+ * model the user picked since `on` cannot stay, since its row goes with
+ * `off`, so the note says it was replaced. A pick of another provider's
+ * model, made since, is the user's: it stays, and the note says so without
+ * quoting it.
  */
 export async function restoreSelection(
   dbPath: string,
@@ -136,12 +157,30 @@ export async function restoreSelection(
   const current = await readSelectedModel(dbPath);
   const previous = record?.previousSelectedModel;
   if (selectionIsOurs(current, record, ids)) {
+    const remaining = (await appProviderIds(dbPath)).filter((id) => !ids.includes(id));
+    const restore = isAppPick(previous, remaining) ? previous : null;
+    // Only a selection `on` wrote can have been changed since.
+    const replaced = record?.selection !== undefined && current !== record.selection;
     return {
       sql: [
-        isPlainValue(previous)
-          ? setSelectedModelSql(previous)
+        restore !== null
+          ? setSelectedModelSql(restore)
           : `DELETE FROM app_state WHERE key = ${sqlString(SELECTED_MODEL_KEY)};`,
       ],
+      ...(replaced
+        ? {
+            note:
+              restore !== null
+                ? msg(
+                    "put back the model the GitHub Copilot app started new sessions on before aiand copilot-app on, in place of the ai& model you picked since (ai& models go with off)",
+                    "aiand copilot-app on のあとに選んだ ai& のモデルに代えて、on の前に GitHub Copilot アプリの新しいセッションで使っていたモデルに戻しました(ai& のモデルは off で削除されます)",
+                  )
+                : msg(
+                    "cleared the ai& model you picked in the GitHub Copilot app after aiand copilot-app on (ai& models go with off); new sessions start on the app's own default",
+                    "aiand copilot-app on のあとに GitHub Copilot アプリで選んだ ai& のモデルを解除しました(ai& のモデルは off で削除されます)。新しいセッションはアプリ自身の既定のモデルで始まります",
+                  ),
+          }
+        : {}),
     };
   }
   // Only a selection `on` wrote can have been changed since.
@@ -173,7 +212,9 @@ type Lacking = {
   /** Their names, or null when any is not a plain GitHub login. */
   logins: string[] | null;
   count: number;
-  /** Every account lacking access is GitHub Enterprise Server, where Copilot Free is not offered. */
+  /** Some account lacking access is on github.com, where Copilot Free is offered. */
+  github: boolean;
+  /** Some account lacking access is on GitHub Enterprise Server, which offers seats only. */
   enterprise: boolean;
 };
 export type CopilotAccess =
@@ -240,7 +281,8 @@ export async function copilotAccess(dbPath: string): Promise<CopilotAccess> {
     const lacking: Lacking = {
       logins: nameable(without.map((a) => a.login)),
       count: without.length,
-      enterprise: without.every((a) => a.enterprise),
+      github: without.some((a) => !a.enterprise),
+      enterprise: without.some((a) => a.enterprise),
     };
     return without.length === access.length
       ? { state: "none", ...lacking }
@@ -251,17 +293,25 @@ export async function copilotAccess(dbPath: string): Promise<CopilotAccess> {
   }
 }
 
-/** How to get access: Copilot Free on github.com; Enterprise Server offers seats only. */
-const getAccess = (enterprise: boolean): string =>
-  enterprise
+/**
+ * How to get access: Copilot Free on github.com; Enterprise Server offers
+ * seats only. Accounts of both kinds without access get both.
+ */
+const getAccess = ({ github, enterprise }: Lacking): string =>
+  github && enterprise
     ? msg(
-        "Ask your GitHub Enterprise Server administrator for a Copilot seat, then reopen the app.",
-        "GitHub Enterprise Server の管理者に Copilot のシートを依頼してから、アプリを開き直してください。",
+        `For a github.com account, turn on Copilot Free (${COPILOT_FREE_URL}) or get a Copilot seat; for a GitHub Enterprise Server account, ask its administrator for a Copilot seat. Then reopen the app.`,
+        `github.com のアカウントでは Copilot Free を有効にする(${COPILOT_FREE_URL})か Copilot のシートを取得し、GitHub Enterprise Server のアカウントでは管理者に Copilot のシートを依頼してください。そのあと、アプリを開き直してください。`,
       )
-    : msg(
-        `Turn on Copilot Free (${COPILOT_FREE_URL}) or get a Copilot seat, then reopen the app.`,
-        `Copilot Free を有効にする(${COPILOT_FREE_URL})か、Copilot のシートを取得してから、アプリを開き直してください。`,
-      );
+    : enterprise
+      ? msg(
+          "Ask your GitHub Enterprise Server administrator for a Copilot seat, then reopen the app.",
+          "GitHub Enterprise Server の管理者に Copilot のシートを依頼してから、アプリを開き直してください。",
+        )
+      : msg(
+          `Turn on Copilot Free (${COPILOT_FREE_URL}) or get a Copilot seat, then reopen the app.`,
+          `Copilot Free を有効にする(${COPILOT_FREE_URL})か、Copilot のシートを取得してから、アプリを開き直してください。`,
+        );
 
 /**
  * What `on` and `status` say about Copilot access. Both say what the app
@@ -279,20 +329,20 @@ export function accessWarning(access: CopilotAccess, verb: "on" | "status"): str
       const whoJa = access.logins ? `(${access.logins.join(", ")})` : "";
       return access.count === 1
         ? msg(
-            `When the GitHub Copilot app last checked, its GitHub account${who} had no Copilot access, so it will not start a session, even on ai&. ${getAccess(access.enterprise)}`,
-            `GitHub Copilot アプリが最後に確認した時点で、サインイン中の GitHub アカウント${whoJa}には Copilot のアクセス権がありませんでした。そのため、ai& を使う場合でもセッションを開始できません。${getAccess(access.enterprise)}`,
+            `When the GitHub Copilot app last checked, its GitHub account${who} had no Copilot access, so it will not start a session, even on ai&. ${getAccess(access)}`,
+            `GitHub Copilot アプリが最後に確認した時点で、サインイン中の GitHub アカウント${whoJa}には Copilot のアクセス権がありませんでした。そのため、ai& を使う場合でもセッションを開始できません。${getAccess(access)}`,
           )
         : msg(
-            `When the GitHub Copilot app last checked, none of its GitHub accounts${who} had Copilot access, so it will not start a session, even on ai&. ${getAccess(access.enterprise)}`,
-            `GitHub Copilot アプリが最後に確認した時点で、サインイン中のどの GitHub アカウント${whoJa}にも Copilot のアクセス権がありませんでした。そのため、ai& を使う場合でもセッションを開始できません。${getAccess(access.enterprise)}`,
+            `When the GitHub Copilot app last checked, none of its GitHub accounts${who} had Copilot access, so it will not start a session, even on ai&. ${getAccess(access)}`,
+            `GitHub Copilot アプリが最後に確認した時点で、サインイン中のどの GitHub アカウント${whoJa}にも Copilot のアクセス権がありませんでした。そのため、ai& を使う場合でもセッションを開始できません。${getAccess(access)}`,
           );
     }
     case "partial": {
       const who = access.logins ? ` (${access.logins.join(", ")})` : "";
       const whoJa = access.logins ? `(${access.logins.join(", ")})` : "";
       return msg(
-        `When the GitHub Copilot app last checked, ${access.count === 1 ? "one" : "some"} of its GitHub accounts${who} had no Copilot access. The app picks an account for each project, and a project that uses one without access will not start a session, even on ai&. ${getAccess(access.enterprise)}`,
-        `GitHub Copilot アプリが最後に確認した時点で、サインイン中の GitHub アカウントの一部${whoJa}に Copilot のアクセス権がありませんでした。アプリはプロジェクトごとにアカウントを選ぶため、アクセス権のないアカウントを使うプロジェクトでは、ai& を使う場合でもセッションを開始できません。${getAccess(access.enterprise)}`,
+        `When the GitHub Copilot app last checked, ${access.count === 1 ? "one" : "some"} of its GitHub accounts${who} had no Copilot access. The app picks an account for each project, and a project that uses one without access will not start a session, even on ai&. ${getAccess(access)}`,
+        `GitHub Copilot アプリが最後に確認した時点で、サインイン中の GitHub アカウントの一部${whoJa}に Copilot のアクセス権がありませんでした。アプリはプロジェクトごとにアカウントを選ぶため、アクセス権のないアカウントを使うプロジェクトでは、ai& を使う場合でもセッションを開始できません。${getAccess(access)}`,
       );
     }
     case "signed-out":
