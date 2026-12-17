@@ -2415,15 +2415,24 @@ function Invoke-LoginOffer {
 # the HKLM, then HKCU, Software\Policies\aiand\cli key on Windows (machine
 # wins), /etc/aiand/policy.json on Linux and the macOS managed preferences,
 # each a regular file owned by root. Returns @{ Mirror; Source }.
-# AIAND_INSTALL_POLICY_PATH is the installer tests' stand-in for the file: it
-# skips the owner check, so it may only name a loopback mirror.
 function Get-PolicyDownloadMirror {
-    $override = $env:AIAND_INSTALL_POLICY_PATH
+    # The old test policy path cannot select the managed file, but its mirror
+    # remains restricted to the local release double.
+    $inheritedPath = $env:AIAND_INSTALL_POLICY_PATH
+    if ($inheritedPath -and (Test-Path -LiteralPath $inheritedPath -PathType Leaf -ErrorAction SilentlyContinue)) {
+        try {
+            $inheritedJson = Get-Content -LiteralPath $inheritedPath -Raw -ErrorAction Stop
+        } catch {
+            $inheritedJson = ''
+        }
+        $inheritedMatch = [regex]::Match([string]$inheritedJson, '"downloadMirror"\s*:\s*"([^"\\]+)"')
+        if ($inheritedMatch.Success -and -not (Test-LoopbackUrl -Url $inheritedMatch.Groups[1].Value)) {
+            throw "error: AIAND_INSTALL_POLICY_PATH is for the installer tests' loopback double; its downloadMirror must be a loopback URL"
+        }
+    }
     $none = @{ Mirror = ''; Source = '' }
     $file = ''
-    if ($override) {
-        $file = $override
-    } elseif ($env:OS -eq 'Windows_NT') {
+    if ($env:OS -eq 'Windows_NT') {
         $found = $none
         foreach ($hive in @('HKCU', 'HKLM')) {
             $key = "Registry::$(if ($hive -eq 'HKLM') { 'HKEY_LOCAL_MACHINE' } else { 'HKEY_CURRENT_USER' })\Software\Policies\aiand\cli"
@@ -2465,14 +2474,12 @@ function Get-PolicyDownloadMirror {
     if (-not $item) { return $none }
     $ownedByRoot = 'must be a regular file owned by root'
     if ($item.PSIsContainer -or (Test-ReparseItem $item)) { throw (Format-PrebuiltText "error: managed policy $file $ownedByRoot") }
-    if (-not $override) {
-        $owner = ''
-        if (Test-Path -LiteralPath '/usr/bin/stat') {
-            $owner = (& /usr/bin/stat -c '%u' $file 2>$null)
-            if ($LASTEXITCODE -ne 0) { $owner = (& /usr/bin/stat -f '%u' $file 2>$null) }
-        }
-        if ([string]$owner -ne '0') { throw (Format-PrebuiltText "error: managed policy $file $ownedByRoot") }
+    $owner = ''
+    if (Test-Path -LiteralPath '/usr/bin/stat') {
+        $owner = (& /usr/bin/stat -c '%u' $file 2>$null)
+        if ($LASTEXITCODE -ne 0) { $owner = (& /usr/bin/stat -f '%u' $file 2>$null) }
     }
+    if ([string]$owner -ne '0') { throw (Format-PrebuiltText "error: managed policy $file $ownedByRoot") }
     if ($file -like '*.plist') {
         $json = (& /usr/bin/plutil -convert json -o - $file 2>$null) -join "`n"
         if ($LASTEXITCODE -ne 0) { throw (Format-PrebuiltText "error: managed policy $file could not be read with plutil") }
@@ -2487,9 +2494,6 @@ function Get-PolicyDownloadMirror {
     $match = [regex]::Match([string]$json, '"downloadMirror"\s*:\s*"([^"\\]+)"')
     if ($match.Success) { $value = $match.Groups[1].Value }
     elseif (([string]$json).Contains('"downloadMirror"')) { throw (Format-PrebuiltText "error: managed policy $file has an invalid ""downloadMirror"" setting") }
-    if ($override -and $value -ne '' -and -not (Test-LoopbackUrl -Url $value)) {
-        throw "error: AIAND_INSTALL_POLICY_PATH is for the installer tests' loopback double; its downloadMirror must be a loopback URL"
-    }
     return @{ Mirror = $value; Source = $file }
 }
 # The version of the aiand install at InstallDir, or '' when there is none.
