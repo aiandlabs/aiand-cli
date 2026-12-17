@@ -11,8 +11,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { tmpdir, userInfo } from "node:os";
+import { dirname, join, win32 } from "node:path";
 import test, { beforeEach, describe } from "node:test";
 import { promisify } from "node:util";
 import {
@@ -47,6 +47,13 @@ const { hasSnapshot, snapshotFiles } = await import("../dist/agents/snapshot.js"
 // The auth table as this platform bakes it: bare `aiand` on POSIX, node plus
 // this install's entry script on Windows (no shim, no PATH walk).
 const WIN = process.platform === "win32";
+// With no OS-verified LocalAppData passed in, an MSIX launch falls back to the
+// package path, except on a Windows host, where the process token's own
+// profile supplies it (never LOCALAPPDATA or USERPROFILE).
+const msixWithoutKnownRoot = (packagePath) =>
+  WIN
+    ? win32.join(userInfo().homedir, "AppData", "Local", "Microsoft", "WindowsApps", "aiand.exe")
+    : packagePath;
 const ENTRY = join(import.meta.dirname, "..", "dist", "index.js");
 const CODEX_SMOKE = join(import.meta.dirname, "..", "scripts", "codex-smoke.mjs");
 const execFileAsync = promisify(execFile);
@@ -647,7 +654,9 @@ describe("codex status and keys", () => {
         env: { LOCALAPPDATA: "C:\\untrusted", USERPROFILE: "C:\\untrusted" },
       }),
       {
-        command: "C:\\Program Files\\WindowsApps\\aiand.cli_1.0.0.0_arm64__abc123\\aiand.exe",
+        command: msixWithoutKnownRoot(
+          "C:\\Program Files\\WindowsApps\\aiand.cli_1.0.0.0_arm64__abc123\\aiand.exe",
+        ),
         lead: [],
       },
     );
@@ -687,13 +696,28 @@ args = ["key", "export", "--for", "https://api.aiand.com"]
     const safeBinDir = join(process.env.AIAND_HOME, "private-bin");
     mkdirSync(safeBinDir, { recursive: true, mode: 0o700 });
     const safeExec = join(safeBinDir, "aiand-linux-x64");
+    writeFileSync(safeExec, "");
+    chmodSync(safeExec, 0o755);
+    // The harness's TMPDIR may itself sit under /tmp; lift the shared temp
+    // roots so only this fixture's own directories decide.
     assert.deepEqual(
       resolveAuthLauncher("linux", () => null, {
         execPath: safeExec,
         entry: "/index.js",
         sea: true,
+        sharedTempRoots: [],
       }),
       { command: safeExec, lead: [] },
+    );
+    // A path that does not exist is never baked.
+    assert.equal(
+      resolveAuthLauncher("linux", () => null, {
+        execPath: join(safeBinDir, "missing-aiand"),
+        entry: "/index.js",
+        sea: true,
+        sharedTempRoots: [],
+      }),
+      null,
     );
     if (process.platform !== "win32") {
       assert.equal(
@@ -896,7 +920,9 @@ describe("codex sessionLaunch", () => {
         env: { LOCALAPPDATA: "C:\\untrusted", USERPROFILE: "C:\\untrusted2" },
       }),
       {
-        command: "C:\\Program Files\\WindowsApps\\aiand.cli_1.0.0.0_x64__abc123\\aiand.exe",
+        command: msixWithoutKnownRoot(
+          "C:\\Program Files\\WindowsApps\\aiand.cli_1.0.0.0_x64__abc123\\aiand.exe",
+        ),
         lead: [],
       },
     );

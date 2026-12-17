@@ -3,7 +3,7 @@ import { detectBinary } from "../detect.js";
 import { createSessionOverlay } from "../managed-file.js";
 import type { AgentAdapter, DetectResult, SessionLaunchInput } from "../types.js";
 import { createPiFamily, PI_MARKER, PI_MARKER_KEY } from "./family.js";
-import { ensurePiKeyExportGuardPath } from "./guard-path.js";
+import { requirePiKeyExportGuardPath } from "./guard-path.js";
 import { PI_INSTALL_TELEMETRY_KEY, PI_PROVIDER_ID } from "./ownership.js";
 import { piAgentDir, piSessionDir } from "./paths.js";
 import { assertProjectPiConfigAllowed } from "./project.js";
@@ -98,7 +98,7 @@ export const piAdapter: AgentAdapter = {
     } else if (model === undefined) {
       model = resolveDefault(input.catalog, input.profileModel);
     }
-    const guardPath = await ensurePiKeyExportGuardPath();
+    const guardPath = await requirePiKeyExportGuardPath("Pi");
     const overlay = await createSessionOverlay("aiand-pi-", {
       "models.json": `${JSON.stringify(
         {

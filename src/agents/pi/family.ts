@@ -32,7 +32,7 @@ import type {
   ProbeResult,
   RefreshModelsInput,
 } from "../types.js";
-import { ensurePiKeyExportGuardPath, piKeyExportGuardPath } from "./guard-path.js";
+import { piKeyExportGuardPath, requirePiKeyExportGuardPath } from "./guard-path.js";
 import { OFF_AGENT_LOCK_WAIT_MS, withAgentConfigLock } from "./lock.js";
 import {
   aiandProvider,
@@ -265,6 +265,8 @@ export function createPiFamily(spec: PiFamilySpec): PiFamilyCore {
       throw error;
     }
 
+    // No guard file means nothing stops Pi's tools reading the key: refuse before any write.
+    const guardPath = await requirePiKeyExportGuardPath(label);
     // Re-on keeps the first recorded modes. Auth stays 0600 while our key lives there; off restores
     // its prior mode, and a file created by on never becomes a world-readable stray.
     const previousModelsMode =
@@ -278,7 +280,6 @@ export function createPiFamily(spec: PiFamilySpec): PiFamilyCore {
     // refusal (a key file inside a git repo) leaves nothing half-wired.
     await writeKeyFile(paths.auth, authText, { mode: PRIVATE_FILE_MODE, agentId: id });
     if (authText === raw.auth) await chmod(paths.auth, PRIVATE_FILE_MODE);
-    const guardPath = await ensurePiKeyExportGuardPath();
     const keyExportGuard = withPiKeyExportGuard(settingsText, guardPath);
     const telemetryOff = withInstallTelemetryOff(keyExportGuard.text);
     settingsText = telemetryOff.text;

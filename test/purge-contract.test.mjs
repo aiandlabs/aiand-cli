@@ -540,6 +540,41 @@ describe("install.sh uninstall --purge without node on PATH", { skip: !HAS_BASH 
       "problem\tproblem?one",
     ]);
   });
+
+  // A session overlay logout could not prove was ours, still holding a key,
+  // is a leftover both parsers report, so the purge cannot end in success.
+  test("both leftovers parsers report overlays.unmarked_with_key as a problem", () => {
+    const payload = JSON.stringify({
+      keys_left_on_disk: [],
+      config_dir: { kept: [], left: [] },
+      problems: [],
+      overlays: {
+        removed: 0,
+        in_use: [],
+        unmarked_with_key: ["/fixture/overlays/legacy"],
+        failed: [],
+      },
+    });
+    const expected = ["problem\t/fixture/overlays/legacy"];
+    const nodeParser = /logout_leftovers\(\) \{[\s\S]*?node -e '([\s\S]*?)' 2>\/dev\/null\n\}/.exec(
+      installSh,
+    )?.[1];
+    assert.ok(nodeParser, "found the node leftovers parser in install.sh");
+    const nodeRun = spawnSync(process.execPath, ["-e", nodeParser], {
+      input: payload,
+      encoding: "utf8",
+    });
+    assert.equal(nodeRun.status, 0, nodeRun.stderr);
+    assert.deepEqual(nodeRun.stdout.split("\n").filter(Boolean), expected);
+    if (HAS_BASH) {
+      const awkRun = spawnSync("bash", ["-c", `${AWK_FUNC}\npurge_json_awk leftovers`], {
+        input: payload,
+        encoding: "utf8",
+      });
+      assert.equal(awkRun.status, 0, awkRun.stderr);
+      assert.deepEqual(awkRun.stdout.split("\n").filter(Boolean), expected);
+    }
+  });
 });
 
 describe("logout --profile <name> --json, as install.sh reads it", () => {

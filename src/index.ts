@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import os, { homedir } from "node:os";
+import { join } from "node:path";
 import { isSea } from "node:sea";
 import { fileURLToPath } from "node:url";
 import { findAgent } from "./agents/registry.js";
@@ -172,6 +173,10 @@ function installerRoot(
   const root = launched.slice(0, launched.length - entry.length);
   const normalizedRoot = normalizedCheck.slice(0, normalizedCheck.length - entry.length);
   if (sea) {
+    // A prebuilt binary is the installer's only when it sits in the
+    // installer's directory next to the files that install wrote there: a
+    // standalone download dropped into ~/.aiand/cli is not an install.
+    if (!installerOwnsSeaRoot(root, platform)) return undefined;
     const homeNorm = home.replace(/\\/g, "/");
     const homeCheck = platform === "win32" ? homeNorm.toLowerCase() : homeNorm;
     if (normalizedRoot === `${homeCheck}/.aiand/cli`) return root;
@@ -180,19 +185,24 @@ function installerRoot(
       const realHomeCheck = platform === "win32" ? realHomeNorm.toLowerCase() : realHomeNorm;
       if (normalizedRoot === `${realHomeCheck}/.aiand/cli`) return root;
     } catch {}
-    if (
-      platform === "win32" &&
-      !/^[a-z]:\//.test(homeCheck) &&
-      /^[a-z]:\/users\/[^/]+\/\.aiand\/cli$/.test(normalizedRoot)
-    ) {
-      return root;
-    }
   } else if (normalizedRoot.includes("/.aiand/")) {
     return root;
   }
   const dir = aiandDir ? stripTrailingSlashes(aiandDir).replace(/\\/g, "/") : undefined;
   const dirCheck = platform === "win32" ? dir?.toLowerCase() : dir;
   return dirCheck && normalizedRoot === dirCheck ? root : undefined;
+}
+
+/** The installer's ownership marker and update script, both beside the binary. */
+function installerOwnsSeaRoot(root: string, platform: NodeJS.Platform): boolean {
+  const script = platform === "win32" ? "install.ps1" : "install.sh";
+  return [".aiand-installer-owned", script].every((name) => {
+    try {
+      return lstatSync(join(root, name)).isFile();
+    } catch {
+      return false;
+    }
+  });
 }
 
 function stripTrailingSlashes(value: string): string {

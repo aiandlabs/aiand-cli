@@ -1,4 +1,4 @@
-import { lstatSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync, type Stats, statSync } from "node:fs";
 import { userInfo } from "node:os";
 import { dirname, isAbsolute, resolve, win32 } from "node:path";
 import { isSea } from "node:sea";
@@ -19,6 +19,8 @@ export type AuthLauncherRuntime = {
   knownLocalAppData?: string;
   /** Ignored for WindowsApps resolution; accepted for caller compatibility. */
   env?: NodeJS.ProcessEnv;
+  /** Tests only: the shared temp roots a POSIX SEA fallback refuses (default /tmp and kin). */
+  sharedTempRoots?: readonly string[];
 };
 
 /** Safe check for Node's Single Executable Application runtime. */
@@ -84,6 +86,70 @@ function resolveSeaExecutable(
   return execPath;
 }
 
+const SHARED_TEMP_DIRS = ["/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp", "/dev/shm"];
+const STICKY = 0o1000;
+
+function underSharedTemp(path: string, roots: readonly string[]): boolean {
+  return roots.some((root) => path === root || path.startsWith(`${root}/`));
+}
+
+/**
+ * True when nobody but the owner (or root) can swap the file at `normalized`:
+ * it is outside the shared temp directories and any git work tree (a later
+ * `git pull` would replace it), it and its directory are closed to group and
+ * other writes, and every ancestor is too, except a sticky directory that
+ * only root owns (where others cannot rename what is not theirs).
+ */
+function isSafePosixPath(normalized: string, sharedTempRoots: readonly string[]): boolean {
+  if (underSharedTemp(normalized, sharedTempRoots)) return false;
+  try {
+    if ((statSync(normalized).mode & 0o022) !== 0) return false;
+  } catch {
+    return false;
+  }
+  let current = dirname(normalized);
+  let isDirectParent = true;
+  for (;;) {
+    if (existsSync(`${current}/.git`)) return false;
+    let info: Stats;
+    try {
+      info = statSync(current);
+    } catch {
+      return false;
+    }
+    const writable = (info.mode & 0o022) !== 0;
+    if (writable) {
+      if (isDirectParent || (info.mode & STICKY) === 0) return false;
+      if ((info.mode & 0o002) !== 0 && info.uid !== 0) return false;
+    }
+    const up = dirname(current);
+    if (up === current) return true;
+    current = up;
+    isDirectParent = false;
+  }
+}
+
+function isSafePosixSeaExecutable(
+  execPath: string,
+  sharedTempRoots: readonly string[] = SHARED_TEMP_DIRS,
+): boolean {
+  if (!isAbsolute(execPath)) return false;
+  const normalized = resolve(execPath);
+  try {
+    if (lstatSync(normalized).isSymbolicLink()) return false;
+  } catch {
+    return false;
+  }
+  if (!isSafePosixPath(normalized, sharedTempRoots)) return false;
+  try {
+    const real = realpathSync(normalized);
+    if (real !== normalized && !isSafePosixPath(real, sharedTempRoots)) return false;
+  } catch {
+    return false;
+  }
+  return true;
+}
+
 /**
  * What to bake as the auth command, or null when no aiand resolves outside
  * the current directory. Windows Node installs bake `node` and the absolute
@@ -94,54 +160,9 @@ function resolveSeaExecutable(
  * installs invoke the executable directly (using the WindowsApps alias for
  * MSIX) with no entry script. POSIX keeps the bare name when `aiand` is on
  * PATH so a Node/prebuilt switch keeps working, and falls back to the SEA
- * executable path when running a standalone SEA binary off PATH.
+ * executable path when running a standalone SEA binary off PATH, only from a
+ * location other users and git cannot change (isSafePosixSeaExecutable).
  */
-const SHARED_TEMP_DIRS = new Set(["/tmp", "/var/tmp", "/private/tmp", "/dev/shm"]);
-
-function isSafePosixPath(normalized: string): boolean {
-  const parentDir = dirname(normalized);
-  if (SHARED_TEMP_DIRS.has(parentDir)) return false;
-  if (process.platform !== "win32") {
-    try {
-      const fileStat = statSync(normalized);
-      if ((fileStat.mode & 0o022) !== 0) return false;
-    } catch {}
-    let current = parentDir;
-    let isDirectParent = true;
-    for (;;) {
-      try {
-        const info = statSync(current);
-        if ((info.mode & 0o022) !== 0 && (isDirectParent || (info.mode & 0o1000) === 0)) {
-          return false;
-        }
-      } catch {}
-      const up = dirname(current);
-      if (up === current) break;
-      current = up;
-      isDirectParent = false;
-    }
-  }
-  return true;
-}
-
-function isSafePosixSeaExecutable(execPath: string): boolean {
-  if (!isAbsolute(execPath)) return false;
-  const normalized = resolve(execPath);
-  if (process.platform !== "win32") {
-    try {
-      if (lstatSync(normalized).isSymbolicLink()) return false;
-    } catch {}
-  }
-  if (!isSafePosixPath(normalized)) return false;
-  if (process.platform !== "win32") {
-    try {
-      const real = realpathSync(normalized);
-      if (real !== normalized && !isSafePosixPath(real)) return false;
-    } catch {}
-  }
-  return true;
-}
-
 export function resolveAuthLauncher(
   platform: NodeJS.Platform = process.platform,
   find: (bin: string) => string | null = findOnPath,
@@ -159,7 +180,9 @@ export function resolveAuthLauncher(
     return { command: execPath, lead: [node?.entry ?? defaultAiandEntry()] };
   }
   if (find(AUTH_COMMAND) !== null) return { command: AUTH_COMMAND, lead: [] };
-  if (sea && isSafePosixSeaExecutable(execPath)) return { command: execPath, lead: [] };
+  if (sea && isSafePosixSeaExecutable(execPath, node?.sharedTempRoots)) {
+    return { command: execPath, lead: [] };
+  }
   return null;
 }
 
@@ -198,8 +221,6 @@ const programName = (command: unknown): string | null =>
         .replace(/\.(?:cmd|exe|bat)$/, "")
     : null;
 
-const STANDALONE_PREBUILT_NAME = /^aiand-(?:darwin|linux|win32)-(?:arm64|x64)$/;
-
 function canonicalPath(value: string): string {
   try {
     return realpathSync(value);
@@ -233,12 +254,8 @@ export function authArguments(auth: Record<string, unknown> | undefined): unknow
   if (!Array.isArray(args)) return undefined;
   const name = programName(auth?.command);
   if (name === AUTH_COMMAND) return args;
-  if (
-    name !== null &&
-    STANDALONE_PREBUILT_NAME.test(name) &&
-    matchesRunningSeaExecutable(auth?.command)
-  ) {
-    return args;
-  }
+  // Any other name is ours only when it is this very SEA binary (a renamed
+  // standalone prebuilt), never by name alone.
+  if (name !== null && matchesRunningSeaExecutable(auth?.command)) return args;
   return isNodeEntryLaunch(auth?.command, args) ? args.slice(1) : undefined;
 }

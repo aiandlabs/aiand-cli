@@ -43,6 +43,8 @@ const {
   PI_GUARD_ASSET_KEY,
   PI_GUARD_CONFIG_FILE,
   piKeyExportGuardPath,
+  requirePiKeyExportGuardPath,
+  resolvePiKeyExportGuard,
 } = await import("../dist/agents/pi/guard-path.js");
 const { CONFIG_FILES } = await import("../dist/config-files.js");
 const { wipeConfigDir } = await import("../dist/auth/config-wipe.js");
@@ -309,39 +311,127 @@ describe("pi adapter", () => {
     });
     assert.deepEqual(JSON.parse(stripped.text), { theme: "dark" });
 
-    // A config directory inside a git work tree is refused without writing pi-guard.mjs.
+    // A config directory inside a git work tree is refused without writing
+    // pi-guard.mjs. Under Node the shipped dist module still guards; a SEA
+    // binary ships no file on disk, so the answer there is null, never a
+    // path that does not exist.
     const repoCfg = join(process.env.AIAND_HOME, "tracked-cfg");
     mkdirSync(join(repoCfg, ".git"), { recursive: true });
-    const fallbackInRepo = await ensurePiKeyExportGuardPath({
+    assert.equal(
+      await ensurePiKeyExportGuardPath({ sea: true, configDir: repoCfg, readAsset }),
+      PI_KEY_EXPORT_GUARD_PATH,
+    );
+    assert.equal(existsSync(join(repoCfg, "pi-guard.mjs")), false);
+    assert.equal(
+      await ensurePiKeyExportGuardPath({
+        sea: true,
+        configDir: repoCfg,
+        readAsset,
+        shippedGuardPath: null,
+      }),
+      null,
+    );
+    const refused = await resolvePiKeyExportGuard({
       sea: true,
       configDir: repoCfg,
       readAsset,
+      shippedGuardPath: null,
     });
-    assert.equal(existsSync(join(repoCfg, "pi-guard.mjs")), false);
-    assert.equal(fallbackInRepo, PI_KEY_EXPORT_GUARD_PATH);
+    assert.match(refused.reason, /git work tree/);
+    await assert.rejects(
+      requirePiKeyExportGuardPath("Pi", {
+        sea: true,
+        configDir: repoCfg,
+        readAsset,
+        shippedGuardPath: null,
+      }),
+      /Cannot wire Pi: .*git work tree/,
+    );
+    // A shipped path that is not on disk is never handed out.
+    assert.equal(
+      await ensurePiKeyExportGuardPath({
+        sea: false,
+        shippedGuardPath: join(process.env.AIAND_HOME, "no-such-guard.js"),
+      }),
+      null,
+    );
 
-    // A directory at pi-guard.mjs falls back cleanly without throwing.
+    // An empty directory squatting on pi-guard.mjs is cleared and the guard written.
     const dirBlockerCfg = join(process.env.AIAND_HOME, "dir-blocker-cfg");
     mkdirSync(join(dirBlockerCfg, "pi-guard.mjs"), { recursive: true });
-    const fallbackOnDir = await ensurePiKeyExportGuardPath({
+    const onEmptyDir = await ensurePiKeyExportGuardPath({
       sea: true,
       configDir: dirBlockerCfg,
       readAsset,
+      shippedGuardPath: null,
     });
-    assert.equal(fallbackOnDir, PI_KEY_EXPORT_GUARD_PATH);
+    assert.equal(onEmptyDir, join(dirBlockerCfg, "pi-guard.mjs"));
+    assert.equal(readFileSync(onEmptyDir, "utf8"), guardSource);
+    // One with contents is left alone, and nothing unwritten is returned.
+    rmSync(join(dirBlockerCfg, "pi-guard.mjs"));
+    mkdirSync(join(dirBlockerCfg, "pi-guard.mjs", "keep"), { recursive: true });
+    assert.equal(
+      await ensurePiKeyExportGuardPath({
+        sea: true,
+        configDir: dirBlockerCfg,
+        readAsset,
+        shippedGuardPath: null,
+      }),
+      null,
+    );
+    assert.equal(existsSync(join(dirBlockerCfg, "pi-guard.mjs", "keep")), true);
 
-    // A group-writable config directory falls back without writing pi-guard.mjs.
+    // A build with no embedded guard asset has nothing to write.
+    assert.equal(
+      await ensurePiKeyExportGuardPath({
+        sea: true,
+        configDir: seaConfigDir,
+        readAsset: () => {
+          throw new Error("no asset");
+        },
+        shippedGuardPath: null,
+      }),
+      null,
+    );
+
     if (process.platform !== "win32") {
+      // A group-writable config directory falls back without writing pi-guard.mjs.
       const groupCfg = join(process.env.AIAND_HOME, "group-writable-cfg");
       mkdirSync(groupCfg, { recursive: true });
       chmodSync(groupCfg, 0o775);
-      const fallbackOnGroupDir = await ensurePiKeyExportGuardPath({
-        sea: true,
-        configDir: groupCfg,
-        readAsset,
-      });
+      assert.equal(
+        await ensurePiKeyExportGuardPath({ sea: true, configDir: groupCfg, readAsset }),
+        PI_KEY_EXPORT_GUARD_PATH,
+      );
       assert.equal(existsSync(join(groupCfg, "pi-guard.mjs")), false);
-      assert.equal(fallbackOnGroupDir, PI_KEY_EXPORT_GUARD_PATH);
+      // So does a private config directory under a group-writable parent.
+      const openParent = join(process.env.AIAND_HOME, "open-parent");
+      mkdirSync(join(openParent, "cfg"), { recursive: true });
+      chmodSync(openParent, 0o777);
+      chmodSync(join(openParent, "cfg"), 0o700);
+      assert.equal(
+        await ensurePiKeyExportGuardPath({
+          sea: true,
+          configDir: join(openParent, "cfg"),
+          readAsset,
+          shippedGuardPath: null,
+        }),
+        null,
+      );
+      assert.equal(existsSync(join(openParent, "cfg", "pi-guard.mjs")), false);
+      chmodSync(openParent, 0o700);
+      // A config directory reached through a symlink is refused too.
+      const linkedCfg = join(process.env.AIAND_HOME, "linked-cfg");
+      symlinkSync(seaConfigDir, linkedCfg);
+      assert.equal(
+        await ensurePiKeyExportGuardPath({
+          sea: true,
+          configDir: linkedCfg,
+          readAsset,
+          shippedGuardPath: null,
+        }),
+        null,
+      );
     }
 
     // wipeConfigDir recognizes and deletes pi-guard.mjs cleanly.
