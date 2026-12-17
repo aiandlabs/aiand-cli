@@ -562,6 +562,21 @@ jobs:
         run: |
           set -euo pipefail
           TARBALL="$RUNNER_TEMP/build/$TGZ"
+          # When the OIDC exchange finds no trusted publisher for this run, npm
+          # carries on with no credential and says only ENEEDAUTH. Name the
+          # npm-side entry that is missing instead.
+          npm_publish() {
+            local err="$RUNNER_TEMP/npm-publish.err"
+            if npm publish "$@" 2> "$err"; then
+              cat "$err" >&2
+              return 0
+            fi
+            cat "$err" >&2
+            if grep -q ENEEDAUTH "$err"; then
+              echo "::error::npm minted no publish credential for this run: @aiand/cli has no trusted publisher for repository $GITHUB_REPOSITORY, workflow publish.yml, environment next, with direct npm publish allowed. Nothing was published (CONTRIBUTING.md, Settings outside the repository)"
+            fi
+            exit 1
+          }
           # Empty only when the package has no `next` tag yet. A failed lookup
           # stops the run, since reading it as empty could move `next` back.
           if ! CURRENT="$(npm view @aiand/cli dist-tags.next)"; then
@@ -574,10 +589,10 @@ jobs:
             echo "::notice::npm's next is already $CURRENT, newer than $VERSION: nothing to publish"
             echo "skip=1" >> "$GITHUB_OUTPUT"
           elif [ "$REPO_PRIVATE" = "false" ]; then
-            npm publish "$TARBALL" --tag next --provenance --access public
+            npm_publish "$TARBALL" --tag next --provenance --access public
           else
             echo "::warning::Source repository is private — publishing without provenance."
-            npm publish "$TARBALL" --tag next --access public
+            npm_publish "$TARBALL" --tag next --access public
           fi
         env:
           VERSION: ${{ needs.build.outputs.version }}
