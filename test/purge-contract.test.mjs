@@ -19,7 +19,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { after, before, describe } from "node:test";
 import { BIN, cliEnv, runCli, withTestEnv } from "./helpers.mjs";
@@ -431,8 +431,45 @@ describe("install.sh uninstall --purge without node on PATH", { skip: !HAS_BASH 
     return { checkout, launcher };
   }
 
-  function runPurgeWithoutNode(box) {
-    const fixture = controlledNodePath(mkdtempSync(join(env.dir, "no-node-")), "none");
+  // Node 14.17 runs the helpers' syntax but has no `node:` builtin prefix for
+  // require (added in 14.18): a node on PATH whose `node -e` scripts cannot
+  // require those, and no awk anywhere on PATH.
+  function node1417Without(dir, fixture) {
+    const bin = join(dir, "node-none-path");
+    rmSync(join(bin, "awk"), { force: true });
+    const path = fixture.path
+      .split(delimiter)
+      .filter((entry) => !existsSync(join(entry, "awk")))
+      .join(delimiter);
+    const preload = join(dir, "no-node-prefix.cjs");
+    writeFileSync(
+      preload,
+      [
+        'const Module = require("module");',
+        "const original = Module.prototype.require;",
+        "Module.prototype.require = function (id) {",
+        '  if (this.id === "[eval]" && typeof id === "string" && id.startsWith("node:")) {',
+        '    const error = new Error("Cannot find module " + id);',
+        '    error.code = "MODULE_NOT_FOUND";',
+        "    throw error;",
+        "  }",
+        "  return original.apply(this, arguments);",
+        "};",
+        "",
+      ].join("\n"),
+    );
+    writeFileSync(
+      join(bin, "node"),
+      `#!/bin/sh\nexec "${process.execPath}" --require "${preload}" "$@"\n`,
+    );
+    chmodSync(join(bin, "node"), 0o755);
+    return { ...fixture, path };
+  }
+
+  function runPurgeWithoutNode(box, mode = "none") {
+    const dir = mkdtempSync(join(env.dir, "no-node-"));
+    let fixture = controlledNodePath(dir, "none");
+    if (mode === "node14.17-no-awk") fixture = node1417Without(dir, fixture);
     return new Promise((resolve, reject) => {
       execFile(
         "bash",
@@ -475,6 +512,19 @@ describe("install.sh uninstall --purge without node on PATH", { skip: !HAS_BASH 
     });
     const { checkout, launcher } = seedInstalled(box);
     const run = await runPurgeWithoutNode(box);
+    assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
+    assert.equal(existsSync(box.cfg), false, "removed config dir");
+    assert.equal(existsSync(checkout), false, "removed checkout");
+    assert.equal(existsSync(launcher), false, "removed launcher");
+  });
+
+  test("revokes and removes everything on Node 14.17 with no awk", async () => {
+    const box = seed({
+      default: { origin: "device", refresh: "rt-ok-1" },
+      mine: { origin: "paste" },
+    });
+    const { checkout, launcher } = seedInstalled(box);
+    const run = await runPurgeWithoutNode(box, "node14.17-no-awk");
     assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
     assert.equal(existsSync(box.cfg), false, "removed config dir");
     assert.equal(existsSync(checkout), false, "removed checkout");

@@ -174,8 +174,11 @@ function installerRoot(
   const normalizedRoot = normalizedCheck.slice(0, normalizedCheck.length - entry.length);
   if (sea) {
     // A prebuilt binary is the installer's only when it sits in the
-    // installer's directory next to the files that install wrote there: a
-    // standalone download dropped into ~/.aiand/cli is not an install.
+    // installer's default directory next to the files that install wrote
+    // there: a standalone download dropped into ~/.aiand/cli is not an
+    // install. AIAND_DIR does not count for a prebuilt binary: the
+    // environment can name any directory, and those files can be copied
+    // into it, so the hint would run whatever install.sh sits there.
     if (!installerOwnsSeaRoot(root, platform)) return undefined;
     const homeNorm = home.replace(/\\/g, "/");
     const homeCheck = platform === "win32" ? homeNorm.toLowerCase() : homeNorm;
@@ -185,6 +188,7 @@ function installerRoot(
       const realHomeCheck = platform === "win32" ? realHomeNorm.toLowerCase() : realHomeNorm;
       if (normalizedRoot === `${realHomeCheck}/.aiand/cli`) return root;
     } catch {}
+    return undefined;
   } else if (normalizedRoot.includes("/.aiand/")) {
     return root;
   }

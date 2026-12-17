@@ -2051,8 +2051,12 @@ run_launcher() {
   fi
 }
 
+# The purge helpers below run on any Node that can run this probe, which uses
+# what they use: a bare `require("fs")` (the `node:` prefix needs 14.18 or
+# 16), JSON.parse and an optional catch binding. Older ones fall back to awk.
 has_purge_node() {
-  command -v node >/dev/null 2>&1 && node -e 'process.exit(0)' >/dev/null 2>&1
+  command -v node >/dev/null 2>&1 &&
+    node -e 'const fs = require("fs"); try { JSON.parse("{}"); } catch { process.exit(1); } process.exit(typeof fs.readFileSync === "function" ? 0 : 1);' >/dev/null 2>&1
 }
 
 # Strict RFC 8259 JSON parser in POSIX awk for Node-less prebuilt installs,
@@ -2393,7 +2397,7 @@ purge_credential_names() {
     return $?
   fi
   node -e '
-    const fs = require("node:fs");
+    const fs = require("fs");
     let text;
     try { text = fs.readFileSync(process.argv[1], "utf8"); } catch (e) { process.exit(e.code === "ENOENT" ? 0 : 2); }
     let doc;

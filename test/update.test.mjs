@@ -498,6 +498,8 @@ describe("updateInstallHint", () => {
       updateInstallHint({ platform: "linux", execPath: join(cli, "aiand"), sea: true, home }),
       "bash ~/.aiand/cli/install.sh update",
     );
+    // AIAND_DIR does not vouch for a prebuilt binary: the environment can
+    // name any directory those files were copied into.
     const opt = seaInstall(join(home, "opt", "aiand"), "install.sh");
     assert.equal(
       updateInstallHint({
@@ -507,7 +509,7 @@ describe("updateInstallHint", () => {
         sea: true,
         home: "/srv/u",
       }),
-      `bash ${opt}/install.sh update`,
+      "npm install -g @aiand/cli@latest",
     );
     const winHome = mkdtempSync(join(env.dir, "sea-win-home-"));
     const winCli = seaInstall(join(winHome, ".aiand", "cli"), "install.ps1");

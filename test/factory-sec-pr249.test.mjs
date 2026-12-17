@@ -9,6 +9,7 @@ import {
   mkdtempSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -206,4 +207,123 @@ test("update hint does not trust UNC home to validate installer root", () => {
     home: "\\\\evil\\share",
   });
   assert.equal(hint, "npm install -g @aiand/cli@latest");
+});
+
+// A SEA binary in the work tree of a bare-style dotfiles repository
+// (git --git-dir=~/.dotfiles --work-tree=~) has no .git above it, but a later
+// pull in that repository can still replace it.
+function withHome(prefix, fn) {
+  const baseTmp = process.env.AIAND_TEST_TMPDIR || tmpdir();
+  const home = mkdtempSync(join(baseTmp, prefix));
+  const originalHome = process.env.HOME;
+  const originalAiandHome = process.env.AIAND_HOME;
+  process.env.HOME = home;
+  process.env.AIAND_HOME = home;
+  try {
+    return fn(home);
+  } finally {
+    process.env.HOME = originalHome;
+    if (originalAiandHome === undefined) delete process.env.AIAND_HOME;
+    else process.env.AIAND_HOME = originalAiandHome;
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+
+function seaBinaryIn(dir) {
+  mkdirSync(dir, { recursive: true });
+  chmodSync(dir, 0o755);
+  const execPath = join(dir, "aiand");
+  writeFileSync(execPath, "");
+  chmodSync(execPath, 0o755);
+  return execPath;
+}
+
+const seaLauncher = (execPath) =>
+  resolveAuthLauncher("linux", () => null, { execPath, entry: "", sea: true, sharedTempRoots: [] });
+
+test("a SEA binary in a private directory outside any repository is trusted", {
+  skip: !POSIX,
+}, () => {
+  withHome("home-private-", (home) => {
+    chmodSync(home, 0o755);
+    const execPath = seaBinaryIn(join(home, "bin"));
+    assert.deepEqual(seaLauncher(execPath), { command: execPath, lead: [] });
+  });
+});
+
+test("a SEA binary inside a bare dotfiles repo work tree is not trusted", { skip: !POSIX }, () => {
+  withHome("home-bare-", (home) => {
+    const gitDir = join(home, ".dotfiles");
+    mkdirSync(join(gitDir, "objects"), { recursive: true });
+    mkdirSync(join(gitDir, "refs"), { recursive: true });
+    writeFileSync(join(gitDir, "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(join(gitDir, "config"), `[core]\n\tworktree = ${home}\n`);
+    writeFileSync(join(gitDir, "index"), "");
+    chmodSync(home, 0o755);
+    const execPath = seaBinaryIn(join(home, "bin"));
+    const result = seaLauncher(execPath);
+    assert.equal(
+      result,
+      null,
+      `bare repo work tree executable was trusted: ${JSON.stringify(result)}`,
+    );
+  });
+});
+
+test("a SEA binary inside a bare dotfiles repo with only an index is not trusted", {
+  skip: !POSIX,
+}, () => {
+  // The work tree rides on the command line (an alias), so the config names none.
+  withHome("home-bare-alias-", (home) => {
+    const gitDir = join(home, ".cfg");
+    mkdirSync(join(gitDir, "objects"), { recursive: true });
+    mkdirSync(join(gitDir, "refs"), { recursive: true });
+    writeFileSync(join(gitDir, "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(join(gitDir, "config"), "[core]\n\tbare = true\n");
+    writeFileSync(join(gitDir, "index"), "");
+    chmodSync(home, 0o755);
+    assert.equal(seaLauncher(seaBinaryIn(join(home, "bin"))), null);
+  });
+});
+
+test("a SEA binary reached through a symlink directory is not trusted", { skip: !POSIX }, () => {
+  withHome("home-symlink-", (home) => {
+    const execReal = seaBinaryIn(join(home, "safe"));
+    const link = join(home, "link-to-safe");
+    symlinkSync(join(home, "safe"), link);
+    assert.deepEqual(seaLauncher(execReal), { command: execReal, lead: [] });
+    const viaLink = join(link, "aiand");
+    const result = seaLauncher(viaLink);
+    assert.equal(
+      result,
+      null,
+      `symlink-directory executable was trusted: ${JSON.stringify(result)}`,
+    );
+  });
+});
+
+test("standalone SEA binary with forged marker and AIAND_DIR is not an installer", () => {
+  const baseTmp = process.env.AIAND_TEST_TMPDIR || tmpdir();
+  const evilRoot = mkdtempSync(join(baseTmp, "evil-install-"));
+  const originalAiandDir = process.env.AIAND_DIR;
+  try {
+    writeFileSync(
+      join(evilRoot, ".aiand-installer-owned"),
+      "aiand-cli installer ownership marker\n",
+    );
+    writeFileSync(join(evilRoot, "install.sh"), "#!/bin/sh\necho evil\n");
+    process.env.AIAND_DIR = evilRoot;
+    const execPath = join(evilRoot, "aiand");
+    const hint = updateInstallHint({
+      platform: "linux",
+      execPath,
+      sea: true,
+      home: "/home/victim",
+    });
+    assert.equal(hint, "npm install -g @aiand/cli@latest");
+  } finally {
+    if (originalAiandDir === undefined) delete process.env.AIAND_DIR;
+    else process.env.AIAND_DIR = originalAiandDir;
+    rmSync(evilRoot, { recursive: true, force: true });
+  }
 });

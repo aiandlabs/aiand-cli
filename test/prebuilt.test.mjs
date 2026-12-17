@@ -15,7 +15,7 @@ import {
 } from "node:fs";
 import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import test, { after, before, beforeEach } from "node:test";
 import { pathToFileURL } from "node:url";
 import { PI_GUARD_CONFIG_FILE } from "../dist/agents/pi/guard-path.js";
@@ -87,8 +87,8 @@ function artifactEnv(overrides = {}) {
   });
 }
 
-function runArtifact(args, env = artifactEnv()) {
-  const child = spawn(artifact, args, {
+function runArtifact(args, env = artifactEnv(), executable = artifact) {
+  const child = spawn(executable, args, {
     env,
     stdio: ["ignore", "pipe", "pipe"],
     detached: process.platform !== "win32",
@@ -230,7 +230,51 @@ after(async () => {
   for (const socket of tunnelSockets) socket.destroy();
   await Promise.all([close(proxy), close(api)]);
   rmSync(root, { recursive: true, force: true });
+  for (const dir of stagedDirs) rmSync(dir, { recursive: true, force: true });
 });
+
+// The shared temp directories the POSIX launcher refuses to bake a path in
+// (src/agents/codex/launcher.ts): anyone may recreate a path there once it is
+// cleaned up.
+const SHARED_TEMP_ROOTS = ["/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp", "/dev/shm"];
+const stagedDirs = [];
+
+function underSharedTemp(path) {
+  return SHARED_TEMP_ROOTS.some((root) => path === root || path.startsWith(`${root}/`));
+}
+
+function stageArtifactIn(base) {
+  const dir = mkdtempSync(join(base, "aiand-prebuilt-stage-"));
+  stagedDirs.push(dir);
+  chmodSync(dir, 0o700);
+  const copy = join(dir, basename(artifact));
+  copyFileSync(artifact, copy);
+  chmodSync(copy, 0o755);
+  return copy;
+}
+
+/**
+ * The artifact at a path the launcher may bake: outside the shared temp
+ * directories, in a directory only this user can write. Linux test temp dirs
+ * live under /tmp, so the artifact is copied to the runner's own temp dir
+ * (RUNNER_TEMP in CI) or the user's runtime dir; null when neither exists.
+ */
+function privateArtifact() {
+  if (process.platform === "win32") return artifact;
+  if (!underSharedTemp(artifact) && !underSharedTemp(realpathSync(artifact))) return artifact;
+  for (const base of [process.env.RUNNER_TEMP, process.env.XDG_RUNTIME_DIR]) {
+    if (!base || !isAbsolute(base) || !existsSync(base)) continue;
+    if (underSharedTemp(base) || underSharedTemp(realpathSync(base))) continue;
+    return stageArtifactIn(base);
+  }
+  return null;
+}
+
+/** The artifact at a path under a shared temp directory. */
+function sharedTempArtifact() {
+  if (underSharedTemp(artifact)) return artifact;
+  return stageArtifactIn("/tmp");
+}
 
 test("seaConfiguration embeds pi-guard.mjs and omits --use-system-ca on Linux only", () => {
   const main = join(root, "main.cjs");
@@ -809,19 +853,25 @@ function makeAgentStubs(dir, capturePath) {
   return hermeticPath(dir, ...sysDirs);
 }
 
-test("the prebuilt executable wires codex on/status/off and run-agent codex without index.js", async () => {
+test("the prebuilt executable wires codex on/status/off and run-agent codex without index.js", async (t) => {
+  const executable = privateArtifact();
+  if (executable === null) {
+    t.skip("no private directory outside the shared temp dirs to stage the artifact in");
+    return;
+  }
+  const run = (args, env) => runArtifact(args, env, executable);
   const stubDir = join(root, "codex-stub-bin");
   const capturePath = join(root, "codex-argv.txt");
   const env = artifactEnv({
     PATH: makeAgentStubs(stubDir, capturePath),
     AIAND_ALLOW_KEY_TO: apiUrl,
   });
-  const on = await runArtifact(["codex", "on", "--model", "zai-org/glm-5.3"], env);
+  const on = await run(["codex", "on", "--model", "zai-org/glm-5.3"], env);
   assert.equal(on.code, 0, on.stderr || on.stdout);
 
   const profilePath = join(home, ".codex", "aiand.config.toml");
   const profile = readFileSync(profilePath, "utf8");
-  const expectedArtifact = realpathSync(artifact);
+  const expectedArtifact = realpathSync(executable);
   assert.match(
     profile,
     new RegExp(
@@ -839,20 +889,20 @@ test("the prebuilt executable wires codex on/status/off and run-agent codex with
   assert.doesNotMatch(profile, /index\.js/);
 
   // Executing the baked auth command directly prints the API key.
-  const exported = await runArtifact(["key", "export", "--for", apiUrl], env);
+  const exported = await run(["key", "export", "--for", apiUrl], env);
   assert.equal(exported.code, 0, exported.stderr || exported.stdout);
   assert.equal(exported.stdout.trim(), FAKE_API_KEY);
 
-  const status = await runArtifact(["codex", "status", "--json"], env);
+  const status = await run(["codex", "status", "--json"], env);
   assert.equal(status.code, 0, status.stderr || status.stdout);
   assert.equal(JSON.parse(status.stdout).state, "on");
 
-  const off = await runArtifact(["codex", "off"], env);
+  const off = await run(["codex", "off"], env);
   assert.equal(off.code, 0, off.stderr || off.stdout);
   assert.equal(existsSync(profilePath), false);
 
   // run-agent codex passes the SEA executable directly with no stray argv[1].
-  const launch = await runArtifact(["run-agent", "codex", "--model", "zai-org/glm-5.3"], env);
+  const launch = await run(["run-agent", "codex", "--model", "zai-org/glm-5.3"], env);
   assert.equal(launch.code, 0, launch.stderr || launch.stdout);
   const captured = readFileSync(capturePath, "utf8");
   assert.ok(
@@ -864,6 +914,27 @@ test("the prebuilt executable wires codex on/status/off and run-agent codex with
     `expected clean args without run-agent or index.js:\n${captured}`,
   );
   assert.equal(captured.includes("index.js"), false, captured);
+});
+
+test("the prebuilt executable in a shared temp dir is not baked as the Codex auth command", {
+  skip: process.platform === "win32",
+}, async () => {
+  const executable = sharedTempArtifact();
+  const env = artifactEnv({
+    PATH: makeAgentStubs(join(root, "codex-shared-stub-bin"), join(root, "codex-shared-argv.txt")),
+    AIAND_ALLOW_KEY_TO: apiUrl,
+  });
+  const on = await runArtifact(["codex", "on", "--model", "zai-org/glm-5.3"], env, executable);
+  assert.equal(on.code, 0, on.stderr || on.stdout);
+  const profilePath = join(home, ".codex", "aiand.config.toml");
+  const profile = readFileSync(profilePath, "utf8");
+  assert.match(profile, /^command = "aiand"$/m);
+  assert.equal(profile.includes(executable), false, profile);
+  assert.match(on.stdout + on.stderr, /aiand key export/);
+
+  const off = await runArtifact(["codex", "off"], env, executable);
+  assert.equal(off.code, 0, off.stderr || off.stdout);
+  assert.equal(existsSync(profilePath), false);
 });
 
 test("the prebuilt executable materializes the pi/jouzu guard asset under configDir and strips it on off", async () => {

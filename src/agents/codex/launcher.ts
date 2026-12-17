@@ -4,6 +4,7 @@ import { dirname, isAbsolute, resolve, win32 } from "node:path";
 import { isSea } from "node:sea";
 import { fileURLToPath } from "node:url";
 import { findOnPath } from "../detect.js";
+import { dotfilesRepoFor } from "../git-tree.js";
 
 /** Also the ownership marker: --strict-config rejects unknown keys, so no marker key can be added. */
 export const AUTH_COMMAND = "aiand";
@@ -96,12 +97,15 @@ function underSharedTemp(path: string, roots: readonly string[]): boolean {
 /**
  * True when nobody but the owner (or root) can swap the file at `normalized`:
  * it is outside the shared temp directories and any git work tree (a later
- * `git pull` would replace it), it and its directory are closed to group and
- * other writes, and every ancestor is too, except a sticky directory that
- * only root owns (where others cannot rename what is not theirs).
+ * `git pull` would replace it), whether marked by a `.git` above it or by a
+ * bare-style dotfiles repository whose work tree covers it, it and its
+ * directory are closed to group and other writes, and every ancestor is too,
+ * except a sticky directory that only root owns (where others cannot rename
+ * what is not theirs).
  */
 function isSafePosixPath(normalized: string, sharedTempRoots: readonly string[]): boolean {
   if (underSharedTemp(normalized, sharedTempRoots)) return false;
+  if (dotfilesRepoFor(normalized) !== null) return false;
   try {
     if ((statSync(normalized).mode & 0o022) !== 0) return false;
   } catch {
@@ -129,17 +133,37 @@ function isSafePosixPath(normalized: string, sharedTempRoots: readonly string[])
   }
 }
 
+/**
+ * True when the path to `normalized` passes through a symbolic link that
+ * root does not own. The executable itself must not be a link at all; an
+ * ancestor may be one only when root owns it (macOS's /var, a merged /bin),
+ * since whoever owns a link can repoint it after its path is baked.
+ */
+function hasForeignSymlink(normalized: string): boolean {
+  let current = normalized;
+  let isTarget = true;
+  for (;;) {
+    let info: Stats;
+    try {
+      info = lstatSync(current);
+    } catch {
+      return true;
+    }
+    if (info.isSymbolicLink() && (isTarget || info.uid !== 0)) return true;
+    const up = dirname(current);
+    if (up === current) return false;
+    current = up;
+    isTarget = false;
+  }
+}
+
 function isSafePosixSeaExecutable(
   execPath: string,
   sharedTempRoots: readonly string[] = SHARED_TEMP_DIRS,
 ): boolean {
   if (!isAbsolute(execPath)) return false;
   const normalized = resolve(execPath);
-  try {
-    if (lstatSync(normalized).isSymbolicLink()) return false;
-  } catch {
-    return false;
-  }
+  if (hasForeignSymlink(normalized)) return false;
   if (!isSafePosixPath(normalized, sharedTempRoots)) return false;
   try {
     const real = realpathSync(normalized);
