@@ -53,6 +53,19 @@ after(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+function symlinkOrSkip(t, target, path, type) {
+  try {
+    symlinkSync(target, path, type);
+    return true;
+  } catch (error) {
+    if (process.platform === "win32" && (error.code === "EPERM" || error.code === "EACCES")) {
+      t.skip("creating a symlink requires a privilege on Windows");
+      return false;
+    }
+    throw error;
+  }
+}
+
 describe("writeFileAtomic", () => {
   test("a file where a directory belongs is a CliError, not a raw errno", async () => {
     const sandbox = mkdtempSync(join(dir, "squat-"));
@@ -68,12 +81,12 @@ describe("writeFileAtomic", () => {
     assert.equal(readFileSync(blocker, "utf8"), "in the way\n");
   });
 
-  test("writes through a symlink instead of replacing the link", async () => {
+  test("writes through a symlink instead of replacing the link", async (t) => {
     const sandbox = mkdtempSync(join(dir, "link-"));
     const real = join(sandbox, "real.json");
     const link = join(sandbox, "link.json");
     writeFileSync(real, '{"old":true}\n');
-    symlinkSync(real, link);
+    if (!symlinkOrSkip(t, real, link, "file")) return;
 
     const next = '{"new":true}\n';
     await writeFileAtomic(link, next, { mode: 0o600 });
@@ -103,12 +116,12 @@ describe("writeFileAtomic", () => {
     );
   });
 
-  test("writes through a relative symlink", async () => {
+  test("writes through a relative symlink", async (t) => {
     const sandbox = mkdtempSync(join(dir, "rel-"));
     const real = join(sandbox, "real.json");
     const link = join(sandbox, "link.json");
     writeFileSync(real, '{"old":true}\n');
-    symlinkSync("real.json", link);
+    if (!symlinkOrSkip(t, "real.json", link, "file")) return;
 
     const next = '{"new":true}\n';
     await writeFileAtomic(link, next, { mode: 0o600 });
@@ -128,18 +141,15 @@ describe("writeFileAtomic", () => {
           ? join(sandbox, "opencode.json")
           : join(sandbox, "linked-parent", `credentials-${shape}.json`);
       const link = shape === "file" ? requested : dirname(requested);
-      try {
-        symlinkSync(
+      if (
+        !symlinkOrSkip(
+          t,
           shape === "file" ? credential : configDir(),
           link,
           shape === "file" ? "file" : "dir",
-        );
-      } catch (error) {
-        if (process.platform === "win32" && (error.code === "EPERM" || error.code === "EACCES")) {
-          t.skip("creating a symlink requires a privilege on Windows");
-          return;
-        }
-        throw error;
+        )
+      ) {
+        return;
       }
 
       await assert.rejects(
@@ -206,28 +216,23 @@ describe("writeFileAtomic", () => {
     assert.equal(readFileSync(target, "utf8"), '{"ok":true}\n');
   });
 
-  test("does not chmod symlinked-outside parent directories under configDir", async () => {
-    if (process.platform === "win32") return;
+  test("does not chmod symlinked-outside parent directories under configDir", async (t) => {
     const cfgRoot = configDir();
     mkdirSync(cfgRoot, { recursive: true });
     const outside = mkdtempSync(join(dir, "outside-"));
     chmodSync(outside, 0o755);
     const linkPath = join(cfgRoot, "outside-link");
-    try {
-      symlinkSync(outside, linkPath);
-    } catch {
-      return;
-    }
+    if (!symlinkOrSkip(t, outside, linkPath, "dir")) return;
     const target = join(linkPath, "nested", "config.json");
     await writeFileAtomic(target, '{"ok":true}\n', { mode: 0o600 });
     assertMode(outside, 0o755);
     assert.equal(readFileSync(target, "utf8"), '{"ok":true}\n');
   });
 
-  test("replaces a broken symlink with a regular file", async () => {
+  test("replaces a broken symlink with a regular file", async (t) => {
     const sandbox = mkdtempSync(join(dir, "broken-"));
     const link = join(sandbox, "link.json");
-    symlinkSync(join(sandbox, "missing.json"), link);
+    if (!symlinkOrSkip(t, join(sandbox, "missing.json"), link, "file")) return;
 
     const next = '{"new":true}\n';
     await writeFileAtomic(link, next, { mode: 0o600 });
@@ -667,9 +672,7 @@ describe("withFileLock", () => {
     assert.equal(existsSync(`${lock}.steal`), false);
   });
 
-  test("a lock that vanishes between the open and the read is retried, never judged stale", {
-    skip: process.platform === "win32" && "creating a symlink needs a privilege on Windows",
-  }, async () => {
+  test("a lock that vanishes between the open and the read is retried, never judged stale", async (t) => {
     // A dangling symlink answers the exclusive open with EEXIST and every read
     // with ENOENT, which is what a lock released mid-check looks like. The
     // waiter removes the link itself, since aiand never makes one, and must
@@ -677,7 +680,7 @@ describe("withFileLock", () => {
     const lock = join(dir, "locks", "vanished");
     const nowhere = join(dir, "nowhere");
     mkdirSync(join(dir, "locks"), { recursive: true });
-    symlinkSync(nowhere, lock);
+    if (!symlinkOrSkip(t, nowhere, lock, "file")) return;
     const pending = withFileLock(lock, async () => "ran");
     await new Promise((resolve) => setTimeout(resolve, 100));
     rmSync(lock, { force: true });
