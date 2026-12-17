@@ -1062,14 +1062,24 @@ INSERT INTO model_providers (id, name, type, settings_json) VALUES ('user-1', 'm
   );
   // Claude Code writes the --settings path into its sandbox rules, so
   // a resumed session must get the same path or the prompt changes.
+  // The first launch's capture goes first, so only the second launch can satisfy this.
+  rmSync(`${claudeCapture}.args`, { force: true });
+  let claudeResumeCode = 42;
   try {
     execFileSync(process.execPath, [DIST, "run-agent", "claude", "--", "--version"], {
       env: { ...env, AIAND_CAPTURE: claudeCapture },
       encoding: "utf8",
     });
-  } catch {
-    // The capture stub exits 42 on purpose.
+    claudeResumeCode = 0;
+  } catch (error) {
+    claudeResumeCode = error.status ?? -1;
   }
+  check(
+    "run-agent claude exits with the child code on resume",
+    claudeResumeCode === 42,
+    `code=${claudeResumeCode}`,
+  );
+  check("run-agent claude captures the resumed launch", existsSync(`${claudeCapture}.args`));
   const claudeResumeArgs = existsSync(`${claudeCapture}.args`)
     ? readFileSync(`${claudeCapture}.args`, "utf8").split(/\r?\n/)
     : [];

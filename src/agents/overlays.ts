@@ -74,13 +74,18 @@ async function readMarker(dir: string): Promise<OverlayMarker | null> {
     const parsed = JSON.parse(await readFile(markerPath, "utf8")) as Partial<OverlayMarker>;
     if (typeof parsed.pid !== "number" || typeof parsed.createdAt !== "number") return null;
     const marker: OverlayMarker = { pid: parsed.pid, createdAt: parsed.createdAt };
-    if (Array.isArray(parsed.holders)) {
-      marker.holders = parsed.holders.filter(
-        (holder): holder is OverlayHolder =>
-          typeof holder?.pid === "number" &&
-          typeof holder.since === "number" &&
-          typeof holder.id === "string",
-      );
+    if (parsed.holders !== undefined) {
+      // One holder that cannot be read may be a live one: the whole marker is unreadable.
+      const valid =
+        Array.isArray(parsed.holders) &&
+        parsed.holders.every(
+          (holder) =>
+            typeof holder?.pid === "number" &&
+            typeof holder.since === "number" &&
+            typeof holder.id === "string",
+        );
+      if (!valid) return null;
+      marker.holders = parsed.holders as OverlayHolder[];
     }
     return marker;
   } catch {
@@ -104,26 +109,34 @@ async function writeSharedMarker(dir: string, holders: OverlayHolder[]): Promise
 }
 
 /**
- * Make `dir`, or prove an existing one ours: a real dir (not a link), owned
- * by this user and closed to everyone else. Anything else is left alone.
+ * Make `dir`, or prove an existing one ours, and return who holds it. An
+ * existing dir must be a real dir (not a link), owned by this user and closed
+ * to everyone else, and must carry a readable shared marker: a dir this CLI
+ * did not make, or whose holders cannot be read, is left alone. Reading such
+ * a marker as "no holders" would let this launch drop a live holder from it
+ * and then delete the dir from under that holder.
  */
-async function claimSharedDir(dir: string): Promise<boolean> {
+async function claimSharedDir(dir: string): Promise<OverlayHolder[] | null> {
   try {
     await mkdir(dir, { mode: PRIVATE_DIR_MODE });
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") return false;
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") return null;
     const info = await lstat(dir).catch(() => null);
-    if (!info?.isDirectory()) return false;
+    if (!info?.isDirectory()) return null;
     const uid = process.getuid?.();
-    if (uid !== undefined && (info.uid !== uid || (info.mode & 0o077) !== 0)) return false;
-    return true;
+    if (uid !== undefined && (info.uid !== uid || (info.mode & 0o077) !== 0)) return null;
+    const holders = (await readMarker(dir))?.holders;
+    if (holders === undefined) return null;
+    // Windows has no mode to check: the owner-only DACL is put back instead.
+    if (!(await restrictToOwner(dir, { dir: true }).catch(() => false))) return null;
+    return holders;
   }
   // Fails closed, as makePrivateTempDir does: an unrestricted dir gets no key.
   if (!(await restrictToOwner(dir, { dir: true }).catch(() => false))) {
     await rm(dir, { recursive: true, force: true });
-    return false;
+    return null;
   }
-  return true;
+  return [];
 }
 
 export type SharedOverlay = {
@@ -158,9 +171,10 @@ export async function joinSharedOverlay(
     joined = await withFileLock(
       sharedLock(dir),
       async () => {
-        if (!(await claimSharedDir(dir))) return false;
+        const holders = await claimSharedDir(dir);
+        if (holders === null) return false;
         const now = Date.now();
-        const others = ((await readMarker(dir))?.holders ?? []).filter((h) => isLive(h, now));
+        const others = holders.filter((h) => isLive(h, now));
         // Listed before the contents land, so a failed fill is never left unmarked.
         await writeSharedMarker(dir, [...others, self]);
         try {

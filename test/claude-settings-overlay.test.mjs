@@ -6,7 +6,10 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
+  linkSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -174,6 +177,107 @@ describe("claude --settings overlay on resume", () => {
       await next.cleanup();
       await holder.cleanup();
     }
+  });
+
+  test("a reused settings file that was opened up to others is replaced with a private one", {
+    skip: !POSIX,
+  }, async () => {
+    const first = await launch();
+    const file = first.args[1];
+    assertMode(file, 0o600);
+    chmodSync(file, 0o644);
+    const second = await launch();
+    try {
+      assert.equal(second.args[1], file, "the path stays stable");
+      assertMode(file, 0o600, "the file handed to Claude is private again");
+      assert.equal(settingsOf(file).env.ANTHROPIC_AUTH_TOKEN, "sk-overlay");
+    } finally {
+      await first.cleanup();
+      await second.cleanup();
+    }
+  });
+
+  test("a settings file that is a link, or has a second name, is replaced, not written through", {
+    skip: !POSIX,
+  }, async () => {
+    const holder = await launch();
+    const file = holder.args[1];
+    const text = readFileSync(file, "utf8");
+    const outside = mkdtempSync(join(tmpdir(), "link-target-"));
+    try {
+      // A link to a file with the right contents: still not ours to hand over.
+      const target = join(outside, "settings.json");
+      writeFileSync(target, text, { mode: 0o600 });
+      rmSync(file);
+      symlinkSync(target, file);
+      const linked = await launch();
+      assert.equal(linked.args[1], file);
+      assert.equal(lstatSync(file).isSymbolicLink(), false, "the link is gone");
+      assertMode(file, 0o600);
+      assert.equal(readFileSync(target, "utf8"), text, "nothing written through the link");
+      await linked.cleanup();
+
+      // A second name elsewhere would keep the key after the overlay goes.
+      const alias = join(outside, "alias.json");
+      linkSync(file, alias);
+      const aliased = await launch();
+      assert.equal(aliased.args[1], file);
+      assert.equal(statSync(file).nlink, 1, "a fresh file with one name");
+      await aliased.cleanup();
+    } finally {
+      await holder.cleanup();
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  test("a dir at the shared path with no marker is not used, even if private and ours", {
+    skip: !POSIX,
+  }, async () => {
+    const probe = await launch();
+    const shared = dirname(probe.args[1]);
+    await probe.cleanup();
+    assert.equal(existsSync(shared), false, "the last holder out removed it");
+
+    mkdirSync(shared, { mode: 0o700 });
+    const next = await launch();
+    try {
+      assert.notEqual(
+        dirname(next.args[1]),
+        shared,
+        "no key written into a dir this CLI did not make",
+      );
+      assert.notEqual(next.args[1], join(shared, "settings.json"));
+      assert.match(basename(dirname(next.args[1])), /^aiand-claude-[A-Za-z0-9]{6}$/);
+      assert.equal(existsSync(join(shared, "settings.json")), false);
+    } finally {
+      await next.cleanup();
+      rmSync(shared, { recursive: true, force: true });
+    }
+  });
+
+  test("an unreadable holder list is not read as empty: the live holder keeps its overlay", async () => {
+    const first = await launch();
+    const file = first.args[1];
+    const dir = dirname(file);
+    const markerPath = join(dir, ".aiand-overlay");
+    for (const broken of [
+      "{not json",
+      JSON.stringify({ ...markerOf(dir), holders: [{ pid: "x" }] }),
+    ]) {
+      writeFileSync(markerPath, broken);
+      const second = await launch();
+      try {
+        assert.notEqual(second.args[1], file, "a private overlay instead");
+        assert.equal(readFileSync(markerPath, "utf8"), broken, "the shared marker is left alone");
+      } finally {
+        await second.cleanup();
+      }
+      assert.equal(existsSync(file), true, "the first launch's file survives the second leaving");
+    }
+    const valid = { pid: process.pid, createdAt: Date.now(), holders: [] };
+    writeFileSync(markerPath, JSON.stringify(valid));
+    await first.cleanup();
+    assert.equal(existsSync(dir), false);
   });
 
   test("a fill that fails leaves no overlay behind, and joins nothing", async () => {
