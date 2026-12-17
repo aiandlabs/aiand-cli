@@ -578,6 +578,10 @@ export async function writeFileAtomic(
     ) {
       throw new CliError(`Cannot write ${filePath}: no space left on device.`);
     }
+    const code = (error as NodeJS.ErrnoException | null | undefined)?.code;
+    if (code === "EACCES" || code === "EPERM") {
+      throw new CliError(`Cannot write ${filePath}: permission denied.`);
+    }
     throw error;
   }
   if (targetMode !== undefined) {
