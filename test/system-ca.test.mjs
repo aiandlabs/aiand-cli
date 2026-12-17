@@ -13,7 +13,7 @@ import { createServer } from "node:https";
 import { join } from "node:path";
 import test, { after, before, describe } from "node:test";
 import * as tls from "node:tls";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   EXTRA_CA_VAR,
   storeTrustNotes,
@@ -90,6 +90,19 @@ function fetchFromChild(childEnv, url = serverUrl) {
     child.stdout.on("data", (chunk) => (out += chunk));
     child.on("close", (code) => resolve({ code, out: out.trim() }));
   });
+}
+
+function symlinkOrSkip(t, target, path, type) {
+  try {
+    symlinkSync(target, path, type);
+    return true;
+  } catch (error) {
+    if (process.platform === "win32" && (error.code === "EPERM" || error.code === "EACCES")) {
+      t.skip("creating a symlink requires a privilege on Windows");
+      return false;
+    }
+    throw error;
+  }
 }
 
 const fakeApi = (system, calls = []) => ({
@@ -365,7 +378,8 @@ describe("the CLI trusts the store with no flag and no variable", needsOpenssl, 
       }),
     });
   const withStore = (extra = {}) => ({
-    NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import ${JSON.stringify(FAKE_STORE)}`.trim(),
+    NODE_OPTIONS:
+      `${process.env.NODE_OPTIONS ?? ""} --import ${JSON.stringify(pathToFileURL(FAKE_STORE).href)}`.trim(),
     AIAND_TEST_SYSTEM_STORE: storeFile,
     ...extra,
   });
@@ -443,12 +457,7 @@ describe("agents and npm get the store too", () => {
     const outside = join(env.dir, "outside.txt");
     writeFileSync(outside, "original");
     const link = join(env.dir, "linked-bundle.pem");
-    try {
-      symlinkSync(outside, link);
-    } catch {
-      t.skip("this system cannot make symlinks");
-      return;
-    }
+    if (!symlinkOrSkip(t, outside, link, "file")) return;
     const pem = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----";
     const next = await withStoreTrust({}, { certs: [pem], bundlePath: link, platform: "linux" });
     assert.equal(readFileSync(outside, "utf8"), "original");
@@ -612,12 +621,7 @@ describe("agents and npm get the store too", () => {
     const outside = join(env.dir, "linux-combined-outside.txt");
     writeFileSync(outside, "original");
     const link = join(env.dir, "linux-combined-link.pem");
-    try {
-      symlinkSync(outside, link);
-    } catch {
-      t.skip("this system cannot make symlinks");
-      return;
-    }
+    if (!symlinkOrSkip(t, outside, link, "file")) return;
     const userCert = validUserCert;
     const storeCert = "-----BEGIN CERTIFICATE-----\nSTORE-LINK\n-----END CERTIFICATE-----";
     const userFile = join(env.dir, "linux-link-user.pem");
@@ -712,7 +716,7 @@ describe("agents and npm get the store too", () => {
     return new Promise((resolve, reject) => {
       const child = spawn(
         process.execPath,
-        ["--import", FAKE_STORE, "--input-type=module", "-e", script],
+        ["--import", pathToFileURL(FAKE_STORE).href, "--input-type=module", "-e", script],
         {
           env: cliEnv({
             AIAND_TEST_SYSTEM_STORE: storeFile,
