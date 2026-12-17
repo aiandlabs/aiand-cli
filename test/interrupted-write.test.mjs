@@ -107,11 +107,50 @@ bash: # user shell policy
     - match: "echo *"
       approval: prompt
 `;
+const PREEXISTING_COPILOT_PROVIDERS = `{
+  // Keep the user's provider, model, and unrelated JSONC content.
+  "providers": [
+    {
+      "name": "fireworks",
+      "type": "openai",
+      "baseUrl": "https://api.fireworks.ai/inference/v1",
+      "apiKey": "sk-user-fireworks"
+    }
+  ],
+  "models": [
+    {
+      "id": "kimi",
+      "provider": "fireworks",
+      "wireModel": "kimi-k2",
+      "name": "Kimi"
+    }
+  ],
+  "unrelated": {
+    // This comment and setting belong to the user.
+    "retained": true,
+    "values": [1, 2, 3]
+  }
+}
+`;
+const PREEXISTING_COPILOT_SETTINGS = `{
+  // Keep the user's model and settings, including this JSONC comment.
+  "theme": "dark",
+  "model": "gpt-5.1",
+  "unrelated": {
+    "retained": true,
+    "values": [1, 2, 3]
+  }
+}
+`;
 const USER_NOTES = Buffer.from("Codex notes that aiand does not manage.\n", "utf8");
 const OPENCODE_USER_NOTES = Buffer.from("OpenCode notes that aiand does not manage.\n", "utf8");
 const CLAUDE_USER_NOTES = Buffer.from("Claude Code notes that aiand does not manage.\n", "utf8");
 const PI_USER_NOTES = Buffer.from("Pi notes that aiand does not manage.\n", "utf8");
 const OMP_USER_NOTES = Buffer.from("Oh My Pi notes that aiand does not manage.\n", "utf8");
+const COPILOT_USER_NOTES = Buffer.from(
+  "GitHub Copilot notes that aiand does not manage.\n",
+  "utf8",
+);
 const SENTINEL = Buffer.from([0, 255, 1, 254, 2, 253, 10, 13, 0]);
 const CODEX_SPEC = {
   id: "codex",
@@ -160,10 +199,23 @@ const OMP_SPEC = {
     { name: "models.yml", preexisting: PREEXISTING_OMP_MODELS },
     { name: "config.yml", preexisting: PREEXISTING_OMP_CONFIG },
   ],
+  snapshotAdded: { wroteBaseUrl: `${CLOSED_URL}/v1` },
   notes: OMP_USER_NOTES,
   stub: "printf 'omp 18.4.4\\n'",
 };
-const SPECS = [CODEX_SPEC, OPENCODE_SPEC, CLAUDE_SPEC, PI_SPEC, OMP_SPEC];
+const COPILOT_SPEC = {
+  id: "copilot",
+  label: "GitHub Copilot",
+  managedHome: [".copilot"],
+  managedFiles: [
+    { name: "providers.json", preexisting: PREEXISTING_COPILOT_PROVIDERS },
+    { name: "settings.json", preexisting: PREEXISTING_COPILOT_SETTINGS },
+  ],
+  snapshotAdded: { wroteBaseUrl: `${CLOSED_URL}/v1` },
+  notes: COPILOT_USER_NOTES,
+  stub: "printf 'copilot 1.0.89\\n'",
+};
+const SPECS = [CODEX_SPEC, OPENCODE_SPEC, CLAUDE_SPEC, PI_SPEC, OMP_SPEC, COPILOT_SPEC];
 
 const scratch = withTestEnv("aiand-interrupted-write-", () => {});
 let fixedAssets;
@@ -224,6 +276,10 @@ function environment(paths) {
     AIAND_TEST_INTERRUPT_WRITE: undefined,
     CLAUDE_CONFIG_DIR: undefined,
     CODEX_HOME: undefined,
+    COPILOT_HOME: undefined,
+    COPILOT_PROVIDERS_CONFIG: undefined,
+    COPILOT_MODEL: undefined,
+    COPILOT_OFFLINE: undefined,
     CI: "1",
     CLAUDECODE: undefined,
     OMP_PROFILE: undefined,
@@ -307,9 +363,9 @@ async function resetFixture(root, spec, verb) {
     `${JSON.stringify(
       {
         createdAt: CREATED_AT,
-        // Keep custom-gateway OMP routing recognizable after models.yml publishes
+        // Keep custom-gateway routing recognizable after the routing file publishes
         // and before this on's added.json replaces the prior publication record.
-        ...(spec.id === "omp" ? { added: { wroteBaseUrl: `${CLOSED_URL}/v1` } } : {}),
+        ...(spec.snapshotAdded ? { added: spec.snapshotAdded } : {}),
         files: paths.managedFiles.map((file) => ({
           path: file.path,
           backupPath: file.backupPath,
@@ -710,6 +766,15 @@ async function recordControl(root, spec, verb) {
         final.files.get(normalized(root, file.path)),
         Buffer.from(file.preexisting),
         `Oh My Pi uninterrupted off restores exact pre-existing ${file.name} bytes`,
+      );
+    }
+  }
+  if (spec.id === "copilot" && verb === "off") {
+    for (const file of paths.managedFiles) {
+      assertGeneration(
+        final.files.get(normalized(root, file.path)),
+        Buffer.from(file.preexisting),
+        `GitHub Copilot uninterrupted off restores exact pre-existing ${file.name} bytes`,
       );
     }
   }
