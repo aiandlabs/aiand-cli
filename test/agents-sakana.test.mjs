@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
@@ -178,6 +179,52 @@ sessionTest("Sakana never creates or reads a persistent home in a Git work tree"
   }
 });
 
+sessionTest("Sakana checks the skills directory and its parents for a Git repository", async () => {
+  const { env } = fixture();
+  const home = env.SAKANA_HOME;
+  const repo = join(dirname(home), "project");
+  mkdirSync(join(repo, ".git"), { recursive: true });
+  mkdirSync(join(repo, "shared"));
+  mkdirSync(home);
+  const skills = join(home, "skills");
+  const input = { catalog: [catalogModel("one")], apiKey: FAKE_API_KEY };
+  await withEnv(env, async () => {
+    for (const target of ["../project/shared", "../project/missing", repo]) {
+      symlinkSync(target, skills);
+      await assert.rejects(sakanaAdapter.sessionLaunch(input), /skills.*git repository/i);
+      unlinkSync(skills);
+    }
+    mkdirSync(skills);
+    writeFileSync(join(skills, ".git"), "gitdir: ../worktree");
+    await assert.rejects(sakanaAdapter.sessionLaunch(input), /skills.*git repository/i);
+  });
+});
+
+sessionTest("Sakana uses the checked personal skills directory for the session", async () => {
+  const { env } = fixture();
+  const home = env.SAKANA_HOME;
+  const personal = join(dirname(home), "personal");
+  mkdirSync(join(personal, "demo"), { recursive: true });
+  const file = join("demo", "SKILL.md");
+  writeFileSync(join(personal, file), "demo");
+  mkdirSync(home);
+  const skills = join(home, "skills");
+  symlinkSync("../personal", skills);
+  await withEnv(env, async () => {
+    const session = await sakanaAdapter.sessionLaunch({
+      catalog: [catalogModel("one")],
+      apiKey: FAKE_API_KEY,
+    });
+    try {
+      unlinkSync(skills);
+      assert.equal(readFileSync(join(session.env.SAKANA_HOME, "skills", file), "utf8"), "demo");
+    } finally {
+      await session.cleanup();
+    }
+    assert.equal(readFileSync(join(personal, file), "utf8"), "demo");
+  });
+});
+
 sessionTest("a first launch can create a linked state file outside Git", async () => {
   const { env } = fixture();
   const home = env.SAKANA_HOME;
@@ -187,6 +234,7 @@ sessionTest("a first launch can create a linked state file outside Git", async (
   // A link to missing optional settings behaves like an absent file.
   symlinkSync("missing/providers.json", join(home, "providers.json"));
   symlinkSync("missing/config.toml", join(home, "config.toml"));
+  symlinkSync("missing/skills", join(home, "skills"));
   symlinkSync("../state/trust.json", join(home, "trust"));
   symlinkSync("trust", join(home, "trusted_repos.json"));
   await withEnv(env, async () => {
@@ -196,6 +244,7 @@ sessionTest("a first launch can create a linked state file outside Git", async (
     });
     try {
       assert.equal(existsSync(join(launch.env.SAKANA_HOME, "config.toml")), false);
+      assert.equal(existsSync(join(launch.env.SAKANA_HOME, "skills")), false);
       writeFileSync(join(launch.env.SAKANA_HOME, "trusted_repos.json"), "[]");
       assert.equal(readFileSync(join(state, "trust.json"), "utf8"), "[]");
     } finally {
@@ -208,12 +257,34 @@ sessionTest("Sakana reports circular links and missing parent directories", asyn
   const { env } = fixture();
   mkdirSync(env.SAKANA_HOME);
   const input = { catalog: [catalogModel("one")], apiKey: FAKE_API_KEY };
-  for (const target of ["sessions.db", "missing/sessions.db"]) {
+  for (const [name, target] of [
+    ["sessions.db", "sessions.db"],
+    ["sessions.db", "missing/sessions.db"],
+    ["skills", "skills"],
+  ]) {
     const dir = mkdtempSync(join(env.SAKANA_HOME, "case-"));
-    symlinkSync(target, join(dir, "sessions.db"));
+    symlinkSync(target, join(dir, name));
     await withEnv({ ...env, SAKANA_HOME: dir }, async () => {
       await assert.rejects(sakanaAdapter.sessionLaunch(input), /cannot resolve the symbolic link/i);
     });
+  }
+});
+
+test("inaccessible linked skills give a normal CLI error", {
+  skip: process.platform === "win32" || process.getuid?.() === 0,
+}, async () => {
+  const { env } = fixture();
+  seedCatalogCache(env.AIAND_CONFIG_DIR);
+  mkdirSync(env.SAKANA_HOME);
+  const parent = join(env.SAKANA_HOME, "private");
+  mkdirSync(parent, { mode: 0o000 });
+  try {
+    symlinkSync("private/personal", join(env.SAKANA_HOME, "skills"));
+    const result = await runCli(["sakana"], { env: cliEnv(env) });
+    assert.equal(result.code, 1, result.stderr);
+    assert.match(result.stderr, /skills.*permission denied/i);
+  } finally {
+    chmodSync(parent, 0o700);
   }
 });
 

@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import { mkdir, symlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -146,9 +145,10 @@ export const sakanaAdapter: AgentAdapter = {
     const interactive = sessionMode(args) === "interactive";
     if (interactive) checkPicker(input);
     const model = input.model ?? resolveDefault(input.catalog, input.profileModel);
-    const home = await persistentHome(
+    const persistent = await persistentHome(
       resolve(process.env.SAKANA_HOME || join(agentHome(), ".sakana")),
     );
+    const home = persistent?.home;
     const stripEnv = home ? await providerKeys(home) : [];
     // AIAND_HOME and temporary sessions can both hide the native provider
     // list. Keep its keys out of tools even when we use no saved settings.
@@ -177,8 +177,7 @@ export const sakanaAdapter: AgentAdapter = {
         for (const name of SESSION_FILES) {
           await symlink(join(home, name), join(overlay.dir, name));
         }
-        const skills = join(home, "skills");
-        if (existsSync(skills)) await symlink(skills, join(overlay.dir, "skills"));
+        if (persistent.skills) await symlink(persistent.skills, join(overlay.dir, "skills"));
       }
       if (interactive && isInteractive() && process.platform === "darwin") {
         printNotes([

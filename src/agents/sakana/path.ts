@@ -69,21 +69,23 @@ export async function withLaunchPath(args: string[], launch: () => Promise<void>
 
 export const SESSION_FILES = ["sessions.db", "trusted_repos.json"];
 
+function unresolvedLink(file: string): CliError {
+  return new CliError(
+    msg(
+      `Cannot resolve the symbolic link at ${file}. Check for a loop or a missing directory.`,
+      `${file} のシンボリックリンクを解決できません。循環参照や存在しないディレクトリがないか確認してください。`,
+    ),
+  );
+}
+
 // A linked state file may not exist until the first session. Resolve each
 // link's parent so we can check where Sakana will create the file.
 async function linkedTarget(file: string, optional: boolean): Promise<string | undefined> {
-  const unresolved = () =>
-    new CliError(
-      msg(
-        `Cannot resolve the symbolic link at ${file}. Check for a loop or a missing directory.`,
-        `${file} のシンボリックリンクを解決できません。循環参照や存在しないディレクトリがないか確認してください。`,
-      ),
-    );
   let path = file;
   try {
     const seen = new Set<string>();
     while (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
-      if (seen.has(path)) throw unresolved();
+      if (seen.has(path)) throw unresolvedLink(file);
       seen.add(path);
       const link = await readlink(path);
       // Let the filesystem resolve ".." after following directory links.
@@ -95,15 +97,41 @@ async function linkedTarget(file: string, optional: boolean): Promise<string | u
     // The settings readers treat missing files as empty. Only session
     // files need an existing directory for Sakana to write into.
     if (code === "ENOENT" && optional) return undefined;
-    if (code === "ENOENT" || code === "ELOOP") throw unresolved();
+    if (code === "ENOENT" || code === "ELOOP") throw unresolvedLink(file);
     throw fsCliError(file, error) ?? error;
   }
   return path === file ? undefined : path;
 }
 
+// Use the directory we checked even if the user's skills link changes.
+// A dangling link is optional, but its destination must also be outside Git.
+async function skillsDirectory(home: string): Promise<string | undefined> {
+  const dir = join(home, "skills");
+  let skills: string | undefined;
+  try {
+    skills = await realpath(dir);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ELOOP") throw unresolvedLink(dir);
+    if (code !== "ENOENT") throw fsCliError(dir, error) ?? error;
+  }
+  const target = skills ?? (await linkedTarget(dir, true));
+  if (target && (await gitWorkTreeFor(target, { directory: true }))) {
+    throw new CliError(
+      msg(
+        "Sakana Code cannot use a skills directory inside a Git repository. Keep SAKANA_HOME/skills outside the repository.",
+        "Git リポジトリ内のスキルディレクトリは使えません。SAKANA_HOME/skills をリポジトリの外に置いてください。",
+      ),
+    );
+  }
+  return skills;
+}
+
 // Check both homes before creating or reading files. A linked file can
 // land in a different work tree, so check its destination separately.
-export async function persistentHome(home: string): Promise<string | undefined> {
+export async function persistentHome(
+  home: string,
+): Promise<{ home: string; skills?: string } | undefined> {
   if (await gitWorkTreeFor(tmpdir(), { directory: true })) {
     throw new CliError(
       msg(
@@ -134,5 +162,5 @@ export async function persistentHome(home: string): Promise<string | undefined> 
       );
     }
   }
-  return home;
+  return { home, skills: await skillsDirectory(home) };
 }

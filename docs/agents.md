@@ -615,8 +615,9 @@ profile or environment key, endpoint, directory and permission flags.
 Plain `sakana resume` uses your usual provider.
 
 Use `aiand sakana -- --help` or `aiand sakana -- --version` for Sakana's
-own help or version without signing in. Keep `SAKANA_HOME`, its session files
-and your temporary directory outside Git repositories. If a new home would
+own help or version without signing in. Keep `SAKANA_HOME`, its session files,
+its `skills` directory and your temporary directory outside Git repositories.
+This includes the targets of symbolic links. If a new home would
 be created inside a repository, Sakana uses temporary storage and forgets
 session names and project trust on exit. An existing home inside a repository
 blocks launch. The session omits tool and middleware manifest lists.
