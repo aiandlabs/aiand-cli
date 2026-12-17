@@ -152,6 +152,8 @@ export type AgentAdapter = {
   withLaunchPath?(args: string[], launch: () => Promise<void>): Promise<void>;
   // ^ Restrict PATH before binary detection and credential lookup.
   infoFlags?: readonly string[]; // standalone native help/version flags that need no session
+  /** Check the policy-filtered catalog before starting the native program. */
+  validateSessionCatalog?(catalog: Model[]): void;
   sessionLaunch?(input: SessionLaunchInput): Promise<SessionLaunch>;
   openExtras?(input: {
     args: string[];

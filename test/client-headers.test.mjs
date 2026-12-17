@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import test from "node:test";
+import { refreshOnce } from "../dist/api/refresh-lock.js";
 import { withEnv, withFetch, withTestEnv } from "./helpers.mjs";
 
 withTestEnv("aiand-client-headers-", (dir) => {
@@ -174,6 +175,63 @@ test("two overlapping 401s send exactly one refresh_token grant", async () => {
       },
     ),
   );
+});
+
+test("if the session waiting for the refresh lock exits, remaining callers refresh once", async () => {
+  const controller = new AbortController();
+  const login = { token: "renewed", credential: { access_token: "renewed" } };
+  let rotations = 0;
+  const rotate = async () => {
+    rotations++;
+    return login;
+  };
+  const closing = refreshOnce(
+    "waiting",
+    async () => assert.fail("session closed"),
+    controller.signal,
+  );
+  const first = refreshOnce("waiting", rotate);
+  const second = refreshOnce("waiting", rotate, new AbortController().signal);
+  controller.abort();
+  await Promise.all([
+    assert.rejects(closing, { name: "AbortError" }),
+    first.then((result) => assert.equal(result, login)),
+    second.then((result) => assert.equal(result, login)),
+  ]);
+  assert.equal(rotations, 1);
+});
+
+test("a session can stop waiting for another caller without interrupting its refresh", {
+  timeout: 5000,
+}, async () => {
+  const controller = new AbortController();
+  const ready = Promise.withResolvers();
+  const active = refreshOnce("joining", () => ready.promise);
+  const duplicate = async () => assert.fail("already refreshing");
+  const joining = refreshOnce("joining", duplicate, controller.signal);
+  const remaining = refreshOnce("joining", duplicate, new AbortController().signal);
+  controller.abort();
+  try {
+    await assert.rejects(joining, { name: "AbortError" });
+  } finally {
+    ready.resolve({ token: "renewed", credential: { access_token: "renewed" } });
+  }
+  assert.equal(await remaining, await active);
+});
+
+test("a failed refresh is shared even if its session closes during the grant", async () => {
+  const controller = new AbortController();
+  const failure = new Error("try again later");
+  const active = refreshOnce(
+    "failure",
+    async () => {
+      controller.abort();
+      throw failure;
+    },
+    controller.signal,
+  );
+  const joining = refreshOnce("failure", async () => assert.fail("must not retry a failed grant"));
+  await Promise.all([assert.rejects(active, failure), assert.rejects(joining, failure)]);
 });
 
 test("an expiring key another process already rotated is reused, not rotated again", async () => {

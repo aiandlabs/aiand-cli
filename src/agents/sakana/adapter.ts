@@ -6,7 +6,7 @@ import { msg } from "../../cli/i18n.js";
 import { printNotes, safeLine } from "../../cli/output.js";
 import { isInteractive } from "../../cli/prompt.js";
 import { agentHome } from "../../config.js";
-import { resolveDefault } from "../catalog.js";
+import { printableModelId, resolveDefault, supportsToolCalling } from "../catalog.js";
 import { detectBinary } from "../detect.js";
 import { takeFlagValues } from "../launch.js";
 import { asObject, createSessionOverlay, readJsoncObject } from "../managed-file.js";
@@ -24,6 +24,21 @@ import { copySharedSkills } from "./skills.js";
 import { sakanaTempDir } from "./temp.js";
 
 const SESSION_TOKEN = "AIAND_SAKANA_SESSION_TOKEN";
+
+// Sakana trims IDs when looking up overrides. Never turn a malformed ID
+// into another model's name or send an invisible choice to the picker.
+function selectable(model: Model): boolean {
+  const id = model?.id;
+  return (
+    typeof id === "string" &&
+    id.length > 0 &&
+    id === id.trim() &&
+    printableModelId(id) &&
+    !/\p{Default_Ignorable_Code_Point}/u.test(id) &&
+    Array.isArray(model.capabilities) &&
+    supportsToolCalling(model)
+  );
+}
 
 // Sakana picks the first effort unless the user chooses one. Each model
 // advertises its own set, and some have no reasoning parameter at all.
@@ -133,7 +148,7 @@ export const sakanaAdapter: AgentAdapter = {
   },
   detect: () => detectBinary("sakana"),
   // Terminal auto-resume would relaunch plain sakana without this provider.
-  shadowEnv: ["OSC7577_TOKEN", "SAKANA_API_KEY", SESSION_TOKEN],
+  shadowEnv: ["OSC7577_TOKEN", "SAKANA_API_KEY", "SAKANA_MODEL", SESSION_TOKEN],
   launcherOnly: true,
   openLaunchesSession: true,
   withLaunchPath,
@@ -150,10 +165,31 @@ export const sakanaAdapter: AgentAdapter = {
     );
   },
   disable: async () => undefined,
+  validateSessionCatalog(catalog) {
+    if (!catalog.some(selectable)) {
+      throw new CliError(
+        msg(
+          "No coding models are available for Sakana Code.",
+          "Sakana Code で利用できるコーディングモデルがありません。",
+        ),
+      );
+    }
+  },
   async sessionLaunch(input) {
     const args = input.args ?? [];
     const interactive = sessionMode(args) === "interactive";
-    const model = input.model ?? resolveDefault(input.catalog, input.profileModel);
+    // Keep the provider file, picker and forwarded requests in agreement.
+    const catalog = input.catalog.filter(selectable);
+    if (input.model !== undefined && !catalog.some(({ id }) => id === input.model)) {
+      throw new CliError(
+        msg(
+          "Choose a model from the Sakana session's model list.",
+          "Sakana セッションのモデル一覧からモデルを選択してください。",
+        ),
+      );
+    }
+    const model =
+      input.model ?? (catalog.length ? resolveDefault(catalog, input.profileModel) : undefined);
     const requested = resolve(process.env.SAKANA_HOME || join(agentHome(), ".sakana"));
     const temp = await sakanaTempDir();
     const home = await checkedHome(requested, temp.root);
@@ -174,7 +210,7 @@ export const sakanaAdapter: AgentAdapter = {
       stripEnv.push(...(await providerKeys(nativeHome)));
     }
     const config = home ? await sessionConfig(home) : "";
-    const server = await startSakanaServer(input);
+    const server = await startSakanaServer({ catalog, gatewayRequest: input.gatewayRequest });
     let removeOverlay: (() => Promise<void>) | undefined;
     async function closeSession() {
       server.close();
@@ -185,7 +221,7 @@ export const sakanaAdapter: AgentAdapter = {
         temp.prefix,
         {
           "providers.json": JSON.stringify({
-            providers: [provider(input.catalog, server.baseUrl)],
+            providers: [provider(catalog, server.baseUrl)],
           }),
           ...(config ? { "config.toml": config } : {}),
         },
@@ -222,7 +258,7 @@ export const sakanaAdapter: AgentAdapter = {
         env: {
           TMPDIR: temp.root,
           SAKANA_HOME: overlay.dir,
-          SAKANA_MODEL: model,
+          ...(model ? { SAKANA_MODEL: model } : {}),
           SAKANA_BASE_URL: server.baseUrl,
           [SESSION_TOKEN]: server.token,
           ...bypassProxy(stripEnv),

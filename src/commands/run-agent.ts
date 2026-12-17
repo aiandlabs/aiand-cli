@@ -306,6 +306,8 @@ async function launchSession(
     validateAllowedCatalogModel(servedCatalog, models.fastModel, "--fast-model");
   }
 
+  adapter.validateSessionCatalog?.(catalog);
+
   // A session killed before its cleanup leaves its key in tmp. Sweeping
   // here, where overlays are made, keeps that cost off every other command
   // (Codex runs `aiand key export` on each request). Only a day-old overlay

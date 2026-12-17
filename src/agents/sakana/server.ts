@@ -41,6 +41,18 @@ export async function startSakanaServer({
   const models = JSON.stringify({ object: "list", data: catalog });
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const hosts = req.headersDistinct.host;
+    if (hosts?.length !== 1 || hosts[0] !== `${HOST}:${req.socket.localPort}`) {
+      return fail(res, 400, "Invalid Sakana session address.");
+    }
+    // Only the native client uses this listener. It never sends an Origin
+    // or browser fetch metadata, even when it runs behind a corporate proxy.
+    if (
+      req.headers.origin !== undefined ||
+      Object.keys(req.headers).some((name) => name.startsWith("sec-fetch-"))
+    ) {
+      return fail(res, 403, "Browser requests are not supported by this session.");
+    }
     if (req.headers.authorization !== `Bearer ${token}`) {
       return fail(res, 401, "Invalid Sakana session token.");
     }

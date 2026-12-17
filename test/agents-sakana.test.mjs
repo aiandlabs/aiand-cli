@@ -36,6 +36,7 @@ import {
   withMockGateway,
   withTestEnv,
 } from "./helpers.mjs";
+import { sakanaRequest } from "./sakana-request.mjs";
 
 const sakanaStub = 'exec node "$STUB_PATH" "$@"';
 const box = withTestEnv("aiand-sakana-test-", (dir) => {
@@ -48,18 +49,19 @@ const box = withTestEnv("aiand-sakana-test-", (dir) => {
 import {execFileSync} from "node:child_process";
 import {readFileSync, writeFileSync} from "node:fs";
 import {join} from "node:path";
+import {sakanaRequest} from ${JSON.stringify(new URL("./sakana-request.mjs", import.meta.url).href)};
 const env = process.env;
 const home = env.SAKANA_HOME;
 const config = env.AIAND_AGENT_SESSION ? readFileSync(join(home, "providers.json"), "utf8") : undefined;
 const provider = config && JSON.parse(config).providers[0];
 const token = provider && env[provider.env_keys.api_key];
-const models = provider && await fetch(provider.base_url + "/models", {
+const models = provider && await sakanaRequest(provider.base_url + "/models", {
   headers: { authorization: "Bearer " + token }
 }).then(res => res.json());
 const answers = [];
 if (env.TEST_PROMPTS) {
   for (const input of ["first", "second"]) {
-    const response = await fetch(provider.base_url + "/responses", {
+    const response = await sakanaRequest(provider.base_url + "/responses", {
       method: "POST",
       headers: { authorization: "Bearer " + token, "content-type": "application/json" },
       body: JSON.stringify({model: env.SAKANA_MODEL, input, stream: true}),
@@ -760,6 +762,65 @@ sessionTest("Sakana picker efforts are plain labels with the published default f
   assert.deepEqual(overrides.one.reasoning_efforts, ["high", "low", "max"]);
   assert.deepEqual(overrides.two.reasoning_efforts, []);
 });
+
+sessionTest(
+  "Sakana uses the same plain model IDs for settings, selection and requests",
+  async () => {
+    const { env } = fixture();
+    const invalid = [
+      " two ",
+      "line\nbreak",
+      "one\u2028two",
+      "other\u202e",
+      "one\u001b[0m",
+      "\u200b",
+      "\u034f",
+      "\ud800",
+    ];
+    const excluded = [
+      ...invalid.map((id) => catalogModel(id)),
+      catalogModel("audio", { capabilities: ["audio"] }),
+    ];
+    const input = {
+      profileModel: invalid[0],
+      apiKey: FAKE_API_KEY,
+      gatewayRequest: async () => new Response("ok"),
+    };
+    await withEnv(env, async () => {
+      for (const expected of [["one", "two"], []]) {
+        const catalog = [...excluded, ...expected.map((id) => catalogModel(id))];
+        const session = await sakanaAdapter.sessionLaunch({ ...input, catalog });
+        try {
+          const { SAKANA_HOME, SAKANA_MODEL, SAKANA_BASE_URL, AIAND_SAKANA_SESSION_TOKEN } =
+            session.env;
+          assert.equal(SAKANA_MODEL, expected[0]);
+          const { providers } = JSON.parse(
+            readFileSync(join(SAKANA_HOME, "providers.json"), "utf8"),
+          );
+          assert.deepEqual(Object.keys(providers[0].model_override), expected);
+          const headers = { authorization: `Bearer ${AIAND_SAKANA_SESSION_TOKEN}` };
+          const models = await sakanaRequest(`${SAKANA_BASE_URL}/models`, { headers });
+          assert.deepEqual(
+            (await models.json()).data.map((entry) => entry.id),
+            expected,
+          );
+          const denied = await sakanaRequest(`${SAKANA_BASE_URL}/responses`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ model: "audio" }),
+          });
+          assert.equal(denied.status, 403);
+        } finally {
+          await session.cleanup();
+        }
+        await assert.rejects(
+          sakanaAdapter.sessionLaunch({ ...input, catalog, model: invalid[0] }),
+          /model/i,
+        );
+      }
+    });
+  },
+);
 
 sessionTest("Sakana keeps the profile default and skills separate from saved picks", async () => {
   const { env } = fixture();
@@ -1479,6 +1540,17 @@ sessionTest("bad models, missing offline data and account commands block launch"
   const cli = (...args) => runCli(["sakana", ...args], { env: cliEnv(env) });
   seedCatalogCache(env.AIAND_CONFIG_DIR, { skipScoped: true });
   assert.match((await cli()).stderr, /Could not reach the gateway/);
+  for (const models of [
+    [],
+    [catalogModel("audio", { capabilities: ["audio"] })],
+    [catalogModel("\u200b"), catalogModel("\u034f"), catalogModel(" padded ")],
+  ]) {
+    seedCatalogCache(env.AIAND_CONFIG_DIR, { models });
+    const result = await cli();
+    assert.equal(result.code, 1);
+    assert.match(result.stderr, /no coding models|catalog is empty/i);
+    assert.equal(existsSync(capture), false);
+  }
   seedCatalogCache(env.AIAND_CONFIG_DIR);
   assert.notEqual((await cli("--model", "missing")).code, 0);
   for (const command of ["install", "update", "login", "logout", "module"]) {
