@@ -493,7 +493,9 @@ async function disable(input: DisableInput = {}): Promise<DisableResult> {
     return { stripped: false };
   }
   const pinned = pinnedProfile(keys);
-  if (input.loggingOut && pinned && pinned !== input.loggingOut) return { stripped: false };
+  if (input.loggingOut && (pinned ?? loadConfig().profile) !== input.loggingOut) {
+    return { stripped: false };
+  }
   const notes: string[] = [];
   const recorded = added?.codexOwned === undefined ? null : new Set(added.codexOwned.split("\n"));
   const edited: string[] = [];

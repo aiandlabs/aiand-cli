@@ -10,6 +10,7 @@ import {
   enableInput as baseEnableInput,
   catalogModel,
   hermeticPath,
+  withEnv,
   withTestEnv,
 } from "./helpers.mjs";
 
@@ -427,6 +428,21 @@ describe("codex on, the profile's own shapes", () => {
     assert.equal(existsSync(profilePath()), true);
     assert.equal((await codexAdapter.disable({ loggingOut: "work" })).stripped, true);
     assert.equal(existsSync(profilePath()), false);
+  });
+
+  test("logging out another profile leaves an unpinned profile that follows the active profile alone", async () => {
+    const isolatedConfig = join(process.env.AIAND_CONFIG_DIR, "unpinned-logout");
+    await withEnv({ AIAND_CONFIG_DIR: isolatedConfig }, async () => {
+      const config = await import("../dist/config.js");
+      await config.saveConfig({ profile: "work", profiles: { default: {}, work: {} } });
+      await codexAdapter.enable(enableInput({ profileName: "work" }));
+      assert.match(readProfile(), authArgsPattern("--for", "https://api.aiand.com"));
+
+      assert.equal((await codexAdapter.disable({ loggingOut: "default" })).stripped, false);
+      assert.equal(existsSync(profilePath()), true);
+      assert.equal((await codexAdapter.disable({ loggingOut: "work" })).stripped, true);
+      assert.equal(existsSync(profilePath()), false);
+    });
   });
 
   test("a header with a trailing comment is not written twice", async () => {
