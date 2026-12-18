@@ -11,6 +11,8 @@ prices, and shows your requests and usage.
 
 Guide: [docs.aiand.com/cli](https://docs.aiand.com/cli/) · Overview: [code.aiand.com](https://code.aiand.com/)
 
+**Shared memory pilot (PR checkout):** Try a handoff between OpenCode sessions and inspect the saved decision in the local Hindsight dashboard. [Set up the pilot](experiments/memories/README.md#start) · [Open the dashboard](experiments/memories/README.md#open-the-dashboard).
+
 ## Quick start
 
 1. **Install.** Prebuilt installers need no Node.js; installing via npm requires Node.js 22.21 or newer.
