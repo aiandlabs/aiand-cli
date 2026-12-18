@@ -32,6 +32,7 @@ import type {
   ProbeResult,
   RefreshModelsInput,
 } from "../types.js";
+import { piKeyExportGuardPath, requirePiKeyExportGuardPath } from "./guard-path.js";
 import { OFF_AGENT_LOCK_WAIT_MS, withAgentConfigLock } from "./lock.js";
 import {
   aiandProvider,
@@ -253,20 +254,19 @@ export function createPiFamily(spec: PiFamilySpec): PiFamilyCore {
       settingsText = jsoncSet(settingsText, ["defaultProvider"], PI_PROVIDER_ID);
       settingsText = jsoncSet(settingsText, ["defaultModel"], input.model);
     }
-    // Load the packaged tool_call guard too. Validate it after all in-memory
-    // settings edits but before the first write, exactly like the file reads.
-    let keyExportGuard: { text: string; added: boolean };
+    // Validate settings JSON in memory before the first write, so a broken
+    // settings.json never leaves auth.json half-wired.
     try {
-      keyExportGuard = withPiKeyExportGuard(settingsText);
+      withPiKeyExportGuard(settingsText, piKeyExportGuardPath());
     } catch (error) {
       if (error instanceof SyntaxError) {
         throw notValidJsonError(paths.settings, INVALID_CONFIG_HINT);
       }
       throw error;
     }
-    settingsText = keyExportGuard.text;
-    const telemetryOff = withInstallTelemetryOff(settingsText);
-    settingsText = telemetryOff.text;
+
+    // No guard file means nothing stops Pi's tools reading the key: refuse before any write.
+    const guardPath = await requirePiKeyExportGuardPath(label);
     // Re-on keeps the first recorded modes. Auth stays 0600 while our key lives there; off restores
     // its prior mode, and a file created by on never becomes a world-readable stray.
     const previousModelsMode =
@@ -280,11 +280,15 @@ export function createPiFamily(spec: PiFamilySpec): PiFamilyCore {
     // refusal (a key file inside a git repo) leaves nothing half-wired.
     await writeKeyFile(paths.auth, authText, { mode: PRIVATE_FILE_MODE, agentId: id });
     if (authText === raw.auth) await chmod(paths.auth, PRIVATE_FILE_MODE);
+    const keyExportGuard = withPiKeyExportGuard(settingsText, guardPath);
+    const telemetryOff = withInstallTelemetryOff(keyExportGuard.text);
+    settingsText = telemetryOff.text;
     await writeFileAtomic(paths.models, modelsText, { mode: previousModelsMode });
     await writeFileAtomic(paths.settings, settingsText, { mode: previousSettingsMode });
     // The record tells off what to hand back. The key literal never appears.
     await recordAddedState(id, {
       addedKeyExportGuard: prior?.addedKeyExportGuard ?? keyExportGuard.added,
+      wroteKeyExportGuardPath: keyExportGuard.added ? guardPath : prior?.wroteKeyExportGuardPath,
       // A key this run wrote is ours even if an earlier on found the user's
       // own: they deleted it since, so off must take it back out.
       addedInstallTelemetryOff: telemetryOff.added || (prior?.addedInstallTelemetryOff ?? false),

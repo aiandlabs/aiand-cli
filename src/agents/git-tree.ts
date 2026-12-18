@@ -1,5 +1,4 @@
-import { existsSync } from "node:fs";
-import { readdir, readFile, realpath, stat } from "node:fs/promises";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 
 import { agentHome, pathIsInside } from "../fsutil.js";
@@ -11,17 +10,21 @@ import { agentHome, pathIsInside } from "../fsutil.js";
  * instead (or, for yadm and vcsh, in their own directories), and what it tracks is named by its own `core.worktree`, or, when
  * the work tree only ever rides on the command line, implied by an `index`
  * file: a bare repository has none until something is added through an
- * external work tree.
+ * external work tree. Synchronous, so the Codex launcher check (which
+ * decides what Codex's config bakes) can use it as well as the key-file guard.
  */
 
 /** A git directory, by what git itself needs to see: HEAD, objects/ and refs/. */
-async function isGitDir(dir: string): Promise<boolean> {
+function isGitDir(dir: string): boolean {
   if (!existsSync(join(dir, "HEAD"))) return false;
-  const [objects, refs] = await Promise.all([
-    stat(join(dir, "objects")).catch(() => null),
-    stat(join(dir, "refs")).catch(() => null),
-  ]);
-  return objects?.isDirectory() === true && refs?.isDirectory() === true;
+  const isDir = (path: string): boolean => {
+    try {
+      return statSync(path).isDirectory();
+    } catch {
+      return false;
+    }
+  };
+  return isDir(join(dir, "objects")) && isDir(join(dir, "refs"));
 }
 
 /** `core.worktree` from a git config file's text, unquoted; undefined when unset. */
@@ -41,7 +44,7 @@ function coreWorktree(config: string): string | undefined {
   return found;
 }
 
-async function resolveWorktree(gitDir: string, config: string): Promise<string | null> {
+function resolveWorktree(gitDir: string, config: string): string | null {
   const declared = coreWorktree(config);
   let tree: string;
   if (declared !== undefined) {
@@ -52,12 +55,24 @@ async function resolveWorktree(gitDir: string, config: string): Promise<string |
   } else {
     return null;
   }
-  return realpath(tree).catch(() => resolve(tree));
+  try {
+    return realpathSync(tree);
+  } catch {
+    return resolve(tree);
+  }
 }
 
 /** Directories in `dir` named `*.git` (vcsh keeps one repository per name); none when unreadable. */
-async function bareReposIn(dir: string): Promise<string[]> {
-  const names = await readdir(dir).catch(() => [] as string[]);
+function readNames(dir: string): string[] {
+  try {
+    return readdirSync(dir);
+  } catch {
+    return [];
+  }
+}
+
+function bareReposIn(dir: string): string[] {
+  const names = readNames(dir);
   return names.filter((name) => name.endsWith(".git")).map((name) => join(dir, name));
 }
 
@@ -68,7 +83,7 @@ async function bareReposIn(dir: string): Promise<string[]> {
  * `vcsh/repo.d` in the config dir. Both set `core.worktree` to HOME, so the
  * walk up from a config file never meets a `.git` for them either.
  */
-async function managerRepos(home: string): Promise<string[]> {
+function managerRepos(home: string): string[] {
   const absolute = (value: string | undefined): string | null =>
     value && isAbsolute(value) ? value : null;
   const dataDirs = [join(home, ".local", "share"), absolute(process.env.XDG_DATA_HOME)];
@@ -79,7 +94,7 @@ async function managerRepos(home: string): Promise<string[]> {
   for (const dir of dataDirs) if (dir !== null) found.add(join(dir, "yadm", "repo.git"));
   for (const dir of configDirs) {
     if (dir === null) continue;
-    for (const repo of await bareReposIn(join(dir, "vcsh", "repo.d"))) found.add(repo);
+    for (const repo of bareReposIn(join(dir, "vcsh", "repo.d"))) found.add(repo);
   }
   return [...found];
 }
@@ -91,14 +106,16 @@ async function managerRepos(home: string): Promise<string[]> {
  * cloned repository can plant, and git could not be pointed at these
  * repositories without already knowing where they are.
  */
-export async function dotfilesRepoFor(real: string): Promise<string | null> {
+export function dotfilesRepoFor(real: string): string | null {
   const home = agentHome();
-  const inHome = await readdir(home).catch(() => [] as string[]);
-  const candidates = [...inHome.map((name) => join(home, name)), ...(await managerRepos(home))];
+  const candidates = [...readNames(home).map((name) => join(home, name)), ...managerRepos(home)];
   for (const gitDir of candidates) {
-    if (!(await isGitDir(gitDir))) continue;
-    const config = await readFile(join(gitDir, "config"), "utf8").catch(() => "");
-    const tree = await resolveWorktree(gitDir, config);
+    if (!isGitDir(gitDir)) continue;
+    let config = "";
+    try {
+      config = readFileSync(join(gitDir, "config"), "utf8");
+    } catch {}
+    const tree = resolveWorktree(gitDir, config);
     if (tree !== null && pathIsInside(tree, real)) return gitDir;
   }
   return null;

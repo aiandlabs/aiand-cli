@@ -487,7 +487,7 @@ export async function gitWorkTreeFor(path: string): Promise<{ real: string; repo
     if (parent === dir) break;
     dir = parent;
   }
-  const bare = await dotfilesRepoFor(real);
+  const bare = dotfilesRepoFor(real);
   return bare === null ? null : { real, repo: bare };
 }
 

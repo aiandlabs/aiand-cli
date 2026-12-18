@@ -1,6 +1,5 @@
 import { unlink } from "node:fs/promises";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import type { Model } from "../../api/models.js";
 import { CliError } from "../../cli/errors.js";
 import {
@@ -16,7 +15,7 @@ import {
 } from "../../config.js";
 import { existingFileMode } from "../../fsutil.js";
 import { resolveDefault } from "../catalog.js";
-import { detectBinary, findOnPath } from "../detect.js";
+import { detectBinary } from "../detect.js";
 import { readTextIfExists } from "../managed-file.js";
 import {
   clearAddedState,
@@ -39,6 +38,13 @@ import type {
 } from "../types.js";
 import { CODEX_ALL_FEATURE_KEYS, codexFeatures } from "./features.js";
 import {
+  AUTH_COMMAND,
+  authArguments,
+  resolveAuthLauncher,
+  resolveSessionAuthLauncher,
+  spawnableByCodex,
+} from "./launcher.js";
+import {
   logicalLines,
   readKeys,
   renderInline,
@@ -54,8 +60,6 @@ const PROFILE = "aiand";
 const PROVIDER_ID = "aiand";
 const PROVIDER_TABLE = `model_providers.${PROVIDER_ID}`;
 const AUTH_TABLE = `${PROVIDER_TABLE}.auth`;
-// Also the ownership marker: --strict-config rejects unknown keys, so no marker key can be added.
-const AUTH_COMMAND = "aiand";
 const AUTH_ARGS = ["key", "export"];
 const WIRE_API = "responses";
 // ai& serves function tools only; a hosted tool fails the whole request.
@@ -97,56 +101,7 @@ function currentProfilePath(): string {
 const codexBaseUrl = (baseUrl?: string): string =>
   `${trimSlash(baseUrl ?? "") || DEFAULT_BASE_URL}/v1`;
 
-/** What Codex runs for the key: the program and the arguments that precede `key export`. */
-type AuthLauncher = { command: string; lead: string[] };
-
-/** This install's entry point (`dist/index.js`), whichever way aiand was started. */
-const AIAND_ENTRY = fileURLToPath(new URL("../../index.js", import.meta.url));
-
-/**
- * What to bake as the auth command, or null when no aiand resolves outside
- * the current directory. Windows bakes `node` and the absolute entry script:
- * the `aiand.cmd` (or npm) shim would be run by cmd.exe, which tries Codex's
- * working directory, a project repo, before PATH for the `node` it falls back
- * to, and a bare `aiand` would search that directory too (Codex also spawns
- * without a PATHEXT lookup, so it misses `aiand.cmd`). POSIX keeps the bare
- * name so a Node version switch that moves aiand keeps working; execvp
- * reaches the working directory only through a PATH entry the user wrote.
- */
-export function resolveAuthLauncher(
-  platform: NodeJS.Platform = process.platform,
-  find: (bin: string) => string | null = findOnPath,
-  node: { execPath: string; entry: string } = { execPath: process.execPath, entry: AIAND_ENTRY },
-): AuthLauncher | null {
-  if (platform === "win32") return { command: node.execPath, lead: [node.entry] };
-  return find(AUTH_COMMAND) === null ? null : { command: AUTH_COMMAND, lead: [] };
-}
-
-const spawnableByCodex = (command: unknown): boolean =>
-  process.platform !== "win32" || (typeof command === "string" && /[\\/]/.test(command));
-
-const programName = (command: unknown): string | null =>
-  typeof command === "string"
-    ? command
-        .split(/[\\/]/)
-        .at(-1)!
-        .toLowerCase()
-        .replace(/\.(?:cmd|exe|bat)$/, "")
-    : null;
-
-// `node <install>/dist/index.js`: how Windows reaches this aiand with no shim in between.
-const isNodeEntryLaunch = (command: unknown, args: unknown[]): boolean =>
-  programName(command) === "node" &&
-  typeof args[0] === "string" &&
-  args[0].replaceAll("/", "\\").toLowerCase().endsWith("\\dist\\index.js");
-
-/** The arguments after the aiand program, or undefined when this is not aiand. */
-function authArguments(auth: Record<string, unknown> | undefined): unknown[] | undefined {
-  const args = auth?.args;
-  if (!Array.isArray(args)) return undefined;
-  if (programName(auth?.command) === AUTH_COMMAND) return args;
-  return isNodeEntryLaunch(auth?.command, args) ? args.slice(1) : undefined;
-}
+export { resolveAuthLauncher, resolveSessionAuthLauncher };
 
 // `/v1/responses` rejects a level the model does not publish, so one it does is always pinned.
 function effortFor(model: Model | undefined, current?: unknown): string | undefined {
@@ -602,15 +557,16 @@ export const codexAdapter: AgentAdapter = {
   async sessionLaunch(input: SessionLaunchInput) {
     const model = input.model ?? resolveDefault(input.catalog, input.profileModel);
     const effort = effortFor(input.catalog.find((entry) => entry.id === model));
+    const launcher = resolveSessionAuthLauncher();
     const tables = ownedTables({
       model,
       effort,
       planEffort: effort,
       baseUrl: input.baseUrl,
-      // This very aiand, so the session works from npx or a checkout with no aiand on PATH.
+      // This very aiand, so the session works from npx, a checkout, or a SEA binary off PATH.
       auth: {
-        command: process.execPath,
-        args: [process.argv[1]!, ...authArgs(input.profileName, input.baseUrl)],
+        command: launcher.command,
+        args: [...launcher.lead, ...authArgs(input.profileName, input.baseUrl)],
       },
     });
     // Codex's `aiand key export` runs as its child and can only find an AIAND_API_KEY session
