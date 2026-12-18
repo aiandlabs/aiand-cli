@@ -21,12 +21,31 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import test, { describe } from "node:test";
 import { buildOfflineBundles } from "../scripts/offline-bundle.mjs";
+import { harnessEnv } from "./helpers.mjs";
 
 const root = join(import.meta.dirname, "..");
 const workflow = readFileSync(join(root, ".github", "workflows", "publish.yml"), "utf8");
+
+function workflowEnv(overrides = {}) {
+  return { ...harnessEnv(), ...overrides };
+}
+
+test("workflow environments carry the test harness without host AIAND credentials", () => {
+  const env = workflowEnv({ FIXTURE_ONLY: "yes" });
+  assert.equal(env.FIXTURE_ONLY, "yes");
+  for (const name of ["NODE_OPTIONS", "AIAND_TEST_TMPDIR", "TMPDIR", "TMP", "TEMP"]) {
+    assert.equal(env[name], process.env[name], name);
+  }
+  assert.equal(env.AIAND_API_KEY, undefined);
+  assert.equal(env.AIAND_PROFILE, undefined);
+  if (process.platform === "win32") {
+    assert.ok(env.SystemRoot);
+    assert.equal(env.SystemRoot, process.env.SystemRoot);
+  }
+});
 
 const STEP = /- name: Stage the release tarball and SHA256SUMS\n {8}run: \|\n([\s\S]*?)\n {8}env:/
   .exec(workflow)?.[1]
@@ -94,14 +113,14 @@ function packStep({ draft = null, resume = false, built = true } = {}) {
     const run = spawnSync("bash", ["-c", STEP], {
       cwd: root,
       encoding: "utf8",
-      env: {
-        PATH: `${bin}:${process.env.PATH}`,
+      env: workflowEnv({
+        PATH: [bin, process.env.PATH].join(delimiter),
         HOME: dir,
         GITHUB_REF_NAME: "v1.2.3",
         GITHUB_SHA: SHA,
         RUNNER_TEMP: join(dir, "tmp"),
         ...(resume ? { RESUME: "1" } : {}),
-      },
+      }),
     });
     const read = (path) => (existsSync(path) ? readFileSync(path, "utf8") : null);
     return {
@@ -249,12 +268,12 @@ function releaseStep({ draft, packages = PACKAGES, bundles = BUNDLES }) {
     const run = spawnSync("bash", ["-c", RELEASE_STEP], {
       cwd: root,
       encoding: "utf8",
-      env: {
-        PATH: `${bin}:${process.env.PATH}`,
+      env: workflowEnv({
+        PATH: [bin, process.env.PATH].join(delimiter),
         HOME: dir,
         GITHUB_REF_NAME: "v1.2.3",
         RUNNER_TEMP: join(dir, "tmp"),
-      },
+      }),
     });
     return {
       status: run.status,
@@ -309,7 +328,11 @@ function packagesStep(built) {
     chmodSync(join(bin, "sha256sum"), 0o755);
     const run = spawnSync("bash", ["-c", PACKAGES_STEP], {
       encoding: "utf8",
-      env: { PATH: `${bin}:${process.env.PATH}`, GITHUB_REF_NAME: "v1.2.3", RUNNER_TEMP: dir },
+      env: workflowEnv({
+        PATH: [bin, process.env.PATH].join(delimiter),
+        GITHUB_REF_NAME: "v1.2.3",
+        RUNNER_TEMP: dir,
+      }),
     });
     const read = (path) => (existsSync(path) ? readFileSync(path, "utf8") : "");
     return {
@@ -404,7 +427,11 @@ test("offline bundles build from a release directory that includes the enterpris
     chmodSync(join(bin, "sha256sum"), 0o755);
     const run = spawnSync("bash", ["-c", PACKAGES_STEP], {
       encoding: "utf8",
-      env: { PATH: `${bin}:${process.env.PATH}`, GITHUB_REF_NAME: "v1.2.3", RUNNER_TEMP: dir },
+      env: workflowEnv({
+        PATH: [bin, process.env.PATH].join(delimiter),
+        GITHUB_REF_NAME: "v1.2.3",
+        RUNNER_TEMP: dir,
+      }),
     });
     assert.equal(run.status, 0, run.stderr + run.stdout);
     const written = buildOfflineBundles(out, offline);
@@ -664,15 +691,15 @@ describe("publish-next step", () => {
       const run = spawnSync("bash", ["-c", PUBLISH_NEXT_STEP], {
         cwd: root,
         encoding: "utf8",
-        env: {
-          PATH: `${bin}:${process.env.PATH}`,
+        env: workflowEnv({
+          PATH: [bin, process.env.PATH].join(delimiter),
           HOME: dir,
           RUNNER_TEMP: join(dir, "tmp"),
           GITHUB_OUTPUT: output,
           VERSION: version,
           TGZ: tgz,
           REPO_PRIVATE: repoPrivate ? "true" : "false",
-        },
+        }),
       });
       return {
         status: run.status,
