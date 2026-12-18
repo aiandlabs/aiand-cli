@@ -29,6 +29,7 @@ import { protectProcessEnv } from "./cli/spawn-env.js";
 import { printBanner } from "./cli/ui/banner.js";
 import { agentHelp, runAgentCommand } from "./commands/agent.js";
 import { COMMANDS, commandHelp, commandSummary, findCommand, suggest } from "./commands/index.js";
+import { runAgentTarget } from "./commands/run-agent.js";
 import { activeProfileName, loadConfig } from "./config.js";
 import { finalizeOnVersionChange } from "./housekeeping/finalize.js";
 import { installPackage } from "./housekeeping/package-install.js";
@@ -195,7 +196,11 @@ async function runSystemHousekeeping(): Promise<void> {
  * leading flags are returned separately so agent shorthands can keep them
  * apart from arguments intended for the agent.
  */
-function splitLeadingGlobals(argv: string[]): { globalArgs: string[]; rest: string[] } {
+function splitLeadingGlobals(argv: string[]): {
+  globalArgs: string[];
+  rest: string[];
+  agentJson: boolean;
+} {
   const globalArgs: string[] = [];
   let json = false;
   let i = 0;
@@ -227,10 +232,11 @@ function splitLeadingGlobals(argv: string[]): { globalArgs: string[]; rest: stri
       break;
     }
   }
-  // run-agent streams the agent's own output. Only a --json supplied to
-  // the agent itself should select its native event format.
-  if (json && argv[i] !== "run-agent") globalArgs.push("--json");
-  return { globalArgs, rest: argv.slice(i) };
+  // run-agent has no JSON output of its own. A leading --json has always
+  // gone to the agent, so it is kept apart and added last.
+  const agentJson = json && argv[i] === "run-agent";
+  if (json && !agentJson) globalArgs.push("--json");
+  return { globalArgs, rest: argv.slice(i), agentJson };
 }
 
 /** True when this module is the CLI entry point (not imported by tests). */
@@ -321,7 +327,7 @@ async function initLocale(effectiveArgs: readonly string[]): Promise<void> {
 async function main(): Promise<number> {
   protectProcessEnv();
   const argv = process.argv.slice(2);
-  const { globalArgs, rest } = splitLeadingGlobals(argv);
+  const { globalArgs, rest, agentJson } = splitLeadingGlobals(argv);
   const first = rest[0];
   const restArgs = rest.slice(1);
   // Keep leading globals last among our flags, never in the agent's arguments.
@@ -329,6 +335,9 @@ async function main(): Promise<number> {
   const separator = commandArgs.indexOf("--");
   commandArgs.splice(separator === -1 ? commandArgs.length : separator, 0, ...globalArgs);
   await initLocale(commandArgs);
+  // Scripts may depend on that for existing agents. Sakana is new, so it
+  // gets --json only where the user puts it, such as `exec --json`.
+  if (agentJson && !runAgentTarget(restArgs)?.launcherOnly) commandArgs.push("--json");
 
   // Not listed in help.
   if (first === "banner") {

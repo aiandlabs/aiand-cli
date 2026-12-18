@@ -6,6 +6,7 @@ import { text } from "node:stream/consumers";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { startSakanaServer } from "../dist/agents/sakana/server.js";
+import { agentStream } from "../dist/api/agent-response.js";
 import { requestRaw, withRefreshLock } from "../dist/api/client.js";
 import { ApiError, NotLoggedInError } from "../dist/cli/errors.js";
 import { saveCredential } from "../dist/config.js";
@@ -313,12 +314,12 @@ test("Sakana streams text immediately and replaces a split failure with a local 
   assert.equal(event.response.error.code, "invalid_prompt");
 });
 
-test("Sakana keeps stream retry decisions without repeating the gateway's explanation", async (t) => {
+test("Sakana keeps stream retry decisions and the gateway's own explanation", async (t) => {
   const events = [
     { type: "error", message: "private: too many tokens" },
     { type: "error", error: "private: prompt too long" },
-    { type: "error", error: { code: "invalid_api_key", message: "private" } },
-    { type: "error", code: "private", message: "private" },
+    { type: "error", error: { code: "invalid_api_key", message: "Key \x1b[31mrevoked" } },
+    { type: "error", code: "private", message: "Quota used up" },
     {
       type: "response.incomplete",
       response: { incomplete_details: { reason: "max_output_tokens" } },
@@ -328,18 +329,19 @@ test("Sakana keeps stream retry decisions without repeating the gateway's explan
   const server = await session(t, (_req, res) => {
     res.end(`data: ${JSON.stringify(events.shift())}`);
   });
-  for (const code of [
-    "context_length_exceeded",
-    "context_length_exceeded",
-    "invalid_api_key",
-    "server_error",
-    "max_output_tokens",
-    "unknown",
+  for (const [code, message] of [
+    ["context_length_exceeded", "The model's context window is full."],
+    ["context_length_exceeded", "The model's context window is full."],
+    ["invalid_api_key", "Key revoked"],
+    ["server_error", "Quota used up"],
+    ["max_output_tokens"],
+    ["unknown"],
   ]) {
     const body = await (await server.send()).text();
     assert.doesNotMatch(body, /private/);
     const event = JSON.parse(body.slice(6));
     assert.equal(event.code ?? event.response.incomplete_details.reason, code);
+    assert.equal(event.message, message);
   }
 });
 
@@ -471,7 +473,7 @@ test("Sakana discards malformed events at the local listener and continues strea
   assert.equal((await reply.text()).trim(), "data: [DONE]");
 });
 
-test("Sakana keeps gateway error details and private headers out of the session", async (t) => {
+test("Sakana drops gateway errors that quote the key and keeps private headers out", async (t) => {
   const server = await session(t, (_req, res) => {
     res.writeHead(500, {
       "content-type": "application/json",
@@ -487,6 +489,83 @@ test("Sakana keeps gateway error details and private headers out of the session"
   const body = await response.text();
   assert.ok(!body.includes(FAKE_API_KEY));
   assert.doesNotMatch(body, /private details/);
+});
+
+test("Sakana shows gateway error messages, without keys or a retry delay equal to a key", async (t) => {
+  // A key with no sk- prefix is found only by comparing it with the key sent.
+  const key = "1234567";
+  const replies = [
+    [429, { "retry-after": key }, `Slow down, ${key}`],
+    [402, { "retry-after": "12" }, "Quota \x1b[31mused up. Bearer abc"],
+    [403, {}, `Bad key 123\u200b4567`],
+    // Sakana would read this as a full context window.
+    [429, {}, "Rate limit: too many tokens per minute"],
+  ];
+  const gateway = createServer((_req, res) => {
+    const [status, headers, message] = replies.shift();
+    res.writeHead(status, headers).end(JSON.stringify({ error: { message } }));
+  });
+  gateway.listen(0, "127.0.0.1");
+  await once(gateway, "listening");
+  t.after(() => gateway.close());
+  const baseUrl = `http://127.0.0.1:${gateway.address().port}/organization`;
+  const login = {
+    profile: { name: "digits", apiUrl: baseUrl, authUrl: baseUrl },
+    token: key,
+    credential: { access_token: key, bound_to: { api_url: baseUrl, auth_url: baseUrl } },
+  };
+  const send = () => requestRaw(login, { method: "POST", path: "/v1/responses", body: {} });
+  const limited = await send();
+  assert.equal(limited.status, 429);
+  assert.equal(limited.headers.get("retry-after"), null);
+  assert.equal((await limited.json()).error.message, "Too Many Requests");
+  const quota = await send();
+  assert.equal(quota.status, 402);
+  assert.equal(quota.headers.get("retry-after"), "12");
+  assert.equal((await quota.json()).error.message, "Quota used up. Bearer [redacted]");
+  assert.equal((await (await send()).json()).error.message, "Forbidden");
+  assert.equal((await (await send()).json()).error.message, "Too Many Requests");
+  const event = { type: "error", code: "invalid_api_key", message: `Bad key ${key}` };
+  const stream = agentStream(new Response(`data: ${JSON.stringify(event)}`).body, [key, key]);
+  const forwarded = JSON.parse((await new Response(stream).text()).slice(6));
+  assert.equal(forwarded.message, "Gateway request failed.");
+});
+
+test("Sakana uploads at most two requests at a time", async (t) => {
+  let active = 0;
+  let most = 0;
+  const waiting = [];
+  const server = await startSakanaServer({
+    catalog: [catalogModel(model)],
+    gatewayRequest: async () => {
+      most = Math.max(most, ++active);
+      await new Promise((resolve) => waiting.push(resolve));
+      active--;
+      return new Response("data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+    },
+  });
+  t.after(() => server.close());
+  const send = async () => {
+    const reply = await sakanaRequest(`${server.baseUrl}/responses`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${server.token}` },
+      body: prompt,
+    });
+    await reply.text();
+    return reply.status;
+  };
+  let finished = false;
+  const replies = Promise.all([send(), send(), send()]).finally(() => {
+    finished = true;
+  });
+  await delay(100);
+  assert.equal(waiting.length, 2);
+  while (!finished) {
+    for (const release of waiting.splice(0)) release();
+    await delay(10);
+  }
+  assert.deepEqual(await replies, [200, 200, 200]);
+  assert.equal(most, 2);
 });
 
 test("Sakana recognizes context and usage limits without quoting gateway messages", async (t) => {

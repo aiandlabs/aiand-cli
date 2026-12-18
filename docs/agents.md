@@ -600,6 +600,7 @@ aiand sakana resume --last
 ```
 
 Open `/model` to choose from your organization's tool-calling models.
+As with every other agent, models without tool calling are not listed.
 For models with reasoning levels, the first option is the published default.
 aiand applies your device's `allowedModels` policy to the list at launch and
 checks each request against that list. Restart the session to refresh it.

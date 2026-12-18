@@ -12,7 +12,7 @@ agent's native wire format. Agents normally connect directly. For Sakana Code
 only, aiand listens on 127.0.0.1 for the lifetime of one session. It serves
 the allowed catalog and authenticates Responses requests at the gateway.
 Sakana gets a temporary session token and the gateway key stays in aiand.
-No daemon remains after exit.
+No daemon remains after exit. See [ADR 4](docs/adr/0004-sakana-code-local-listener.md).
 
 **Proxy bridge** - a loopback listener an `aiand` command runs, only while it
 runs, when the corporate proxy comes from system settings (PAC, WPAD, a fixed

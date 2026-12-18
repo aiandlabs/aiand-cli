@@ -1,9 +1,9 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { pipeline } from "node:stream/promises";
-import { agentStream, retryAfterSeconds } from "../../api/agent-response.js";
+import { agentStream, responseKeys, retryAfterSeconds } from "../../api/agent-response.js";
 import { TokenRefreshError } from "../../api/device.js";
 import { ApiError, CliError, EXIT } from "../../cli/errors.js";
 import { msg } from "../../cli/i18n.js";
@@ -13,6 +13,12 @@ const HOST = "127.0.0.1";
 // Model checks require reading the request. Bound the input, including images,
 // but stream the answer immediately, regardless of its length.
 const MAX_REQUEST_BYTES = 64 * 1024 * 1024;
+// Until the gateway answers, a request holds several copies of its body.
+// Upload two at a time. Answers still stream in parallel.
+const UPLOADS = 2;
+// The client is on this machine and sends its request at once. Free the
+// upload slot if it stalls.
+const READ_TIMEOUT_MS = 30_000;
 
 function fail(res: ServerResponse, status: number, message: string): void {
   res.writeHead(status, { "Content-Type": "application/json" });
@@ -38,38 +44,34 @@ export async function startSakanaServer({
 }: Pick<SessionLaunchInput, "gatewayRequest" | "catalog">) {
   const session = new AbortController();
   const token = randomBytes(32).toString("hex");
+  const expected = Buffer.from(`Bearer ${token}`);
   const allowed = new Set(catalog.map(({ id }) => id));
   const models = JSON.stringify({ object: "list", data: catalog });
 
-  async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const hosts = req.headersDistinct.host;
-    if (hosts?.length !== 1 || hosts[0] !== `${HOST}:${req.socket.localPort}`) {
-      return fail(res, 400, "Invalid Sakana session address.");
+  let uploads = 0;
+  const waiting: (() => void)[] = [];
+  async function upload<T>(send: () => Promise<T>): Promise<T> {
+    if (uploads < UPLOADS) uploads++;
+    else await new Promise<void>((resolve) => waiting.push(resolve));
+    try {
+      return await send();
+    } finally {
+      // Hand the slot straight to the next request, or free it.
+      const next = waiting.shift();
+      if (next) next();
+      else uploads--;
     }
-    // Only the native client uses this listener. It never sends an Origin
-    // or browser fetch metadata, even when it runs behind a corporate proxy.
-    if (
-      req.headers.origin !== undefined ||
-      Object.keys(req.headers).some((name) => name.startsWith("sec-fetch-"))
-    ) {
-      return fail(res, 403, "Browser requests are not supported by this session.");
-    }
-    if (req.headers.authorization !== `Bearer ${token}`) {
-      return fail(res, 401, "Invalid Sakana session token.");
-    }
-    // The picker and inference use the same signed-in, policy-filtered list.
-    if (req.method === "GET" && req.url === "/v1/models") {
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(models);
-      return;
-    }
-    if (req.method !== "POST" || req.url !== "/v1/responses") {
-      return fail(res, 404, "Unknown Sakana session request.");
-    }
+  }
 
-    const controller = new AbortController();
-    res.once("close", () => controller.abort());
-    const bytes = await readPrompt(req);
+  // Return only the gateway response, so the request body can be freed
+  // while the answer streams.
+  async function forward(req: IncomingMessage, res: ServerResponse, signal: AbortSignal) {
+    if (signal.aborted) return undefined;
+    const timer = setTimeout(
+      () => req.destroy(new Error("Request read timed out.")),
+      READ_TIMEOUT_MS,
+    );
+    const bytes = await readPrompt(req).finally(() => clearTimeout(timer));
     if (!bytes) return fail(res, 413, "Sakana request exceeds 64 MiB.");
     let prompt: unknown;
     try {
@@ -93,14 +95,47 @@ export async function startSakanaServer({
       const value = req.headers[name.toLowerCase()];
       if (typeof value === "string") headers[name] = value;
     }
-    const response = await gatewayRequest({
+    return gatewayRequest({
       method: "POST",
       path: "/v1/responses",
       headers,
       body: prompt,
-      signal: controller.signal,
+      signal,
       sessionSignal: session.signal,
     });
+  }
+
+  async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const hosts = req.headersDistinct.host;
+    if (hosts?.length !== 1 || hosts[0] !== `${HOST}:${req.socket.localPort}`) {
+      return fail(res, 400, "Invalid Sakana session address.");
+    }
+    // Only the native client uses this listener. It never sends an Origin
+    // or browser fetch metadata, even when it runs behind a corporate proxy.
+    if (
+      req.headers.origin !== undefined ||
+      Object.keys(req.headers).some((name) => name.startsWith("sec-fetch-"))
+    ) {
+      return fail(res, 403, "Browser requests are not supported by this session.");
+    }
+    const given = Buffer.from(req.headers.authorization ?? "");
+    if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
+      return fail(res, 401, "Invalid Sakana session token.");
+    }
+    // The picker and inference use the same signed-in, policy-filtered list.
+    if (req.method === "GET" && req.url === "/v1/models") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(models);
+      return;
+    }
+    if (req.method !== "POST" || req.url !== "/v1/responses") {
+      return fail(res, 404, "Unknown Sakana session request.");
+    }
+
+    const controller = new AbortController();
+    res.once("close", () => controller.abort());
+    const response = await upload(() => forward(req, res, controller.signal));
+    if (!response) return;
     for (const name of ["content-type", "retry-after", "x-request-id"]) {
       const value = response.headers.get(name);
       if (value) res.setHeader(name, value);
@@ -108,7 +143,8 @@ export async function startSakanaServer({
     res.writeHead(response.status);
     // Process the stream exactly once, at the boundary with the native client.
     if (response.body) {
-      await pipeline(response.ok ? agentStream(response.body) : response.body, res);
+      const keys = responseKeys(response);
+      await pipeline(response.ok ? agentStream(response.body, keys) : response.body, res);
     } else res.end();
   }
 

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { refreshOnce } from "../dist/api/refresh-lock.js";
@@ -172,6 +172,105 @@ test("two overlapping 401s send exactly one refresh_token grant", async () => {
           request(session, { path: "/api/orgs" }),
         ]);
         assert.equal(refreshGrants, 1);
+      },
+    ),
+  );
+});
+
+function staleCredentials() {
+  const cfg = process.env.AIAND_CONFIG_DIR;
+  writeFileSync(
+    join(cfg, "credentials.json"),
+    `${JSON.stringify({
+      default: {
+        origin: "device",
+        bound_to: REFRESH_BINDING,
+        expires_at: Math.floor(Date.now() / 1000) + 30 * 24 * 3600,
+        storage: "plaintext",
+      },
+    })}\n`,
+  );
+  writeFileSync(
+    join(cfg, "credentials-plaintext.json"),
+    `${JSON.stringify({ default: JSON.stringify({ access_token: "sk-stale", refresh_token: "rt-stale" }) })}\n`,
+  );
+}
+
+const renewedTokens = () =>
+  new Response(
+    JSON.stringify({
+      access_token: "sk-new",
+      refresh_token: "rt-new",
+      token_type: "Bearer",
+      expires_in: 2592000,
+    }),
+    { status: 200, headers: { "Content-Type": "application/json" } },
+  );
+
+test("a 401 that arrives after another request renewed the login retries without a new grant", async () => {
+  staleCredentials();
+  let refreshGrants = 0;
+  const renewed = Promise.withResolvers();
+  await withEnv(REFRESH_ENV, () =>
+    withFetch(
+      async (url, init) => {
+        const path = new URL(url).pathname;
+        if (path === "/auth/device/token") {
+          refreshGrants += 1;
+          return renewedTokens();
+        }
+        if (new Headers(init?.headers).get("Authorization") === "Bearer sk-new") {
+          if (path === "/api/user") renewed.resolve();
+          return Response.json({ path });
+        }
+        // The second request's 401 arrives only after the first one renewed.
+        if (path === "/api/orgs") await renewed.promise;
+        return new Response("{}", { status: 401 });
+      },
+      async () => {
+        const session = await openSession(config.resolveProfile("default"));
+        const replies = await Promise.all([
+          request(session, { path: "/api/user" }),
+          request(session, { path: "/api/orgs" }),
+        ]);
+        assert.deepEqual(await Promise.all(replies.map((reply) => reply.json())), [
+          { path: "/api/user" },
+          { path: "/api/orgs" },
+        ]);
+        assert.equal(refreshGrants, 1);
+      },
+    ),
+  );
+});
+
+test("a session that ends once the refresh lock is taken sends no refresh grant", async () => {
+  staleCredentials();
+  const lock = join(process.env.AIAND_CONFIG_DIR, "locks", "refresh-default");
+  const controller = new AbortController();
+  const { signal } = controller;
+  const check = signal.throwIfAborted.bind(signal);
+  // End the session right after this process takes the lock.
+  signal.throwIfAborted = () => {
+    check();
+    if (existsSync(lock)) controller.abort();
+  };
+  let refreshGrants = 0;
+  await withEnv(REFRESH_ENV, () =>
+    withFetch(
+      async (url) => {
+        if (new URL(url).pathname === "/auth/device/token") {
+          refreshGrants += 1;
+          return renewedTokens();
+        }
+        return new Response("{}", { status: 401 });
+      },
+      async () => {
+        const session = await openSession(config.resolveProfile("default"));
+        await assert.rejects(request(session, { path: "/api/user", sessionSignal: signal }), {
+          name: "AbortError",
+        });
+        assert.equal(refreshGrants, 0);
+        assert.equal(existsSync(lock), false);
       },
     ),
   );

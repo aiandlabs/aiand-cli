@@ -16,25 +16,46 @@ const FULL_CONTEXT = {
   message: "The model's context window is full.",
 };
 
-async function contextOverflow(body: ReadableStream<Uint8Array>): Promise<boolean> {
-  let tail = "";
-  for await (const chunk of body.pipeThrough(new TextDecoderStream())) {
-    const text = tail + chunk;
-    if (CONTEXT_OVERFLOW.test(text)) return true;
-    // Keep enough for the longest phrase split across two reads.
-    tail = text.slice(-32);
+// Keep the gateway's explanation, such as a quota message. A message that
+// quotes a key the request sent may quote more of it, so drop it whole.
+// Sakana also reads context phrases in a message as a full context window,
+// which a rate limit ("too many tokens per minute") is not.
+function gatewayMessage(value: unknown, keys: readonly string[]): string | undefined {
+  if (typeof value !== "string" || CONTEXT_OVERFLOW.test(value)) return undefined;
+  const line = safeLine(value);
+  const visible = line.replace(/\p{Default_Ignorable_Code_Point}/gu, "");
+  if (keys.some((key) => key && [value, line, visible].some((text) => text.includes(key)))) {
+    return undefined;
   }
-  return false;
+  const message = redactSecrets(line).trim();
+  return message && message.length < 256 ? message : undefined;
 }
 
-// A long provider message can precede the reset time. Discard oversized
-// strings while reading, then let JSON.parse validate the bounded result.
-// Track escapes across reads so quotes inside a message stay inside it.
-async function usageLimit(body: ReadableStream<Uint8Array>) {
+type ErrorBody = EventError & { type?: unknown; resets_at?: unknown };
+
+// Read an error body once, for at most 10 seconds. Look for a full context
+// window in all of it, but keep at most 64 KiB of JSON, with strings of 256
+// characters or more emptied, so a long provider message cannot hide the
+// fields after it. Track escapes across reads so quotes inside a message
+// stay inside it.
+async function readError(
+  body: ReadableStream<Uint8Array>,
+  findOverflow: boolean,
+): Promise<{ overflow: boolean; error: ErrorBody }> {
+  let tail = "";
   let json = "";
   let start = -1;
   let escaped = false;
-  for await (const chunk of body.pipeThrough(new TextDecoderStream())) {
+  let complete = true;
+  const signal = AbortSignal.timeout(10_000);
+  for await (const chunk of body.pipeThrough(new TextDecoderStream(), { signal })) {
+    if (findOverflow) {
+      const text = tail + chunk;
+      if (CONTEXT_OVERFLOW.test(text)) return { overflow: true, error: {} };
+      // Keep enough for the longest phrase split across two reads.
+      tail = text.slice(-32);
+    }
+    if (!complete) continue;
     for (const char of chunk) {
       if (start < 0) {
         if (char === '"') start = json.length;
@@ -48,32 +69,39 @@ async function usageLimit(body: ReadableStream<Uint8Array>) {
         start = -1;
       }
       if (start >= 0 && json.length - start > 256) continue;
-      if (json.length >= 64 * 1024) return undefined;
+      if (json.length >= 64 * 1024) {
+        complete = false;
+        break;
+      }
       json += char;
     }
+    if (!complete && !findOverflow) break;
   }
-  const error = JSON.parse(json)?.error;
-  if (error?.type === "usage_limit_reached") {
-    return {
-      type: "usage_limit_reached",
-      resets_at: Number.isSafeInteger(error.resets_at) ? error.resets_at : undefined,
-    };
+  let error: unknown;
+  try {
+    if (complete) error = JSON.parse(json)?.error;
+  } catch {
+    // Not JSON. The status and retry delay still apply.
   }
-  return undefined;
+  return { overflow: false, error: typeof error === "object" && error ? error : {} };
 }
 
-async function agentError({ status, body }: Response) {
+async function agentError({ status, body }: Response, keys: readonly string[]) {
   try {
-    if (body && (status === 400 || status === 413)) {
-      if (await contextOverflow(body)) return FULL_CONTEXT;
-    } else if (body && status === 429) {
-      const limit = await usageLimit(body);
-      if (limit) return limit;
-    } else {
-      await body?.cancel();
+    if (body) {
+      const { overflow, error } = await readError(body, status === 400 || status === 413);
+      if (overflow) return FULL_CONTEXT;
+      if (status === 429 && error.type === "usage_limit_reached") {
+        return {
+          type: "usage_limit_reached",
+          resets_at: Number.isSafeInteger(error.resets_at) ? error.resets_at : undefined,
+        };
+      }
+      const message = gatewayMessage(error.message, keys);
+      if (message) return { message };
     }
   } catch {
-    // A non-JSON or interrupted error still has an HTTP status and retry delay.
+    // An interrupted error still has an HTTP status and retry delay.
   }
   return { message: STATUS_CODES[status] ?? "Gateway request failed." };
 }
@@ -123,7 +151,12 @@ class DisplayChannel {
   }
 }
 
-function agentLine(line: string, text: DisplayChannel, reasoning: DisplayChannel): string {
+function agentLine(
+  line: string,
+  text: DisplayChannel,
+  reasoning: DisplayChannel,
+  keys: readonly string[],
+): string {
   const trimmed = line.trimStart();
   if (!trimmed.startsWith("data:")) return safeLine(line);
   const data = trimmed.slice(5).trim();
@@ -150,13 +183,13 @@ function agentLine(line: string, text: DisplayChannel, reasoning: DisplayChannel
     case "response.incomplete":
     case "response.failed":
     case "error":
-      return text.flush() + reasoning.flush() + failureLine(event);
+      return text.flush() + reasoning.flush() + failureLine(event, keys);
     default:
       return line;
   }
 }
 
-function failureLine(event: ResponseEvent): string {
+function failureLine(event: ResponseEvent, keys: readonly string[]): string {
   const { type } = event;
   // Sakana uses the terminal error code to decide whether to retry.
   if (type === "response.incomplete") {
@@ -173,20 +206,20 @@ function failureLine(event: ResponseEvent): string {
       ? FULL_CONTEXT
       : {
           code: code && STREAM_CODES.has(code) ? code : "server_error",
-          message: "Gateway request failed.",
+          message: gatewayMessage(message, keys) ?? "Gateway request failed.",
         };
   return `data: ${JSON.stringify(type === "error" ? { type, ...error } : { type, response: { error } })}`;
 }
 
 // Forward complete lines immediately, buffering at most one unfinished line.
-export function agentStream(body: ReadableStream<Uint8Array>) {
+export function agentStream(body: ReadableStream<Uint8Array>, keys: readonly string[] = []) {
   // A formatting sequence can span events. Keep the two display channels
   // independent and preserve the original event framing.
   const text = new DisplayChannel();
   const reasoning = new DisplayChannel();
   function render(line: string): string {
-    if (line.endsWith("\r")) return `${agentLine(line.slice(0, -1), text, reasoning)}\r`;
-    return agentLine(line, text, reasoning);
+    if (line.endsWith("\r")) return `${agentLine(line.slice(0, -1), text, reasoning, keys)}\r`;
+    return agentLine(line, text, reasoning, keys);
   }
   let pending = "";
   const lines = new TransformStream<string, string>({
@@ -209,6 +242,14 @@ export function agentStream(body: ReadableStream<Uint8Array>) {
     .pipeThrough(new TextEncoderStream());
 }
 
+// The keys each response's request sent, so stream errors can be checked too.
+const sentKeys = new WeakMap<Response, readonly string[]>();
+
+/** The keys sent for a response from agentResponse, or none. */
+export function responseKeys(response: Response): readonly string[] {
+  return sentKeys.get(response) ?? [];
+}
+
 /** Errors may quote authorization headers. Rebuild them locally and
  * expose only the response headers used by the native session. */
 export async function agentResponse(
@@ -216,6 +257,12 @@ export async function agentResponse(
   original: string,
   current: string,
 ): Promise<Response> {
+  const result = await rebuild(response, original, current);
+  sentKeys.set(result, [original, current]);
+  return result;
+}
+
+async function rebuild(response: Response, original: string, current: string) {
   const { status, body } = response;
   const headers = new Headers();
   const delay = retryAfterSeconds(response.headers.get("retry-after"));
@@ -231,7 +278,8 @@ export async function agentResponse(
     headers.set("x-request-id", id);
   }
   if (!response.ok) {
-    return Response.json({ error: await agentError(response) }, { status, headers });
+    const error = await agentError(response, [original, current]);
+    return Response.json({ error }, { status, headers });
   }
   const type = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
   if (type === "text/event-stream" || type === "application/json") {

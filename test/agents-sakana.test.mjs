@@ -1289,6 +1289,12 @@ sessionTest("Sakana keeps personal tools and skips checkout and package bins at 
   mkdirSync(tools, { recursive: true });
   writeFileSync(join(checkout, ".git"), "gitdir: ../worktree");
   symlinkSync(tools, linkedTools);
+  // Only the PATH entry still ends in node_modules/.bin when node_modules
+  // itself is a link.
+  const app = join(home, "app");
+  mkdirSync(join(app, "deps", ".bin"), { recursive: true });
+  symlinkSync(join(app, "deps"), join(app, "node_modules"));
+  const linkedModules = join(app, "node_modules", ".bin");
   const path = hermeticPath(
     home,
     bin,
@@ -1296,6 +1302,7 @@ sessionTest("Sakana keeps personal tools and skips checkout and package bins at 
     alias,
     tools,
     linkedTools,
+    linkedModules,
     personal,
     dirname(process.execPath),
     "/usr/bin",
@@ -1316,7 +1323,9 @@ sessionTest("Sakana keeps personal tools and skips checkout and package bins at 
   assert.equal(result.code, 0, result.stderr);
   const entries = read().path.split(delimiter);
   assert.deepEqual(
-    entries.filter((dir) => [home, bin, local, alias, tools, linkedTools].includes(dir)),
+    entries.filter((dir) =>
+      [home, bin, local, alias, tools, linkedTools, linkedModules].includes(dir),
+    ),
     [],
   );
   assert.ok(entries.includes(personal));

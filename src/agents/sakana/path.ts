@@ -132,6 +132,8 @@ function editorAllowed(
 
 // Sakana runs Git before asking about project trust. Exclude project tools
 // from the whole launch, including aiand's binary and keychain lookups.
+// Only Sakana launches use this filter so far. Other agents could use it
+// too, but each has its own launch path, so sharing it is a separate change.
 export async function withLaunchPath(args: string[], launch: () => Promise<void>): Promise<void> {
   // Sakana ships for macOS and Linux. Stop before binary lookup or sign-in
   // on native Windows, where these PATH and symlink rules do not apply.

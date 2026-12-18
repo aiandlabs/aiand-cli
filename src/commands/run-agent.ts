@@ -142,6 +142,16 @@ function splitInvocation(argv: string[]): Invocation {
   return { agent, model, fastModel, profile, baseUrl, help, passthrough: [...prepend, ...tail] };
 }
 
+/** The agent a run-agent argv names, or undefined if it does not parse. */
+export function runAgentTarget(argv: string[]): AgentAdapter | undefined {
+  try {
+    const { agent } = splitInvocation(argv);
+    return agent === undefined ? undefined : findAgent(agent);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * The session's models, with the agent's own model flag in the passthrough
  * counted as --model: left there, an adapter that owns the flag would drop
