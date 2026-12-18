@@ -891,6 +891,8 @@ aiand config path                                # ファイルの場所
 | `<agent> status --json` | `slots[].label` | `string` | スロットの表示名 |
 | `<agent> status --json` | `slots[].model` | `nullable string` | スロットのモデル。未設定の場合は `null` |
 | `<agent> status --json` | `warnings[]` | `optional string` | 1 つのモデルスロット警告 |
+| `<agent> status --json` | `notes` | `optional array` | 接続済みのエージェントがまだ動かない理由についてのアダプター自身の注記(GitHub Copilot アプリに Copilot のアクセス権がない場合など) |
+| `<agent> status --json` | `notes[]` | `optional string` | 1 つのアダプターの注記 |
 | `status --json` | `version` | `1` | CLI が管理するトップレベルの JSON スキーマバージョン |
 | `status --json` | `auth` | `object` | 認証レポート |
 | `status --json` | `agents` | `array` | 共有エージェントステータスのレポート |
@@ -921,6 +923,8 @@ aiand config path                                # ファイルの場所
 | `status --json` | `agents[].slots[].label` | `string` | スロットの表示名 |
 | `status --json` | `agents[].slots[].model` | `nullable string` | スロットのモデル。未設定の場合は `null` |
 | `status --json` | `agents[].warnings[]` | `optional string` | 1 つのモデルスロット警告 |
+| `status --json` | `agents[].notes` | `optional array` | 接続済みのエージェントがまだ動かない理由についてのアダプター自身の注記(GitHub Copilot アプリに Copilot のアクセス権がない場合など) |
+| `status --json` | `agents[].notes[]` | `optional string` | 1 つのアダプターの注記 |
 | `status --json` | `locks.baseUrl` | `optional string` | API ベース URL をロックしている管理ポリシーのソース |
 | `status --json` | `locks.allowedModels` | `optional string` | 許可モデルをロックしている管理ポリシーのソース |
 | `status --json` | `locks.allowedAgents` | `optional string` | 許可エージェントをロックしている管理ポリシーのソース |
@@ -937,7 +941,7 @@ aiand config path                                # ファイルの場所
 
 直接の `<agent> status --json` 結果では、設定プローブを読み取れない場合 (`state` は `unknown`) に `error` と `hint` を含めます。`baseUrl` は、設定済みエンドポイントが aiand の外部で変更された場合 (`state` は `changed`) に含め、その値は秘匿情報を除去したエンドポイントです。モデルスロットを報告するアクティブなアダプターは `slots` と `warnings` を含めます。スロットの行はすべてのスロットを、`warnings[]` はすべての警告を記述します。
 
-トップレベルの `status --json` では、すべての `agents[]` エントリが共有の `agentStatus()` プロデューサー由来で、正規の登録済みエージェント ID を使います。これらのエントリは、プロデューサーのリテラル状態 `on`、`off`、`changed`、`unknown` と省略可能な診断を変更せずに保持します。そのため、上記の直接ステータスの意味は `agents[].error`、`agents[].hint`、`agents[].baseUrl`、`agents[].slots`、`agents[].warnings` にも適用されます。`agents[].slots` が存在する場合、すべてのスロットが必須の `key`、`label`、nullable の `model` フィールドを持ち、`agents[].warnings[]` には文字列だけを含めます。
+トップレベルの `status --json` では、すべての `agents[]` エントリが共有の `agentStatus()` プロデューサー由来で、正規の登録済みエージェント ID を使います。これらのエントリは、プロデューサーのリテラル状態 `on`、`off`、`changed`、`unknown` と省略可能な診断を変更せずに保持します。そのため、上記の直接ステータスの意味は `agents[].error`、`agents[].hint`、`agents[].baseUrl`、`agents[].slots`、`agents[].warnings`、`agents[].notes` にも適用されます。`agents[].slots` が存在する場合、すべてのスロットが必須の `key`、`label`、nullable の `model` フィールドを持ち、`agents[].warnings[]` と `agents[].notes[]` には文字列だけを含めます。
 
 トップレベルの `status --json` は、3 種類のレポートのいずれでも、通常の文章を混ぜずに 1 つの JSON ドキュメントを stdout に書き込みます。サインイン済みで到達可能なレポートは `auth.signed_in: true`、`auth.reachable: true` で、終了コードは 0 です。到達可能でサインアウト済みのレポートは `auth.signed_in: false`、`auth.reachable: true` で、JSON ドキュメントを書き込み、終了コードは 1 です。到達不能のレポートは `auth.signed_in: false`、`auth.reachable: false` で、JSON ドキュメントを書き込み、終了コードは 0 です。認証、エージェント、スロット、ロックの各オブジェクトを含むトップレベルの status ドキュメントにある、表にない追加フィールドは実験的なままで、1.0 の安定性の約束の対象外です。
 

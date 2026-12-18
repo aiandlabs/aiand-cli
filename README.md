@@ -1160,6 +1160,8 @@ promise.
 | `<agent> status --json` | `slots[].label` | `string` | The slot's display label |
 | `<agent> status --json` | `slots[].model` | `nullable string` | The slot's model, or `null` when none is configured |
 | `<agent> status --json` | `warnings[]` | `optional string` | One model-slot warning |
+| `<agent> status --json` | `notes` | `optional array` | The adapter's own notes on why the wired agent may still not work, such as the Copilot app's missing Copilot access |
+| `<agent> status --json` | `notes[]` | `optional string` | One adapter note |
 | `status --json` | `version` | `1` | The CLI-owned top-level JSON-schema version |
 | `status --json` | `auth` | `object` | The authentication report |
 | `status --json` | `agents` | `array` | The shared agent-status reports |
@@ -1190,6 +1192,8 @@ promise.
 | `status --json` | `agents[].slots[].label` | `string` | The slot's display label |
 | `status --json` | `agents[].slots[].model` | `nullable string` | The slot's model, or `null` when none is configured |
 | `status --json` | `agents[].warnings[]` | `optional string` | One model-slot warning |
+| `status --json` | `agents[].notes` | `optional array` | The adapter's own notes on why the wired agent may still not work, such as the Copilot app's missing Copilot access |
+| `status --json` | `agents[].notes[]` | `optional string` | One adapter note |
 | `status --json` | `locks.baseUrl` | `optional string` | The managed-policy source locking the API base URL |
 | `status --json` | `locks.allowedModels` | `optional string` | The managed-policy source locking the allowed models |
 | `status --json` | `locks.allowedAgents` | `optional string` | The managed-policy source locking the allowed agents |
@@ -1248,9 +1252,10 @@ For top-level `status --json`, every `agents[]` entry comes from the shared
 entries retain the producer's literal `on`, `off`, `changed`, and `unknown`
 states and its optional diagnostics unchanged, so the direct-status semantics
 above also apply to `agents[].error`, `agents[].hint`, `agents[].baseUrl`,
-`agents[].slots`, and `agents[].warnings`. Whenever `agents[].slots` is present,
-every slot owns the required `key`, `label`, and nullable `model` fields;
-`agents[].warnings[]` contains only strings.
+`agents[].slots`, `agents[].warnings`, and `agents[].notes`. Whenever
+`agents[].slots` is present, every slot owns the required `key`, `label`, and
+nullable `model` fields; `agents[].warnings[]` and `agents[].notes[]` contain
+only strings.
 
 Top-level `status --json` writes one JSON document to stdout, with no prose, for
 all three reports. A signed-in, reachable report has `auth.signed_in: true` and
