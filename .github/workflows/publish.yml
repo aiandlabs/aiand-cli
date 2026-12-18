@@ -37,6 +37,14 @@ concurrency:
 
 jobs:
   build:
+    # A push to main builds for `next` only once the repository variable
+    # PUBLISH_NEXT is `true`. Set it after npm's trusted publisher for the
+    # `next` environment exists (CONTRIBUTING.md, Settings outside the
+    # repository): until then every `next` publish fails with ENEEDAUTH.
+    # Off, a push to main skips every job here. The variable is not a
+    # security control: the `next` environment and npm's trusted publisher
+    # are. It decides only whether main tries to publish at all.
+    if: github.ref_type == 'tag' || vars.PUBLISH_NEXT == 'true'
     runs-on: ubuntu-latest
     # A `next` build waits for CI on its commit first.
     timeout-minutes: 80
@@ -522,7 +530,7 @@ jobs:
   #     direct `npm publish` allowed, not only `npm stage publish`.
   publish-next:
     needs: build
-    if: github.ref_type == 'branch'
+    if: github.ref_type == 'branch' && vars.PUBLISH_NEXT == 'true'
     runs-on: ubuntu-latest # trusted publishing does not support self-hosted runners
     timeout-minutes: 25
     # Least privilege: isolate npm OIDC publishing (which installs npm@11) from
