@@ -262,6 +262,7 @@ export function harnessEnv() {
     "TMPDIR",
     "TMP",
     "TEMP",
+    "SystemRoot",
   ];
   return Object.fromEntries(
     keys.filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]]),
