@@ -1,0 +1,59 @@
+name: Demos
+
+# Renders the scripts/demo VHS tapes into the demo videos, GIFs and stills in
+# the pinned container (scripts/demo/Dockerfile) and uploads them as an
+# artifact for a maintainer to review and commit. Runs by hand or when a pull
+# request gets the `demos` label, never on every push: binary media churn
+# stays out of history until someone decides to commit it. See
+# scripts/demo/README.md.
+
+on:
+  workflow_dispatch:
+    inputs:
+      scenes:
+        description: Scenes to render, space-separated (for example "s1 s2"); empty renders all
+        required: false
+        default: ""
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: demos-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  render:
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'demos'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.23.4
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      # A recording of stale wording is worse than none: the golden
+      # transcripts must match the CLI before anything is rendered.
+      - name: Transcripts match the CLI
+        run: node --import ./test/setup.mjs --test test/demo-transcripts.test.mjs
+      - name: Render
+        env:
+          SCENES: ${{ inputs.scenes }}
+        # SCENES is split into scene ids on purpose; render.mjs rejects unknown ones.
+        run: node scripts/demo/render.mjs $SCENES --jobs 3
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: demo-media
+          path: |
+            site/media/
+            docs/assets/demos/*.gif
+            docs/assets/demos/*.png
+          if-no-files-found: error
+          retention-days: 14

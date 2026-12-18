@@ -1,0 +1,26 @@
+# s1.ja: ヒーロー: インストール、API キーでサインイン、Claude Code を接続して起動。
+
+$ npm install -g @aiand/cli
+
+added 1 package in 2s
+
+$ aiand login --paste
+Paste your ai& API key (sk-…): Signed in with a pasted key.
+
+email    demo@example.com
+profile  default
+source   pasted key
+storage  keychain
+
+$ aiand claude on
+Claude Code で ai& を使用する設定にしました。
+エージェント  claude
+モデル  meta/muse-spark-open
+設定ファイル  /home/demo/.claude/settings.json
+If you have Claude Code open in other windows, they now send requests to ai&. One that starts failing needs a restart: type /exit, then run claude --continue. To use ai& in one session only, run aiand claude off, then aiand claude.
+
+$ claude
+
+● Claude Code · demo stand-in, no session started
+  model  meta/muse-spark-open
+  route  ai& gateway

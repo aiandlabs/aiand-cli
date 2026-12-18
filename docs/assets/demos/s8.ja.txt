@@ -1,0 +1,47 @@
+# s8.ja: エンタープライズ: /etc/aiand/policy.json で許可モデル・言語・表示レベルを固定。status に管理設定と managed_policy ドリフトを表示。
+
+$ cat /etc/aiand/policy.json
+{
+  "allowedModels": [
+    "amazon-fmr/ergo"
+  ],
+  "language": "ja",
+  "verbosity": "quiet"
+}
+
+$ aiand status
+メール  demo@example.com
+組織    Acme Corp
+プロファイル  default
+キー    sk-demo...0000
+取得元  pasted-key
+保存先  keychain
+
+管理ポリシー
+設定項目       適用元
+allowedModels  /etc/aiand/policy.json
+language       /etc/aiand/policy.json
+verbosity      /etc/aiand/policy.json
+
+エージェント  状態  モデル           ポリシー  バイナリ
+opencode      無効  —                —         /home/demo/.local/bin/opencode
+claude        有効  amazon-fmr/ergo  要同期    /home/demo/.local/bin/claude
+codex         無効  —                —         /home/demo/.local/bin/codex
+pi            無効  —                —         /home/demo/.local/bin/pi
+omp           無効  —                —         /home/demo/.local/bin/omp
+copilot       無効  —                —         /home/demo/.local/bin/copilot
+copilot-app   無効  —                —         導入: Install the GitHub Copilot desktop app, then open it once
+hermes        無効  —                —         /home/demo/.local/bin/hermes
+jouzu         無効  —                —         /home/demo/.local/bin/jouzu
+[claude] 2 件のスロットが管理ポリシーによりブロック (/etc/aiand/policy.json): meta/muse-spark-open
+設定済みエージェントを確認・更新するには `aiand sync` を実行してください。
+
+$ aiand sync --check
+エージェント  ポリシー  モデル
+claude        要同期    amazon-fmr/ergo
+[claude] 2 件のスロットが管理ポリシーによりブロック (/etc/aiand/policy.json): meta/muse-spark-open
+設定を確認して更新するには `aiand sync` を実行してください。
+[exit 1]
+
+$ aiand sync --yes
+✓ Claude Code の全 7 スロットを amazon-fmr/ergo（組織許可済み）で確認しました。

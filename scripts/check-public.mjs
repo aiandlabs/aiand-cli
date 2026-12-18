@@ -122,6 +122,7 @@ const RULES = [
         m === "sk-your-key-here" ||
         m.startsWith("sk-test-") ||
         m.startsWith("sk-e2e-") ||
+        m.startsWith("sk-demo-") ||
         m.startsWith("sk-smoke-") ||
         m.startsWith("sk-key-") ||
         m.startsWith("sk-browser") ||

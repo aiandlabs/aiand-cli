@@ -1,0 +1,45 @@
+# s4.en: Per-slot policy proof in `aiand claude status`, then `aiand status`.
+
+$ aiand claude status
+agent               claude
+installed           /home/demo/.local/bin/claude
+state               on
+model               amazon-fmr/ergo
+policy              needs sync
+  startup           amazon-fmr/ergo  ✓ allowed
+  opus              amazon-fmr/ergo  ✓ allowed
+  sonnet            amazon-fmr/ergo  ✓ allowed
+  fable             amazon-fmr/ergo  ✓ allowed
+  subagent          moonshotai/kimi-k3  ✗ blocked
+  fast (haiku)      deepseek-ai/deepseek-v4.1-flash-1017  ✗ blocked
+  auto-mode checks  amazon-fmr/ergo  ✓ allowed
+Your model policy changed since Claude Code was last configured (blocked by your organization's model policy (Settings → Models)).
+  Blocked slots (2): subagent (moonshotai/kimi-k3), fast (haiku) (deepseek-ai/deepseek-v4.1-flash-1017)
+  Picker: 3 disallowed models will be removed.
+Run `aiand sync claude` to review and update.
+Claude Code's subagent model (CLAUDE_CODE_SUBAGENT_MODEL) is moonshotai/kimi-k3, not amazon-fmr/ergo: it sends requests there too.
+Claude Code's fast (haiku) model (ANTHROPIC_DEFAULT_HAIKU_MODEL) is deepseek-ai/deepseek-v4.1-flash-1017, not amazon-fmr/ergo: it sends requests there too.
+To put every slot on amazon-fmr/ergo, run aiand claude on --model amazon-fmr/ergo.
+
+$ aiand status
+email    demo@example.com
+org      Acme Corp
+profile  default
+key      sk-demo...0000
+source   pasted-key
+storage  keychain
+
+AGENT        STATE  MODEL            POLICY      BINARY
+opencode     off    —                —           /home/demo/.local/bin/opencode
+claude       on     amazon-fmr/ergo  needs sync  /home/demo/.local/bin/claude
+codex        off    —                —           /home/demo/.local/bin/codex
+pi           off    —                —           /home/demo/.local/bin/pi
+omp          off    —                —           /home/demo/.local/bin/omp
+copilot      off    —                —           /home/demo/.local/bin/copilot
+copilot-app  off    —                —           install: Install the GitHub Copilot desktop app, then open it once
+hermes       off    —                —           /home/demo/.local/bin/hermes
+jouzu        off    —                —           /home/demo/.local/bin/jouzu
+Your model policy changed since Claude Code was last configured (blocked by your organization's model policy (Settings → Models)).
+  Blocked slots (2): subagent (moonshotai/kimi-k3), fast (haiku) (deepseek-ai/deepseek-v4.1-flash-1017)
+  Picker: 3 disallowed models will be removed.
+Run `aiand sync` to review and update wired agent configs.
