@@ -29,6 +29,24 @@ import { harnessEnv, plantStub } from "./helpers.mjs";
 const root = join(import.meta.dirname, "..");
 const workflow = readFileSync(join(root, ".github", "workflows", "publish.yml"), "utf8");
 
+function workflowEnv(overrides = {}) {
+  return { ...harnessEnv(), ...overrides };
+}
+
+test("workflow environments carry the test harness without host AIAND credentials", () => {
+  const env = workflowEnv({ FIXTURE_ONLY: "yes" });
+  assert.equal(env.FIXTURE_ONLY, "yes");
+  for (const name of ["NODE_OPTIONS", "AIAND_TEST_TMPDIR", "TMPDIR", "TMP", "TEMP"]) {
+    assert.equal(env[name], process.env[name], name);
+  }
+  assert.equal(env.AIAND_API_KEY, undefined);
+  assert.equal(env.AIAND_PROFILE, undefined);
+  if (process.platform === "win32") {
+    assert.ok(env.SystemRoot);
+    assert.equal(env.SystemRoot, process.env.SystemRoot);
+  }
+});
+
 const STEP = /- name: Stage the release tarball and SHA256SUMS\n {8}run: \|\n([\s\S]*?)\n {8}env:/
   .exec(workflow)?.[1]
   .replace(/^ {10}/gm, "");
