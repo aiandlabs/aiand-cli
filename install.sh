@@ -118,8 +118,8 @@ FROM_DIR=""
 SUMS_PIN="${AIAND_SUMS_SHA256:-}"
 INSTALL_DIR="${AIAND_DIR:-${HOME}/.aiand/cli}"
 MIN_NODE_MAJOR=22
-MIN_NODE_MINOR=0
-MIN_NODE_VERSION="${MIN_NODE_MAJOR}"
+MIN_NODE_MINOR=21
+MIN_NODE_VERSION="${MIN_NODE_MAJOR}.${MIN_NODE_MINOR}"
 INSTALL_NOTES=()
 STAGING_DIR=""
 DOWNLOAD_DIR=""
@@ -573,12 +573,13 @@ const tls = require("tls");
 const zlib = require("zlib");
 
 // A company that inspects HTTPS installs its root in the OS certificate store,
-// which Node reads only when asked. The tls calls below came in Node 22.19;
-// the CLI itself needs 22.21, but this helper also runs on the older Node the
-// installer accepts, which keeps its own roots and NODE_EXTRA_CA_CERTS. On
-// Linux the store is the distribution's bundle, read here directly: Node's
-// own read follows SSL_CERT_FILE and SSL_CERT_DIR, which a project's
-// environment can set (the same rule as the CLI's src/cli/system-ca.ts).
+// which Node reads only when asked. The tls calls below came in Node 22.19,
+// and the installer runs this helper only on Node 22.21 or later, the CLI's
+// own floor; the typeof checks below only guard a Node started some other
+// way, which keeps its own roots and NODE_EXTRA_CA_CERTS. On Linux the
+// store is the distribution's bundle, read here directly: Node's own read
+// follows SSL_CERT_FILE and SSL_CERT_DIR, which a project's environment can
+// set (the same rule as the CLI's src/cli/system-ca.ts).
 const LINUX_BUNDLES = [
   "/etc/ssl/certs/ca-certificates.crt",
   "/etc/pki/tls/certs/ca-bundle.crt",
@@ -1186,6 +1187,39 @@ prepare_offline_bundle() {
   log "Installing from the offline bundle at ${from}; nothing is downloaded"
 }
 
+# NODE_USE_ENV_PROXY=1 makes the helper send non-loopback fetches through
+# HTTPS_PROXY/HTTP_PROXY, as the CLI does. Node's fetch reads no_proxy when it
+# is set, even empty, and NO_PROXY only otherwise; it splits the list at
+# commas and whitespace, and a list of exactly "*" bypasses every host. So
+# print that one list, split the same way, plus the loopback names (IPv6 in
+# brackets, the form Node compares), for both variables: a loopback mirror or
+# registry stays direct, and every other host is routed as Node alone would.
+no_proxy_with_loopback() {
+  local list
+  if [[ -n "${no_proxy+set}" ]]; then
+    list="${no_proxy}"
+  else
+    list="${NO_PROXY:-}"
+  fi
+  if [[ "${list}" == "*" ]]; then
+    printf '%s\n' '*'
+    return 0
+  fi
+  local rest="${list//[[:space:]]/,},127.0.0.1,localhost,::1,[::1]," merged="" entry
+  while [[ -n "${rest}" ]]; do
+    entry="${rest%%,*}"
+    rest="${rest#*,}"
+    if [[ -z "${entry}" ]]; then
+      continue
+    fi
+    case ",${merged}," in
+      *",${entry},"*) continue ;;
+    esac
+    merged="${merged:+${merged},}${entry}"
+  done
+  printf '%s\n' "${merged}"
+}
+
 # Stage 3, release path: resolve the release, then download, verify, and
 # unpack it into a staging sibling. Sets STAGING_DIR and RELEASE_VERSION;
 # any failure exits 1 with the old install untouched.
@@ -1215,7 +1249,9 @@ fetch_release_to_staging() {
   if [[ -n "${SUMS_PIN}" ]]; then
     args+=("--sums-sha256=${SUMS_PIN}")
   fi
-  if ! RELEASE_VERSION="$(node "${DOWNLOAD_DIR}/fetch-release.cjs" "${args[@]}")" || [[ -z "${RELEASE_VERSION}" ]]; then
+  local bypass
+  bypass="$(no_proxy_with_loopback)"
+  if ! RELEASE_VERSION="$(NO_PROXY="${bypass}" no_proxy="${bypass}" NODE_USE_ENV_PROXY=1 node --disable-warning=UNDICI-EHPA "${DOWNLOAD_DIR}/fetch-release.cjs" "${args[@]}")" || [[ -z "${RELEASE_VERSION}" ]]; then
     echo "error: no verified release was installed; the existing installation was left unchanged." >&2
     exit 1
   fi
@@ -1310,6 +1346,7 @@ prebuilt_asset_name() {
       ;;
     MINGW* | MSYS* | CYGWIN*)
       case "${arch}" in
+        arm64 | aarch64 | ARM64) printf '%s\n' 'aiand-win32-arm64.exe'; return 0 ;;
         x86_64 | amd64 | AMD64) printf '%s\n' 'aiand-win32-x64.exe'; return 0 ;;
       esac
       ;;
@@ -1600,6 +1637,10 @@ fetch_prebuilt_to_staging() {
   fi
   if [[ -n "${FROM_DIR}" ]] && ((asset_count == 0)); then
     prebuilt_error "the offline bundle at ${FROM_DIR} has no ${asset}, the prebuilt this machine needs without Node ${MIN_NODE_VERSION}. Use the bundle for this platform, or install Node ${MIN_NODE_VERSION} or newer and run this again."
+    stop_prebuilt_install
+  fi
+  if ((asset_count == 0)); then
+    prebuilt_error "release v${version} has no ${asset}, the prebuilt this machine needs without Node ${MIN_NODE_VERSION}. Install Node ${MIN_NODE_VERSION} or newer and run this again."
     stop_prebuilt_install
   fi
   if ((asset_count != 1 || sh_count != 1 || ps_count != 1)); then

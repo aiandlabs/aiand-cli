@@ -197,8 +197,8 @@ the vendor signs them.
 | --- | --- | --- |
 | `PowerShell runs in ConstrainedLanguage mode here …; installing with cmdlets only` | AppLocker, App Control or a lockdown policy | Nothing: informational |
 | `aiand <version> is installed, but its launcher … would not run` | AppLocker script rules refuse `aiand.cmd` | Run the printed command, or see [AppLocker](#applocker) |
-| `Windows application control … would not start …aiand.exe` | The prebuilt executable is refused | Install Node.js 22+ for all users, or allow the file |
-| `Windows application control … would not start …node.exe` | Node.js installed for one user | Install Node.js 22+ for all users |
+| `Windows application control … would not start …aiand.exe` | The prebuilt executable is refused | Install Node.js 22.21 or later for all users, or allow the file |
+| `Windows application control … would not start …node.exe` | Node.js installed for one user | Install Node.js 22.21 or later for all users |
 | `Windows would not start <agent> (<path>)` | An agent's executable is refused | Allow that agent ([Coding agents](#coding-agents)) |
 | `This program is blocked by group policy …` (from Windows) | A `.cmd` launcher is refused | Allow the launcher, or run the program it starts |
 | `PowerShell now runs in Constrained Language Mode here …` | A policy arrived after sign-in | `aiand login` |

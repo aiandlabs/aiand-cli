@@ -7,6 +7,8 @@
 // wrapper and restore it afterwards, as before.
 //
 // AIAND_TEST_ALLOW_NETWORK=1 lifts the guard (test/e2e-live.test.mjs).
+// AIAND_TEST_ALLOW_PROXY=<loopback proxy URL> lets through what Node sends to
+// that one proxy double under NODE_USE_ENV_PROXY=1 (viaLoopbackProxy).
 // AIAND_TEST_NET_LOG=<file> appends each blocked URL, for auditing a run.
 import { appendFileSync } from "node:fs";
 import { createRequire, syncBuiltinESMExports } from "node:module";
@@ -14,12 +16,46 @@ import { createRequire, syncBuiltinESMExports } from "node:module";
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
 const realFetch = globalThis.fetch;
 
+// With NODE_USE_ENV_PROXY=1 (the installers' release helper), Node sends a
+// non-loopback URL to the proxy in https_proxy/HTTPS_PROXY or
+// http_proxy/HTTP_PROXY instead of to its host. A test that runs its own
+// loopback proxy double names it in AIAND_TEST_ALLOW_PROXY; a request passes
+// only when Node would send it to exactly that proxy and no no_proxy entry
+// could send it direct. Anything doubtful is blocked as before, and other
+// loopback proxies (aiand's own bridge, which connects onward) never count.
+function viaLoopbackProxy(url) {
+  const env = process.env;
+  const allowed = env.AIAND_TEST_ALLOW_PROXY;
+  if (!allowed || env.NODE_USE_ENV_PROXY !== "1") return false;
+  const httpProxy = env.http_proxy ?? env.HTTP_PROXY;
+  let proxy;
+  if (url.protocol === "https:") proxy = env.https_proxy ?? env.HTTPS_PROXY ?? httpProxy;
+  else if (url.protocol === "http:") proxy = httpProxy;
+  if (!proxy || proxy !== allowed) return false;
+  try {
+    if (!LOOPBACK.has(new URL(proxy).hostname)) return false;
+  } catch {
+    return false;
+  }
+  const host = url.hostname.toLowerCase();
+  for (const raw of (env.no_proxy ?? env.NO_PROXY ?? "").split(/[\s,]+/)) {
+    if (raw === "*") return false;
+    const entry = raw
+      .toLowerCase()
+      .replace(/^\*?\./, "")
+      .replace(/:\d+$/, "");
+    if (entry && (host === entry || host.endsWith(`.${entry}`))) return false;
+  }
+  return true;
+}
+
 if (typeof realFetch === "function") {
   globalThis.fetch = function guardedFetch(input, init) {
     if (process.env.AIAND_TEST_ALLOW_NETWORK !== "1") {
       const href = typeof input === "string" || input instanceof URL ? String(input) : input.url;
-      const { hostname, host } = new URL(href);
-      if (!LOOPBACK.has(hostname)) {
+      const url = new URL(href);
+      const { hostname, host } = url;
+      if (!LOOPBACK.has(hostname) && !viaLoopbackProxy(url)) {
         if (process.env.AIAND_TEST_NET_LOG) {
           appendFileSync(process.env.AIAND_TEST_NET_LOG, `${href}\n`);
         }

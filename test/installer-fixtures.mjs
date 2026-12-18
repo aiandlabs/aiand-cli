@@ -177,6 +177,7 @@ export function hostPrebuiltAssetName(platform = process.platform, arch = proces
     "linux-x64",
     "linux-arm64",
     "win32-x64",
+    "win32-arm64",
   ]);
   if (!supported.has(asset)) throw new Error(`unsupported prebuilt test host: ${asset}`);
   return `aiand-${asset}${platform === "win32" ? ".exe" : ""}`;
@@ -427,9 +428,9 @@ print $response->{status};
  * executable old-Node shim. Common PowerShell Node-discovery variables are
  * returned as explicit removals for runInstaller's env option.
  */
-export function controlledNodePath(dir, mode = "none") {
+export function controlledNodePath(dir, mode = "none", { version = "20.0.0" } = {}) {
   if (!["none", "old"].includes(mode)) throw new Error(`unknown Node PATH mode: ${mode}`);
-  const bin = join(dir, `node-${mode}-path`);
+  const bin = join(dir, `node-${mode}-${version.replace(/[^0-9A-Za-z._-]/g, "_")}-path`);
   mkdirSync(bin, { recursive: true });
   const hostPath = process.env.PATH ?? "";
   const safeDirs = hostPath
@@ -501,7 +502,7 @@ export function controlledNodePath(dir, mode = "none") {
       [
         "#!/bin/sh",
         `printf '%s\\n' "$*" >> "${oldNodeLog}"`,
-        `if [ "\${1:-}" = "-p" ]; then printf '%s\\n' '20.0.0'; exit 0; fi`,
+        `if [ "\${1:-}" = "-p" ]; then printf '%s\\n' '${version}'; exit 0; fi`,
         "printf '%s\\n' 'old Node was asked to execute JavaScript' >&2",
         "exit 97",
         "",
@@ -514,7 +515,7 @@ export function controlledNodePath(dir, mode = "none") {
         "@echo off",
         `>>"${oldNodeLog}" echo %*`,
         'if not "%~1"=="-p" goto :aiand_old_node_fail',
-        "echo 20.0.0",
+        `echo ${version}`,
         "exit /b 0",
         ":aiand_old_node_fail",
         "echo old Node was asked to execute JavaScript 1>&2",

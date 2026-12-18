@@ -8,6 +8,7 @@ import {
   readFileSync,
   writeFileSync,
 } from "node:fs";
+import http from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import {
@@ -302,7 +303,7 @@ for (const [file, kind, skip] of HOSTS) {
         path: fixture.path,
       });
       assert.notEqual(local.status, 0);
-      assert.match(local.stderr, /Node\.js 22\+ is required/);
+      assert.match(local.stderr, /Node\.js 22\.21\+ is required/);
       assert.equal(existsSync(installDir(local.home)), false);
       assert.equal(
         JSON.parse(readFileSync(join(localCheckout, "package.json"), "utf8")).version,
@@ -317,10 +318,166 @@ for (const [file, kind, skip] of HOSTS) {
         path: fixture.path,
       });
       assert.notEqual(cloned.status, 0);
-      assert.match(cloned.stderr, /Node\.js 22\+ is required/);
+      assert.match(cloned.stderr, /Node\.js 22\.21\+ is required/);
       assert.equal(readFileSync(join(source, "local-work.txt"), "utf8"), "keep me\n");
       assert.equal(requestsSince(requestOffset).length, 0);
     } finally {
+      c.cleanup();
+    }
+  });
+
+  test(`${file} rejects Node 22.20 (below MIN_NODE_MINOR=21) and falls back to prebuilt`, {
+    skip,
+  }, async () => {
+    const c = caseDir();
+    try {
+      const version = nextVersion();
+      publishToDouble(double, version, { prebuilt: prebuiltFixtureBytes(version) });
+      const fixture = controlledNodePath(c.dir, "old", { version: "22.20.0" });
+      const requestOffset = double.requests.length;
+      const run = await runInstaller(kind, c.dir, {
+        env: { ...releaseEnv(version), ...fixture.env },
+        path: fixture.path,
+      });
+      assert.equal(run.status, 0, run.stderr);
+      assert.equal(packageAt(run.home).version, version);
+      assert.equal(existsSync(join(installDir(run.home), "dist", "index.js")), false);
+      assert.ok(!requestsSince(requestOffset).some((path) => path.startsWith("/npm/")));
+
+      const source = join(c.dir, "source-22-20");
+      mkdirSync(source, { recursive: true });
+      const dev = await runInstaller(kind, c.dir, {
+        env: { AIAND_SOURCE: source, ...fixture.env },
+        path: fixture.path,
+      });
+      assert.notEqual(dev.status, 0);
+      assert.match(dev.stderr, /Node\.js 22\.21\+ is required \(found 22\.20\.0\)/);
+    } finally {
+      c.cleanup();
+    }
+  });
+
+  test(`${file} on Node 22.20 says a release without this machine's prebuilt needs Node 22.21`, {
+    skip,
+  }, async () => {
+    const c = caseDir();
+    try {
+      const version = nextVersion();
+      publishToDouble(double, version);
+      const fixture = controlledNodePath(c.dir, "old", { version: "22.20.0" });
+      const run = await runInstaller(kind, c.dir, {
+        env: { ...releaseEnv(version), ...fixture.env },
+        path: fixture.path,
+      });
+      assert.notEqual(run.status, 0);
+      assert.ok(
+        run.stderr.includes(
+          `release v${version} has no ${hostPrebuiltAssetName()}, the prebuilt this machine needs without Node 22.21. Install Node 22.21 or newer`,
+        ),
+        run.stderr,
+      );
+      assert.equal(existsSync(installDir(run.home)), false);
+    } finally {
+      c.cleanup();
+    }
+  });
+
+  test(`${file} keeps loopback fetches direct and routes non-loopback HTTPS through HTTPS_PROXY`, {
+    skip,
+  }, async () => {
+    const c = caseDir();
+    const proxied = [];
+    const sockets = new Set();
+    const proxy = http.createServer((req, res) => {
+      proxied.push(`HTTP ${req.url}`);
+      res.writeHead(502).end();
+    });
+    proxy.on("connect", (req, clientSocket) => {
+      proxied.push(`CONNECT ${req.url}`);
+      sockets.add(clientSocket);
+      clientSocket.on("close", () => sockets.delete(clientSocket));
+      clientSocket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+    });
+    await new Promise((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+    try {
+      const version = nextVersion();
+      publishToDouble(double, version);
+      const proxyUrl = `http://127.0.0.1:${proxy.address().port}`;
+      const direct = await runInstaller(kind, c.dir, {
+        env: {
+          ...releaseEnv(version),
+          HTTP_PROXY: proxyUrl,
+          http_proxy: proxyUrl,
+          HTTPS_PROXY: proxyUrl,
+          https_proxy: proxyUrl,
+          NO_PROXY: "",
+          no_proxy: "",
+          NODE_USE_ENV_PROXY: undefined,
+        },
+      });
+      assert.equal(direct.status, 0, direct.stderr);
+      assert.equal(packageAt(direct.home).version, version);
+      assert.equal(
+        proxied.length,
+        0,
+        `expected loopback fetches to bypass HTTP_PROXY, saw: ${proxied.join(", ")}`,
+      );
+
+      // Non-loopback HTTPS mirror fetches route through HTTPS_PROXY via
+      // NODE_USE_ENV_PROXY=1. NODE_OPTIONS keeps test/net-guard.mjs, which
+      // lets a request through only when Node sends it to this proxy double.
+      const mirrorRun = (noProxyEnv) => {
+        const c2 = caseDir();
+        return runInstaller(kind, c2.dir, {
+          args: ["--mirror", "https://mirror.example.invalid/releases"],
+          env: {
+            AIAND_INSTALL_NPM_REGISTRY: `${double.base}/npm`,
+            AIAND_VERSION: version,
+            HTTPS_PROXY: proxyUrl,
+            https_proxy: proxyUrl,
+            AIAND_TEST_ALLOW_PROXY: proxyUrl,
+            NODE_USE_ENV_PROXY: undefined,
+            ...noProxyEnv,
+          },
+        }).finally(() => c2.cleanup());
+      };
+      await mirrorRun({ NO_PROXY: "", no_proxy: "" });
+      assert.deepEqual(
+        proxied,
+        ["CONNECT mirror.example.invalid:443"],
+        "expected the non-loopback HTTPS fetch to CONNECT via HTTPS_PROXY",
+      );
+
+      // An uppercase-only NO_PROXY still sends that host direct (the net
+      // guard then refuses it), even though the installer sets no_proxy too.
+      proxied.length = 0;
+      const bypassed = await mirrorRun({ NO_PROXY: "mirror.example.invalid", no_proxy: undefined });
+      assert.notEqual(bypassed.status, 0);
+      assert.deepEqual(proxied, [], "expected NO_PROXY to keep the mirror fetch off the proxy");
+
+      // So does a space-delimited entry.
+      const spaced = await mirrorRun({
+        NO_PROXY: "other.example mirror.example.invalid",
+        no_proxy: undefined,
+      });
+      assert.notEqual(spaced.status, 0);
+      assert.deepEqual(proxied, [], "expected a space-delimited NO_PROXY entry to apply");
+
+      // With both set, Node reads only no_proxy, and so do the installers:
+      // the uppercase list does not send the mirror direct. Windows has one
+      // case-insensitive variable, so there is no second list to ignore.
+      if (process.platform !== "win32") {
+        await mirrorRun({ no_proxy: "other.example", NO_PROXY: "mirror.example.invalid" });
+        assert.deepEqual(
+          proxied,
+          ["CONNECT mirror.example.invalid:443"],
+          "expected NO_PROXY to be ignored while no_proxy is set",
+        );
+      }
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      proxy.closeAllConnections();
+      proxy.close();
       c.cleanup();
     }
   });
@@ -399,6 +556,97 @@ test("install.sh prebuilt_error drops every C0 and C1 byte under LC_ALL=C", {
     );
   }
   assert.match(run.stderr.toString("latin1"), /^error: Refusing .* lone X bad {2}Y Z\n$/);
+});
+
+// Node's fetch reads no_proxy when it is set, even empty, and NO_PROXY only
+// otherwise; it splits at commas and whitespace, and only a bare "*" means
+// every host. The installers hand Node that list plus the loopback names.
+const LOOPBACK = "127.0.0.1,localhost,::1,[::1]";
+const NO_PROXY_CASES = [
+  [{}, LOOPBACK],
+  [{ NO_PROXY: "mirror.corp" }, `mirror.corp,${LOOPBACK}`],
+  [{ no_proxy: "a.example", NO_PROXY: "b.example" }, `a.example,${LOOPBACK}`],
+  [{ no_proxy: "", NO_PROXY: "b.example" }, LOOPBACK],
+  [{ no_proxy: "a, b", NO_PROXY: "b,*.c" }, `a,b,${LOOPBACK}`],
+  // Space-delimited entries stay separate hosts.
+  [{ NO_PROXY: "a b\tinternal.registry.corp" }, `a,b,internal.registry.corp,${LOOPBACK}`],
+  [{ no_proxy: " a.corp ,*.corp " }, `a.corp,*.corp,${LOOPBACK}`],
+  [{ no_proxy: "*" }, "*"],
+  [{ no_proxy: "localhost,*" }, "localhost,*,127.0.0.1,::1,[::1]"],
+];
+
+test("install.sh hands Node its own no_proxy list plus the loopback names", {
+  skip: HAS_BASH ? false : "no bash on PATH",
+}, () => {
+  const source = readFileSync(join(ROOT, "install.sh"), "utf8");
+  const fn = source.match(/^no_proxy_with_loopback\(\) \{\n[\s\S]*?\n\}\n/m)?.[0];
+  assert.ok(fn, "install.sh defines no_proxy_with_loopback");
+  assert.match(
+    source,
+    /NO_PROXY="\$\{bypass\}" no_proxy="\$\{bypass\}" NODE_USE_ENV_PROXY=1 node /,
+  );
+  for (const [vars, expected] of NO_PROXY_CASES) {
+    const env = { PATH: process.env.PATH, ...vars };
+    const run = spawnSync("bash", ["-c", `set -euo pipefail\n${fn}\nno_proxy_with_loopback`], {
+      env,
+      encoding: "utf8",
+    });
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(run.stdout, `${expected}\n`, JSON.stringify(vars));
+  }
+});
+
+test("install.ps1 hands Node its own no_proxy list plus the loopback names", {
+  skip: PWSH ? false : "no pwsh on PATH",
+}, () => {
+  const source = readFileSync(join(ROOT, "install.ps1"), "utf8");
+  const fn = source.match(/^function Get-NoProxyWithLoopback \{\n[\s\S]*?\n\}\n/m)?.[0];
+  assert.ok(fn, "install.ps1 defines Get-NoProxyWithLoopback");
+  assert.match(source, /\$env:NO_PROXY = \$bypass\n\s*\$env:no_proxy = \$bypass/);
+  for (const [vars, expected] of NO_PROXY_CASES) {
+    // Windows has one case-insensitive variable; skip the cases that need two.
+    if (process.platform === "win32" && "no_proxy" in vars && "NO_PROXY" in vars) continue;
+    const env = { ...process.env };
+    delete env.no_proxy;
+    delete env.NO_PROXY;
+    const run = spawnSync(
+      PWSH,
+      ["-NoProfile", "-NonInteractive", "-Command", `${fn}\nGet-NoProxyWithLoopback`],
+      {
+        env: { ...env, ...vars },
+        encoding: "utf8",
+      },
+    );
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(run.stdout.trim(), expected, JSON.stringify(vars));
+  }
+});
+
+test("install.sh and install.ps1 share MIN_NODE_MINOR=21, NODE_USE_ENV_PROXY=1, and win32-arm64 prebuilt selection", () => {
+  const shSource = readFileSync(join(ROOT, "install.sh"), "utf8");
+  const psSource = readFileSync(join(ROOT, "install.ps1"), "utf8");
+  assert.match(shSource, /^MIN_NODE_MAJOR=22\nMIN_NODE_MINOR=21$/m);
+  assert.match(psSource, /^\$MinNodeMajor = 22\n\$MinNodeMinor = 21$/m);
+  assert.match(shSource, /NODE_USE_ENV_PROXY=1 node .*fetch-release\.cjs/);
+  assert.match(psSource, /\$env:NODE_USE_ENV_PROXY = '1'/);
+  assert.match(
+    psSource,
+    /if \(\$windows -and \$architecture -eq 'arm64'\) \{ return 'aiand-win32-arm64\.exe' \}/,
+  );
+  if (HAS_BASH) {
+    const assetFn = shSource.match(/^prebuilt_asset_name\(\) \{\n[\s\S]*?\n\}\n/m)?.[0];
+    assert.ok(assetFn, "install.sh defines prebuilt_asset_name");
+    const run = spawnSync(
+      "bash",
+      [
+        "-c",
+        `uname() { if [ "$1" = "-s" ]; then echo MINGW64_NT-10.0; else echo ARM64; fi; }\n${assetFn}\nprebuilt_asset_name`,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(run.stdout.trim(), "aiand-win32-arm64.exe");
+  }
 });
 
 test("installer CONTROL patterns stay in sync across install.sh and install.ps1", () => {

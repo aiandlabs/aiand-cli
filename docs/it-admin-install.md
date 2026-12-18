@@ -168,6 +168,7 @@ checksum file for them:
 | Asset | For |
 | --- | --- |
 | `aiand-offline-<version>-win32-x64.zip` | Windows x64 |
+| `aiand-offline-<version>-win32-arm64.zip` | Windows arm64 |
 | `aiand-offline-<version>-darwin-arm64.tar.gz` | macOS, Apple silicon |
 | `aiand-offline-<version>-darwin-x64.tar.gz` | macOS, Intel |
 | `aiand-offline-<version>-linux-x64.tar.gz` | Linux x64 |
@@ -175,9 +176,10 @@ checksum file for them:
 | `SHA256SUMS.offline` | the sha256 of each archive |
 
 Each archive holds one directory, `aiand-offline-<version>-<platform>`, with the
-release's `SHA256SUMS`, its npm tarball, `install.sh`, `install.ps1` and, when
-the release publishes one, the platform's prebuilt executable. A bundle without
-a prebuilt still installs anywhere Node 22.21 or newer is on PATH.
+release's `SHA256SUMS`, its npm tarball, `install.sh`, `install.ps1` and the
+platform's prebuilt executable, so it installs whether or not Node is on the
+machine. The `1.0.0` bundles are the exception: they have no prebuilt and no
+`win32-arm64` archive, and install only where Node 22.21 or newer is on PATH.
 
 ### Prepare the share (once per release)
 

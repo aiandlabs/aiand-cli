@@ -112,13 +112,14 @@ Set-ItemProperty -Path 'HKLM:\Software\Policies\aiand\cli' -Name downloadMirror 
 | アセット | 対象 |
 | --- | --- |
 | `aiand-offline-<version>-win32-x64.zip` | Windows x64 |
+| `aiand-offline-<version>-win32-arm64.zip` | Windows arm64 |
 | `aiand-offline-<version>-darwin-arm64.tar.gz` | macOS(Apple シリコン) |
 | `aiand-offline-<version>-darwin-x64.tar.gz` | macOS(Intel) |
 | `aiand-offline-<version>-linux-x64.tar.gz` | Linux x64 |
 | `aiand-offline-<version>-linux-arm64.tar.gz` | Linux arm64 |
 | `SHA256SUMS.offline` | 各アーカイブの sha256 |
 
-各アーカイブには `aiand-offline-<version>-<platform>` というディレクトリが 1 つあり、その中にリリースの `SHA256SUMS`、npm tarball、`install.sh`、`install.ps1`、そしてリリースが公開している場合はそのプラットフォームのビルド済み実行ファイルが入っています。ビルド済み実行ファイルを含まないバンドルでも、PATH 上に Node 22.21 以降があればどこでもインストールできます。
+各アーカイブには `aiand-offline-<version>-<platform>` というディレクトリが 1 つあり、その中にリリースの `SHA256SUMS`、npm tarball、`install.sh`、`install.ps1`、そのプラットフォームのビルド済み実行ファイルが入っているため、Node の有無にかかわらずインストールできます。例外は `1.0.0` のバンドルで、ビルド済み実行ファイルも `win32-arm64` のアーカイブもなく、PATH 上に Node 22.21 以降がある場合にのみインストールできます。
 
 ### 共有フォルダーの準備(リリースごとに 1 回)
 

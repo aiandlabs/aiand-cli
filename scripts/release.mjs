@@ -19,8 +19,12 @@
  *     Print the npm dist-tag a stable release goes out under.
  *   node scripts/release.mjs is-newer <a> <b>
  *     Exit 0 when version a sorts above version b, 1 otherwise.
- *   node scripts/release.mjs prebuilt-sums <directory>
- *     Print SHA256SUMS for the validated prebuilt release assets in directory.
+ *   node scripts/release.mjs prebuilt-sums <directory> [<version>]
+ *     Print SHA256SUMS for the validated prebuilt release assets in directory
+ *     (version defaults to package.json's).
+ *   node scripts/release.mjs prebuilt-platforms
+ *     Print one "<platform> <executable name>" line per PREBUILT_PLATFORMS
+ *     entry, the list packages.yml and publish.yml loop over.
  */
 
 import { execFileSync, spawnSync } from "node:child_process";
@@ -154,10 +158,11 @@ export const PREBUILT_PLATFORMS = [
   ["linux-x64", "aiand-linux-x64"],
   ["linux-arm64", "aiand-linux-arm64"],
   ["win32-x64", "aiand-win32-x64.exe"],
+  ["win32-arm64", "aiand-win32-arm64.exe"],
 ];
 
 /** Validate a prebuilt release directory and return its assets and SHA256SUMS body. */
-export function prebuiltReleaseManifest(directory, version, { requirePrebuilts = true } = {}) {
+export function prebuiltReleaseManifest(directory, version) {
   const match = SEMVER.exec(version);
   if (!match || match[0] !== version) {
     throw new Error(`version ${releaseErrorValue(version)} is not x.y.z`);
@@ -197,15 +202,8 @@ export function prebuiltReleaseManifest(directory, version, { requirePrebuilts =
   const previousSums = statReleaseAsset(root, "SHA256SUMS", false);
   if (previousSums) validateReleaseAsset("SHA256SUMS", previousSums);
 
-  const inputs = [...coreInputs];
-  for (const name of coreInputs) validateReleaseAsset(name, statReleaseAsset(root, name));
-  for (const name of prebuiltNames) {
-    const stat = statReleaseAsset(root, name, requirePrebuilts);
-    if (stat) {
-      validateReleaseAsset(name, stat);
-      inputs.push(name);
-    }
-  }
+  const inputs = [...coreInputs, ...prebuiltNames];
+  for (const name of inputs) validateReleaseAsset(name, statReleaseAsset(root, name));
   for (const name of packageNames) {
     const stat = statReleaseAsset(root, name, false);
     if (stat) {
@@ -470,9 +468,9 @@ function printNextVersion() {
 
 // Capture stdout outside the staging directory. Shell redirection opens the
 // destination before this command can validate existing staging entries.
-function prebuiltSums(directory) {
-  if (!directory) fail("usage: release.mjs prebuilt-sums <directory>");
-  const { sha256sums } = prebuiltReleaseManifest(directory, readVersion());
+function prebuiltSums(directory, version = readVersion()) {
+  if (!directory) fail("usage: release.mjs prebuilt-sums <directory> [<version>]");
+  const { sha256sums } = prebuiltReleaseManifest(directory, version);
   process.stdout.write(sha256sums);
 }
 
@@ -485,10 +483,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     else if (command === "next-version") printNextVersion();
     else if (command === "dist-tag") console.log(stableDistTag(arg, other));
     else if (command === "is-newer") process.exitCode = compareVersions(arg, other) > 0 ? 0 : 1;
-    else if (command === "prebuilt-sums") prebuiltSums(arg);
-    else {
+    else if (command === "prebuilt-sums") prebuiltSums(arg, other);
+    else if (command === "prebuilt-platforms") {
+      for (const [platform, name] of PREBUILT_PLATFORMS) console.log(`${platform} ${name}`);
+    } else {
       fail(
-        "usage: release.mjs <prepare <bump>|tag|notes <version>|next-version|dist-tag <version> [<npm latest>]|is-newer <a> <b>|prebuilt-sums <directory>>",
+        "usage: release.mjs <prepare <bump>|tag|notes <version>|next-version|dist-tag <version> [<npm latest>]|is-newer <a> <b>|prebuilt-sums <directory> [<version>]|prebuilt-platforms>",
       );
     }
   } catch (error) {

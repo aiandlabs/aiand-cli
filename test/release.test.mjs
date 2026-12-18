@@ -20,6 +20,7 @@ import test, { describe } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const {
+  PREBUILT_PLATFORMS,
   nextVersion,
   cutRelease,
   prebuiltReleaseManifest,
@@ -62,6 +63,7 @@ function stagePrebuiltInputs(directory, version) {
     "aiand-linux-x64",
     "aiand-linux-arm64",
     "aiand-win32-x64.exe",
+    "aiand-win32-arm64.exe",
   ];
   for (const [index, name] of inputs.entries()) {
     writeFileSync(join(directory, name), `prebuilt asset ${index}: ${name}\n`);
@@ -70,6 +72,17 @@ function stagePrebuiltInputs(directory, version) {
 }
 
 describe("prebuiltReleaseManifest", () => {
+  test("PREBUILT_PLATFORMS covers all 6 standalone release targets including win32-arm64", () => {
+    assert.deepEqual(PREBUILT_PLATFORMS, [
+      ["darwin-arm64", "aiand-darwin-arm64"],
+      ["darwin-x64", "aiand-darwin-x64"],
+      ["linux-x64", "aiand-linux-x64"],
+      ["linux-arm64", "aiand-linux-arm64"],
+      ["win32-x64", "aiand-win32-x64.exe"],
+      ["win32-arm64", "aiand-win32-arm64.exe"],
+    ]);
+  });
+
   test("returns the complete asset list and deterministic lowercase SHA256SUMS", (t) => {
     const directory = temporaryDirectory(t);
     const inputs = stagePrebuiltInputs(directory, "1.2.3");
@@ -165,31 +178,17 @@ describe("prebuiltReleaseManifest", () => {
     );
   });
 
-  test("requirePrebuilts: false validates core assets and whichever prebuilts exist", (t) => {
-    const directory = temporaryDirectory(t);
-    for (const name of ["aiand-cli-1.2.3.tgz", "install.sh", "install.ps1", "aiand-linux-x64"]) {
-      writeFileSync(join(directory, name), `asset ${name}\n`);
+  test("requires every platform's prebuilt, win32-arm64 included", (t) => {
+    for (const [, name] of PREBUILT_PLATFORMS) {
+      const directory = temporaryDirectory(t);
+      stagePrebuiltInputs(directory, "1.2.3");
+      rmSync(join(directory, name));
+      assert.throws(
+        () => prebuiltReleaseManifest(directory, "1.2.3"),
+        (error) => error.message.includes(name),
+        `${name} must be required`,
+      );
     }
-    const { assets, sha256sums } = prebuiltReleaseManifest(directory, "1.2.3", {
-      requirePrebuilts: false,
-    });
-    assert.deepEqual(assets, [
-      "aiand-cli-1.2.3.tgz",
-      "install.sh",
-      "install.ps1",
-      "aiand-linux-x64",
-      "SHA256SUMS",
-    ]);
-    assert.match(sha256sums, /aiand-linux-x64\n$/);
-    assert.throws(
-      () => prebuiltReleaseManifest(directory, "1.2.3-rc.1", { requirePrebuilts: false }),
-      /x\.y\.z/,
-    );
-    writeFileSync(join(directory, "unexpected.txt"), "extra\n");
-    assert.throws(
-      () => prebuiltReleaseManifest(directory, "1.2.3", { requirePrebuilts: false }),
-      /unexpected release asset: unexpected\.txt/,
-    );
   });
 
   test("accepts inputs that were chmodded or moved after their last write", (t) => {
@@ -220,6 +219,19 @@ describe("prebuiltReleaseManifest", () => {
     assert.equal(success.stdout, sha256sums);
     assert.equal(success.stderr, "");
     assert.equal(existsSync(join(directory, "SHA256SUMS")), false);
+
+    // Explicit version argument overrides package.json (used when staging a release).
+    const explicitDir = temporaryDirectory(t);
+    stagePrebuiltInputs(explicitDir, "9.8.7");
+    const explicitRun = spawnSync(
+      process.execPath,
+      [script, "prebuilt-sums", explicitDir, "9.8.7"],
+      {
+        encoding: "utf8",
+      },
+    );
+    assert.equal(explicitRun.status, 0, explicitRun.stderr);
+    assert.equal(explicitRun.stdout, prebuiltReleaseManifest(explicitDir, "9.8.7").sha256sums);
 
     writeFileSync(join(directory, "unexpected.txt"), "invalid staging\n");
     const invalid = run();
