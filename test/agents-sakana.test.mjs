@@ -1603,6 +1603,31 @@ test("Sakana reports incomplete manifest settings without editing the source", a
   }
 });
 
+test("tool settings written as lists are emptied", async () => {
+  const home = mkdtempSync(join(box.dir, "list-"));
+  const config = join(home, "config.toml");
+  for (const [text, expected] of [
+    ['runtime.wasm_tools = [["tool.toml"]]\n', "runtime.wasm_tools = {}\n"],
+    [
+      '[runtime]\nmiddleware = [\n  ["tool.toml"],\n] # old\n',
+      "[runtime]\nmiddleware = {} # old\n",
+    ],
+    [
+      'runtime = { wasm_tools = [{ manifests = ["tool.toml"] }], x = 1 }\n',
+      "runtime = { wasm_tools = {}, x = 1 }\n",
+    ],
+    [
+      '[runtime.middleware_activation]\n"a\tb" = { demo = false }\n',
+      '[runtime.middleware_activation]\n"a\tb" = { demo = false }\n',
+    ],
+  ]) {
+    writeFileSync(config, text);
+    assert.equal(await sessionConfig(home), expected);
+  }
+  writeFileSync(config, 'runtime = [{ middleware = { manifests = ["tool.toml"] } }]\n');
+  await assert.rejects(sessionConfig(home), /config\.toml/);
+});
+
 test("multiline component strings cannot hide the next table's tool manifests", async () => {
   const home = mkdtempSync(join(box.dir, "component-"));
   const config = join(home, "config.toml");

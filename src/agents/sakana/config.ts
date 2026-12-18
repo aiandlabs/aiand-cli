@@ -93,13 +93,18 @@ function withoutManifests(text: string, parent?: string[]): string {
       }
       if (start === -1) unsupported();
       output = `${raw.slice(0, start)}[]${raw.slice(end)}`;
-    } else if (
-      raw[start] === "{" &&
-      ((path.length === 1 && path[0] === "runtime") || (path.length === 2 && tools))
-    ) {
-      if (raw[end - 1] !== "}") unsupported();
-      const fields = withoutManifests(raw.slice(start + 1, end - 1), path);
-      output = `${raw.slice(0, start + 1)}${fields}${raw.slice(end - 1)}`;
+    } else if ((path.length === 1 && path[0] === "runtime") || (path.length === 2 && tools)) {
+      // serde also reads a struct from a list of its field values in order,
+      // so `wasm_tools = [["tool.toml"]]` sets manifests without naming it.
+      // Both tool sections hold only manifests; runtime holds other settings.
+      if (raw[start] === "[") {
+        if (!tools) unsupported();
+        output = `${raw.slice(0, start)}{}${raw.slice(end)}`;
+      } else if (raw[start] === "{") {
+        if (raw[end - 1] !== "}") unsupported();
+        const fields = withoutManifests(raw.slice(start + 1, end - 1), path);
+        output = `${raw.slice(0, start + 1)}${fields}${raw.slice(end - 1)}`;
+      }
     }
     kept.push(comments ? comments + output.replace(/^\r?\n/, "") : output);
     comments = "";
@@ -113,6 +118,6 @@ export async function sessionConfig(home: string): Promise<string> {
   const file = await checkedFile(home, "config.toml");
   if (!file) return "";
   const text = await readTextIfExists(file);
-  if (!/manifests|\\[xuU]/.test(text)) return text;
+  if (!/manifests|(?:wasm_tools|middleware)(?![\w-])|\\[xuU]/.test(text)) return text;
   return withoutManifests(text);
 }
