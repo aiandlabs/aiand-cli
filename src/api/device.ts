@@ -271,6 +271,22 @@ export async function pollForToken(
   }
 }
 
+/** Keep the CLI's existing sign-in error and expose transient failures to native clients. */
+export class TokenRefreshError extends CliError {
+  readonly retryStatus?: number;
+  readonly retryAfter: string | null;
+
+  constructor(response: Response) {
+    super("Your CLI session could not be refreshed.", {
+      exitCode: EXIT.NOT_SIGNED_IN,
+      hint: "Run `aiand login` to sign in again.",
+    });
+    const { status } = response;
+    if (status === 408 || status === 429 || status >= 500) this.retryStatus = status;
+    this.retryAfter = response.headers.get("retry-after");
+  }
+}
+
 export async function rotateTokens(
   authUrl: string,
   refreshToken: string,
@@ -282,10 +298,8 @@ export async function rotateTokens(
     AbortSignal.timeout(timeoutMs),
   );
   if (!response.ok) {
-    throw new CliError("Your CLI session could not be refreshed.", {
-      exitCode: EXIT.NOT_SIGNED_IN,
-      hint: "Run `aiand login` to sign in again.",
-    });
+    await response.body?.cancel().catch(() => {});
+    throw new TokenRefreshError(response);
   }
   const body = await parseJsonResponse<unknown>(response);
   try {

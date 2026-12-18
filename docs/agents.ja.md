@@ -15,7 +15,7 @@
 | `aiand run-agent <agent>` | 1 回のセッションだけ ai& を使い、エージェントの設定には何も書き込まない |
 | `aiand restore <agent> --force` | エージェントの設定を、aiand が最初に変更する前の状態にバイト単位でそのまま戻す |
 
-この表に当てはまらないエージェントが 3 つあります。GitHub Copilot アプリはデスクトップアプリでセッション起動の機能がないため、`aiand run-agent copilot-app` は使えません(「GitHub Copilot app does not support session launches」というエラーで止まります)。接続するには `aiand copilot-app on` を使います。Jouzu にもセッション起動の機能はありません。一時的な設定を指すための設定がセッションの保存場所も移動してしまうためです。`aiand run-agent jouzu` も同じように止まるので、`aiand jouzu` または `aiand jouzu on` で接続してください。また、`aiand codex on` を実行しても、通常の `codex` が ai& を使うようにはなりません。別のプロファイルを書き込むだけなので、Codex は `codex --profile aiand`(または `aiand codex`)で起動してください。詳しくは [Codex](#codex)、[GitHub Copilot アプリ](#github-copilot-アプリ)、[Jouzu](#jouzu) を参照してください。
+この表に当てはまらないエージェントが 4 つあります。[Sakana Code](#sakana-code) はセッションごとに起動するため、常設の設定は不要です。GitHub Copilot アプリはデスクトップアプリでセッション起動の機能がないため、`aiand run-agent copilot-app` は使えません(「GitHub Copilot app does not support session launches」というエラーで止まります)。接続するには `aiand copilot-app on` を使います。Jouzu にもセッション起動の機能はありません。一時的な設定を指すための設定がセッションの保存場所も移動してしまうためです。`aiand run-agent jouzu` も同じように止まるので、`aiand jouzu` または `aiand jouzu on` で接続してください。また、`aiand codex on` を実行しても、通常の `codex` が ai& を使うようにはなりません。別のプロファイルを書き込むだけなので、Codex は `codex --profile aiand`(または `aiand codex`)で起動してください。詳しくは [Codex](#codex)、[GitHub Copilot アプリ](#github-copilot-アプリ)、[Jouzu](#jouzu) を参照してください。
 
 `aiand code` は、既定のエージェントである OpenCode を開きます。`aiand init` は、インストール済みのエージェントを検出して、まとめて接続を設定します(`--all` で検出したすべてのエージェント、`--off` で解除)。
 
@@ -23,14 +23,14 @@
 
 - サインインしていない場合、aiand がサインインするか確認します(ターミナルでのみ。先に確認します)。
 - エージェントがインストールされていない場合、インストールコマンドが npm によるものなら、aiand が `aiand <agent> --help` に表示されるインストールコマンドを実行するか確認します。それ以外のインストール方法は、確認せずに表示するだけです。確認できるターミナルがない場合、aiand は何もインストールしません。インストールコマンドを表示して、終了コード `127` で終了します。
-- エージェントの接続が未設定の場合、aiand は `on` を実行します。そのため、以降は通常の `opencode`、`codex --profile aiand`、`pi`、`omp`、`copilot`、`hermes` でも ai& が使われます。通常の `jouzu` でも以降は ai& を選べますが、最後に使ったモデルやプロジェクトのモデルがある場合は、そのモデルで起動します。`aiand jouzu` は ai& のモデルで起動します。何も変更しない `aiand run-agent <agent>` との違いはここです。ただし `aiand claude` は例外で、`aiand run-agent claude` と同じく 1 回のセッションだけを起動し、接続の設定はしません。
+- エージェントの接続が未設定の場合、aiand は `on` を実行します。そのため、以降は通常の `opencode`、`codex --profile aiand`、`pi`、`omp`、`copilot`、`hermes` でも ai& が使われます。通常の `jouzu` でも以降は ai& を選べますが、最後に使ったモデルやプロジェクトのモデルがある場合は、そのモデルで起動します。`aiand jouzu` は ai& のモデルで起動します。何も変更しない `aiand run-agent <agent>` との違いはここです。ただし `aiand claude` と `aiand sakana` は例外で、`aiand run-agent` と同じく 1 回のセッションだけを起動し、接続の設定はしません。
 - エージェント名のあとの引数は、入力したとおりにエージェントへ渡されます(たとえば `aiand claude -p "explain this repo"`)。aiand 自身のフラグはエージェント名の前に置きます(`aiand --profile work codex`)。aiand が動詞(サブコマンド)と解釈してしまう引数の前には `--` を置きます(`aiand opencode -- status`)。
 - `on` には、モデルを選ぶ `--model <id>` と、エージェント自身の既定のモデルをそのままにする `--model native` を指定できます。ただし `--model native` は、Codex と Claude Code 以外のエージェントで使えます。Codex は `native` を受け付けません。プロファイルが、ゲートウェイが提供できない `config.toml` のモデルを引き継いでしまうためです。`aiand claude on --model native` は、Claude Code の接続先をゲートウェイに向けますが、Claude Code 自身のモデルの選択はそのまま残るため、ai& が提供していないモデルへのリクエストが失敗することがあります(aiand は警告を表示します)。Claude Code には `--model <id>` を指定してください。
 - エージェントは、絶対パスのエントリだけを含む `PATH` で起動します。空、`.`、相対パス(`./node_modules/.bin` など)のエントリは除外されます。これらは今いるフォルダーを指すため、クローンしたリポジトリに置かれたプログラムがエージェントから実行される恐れがあるためです。エージェントが使うツールは絶対パスで指定してください。
 - 接続済みエージェントの起動前に、aiand は設定内の全モデルスロットとピッカー一覧を組織の許可カタログおよび管理ポリシーと照合します。ピッカーのみのドリフトは自動で整理され、ブロック中のスロットがある場合は確認メニューで一時停止するため、アクティブモデルが暗黙に切り替わることはありません。全エージェントの一括同期は `aiand sync` を使用します。詳細は [モデル・ポリシー・設定ドリフト](models-and-policy.ja.md) を参照してください。
 - API キーがローテーションされると、aiand が接続済みのエージェントを更新します。そのため、もう一度 `on` を実行しなくても使い続けられます。更新するのは、キーと同じ API エンドポイントに接続されているエージェントのうち、置き換えられたキーをまだ保持しているものだけです。別のエンドポイントに接続されているエージェント(接続先を aiand が判断できないものを含む)は元のキーのままで、aiand はそのエージェントを移すための `aiand --profile <name> <agent> on` コマンドを表示します。
 
-エージェントの CLI は、各ベンダーのものです。インストールコマンドとドキュメントは次のとおりです。[OpenCode](https://opencode.ai)、[Claude Code](https://code.claude.com/docs)、[Codex](https://developers.openai.com/codex/cli)、[Pi](https://pi.dev)、[Oh My Pi](https://omp.sh)、[GitHub Copilot CLI](https://docs.github.com/en/copilot/get-started/cli-quickstart)、[GitHub Copilot アプリ](https://github.com/features/ai/github-app)、[Hermes Agent](https://hermes-agent.nousresearch.com/docs/)(Nous Research)、[Jouzu](https://github.com/shisa-ai/jouzu)(Shisa AI)。
+エージェントの CLI は、各ベンダーのものです。インストールコマンドとドキュメントは次のとおりです。[OpenCode](https://opencode.ai)、[Claude Code](https://code.claude.com/docs)、[Codex](https://developers.openai.com/codex/cli)、[Pi](https://pi.dev)、[Oh My Pi](https://omp.sh)、[GitHub Copilot CLI](https://docs.github.com/en/copilot/get-started/cli-quickstart)、[GitHub Copilot アプリ](https://github.com/features/ai/github-app)、[Hermes Agent](https://hermes-agent.nousresearch.com/docs/)(Nous Research)、[Jouzu](https://github.com/shisa-ai/jouzu)(Shisa AI)、[Sakana Code](https://sakana.ai/code/)。
 
 ## OpenCode
 
@@ -228,3 +228,28 @@ Jouzu は、Shisa AI が Pi をもとに作ったターミナル向けのコー�
 Jouzu は、`defaultModel` よりも先に、プロジェクトの既定のモデルまたは最後に使ったモデルで起動します。そのため `aiand jouzu` は、その起動に限り `--provider aiand --model <id>` を追加します。ただし、引数ですでにモデル、セッション、Jouzu のコマンドを指定している場合は追加しません。セッションの中では、通常どおり `/model` で切り替えられます。`--model native` を指定すると、Jouzu 自身の選択がそのまま使われます。署名済みの Windows ランチャーは設定を別の場所に置くため、`on` の前に `JOUZU_HOME` をそのデータディレクトリに設定してください。`run-agent jouzu` はありません。`JOUZU_HOME` は Jouzu のセッションと状態も移動するため、1 回のセッション用のオーバーレイでは履歴が見えなくなってしまうためです。
 
 Jouzu は、ai& が管理していないサードパーティのソフトウェアです。ai& のデータの保管場所と保持期間に関する約束が対象とするのは、ai& の API が受け取るデータだけです。Jouzu 自身がお使いのマシンで保存、送信、実行する内容は対象外です。
+
+## Sakana Code
+
+macOS または Linux で [Sakana Code CLI](https://sakana.ai/code/) をインストールし、`sakana` に PATH を通してください。`~/.local/bin` にインストールしたものも使えます。ホームディレクトリで起動すると、その配下の Git リポジトリ内にあるツール用のディレクトリは PATH から除外されます。ai& にサインインしてから実行します。
+
+```bash
+aiand sakana
+aiand sakana --model <id>
+aiand sakana exec "Explain this project"
+aiand sakana resume --last
+```
+
+`/model` で、組織で許可されたツール呼び出し対応モデルを選びます。ほかのエージェントと同じく、ツール呼び出しに対応していないモデルは表示されません。推論レベルを選べる場合、先頭の選択肢がモデルの既定値です。aiand は起動時に端末の `allowedModels` ポリシーを適用し、リクエストごとにモデルがその一覧に含まれるか確認します。一覧を更新するにはセッションを再起動してください。Sakana の組み込みモデルしか表示されないときは、読み込み後にもう一度開いてください。
+
+`aiand sakana` と `aiand run-agent sakana` は一時的な `SAKANA_HOME` を使います。既存のプロバイダーと保存済みのモデルは変更しません。常設の `on` 設定はありません。バックグラウンド更新とプロバイダーのウェブ検索は無効です。更新は `sakana update` で別途行ってください。会話履歴はワークスペースに、セッション名は通常のインデックスに保存されます。引き続き ai& を使うには同じプロファイルまたは環境変数のキー、接続先、ディレクトリ、権限オプションで aiand から再開してください。`sakana resume` を直接実行すると通常のプロバイダーが使われます。
+
+`aiand sakana -- --help` と `aiand sakana -- --version` は、サインインせずに Sakana 自身のヘルプとバージョンを表示できます。`SAKANA_HOME`、セッションファイル、`skills` ディレクトリ、一時ディレクトリは Git リポジトリの外に置いてください。シンボリックリンクを使う場合は、リンク先もリポジトリの外に置いてください。一時ディレクトリを指定するときは実際のパスを使ってください。独自のシンボリックリンクを経由する場合、aiand はそのセッションにシステムの一時ディレクトリを使います。ホームの新規作成先がリポジトリ内の場合、一時ディレクトリを代わりに使い、セッション名とプロジェクトの信頼設定は終了時に削除されます。リポジトリ内に既存のホームがある場合は起動できません。一時設定にはツールとミドルウェアのマニフェスト一覧を含めません。元の `config.toml` は変更しません。
+
+`sessions.db` と `trusted_repos.json` は Sakana のホーム内に置いてください。ホーム内を指すリンクは使えます。両方のファイルを別の場所に移す場合は、保存先のディレクトリを `SAKANA_HOME` に指定してください。`skills` が共有ディレクトリへのリンクの場合、aiand は各スキルの `<名前>/SKILL.md` をセッション用にコピーします。配下のリンクやその他のファイルはコピーしません。コピーへの変更はセッションの終了時に破棄されます。
+
+外部エディターには、コマンド名か絶対パスを指定してください。`code --wait` のような簡単なオプションも使えます。プロジェクト内のツール、相対パス、シェル式を使ったエディターの設定は無視されます。
+
+`aiand login` の後は、そのまま `aiand sakana` を実行できます。`AIAND_API_KEY` を設定することもできます。ai& のキーは aiand 内に保持されます。Sakana は一時トークンを使い、同じ端末の aiand（`127.0.0.1`）に接続します。Git やエディターなどの補助プログラムも、このトークンを引き継いでセッションを利用できる場合があります。Sakana が終了すると接続が閉じ、トークンも無効になります。リクエストの上限は画像を含めて 1 回あたり 64 MiB です。
+
+Sakana の `/login` と `/logout` は macOS キーチェーンの通常のログイン情報を変更します。信頼できるツールとプロジェクトだけを使用してください。Sakana の `exec` と `-p` は、プロジェクトを信頼するかどうかの確認を省略します。

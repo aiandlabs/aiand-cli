@@ -4,7 +4,7 @@
 
 **Less setup. More building.**
 
-`aiand` は ai& の推論 API を使うためのコマンドラインツールです。ブラウザでサインインし、そのあとで Claude Code、OpenCode、Codex などのコーディングエージェントを ai& につなぎます。プロキシやデーモンは使いません。プロンプトの送信、モデルと料金の一覧表示、リクエストと使用量の確認もできます。
+`aiand` は ai& の推論 API を使うためのコマンドラインツールです。ブラウザでサインインし、そのあとで Claude Code、OpenCode、Codex などのコーディングエージェントを ai& につなぎます。通常は ai& に直接接続します。[Sakana Code](docs/agents.ja.md#sakana-code) だけは、キーを aiand 内に保つため、セッション中のみ同じ端末の aiand を経由します。プロンプトの送信、モデルと料金の一覧表示、リクエストと使用量の確認もできます。
 
 ガイド: [docs.aiand.com/ja/cli](https://docs.aiand.com/ja/cli/) · 概要: [code.aiand.com](https://code.aiand.com/)
 
@@ -49,7 +49,7 @@
 
 ## 対応エージェント
 
-ai& CLI は 8 つのコーディングエージェントと GitHub Copilot デスクトップアプリに対応しています。
+ai& CLI は 9 つのコーディングエージェントと GitHub Copilot デスクトップアプリに対応しています。
 
 | エージェント | コマンド | `on` コマンドが変更するもの |
 | --- | --- | --- |
@@ -62,8 +62,9 @@ ai& CLI は 8 つのコーディングエージェントと GitHub Copilot デ�
 | [GitHub Copilot アプリ](https://github.com/features/ai/github-app) | `aiand copilot-app` | `~/.copilot/data.db` にプロバイダーの行を書き込み。aiand は接続の設定だけを行い、アプリは自分で開きます |
 | [Hermes Agent](https://hermes-agent.nousresearch.com/docs/) | `aiand hermes` | `~/.hermes/plugins/` にプロバイダープラグインを追加し、`config.yaml` と `.env` を変更 |
 | [Jouzu](https://github.com/shisa-ai/jouzu) | `aiand jouzu` または `aiand jz` | Jouzu 自身の設定ディレクトリにある Pi の 3 つのファイル: `agent/models.json` にプロバイダー、`auth.json` にキー、`settings.json` に既定値を追加 |
+| [Sakana Code](https://sakana.ai/code/) | `aiand sakana` | macOS・Linux でセッションごとに起動。`/model` で ai& のモデルを選択 |
 
-`aiand <agent>` は、エージェントを ai& で開きます。必要ならサインインと接続の設定を先に行います。ただし `aiand claude` は例外で、1 回のセッションだけを起動し、接続の設定はしません([下の例](#例-claude-code-で-ai-を使う)を参照)。`aiand <agent> on` は、開かずに接続だけを設定します。`aiand <agent> off` は、aiand が追加した内容を削除します。`aiand <agent> status` は、エージェントが実際に使っている接続先を表示します。
+`aiand <agent>` は、エージェントを ai& で開きます。必要ならサインインと接続の設定を先に行います。ただし `aiand claude` と `aiand sakana` は例外で、1 回のセッションだけを起動し、接続の設定はしません([下の例](#例-claude-code-で-ai-を使う)を参照)。`aiand <agent> on` は、開かずに接続だけを設定します。`aiand <agent> off` は、aiand が追加した内容を削除します。`aiand <agent> status` は、エージェントが実際に使っている接続先を表示します。
 
 - ほかのプロバイダーやご自身の編集はそのまま残ります。`off` は aiand が書き込んだ内容だけを削除します。`aiand restore <agent> --force` は、aiand が最初に変更する前のファイルに戻します。
 - `aiand run-agent <agent>` は、1 回のセッションだけ ai& を使い、エージェントの設定には何も書き込みません。
@@ -335,6 +336,7 @@ pwsh -ExecutionPolicy Bypass -File "$env:USERPROFILE\.aiand\cli\install.ps1" uni
 | agent | `copilot-app` | - | GitHub Copilot デスクトップアプリ |
 | agent | `hermes` | `hermes-agent` | Hermes コーディングエージェント |
 | agent | `jouzu` | `jz` | Jouzu コーディングエージェント |
+| agent | `sakana` | - | Sakana Code を 1 セッション起動 |
 
 ### フラグのコントラクト
 
@@ -487,6 +489,11 @@ pwsh -ExecutionPolicy Bypass -File "$env:USERPROFILE\.aiand\cli\install.ps1" uni
 | agent:jouzu | `--profile` | - | yes | 保存済みプロファイルを使用 |
 | agent:jouzu | `--base-url` | - | yes | 別の API エンドポイントを指定 |
 | agent:jouzu | `--help` | `-h` | no | このヘルプを表示 |
+| agent:sakana | `--model` | - | yes | エージェントからのすべてのリクエストに使うモデルを指定 |
+| agent:sakana | `--json` | - | no | 機械可読形式で出力 |
+| agent:sakana | `--profile` | - | yes | 保存済みプロファイルを使用 |
+| agent:sakana | `--base-url` | - | yes | 別の API エンドポイントを指定 |
+| agent:sakana | `--help` | `-h` | no | このヘルプを表示 |
 | agent:opencode | `--verbose` | - | no | ポリシーとスロットの詳細を表示 |
 | agent:opencode | `--quiet` | `-q` | no | 通知を最小限に抑える |
 | agent:claude | `--verbose` | - | no | ポリシーとスロットの詳細を表示 |

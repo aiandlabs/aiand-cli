@@ -39,6 +39,33 @@ const OPEN_CATALOG_TIMEOUT_MS = 3_000;
 const VERBS: Verb[] = ["on", "off", "status"];
 
 export function agentHelp(adapter: AgentAdapter): string {
+  if (adapter.launcherOnly) {
+    return `${style.bold(`aiand ${adapter.id}`)} -- ${msg(
+      `Open one ${adapter.label} session on ai&`,
+      `${adapter.label} を ai& で 1 セッション起動`,
+    )}
+
+${msg("Usage", "使い方")}
+  aiand [--profile <name>] [--base-url <url>] ${adapter.id} [--model <id>] [args…]
+  aiand ${adapter.id} status [--json]
+
+${msg(
+  "Choose a model with /model. Your usual connection settings stay unchanged.",
+  "/model でモデルを選択できます。既存の接続設定は変更しません。",
+)}
+
+${msg("Options", "オプション")}
+      --model <id>       ${msg("start with this ai& model", "指定した ai& モデルで起動")}
+      --profile <name>   ${msg("use a stored profile", "使用するプロファイルを指定")}
+      --base-url <url>   ${msg("use a different API endpoint", "API エンドポイントを指定")}
+      --json             ${msg("show status as JSON", "状態を JSON で表示")}
+  -h, --help             ${msg("show this help", "ヘルプを表示")}
+
+${msg("Install", "インストール")}
+  ${adapter.install.command}
+  ${adapter.install.url}`;
+  }
+
   const files = adapter
     .managedFiles()
     .map((file) => `  ${file.replace(agentHome(), "~")}`)
@@ -203,7 +230,8 @@ async function runOpen(
     profileVerbosity: resolveProfile(profile).verbosity,
   });
   if (adapter.openLaunchesSession) {
-    await installIfMissing(adapter);
+    // Session-only agents are detected in runSession under their restricted PATH.
+    if (!adapter.launcherOnly) await installIfMissing(adapter);
     // If a persistent config is also wired and has blocked slots, reconcile it
     // cleanly before starting the session so plain launches stay compliant too.
     const wiredProbe = await adapter.probe().catch(() => undefined);
@@ -513,6 +541,14 @@ async function runStatus(adapter: AgentAdapter, parsed: Parsed, jsonOut: boolean
     ...(result.hint ? [result.hint] : []),
     ...(result.warnings ?? []),
   ]);
+  if (adapter.launcherOnly && result.installed) {
+    printNotes([
+      msg(
+        `Start a session with \`aiand ${adapter.id}\`. No permanent setup is needed.`,
+        `\`aiand ${adapter.id}\` でセッションを開始できます。常設の設定は不要です。`,
+      ),
+    ]);
+  }
   if (result.state === "changed") {
     printNotes([
       msg(

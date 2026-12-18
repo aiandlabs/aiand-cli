@@ -156,6 +156,23 @@ describe("run-agent launcher", () => {
     }
   });
 
+  test("a leading --json still reaches the agent last, and a leading --profile stays with aiand", async () => {
+    plantCaptureStub("opencode");
+    const capture = captureDir();
+    try {
+      const { code, stderr } = await runCli(
+        ["--json", "--profile", "default", "run-agent", "opencode", "--", "run", "hi"],
+        { env: launcherEnv(capture) },
+      );
+      assert.equal(code, 42, stderr);
+      const args = readFileSync(join(capture, "capture.args"), "utf8").trim().split("\n");
+      assert.deepEqual(args.slice(-3), ["run", "hi", "--json"]);
+      assert.ok(!args.includes("--profile"));
+    } finally {
+      rmSync(capture, { recursive: true, force: true });
+    }
+  });
+
   test("managed telemetry false reaches OpenCode sessionLaunch through dist/index.js", async () => {
     const root = mkdtempSync(join(env.dir, "opencode-telemetry-launch-"));
     const localHome = join(root, "home");
