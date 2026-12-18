@@ -27,6 +27,7 @@ import {
   removeStub,
   runCli,
   seedCatalogCache,
+  symlinkOrSkip,
   withEnv,
   withMockGateway,
   withTestEnv,
@@ -1881,7 +1882,7 @@ describe("hermes adapter: sessionLaunch overlay", () => {
     assert.ok(after.includes('  provider: "auto"'), "provider handed back");
   });
 
-  test("a symlinked real config.yaml is copied, never linked", async () => {
+  test("a symlinked real config.yaml is copied, never linked", async (t) => {
     // The copy is by NAME: Dirent.isFile() is false for a symlink, so an
     // isFile() gate would link it and the overlay edit would write through
     // to the real home.
@@ -1889,7 +1890,7 @@ describe("hermes adapter: sessionLaunch overlay", () => {
     const target = join(dir, "config.target.yaml");
     writeFileSync(target, 'theme: dark\nmodel:\n  provider: "auto"\n  default: "user-model"\n');
     rmSync(join(dir, "config.yaml"));
-    symlinkSync(target, join(dir, "config.yaml"));
+    if (!symlinkOrSkip(t, target, join(dir, "config.yaml"), "file")) return;
     const before = readFileSync(target, "utf8");
     const overlay = await hermesOverlay.buildHermesOverlay(dir, {
       apiKey: "sk-test-key-0000000000000000000000",
