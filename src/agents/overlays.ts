@@ -1,9 +1,17 @@
-import { lstat, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
-import { holderAlive } from "../filelock.js";
-import { makePrivateTempDir, PRIVATE_FILE_MODE, pathIsInside, restrictToOwner } from "../fsutil.js";
+import { FILE_LOCK_TIMEOUT, holderAlive, withFileLock } from "../filelock.js";
+import {
+  configDir,
+  makePrivateTempDir,
+  PRIVATE_DIR_MODE,
+  PRIVATE_FILE_MODE,
+  pathIsInside,
+  restrictToOwner,
+} from "../fsutil.js";
 import { DAY_MS } from "../time.js";
 import { restoreShimsFromOverlay } from "./hermes/shims.js";
 
@@ -22,7 +30,22 @@ const ABANDONED_MS = 7 * DAY_MS;
 /** The launcher's own sweep leaves anything younger alone. */
 export const STALE_OVERLAY_MS = DAY_MS;
 
-type OverlayMarker = { pid: number; createdAt: number };
+/** How long a shared overlay's join, leave or sweep waits for its lock before giving up. */
+const SHARED_LOCK_TIMEOUT_MS = 10_000;
+
+/**
+ * One live launch using a shared overlay; `id` tells two launches of one
+ * process apart. `tag` proves the entry was written by a launch that holds the
+ * overlay's secret, so an entry added by hand keeps nothing alive.
+ */
+type OverlayHolder = { pid: number; since: number; id: string; tag?: string };
+
+/**
+ * `pid` and `createdAt` are the launch that made a private overlay. A shared
+ * one also lists every launch using it, and its top-level pair names the
+ * newest of them, so an older aiand's sweep still reads it as in use.
+ */
+type OverlayMarker = { pid: number; createdAt: number; holders?: OverlayHolder[] };
 
 /**
  * mkdtemp under os.tmpdir() plus the marker that lets a later sweep claim it.
@@ -55,9 +78,221 @@ async function readMarker(dir: string): Promise<OverlayMarker | null> {
     if (!markerStat.isFile() || (uid !== undefined && markerStat.uid !== uid)) return null;
     const parsed = JSON.parse(await readFile(markerPath, "utf8")) as Partial<OverlayMarker>;
     if (typeof parsed.pid !== "number" || typeof parsed.createdAt !== "number") return null;
-    return { pid: parsed.pid, createdAt: parsed.createdAt };
+    const marker: OverlayMarker = { pid: parsed.pid, createdAt: parsed.createdAt };
+    if (parsed.holders !== undefined) {
+      // One holder that cannot be read may be a live one: the whole marker is unreadable.
+      const valid =
+        Array.isArray(parsed.holders) &&
+        parsed.holders.every(
+          (holder) =>
+            typeof holder?.pid === "number" &&
+            typeof holder.since === "number" &&
+            typeof holder.id === "string" &&
+            (holder.tag === undefined || typeof holder.tag === "string"),
+        );
+      if (!valid) return null;
+      marker.holders = parsed.holders as OverlayHolder[];
+    }
+    return marker;
   } catch {
     return null;
+  }
+}
+
+const isLive = (holder: OverlayHolder, now: number): boolean =>
+  holderAlive(holder.pid) && now - holder.since < ABANDONED_MS;
+
+const holderTag = (secret: Buffer, holder: OverlayHolder): string =>
+  createHmac("sha256", secret)
+    .update(`aiand overlay holder\0${holder.pid}\0${holder.since}\0${holder.id}`)
+    .digest("hex");
+
+/** Written by a launch that knows `secret`: one that holds these settings, not a hand edit. */
+function isSigned(secret: Buffer, holder: OverlayHolder): boolean {
+  if (typeof holder.tag !== "string") return false;
+  const want = Buffer.from(holderTag(secret, holder), "hex");
+  const got = Buffer.from(holder.tag, "hex");
+  return got.length === want.length && timingSafeEqual(got, want);
+}
+
+/**
+ * Taken by every join, leave and sweep of a shared overlay, so none sees
+ * another half done. It lives in the config dir's own `locks`, not beside the
+ * overlay: tmp may be shared with other users, and a lock there under a name
+ * they can work out would let one of them stall every join, leave and sweep.
+ */
+const sharedLock = (dir: string): string =>
+  join(configDir(), "locks", `overlay-${basename(dir).slice(OVERLAY_PREFIX.length)}`);
+
+/**
+ * The shared overlays this process has joined and not yet left, with its
+ * holder ids in each. A marker entry naming this pid counts only if it is one
+ * of these: what this process holds is known here, not read from a file.
+ */
+const joinedHere = new Map<string, Set<string>>();
+
+async function writeSharedMarker(dir: string, holders: OverlayHolder[]): Promise<void> {
+  const newest = holders.reduce((a, b) => (b.since >= a.since ? b : a));
+  const marker: OverlayMarker = { pid: newest.pid, createdAt: newest.since, holders };
+  // Renamed into place, so a sweep never reads half a marker.
+  const next = join(dir, `${MARKER_FILE}.${randomBytes(6).toString("hex")}`);
+  await writeFile(next, JSON.stringify(marker), { mode: PRIVATE_FILE_MODE, flag: "wx" });
+  await rename(next, join(dir, MARKER_FILE));
+}
+
+/**
+ * Make `dir`, or prove an existing one ours, and return who holds it. An
+ * existing dir must be a real dir (not a link), owned by this user and closed
+ * to everyone else, and must carry a readable shared marker: a dir this CLI
+ * did not make, or whose holders cannot be read, is left alone. Reading such
+ * a marker as "no holders" would let this launch drop a live holder from it
+ * and then delete the dir from under that holder.
+ */
+async function claimSharedDir(dir: string): Promise<OverlayHolder[] | null> {
+  try {
+    await mkdir(dir, { mode: PRIVATE_DIR_MODE });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") return null;
+    const info = await lstat(dir).catch(() => null);
+    if (!info?.isDirectory()) return null;
+    const uid = process.getuid?.();
+    if (uid !== undefined && (info.uid !== uid || (info.mode & 0o077) !== 0)) return null;
+    const holders = (await readMarker(dir))?.holders;
+    if (holders === undefined) return null;
+    // Windows has no mode to check: the owner-only DACL is put back instead.
+    if (!(await restrictToOwner(dir, { dir: true }).catch(() => false))) return null;
+    return holders;
+  }
+  // Fails closed, as makePrivateTempDir does: an unrestricted dir gets no key.
+  if (!(await restrictToOwner(dir, { dir: true }).catch(() => false))) {
+    await rm(dir, { recursive: true, force: true });
+    return null;
+  }
+  return [];
+}
+
+export type SharedOverlay = {
+  dir: string;
+  /** Stop using the overlay; the last launch to leave deletes it. */
+  leave: () => Promise<void>;
+};
+
+/**
+ * An overlay at a fixed path, `<tmp>/aiand-<name>`, shared by every live
+ * launch that asks for the same `name` and `secret`. A launch that needs the
+ * same path each time (Claude Code writes its `--settings` path into the
+ * prompt, so a new one on each resume changes the conversation) names it
+ * after what it holds. `fill` writes the contents and runs under the lock,
+ * so it must leave the dir as any other holder expects it: the same name, the
+ * same contents.
+ * `secret` is known only to launches that hold the same contents (Claude's
+ * is derived from the settings, key and all). Each holder entry is signed with
+ * it, and only signed, live entries keep the overlay: an entry added by hand
+ * is dropped, and a marker that cannot be read no longer keeps it on leave.
+ * Null when the path is not provably ours or the lock is not had in time: the
+ * caller then makes a private overlay with makeOverlayDir, as before.
+ */
+export async function joinSharedOverlay(
+  name: string,
+  secret: Buffer,
+  fill: (dir: string) => Promise<void>,
+): Promise<SharedOverlay | null> {
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) throw new Error(`Invalid shared overlay name: ${name}`);
+  if (secret.length < 16) throw new Error("A shared overlay secret must be at least 16 bytes");
+  const dir = join(tmpdir(), `${OVERLAY_PREFIX}${name}`);
+  const self: OverlayHolder = {
+    pid: process.pid,
+    since: Date.now(),
+    id: randomBytes(8).toString("hex"),
+  };
+  self.tag = holderTag(secret, self);
+  /** The other launches that can keep the overlay: signed with `secret`, and still running. */
+  const holdersBesidesSelf = (holders: OverlayHolder[]): OverlayHolder[] => {
+    const now = Date.now();
+    return holders.filter((h) => h.id !== self.id && isSigned(secret, h) && isLive(h, now));
+  };
+  let joined: boolean;
+  try {
+    joined = await withFileLock(
+      sharedLock(dir),
+      async () => {
+        const holders = await claimSharedDir(dir);
+        if (holders === null) return false;
+        const others = holdersBesidesSelf(holders);
+        // Listed before the contents land, so a failed fill is never left unmarked.
+        await writeSharedMarker(dir, [...others, self]);
+        try {
+          await fill(dir);
+        } catch (error) {
+          if (others.length === 0) await rm(dir, { recursive: true, force: true });
+          else await writeSharedMarker(dir, others);
+          throw error;
+        }
+        return true;
+      },
+      { acquireTimeoutMs: SHARED_LOCK_TIMEOUT_MS },
+    );
+  } catch {
+    return null;
+  }
+  if (!joined) return null;
+  const ids = joinedHere.get(dir) ?? new Set<string>();
+  ids.add(self.id);
+  joinedHere.set(dir, ids);
+  return {
+    dir,
+    leave: async () => {
+      ids.delete(self.id);
+      if (ids.size === 0 && joinedHere.get(dir) === ids) joinedHere.delete(dir);
+      // Only this user's own aiand runs can hold the lock. A leave that still
+      // misses it leaves the dir to a later sweep: this holder's pid is dead by then.
+      await withFileLock(
+        sharedLock(dir),
+        async () => {
+          // A marker that no longer reads, or lists no other signed live
+          // launch, keeps nothing: this launch put a key here, so it goes.
+          const rest = holdersBesidesSelf((await readMarker(dir))?.holders ?? []);
+          if (rest.length > 0) {
+            await writeSharedMarker(dir, rest);
+            return;
+          }
+          // Only a real dir of this user's is removed: never a link put in its place.
+          const info = await lstat(dir).catch(() => null);
+          const uid = process.getuid?.();
+          if (!info?.isDirectory() || (uid !== undefined && info.uid !== uid)) return;
+          await rm(dir, { recursive: true, force: true });
+        },
+        { acquireTimeoutMs: SHARED_LOCK_TIMEOUT_MS },
+      ).catch(() => {});
+    },
+  };
+}
+
+/** A shared overlay is judged and removed under its lock, so a launch joining it is never cut off. */
+async function sweepShared(dir: string, result: OverlaySweep): Promise<void> {
+  try {
+    const outcome = await withFileLock(
+      sharedLock(dir),
+      async () => {
+        const marker = await readMarker(dir);
+        if (marker === null) return "gone";
+        const holders = marker.holders ?? [];
+        const mine = joinedHere.get(dir);
+        if (holders.some((h) => h.pid === process.pid && mine?.has(h.id))) return "own";
+        // Any other entry naming this pid was not written by this process: it keeps nothing.
+        const now = Date.now();
+        if (holders.some((h) => h.pid !== process.pid && isLive(h, now))) return "inUse";
+        await rm(dir, { recursive: true, force: true });
+        return "removed";
+      },
+      { acquireTimeoutMs: SHARED_LOCK_TIMEOUT_MS },
+    );
+    if (outcome === "inUse") result.inUse.push(dir);
+    else if (outcome === "removed") result.removed.push(dir);
+  } catch (error) {
+    // A lock held this long belongs to one of this user's launches, joining or leaving.
+    if ((error as NodeJS.ErrnoException).code === FILE_LOCK_TIMEOUT) result.inUse.push(dir);
+    else result.failed.push({ dir, reason: reasonOf(error) });
   }
 }
 
@@ -108,6 +343,10 @@ export async function sweepOverlays({
     if (marker === null) continue;
     const age = now - marker.createdAt;
     if (age < minAgeMs) continue;
+    if (marker.holders !== undefined) {
+      await sweepShared(dir, result);
+      continue;
+    }
     if (marker.pid === process.pid) continue;
     if (holderAlive(marker.pid) && age < ABANDONED_MS) {
       result.inUse.push(dir);
