@@ -5,22 +5,27 @@
 // paths (whether as PR opener, commit author, or head committer).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
+import { harnessEnv, plantWindowsTools } from "./helpers.mjs";
 
 const ROOT = join(import.meta.dirname, "..");
 const SCRIPT = join(ROOT, ".github", "scripts", "protected_paths.py");
 const WORKFLOW = readFileSync(join(ROOT, ".github", "workflows", "protected-paths.yml"), "utf8");
 const REAL_CODEOWNERS = readFileSync(join(ROOT, ".github", "CODEOWNERS"), "utf8");
-const PYTHON = spawnSync("python3", ["--version"]).status === 0;
-const skip =
-  process.platform === "win32"
-    ? "the stand-in gh is a shebang script"
-    : PYTHON
-      ? false
-      : "no python3";
+const PYTHON = [
+  { command: "python3", args: [] },
+  { command: "python", args: [] },
+  ...(process.platform === "win32" ? [{ command: "py", args: ["-3"] }] : []),
+].find(
+  ({ command, args }) =>
+    spawnSync(command, [...args, "-I", "-c", "import sys; sys.exit(sys.version_info < (3, 8))"], {
+      stdio: "ignore",
+    }).status === 0,
+);
+const skip = PYTHON ? false : "no Python 3.8+";
 
 const HEAD = "a".repeat(40);
 const OTHER_HEAD = "b".repeat(40);
@@ -30,8 +35,8 @@ const CODEOWNERS = "/install.sh @owner-one @owner-two\n/.github/ @owner-one\n";
 // The stand-in answers `gh api --paginate --slurp <path>` from a JSON map of
 // path (query string dropped) to the pages to print. A value of
 // { sequence: [...] } answers each call with the next entry.
-const FAKE_GH = `#!/usr/bin/env node
-const fs = require("node:fs");
+const FAKE_GH = `
+import fs from "node:fs";
 const path = process.argv[process.argv.length - 1].split("?")[0];
 const map = JSON.parse(fs.readFileSync(process.env.FAKE_GH_MAP, "utf8"));
 let answer = map[path];
@@ -84,10 +89,14 @@ function runCheck({
   const dir = mkdtempSync(join(tmpdir(), "aiand-protected-paths-"));
   try {
     const bin = join(dir, "bin");
-    const gh = join(dir, "bin", "gh");
-    mkdirSync(bin);
-    writeFileSync(gh, FAKE_GH);
-    chmodSync(gh, 0o755);
+    plantWindowsTools(bin, {
+      [process.platform === "win32" ? "gh.exe" : "gh"]: FAKE_GH,
+    });
+    const home = join(dir, "home");
+    const userProfile = join(dir, "user-profile");
+    const aiandHome = join(dir, "aiand-home");
+    const config = join(dir, "aiand-config");
+    for (const directory of [home, userProfile, aiandHome, config]) mkdirSync(directory);
     const map = join(dir, "map.json");
     writeFileSync(
       map,
@@ -101,9 +110,15 @@ function runCheck({
         "repos/o/r/pulls/7/reviews": [reviews],
       }),
     );
-    const run = spawnSync("python3", ["-I", SCRIPT], {
+    const run = spawnSync(PYTHON.command, [...PYTHON.args, "-I", SCRIPT], {
       env: {
-        PATH: `${bin}${delimiter}${process.env.PATH}`,
+        ...harnessEnv(),
+        PATH: [bin, process.env.PATH].filter(Boolean).join(delimiter),
+        HOME: home,
+        USERPROFILE: userProfile,
+        AIAND_HOME: aiandHome,
+        AIAND_CONFIG_DIR: config,
+        GH_TOKEN: "stub",
         REPO: "o/r",
         PR: "7",
         FAKE_GH_MAP: map,
