@@ -322,7 +322,7 @@ function buildUrl(baseUrl: string, path: string, query?: RequestOptions["query"]
 }
 
 /** Both CLI and native requests use the same endpoint checks and single refresh attempt. */
-async function sendWithRefresh(session: Session, options: RequestOptions): Promise<Response> {
+async function sendWithRefresh(session: Session, options: RequestOptions) {
   const send = async (token: string): Promise<Response> => {
     const headers: Record<string, string> = {
       Authorization: `Bearer ${token}`,
@@ -344,7 +344,8 @@ async function sendWithRefresh(session: Session, options: RequestOptions): Promi
   };
 
   const sent = session.token;
-  let response = await send(sent);
+  let token = sent;
+  let response = await send(token);
 
   if (response.status === 401 && session.credential?.refresh_token) {
     if (response.body?.cancel) {
@@ -360,21 +361,22 @@ async function sendWithRefresh(session: Session, options: RequestOptions): Promi
       session.token = rotated.token;
       session.credential = rotated.credential;
     }
-    response = await send(session.token);
+    token = session.token;
+    response = await send(token);
   }
 
-  return response;
+  return { response, token };
 }
 
 /** Keep the native agent's stream and retry signals, with local error messages. */
 export async function requestRaw(session: Session, options: RequestOptions): Promise<Response> {
   const original = session.token;
-  const response = await sendWithRefresh(session, options);
-  return agentResponse(response, original, session.token);
+  const { response, token } = await sendWithRefresh(session, options);
+  return agentResponse(response, original, token);
 }
 
 export async function request(session: Session, options: RequestOptions): Promise<Response> {
-  const response = await sendWithRefresh(session, options);
+  const { response } = await sendWithRefresh(session, options);
   if (!response.ok) throw await toApiError(response, session.credential === null);
   return response;
 }

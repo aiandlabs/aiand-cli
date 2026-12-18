@@ -96,10 +96,9 @@ function withoutManifests(text: string, parent?: string[]): string {
     } else if ((path.length === 1 && path[0] === "runtime") || (path.length === 2 && tools)) {
       // serde also reads a struct from a list of its field values in order,
       // so `wasm_tools = [["tool.toml"]]` sets manifests without naming it.
-      // Both tool sections hold only manifests; runtime holds other settings.
+      // Both tool sections hold only manifests. Sakana skips a non-table runtime.
       if (raw[start] === "[") {
-        if (!tools) unsupported();
-        output = `${raw.slice(0, start)}{}${raw.slice(end)}`;
+        if (tools) output = `${raw.slice(0, start)}{}${raw.slice(end)}`;
       } else if (raw[start] === "{") {
         if (raw[end - 1] !== "}") unsupported();
         const fields = withoutManifests(raw.slice(start + 1, end - 1), path);

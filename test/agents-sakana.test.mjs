@@ -781,10 +781,14 @@ sessionTest(
       ...invalid.map((id) => catalogModel(id)),
       catalogModel("audio", { capabilities: ["audio"] }),
     ];
+    const forwarded = [];
     const input = {
       profileModel: invalid[0],
       apiKey: FAKE_API_KEY,
-      gatewayRequest: async () => new Response("ok"),
+      gatewayRequest: async ({ body }) => {
+        forwarded.push(body.model);
+        return new Response("ok");
+      },
     };
     await withEnv(env, async () => {
       for (const expected of [["one", "two"], []]) {
@@ -804,6 +808,14 @@ sessionTest(
             (await models.json()).data.map((entry) => entry.id),
             expected,
           );
+          for (const id of expected.slice(1)) {
+            const sent = await sakanaRequest(`${SAKANA_BASE_URL}/responses`, {
+              method: "POST",
+              headers,
+              body: JSON.stringify({ model: id }),
+            });
+            assert.equal(sent.status, 200);
+          }
           const denied = await sakanaRequest(`${SAKANA_BASE_URL}/responses`, {
             method: "POST",
             headers,
@@ -819,6 +831,7 @@ sessionTest(
         );
       }
     });
+    assert.deepEqual(forwarded, ["two"]);
   },
 );
 
@@ -1620,12 +1633,15 @@ test("tool settings written as lists are emptied", async () => {
       '[runtime.middleware_activation]\n"a\tb" = { demo = false }\n',
       '[runtime.middleware_activation]\n"a\tb" = { demo = false }\n',
     ],
+    // Sakana reads no section from a runtime that is not a table.
+    [
+      'runtime = [{ middleware = { manifests = ["tool.toml"] } }]\n',
+      'runtime = [{ middleware = { manifests = ["tool.toml"] } }]\n',
+    ],
   ]) {
     writeFileSync(config, text);
     assert.equal(await sessionConfig(home), expected);
   }
-  writeFileSync(config, 'runtime = [{ middleware = { manifests = ["tool.toml"] } }]\n');
-  await assert.rejects(sessionConfig(home), /config\.toml/);
 });
 
 test("multiline component strings cannot hide the next table's tool manifests", async () => {

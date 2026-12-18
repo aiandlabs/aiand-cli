@@ -398,6 +398,51 @@ test("Sakana finishes pending display text before a terminal event", async (t) =
   }
 });
 
+test("keys sent before and after a renewal stay out of the request ID", async (t) => {
+  let login;
+  let echo;
+  const gateway = createServer((req, res) => {
+    if (req.url.endsWith("/auth/device/token")) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          access_token: "renewed-key-1",
+          refresh_token: "rt-next",
+          expires_in: 3600,
+          token_type: "Bearer",
+        }),
+      );
+    } else if (req.headers.authorization === "Bearer renewed-key-1") {
+      // Another request renews again while this retry is in flight.
+      login.token = "renewed-key-2";
+      res.writeHead(200, { "x-request-id": echo }).end();
+    } else {
+      res.writeHead(401).end();
+    }
+  });
+  gateway.listen(0, "127.0.0.1");
+  await once(gateway, "listening");
+  t.after(() => gateway.close());
+  const baseUrl = `http://127.0.0.1:${gateway.address().port}/organization`;
+  // Without an sk- prefix, only the token comparison removes the echo.
+  for (echo of ["first-key-0", "renewed-key-1", "request-7"]) {
+    login = {
+      profile: { name: "race", apiUrl: baseUrl, authUrl: baseUrl },
+      token: "first-key-0",
+      credential: {
+        access_token: "first-key-0",
+        origin: "device",
+        refresh_token: "rt-test",
+        bound_to: { api_url: baseUrl, auth_url: baseUrl },
+      },
+    };
+    await saveCredential(login.profile.name, login.credential);
+    const response = await requestRaw(login, { method: "POST", path: "/v1/responses", body: {} });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("x-request-id"), echo === "request-7" ? echo : null);
+  }
+});
+
 test("Sakana finishes an unterminated display line without joining two events", async (t) => {
   const server = await session(t, (_req, res) => {
     res.end('data: {"type":"response.output_text.delta","delta":"line\\r"}');
