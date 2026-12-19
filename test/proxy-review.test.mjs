@@ -134,9 +134,55 @@ test("a proxy named by an automatically found PAC outside the domain gets no sig
   try {
     assert.equal(await connectThrough(bridge), 502);
     assert.throws(() => readFileSync(curl.record), /ENOENT/);
-    assert.match(bridge.failures().join("\n"), /automatically found PAC file/);
+    assert.match(
+      bridge.failures().join("\n"),
+      /automatically discovered PAC file is not trusted for proxy sign-in/,
+    );
   } finally {
     await Promise.all([bridge.close(), proxy.close()]);
+  }
+});
+
+test("HTTP WPAD resolver routes cannot start NTLM or Negotiate at a private proxy", {
+  skip: process.platform === "win32" ? "the stand-in curl is a script" : false,
+}, async () => {
+  const curl = plantRecordingCurl();
+  const proxy = await startAuthProxy({ schemes: ["Negotiate", "NTLM"] });
+  const resolver = new ProxyResolver(
+    {
+      source: "WPAD",
+      autoDetect: true,
+      wpadDomains: ["corp.example"],
+      wpadDhcp: ["http://wpad.corp.example/wpad.dat"],
+    },
+    {
+      loadPac: async () => `function FindProxyForURL() { return "PROXY 127.0.0.1:${proxy.port}"; }`,
+      resolve: async () => "10.0.0.1",
+      localAddress: async () => "10.0.0.2",
+      now: () => 0,
+    },
+  );
+  let bridge;
+  try {
+    assert.equal(await resolver.prepare(), true);
+    const routes = await resolver.routes(new URL("https://api.aiand.com/"));
+    assert.deepEqual(routes, [
+      { kind: "proxy", host: "127.0.0.1", port: proxy.port, trust: "none" },
+    ]);
+    bridge = await startBridge({
+      routes: async () => routes,
+      auth: { platform: "win32", curl: curl.path, credentials: USER },
+    });
+    assert.equal(await connectThrough(bridge), 502);
+    assert.throws(() => readFileSync(curl.record), /ENOENT/);
+    assert.deepEqual(proxy.signIns, []);
+    assert.match(
+      bridge.failures().join("\n"),
+      /automatically discovered PAC file is not trusted for proxy sign-in/,
+    );
+  } finally {
+    resolver.close();
+    await Promise.all([bridge?.close(), proxy.close()]);
   }
 });
 
@@ -1075,7 +1121,12 @@ test("a plain http header carrying a long token is not sent through a proxy", as
 test("a PAC restored from the cache gets WPAD's trust, whatever the file says", async () => {
   const { ProxyResolver } = await import("../dist/net/resolver.js");
   const resolver = new ProxyResolver(
-    { source: "test", autoDetect: false, pacUrl: "http://pac.example/p.pac" },
+    {
+      source: "test",
+      autoDetect: true,
+      wpadDomains: ["corp.example"],
+      pacUrl: "http://pac.example/p.pac",
+    },
     {
       loadPac: async () => "",
       resolve: async () => null,
@@ -1083,22 +1134,27 @@ test("a PAC restored from the cache gets WPAD's trust, whatever the file says", 
       now: Date.now,
     },
   );
-  assert.equal(
-    resolver.restore({
-      pacUrl: "http://pac.example/p.pac",
-      pacSource:
-        'function FindProxyForURL() { return "PROXY far.example:8080; PROXY 10.0.0.9:3128"; }',
-      fromWpad: false,
-      myIp: "10.0.0.2",
-      pacFailure: null,
-    }),
-    true,
-  );
-  assert.deepEqual(await resolver.routes(new URL("https://api.aiand.com/")), [
-    { kind: "proxy", host: "far.example", port: 8080, trust: "none" },
-    { kind: "proxy", host: "10.0.0.9", port: 3128, trust: "intranet" },
-  ]);
-  resolver.close();
+  try {
+    assert.equal(
+      resolver.restore({
+        pacUrl: "http://pac.example/p.pac",
+        pacSource:
+          'function FindProxyForURL() { return "PROXY far.example:8080; PROXY 10.0.0.9:3128; PROXY bare:3128; PROXY proxy.corp.example:3128"; }',
+        fromWpad: false,
+        myIp: "10.0.0.2",
+        pacFailure: null,
+      }),
+      true,
+    );
+    assert.deepEqual(await resolver.routes(new URL("https://api.aiand.com/")), [
+      { kind: "proxy", host: "far.example", port: 8080, trust: "none" },
+      { kind: "proxy", host: "10.0.0.9", port: 3128, trust: "none" },
+      { kind: "proxy", host: "bare", port: 3128, trust: "none" },
+      { kind: "proxy", host: "proxy.corp.example", port: 3128, trust: "none" },
+    ]);
+  } finally {
+    resolver.close();
+  }
 });
 
 test("the unspecified address names no proxy and is no CONNECT target", async () => {
@@ -1180,6 +1236,15 @@ test("a fragment never reaches the proxy, and a token in one is refused", async 
 });
 
 test("WPAD PAC numeric IPv4 proxy hosts are canonicalized and never treated as dotless intranet", async () => {
+  const pacSource = `function FindProxyForURL() {
+    return "PROXY 134744072:3128; PROXY 0x08080808:3128; PROXY 010.010.010.010:3128; PROXY 8.8.2056:3128; PROXY 167772161:3128; PROXY proxy:3128; PROXY proxy.corp.example:3128";
+  }`;
+  const deps = {
+    loadPac: async () => pacSource,
+    resolve: async () => "10.0.0.1",
+    localAddress: async () => "10.0.0.5",
+    now: () => 0,
+  };
   const resolver = new ProxyResolver(
     {
       source: "WPAD",
@@ -1187,14 +1252,12 @@ test("WPAD PAC numeric IPv4 proxy hosts are canonicalized and never treated as d
       wpadDomains: ["corp.example"],
       wpadDhcp: ["http://wpad.corp.example/wpad.dat"],
     },
-    {
-      loadPac: async () => `function FindProxyForURL() {
-        return "PROXY 134744072:3128; PROXY 0x08080808:3128; PROXY 010.010.010.010:3128; PROXY 8.8.2056:3128; PROXY 167772161:3128; PROXY proxy:3128";
-      }`,
-      resolve: async () => "10.0.0.1",
-      localAddress: async () => "10.0.0.5",
-      now: () => 0,
-    },
+    deps,
+    {},
+  );
+  const configured = new ProxyResolver(
+    { source: "AIAND_PROXY_PAC", autoDetect: false, pacUrl: "http://pac.example/p.pac" },
+    deps,
     {},
   );
   try {
@@ -1204,11 +1267,23 @@ test("WPAD PAC numeric IPv4 proxy hosts are canonicalized and never treated as d
       { kind: "proxy", host: "8.8.8.8", port: 3128, trust: "none" },
       { kind: "proxy", host: "8.8.8.8", port: 3128, trust: "none" },
       { kind: "proxy", host: "8.8.8.8", port: 3128, trust: "none" },
-      { kind: "proxy", host: "10.0.0.1", port: 3128, trust: "intranet" },
-      { kind: "proxy", host: "proxy", port: 3128, trust: "intranet" },
+      { kind: "proxy", host: "10.0.0.1", port: 3128, trust: "none" },
+      { kind: "proxy", host: "proxy", port: 3128, trust: "none" },
+      { kind: "proxy", host: "proxy.corp.example", port: 3128, trust: "none" },
+    ]);
+    assert.equal(await configured.prepare(), true);
+    assert.deepEqual(await configured.routes(new URL("https://api.aiand.com/")), [
+      { kind: "proxy", host: "8.8.8.8", port: 3128, trust: "full" },
+      { kind: "proxy", host: "8.8.8.8", port: 3128, trust: "full" },
+      { kind: "proxy", host: "8.8.8.8", port: 3128, trust: "full" },
+      { kind: "proxy", host: "8.8.8.8", port: 3128, trust: "full" },
+      { kind: "proxy", host: "10.0.0.1", port: 3128, trust: "full" },
+      { kind: "proxy", host: "proxy", port: 3128, trust: "full" },
+      { kind: "proxy", host: "proxy.corp.example", port: 3128, trust: "full" },
     ]);
   } finally {
     resolver.close();
+    configured.close();
   }
 });
 

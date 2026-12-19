@@ -9,7 +9,7 @@
 // 2. With no policy, `aiand status --json --local` reports no locks.
 // 3. With the sample policy written to the machine location (HKLM on Windows,
 //    /Library/Managed Preferences on macOS), every setting is locked by it.
-// 4. With allowedAgents narrowed to one agent, setting up another is refused.
+// 4. With allowedAgents narrowed to one agent, opening another is refused.
 // 5. An unknown setting in the machine policy stops the CLI (fails closed).
 // The machine policy is removed again afterwards, pass or fail.
 import assert from "node:assert/strict";
@@ -165,10 +165,10 @@ function main() {
 
     machinePolicy.clear();
     machinePolicy.write({ allowedAgents: ["opencode"] });
-    const refused = aiand(executable, home, ["codex", "on"]);
-    assert.notEqual(refused.status, 0, "codex on must be refused");
+    const refused = aiand(executable, home, ["codex", "--", "--version"]);
+    assert.notEqual(refused.status, 0, "codex open must be refused");
     assert.match(refused.stderr, /does not allow agent "codex"/);
-    console.log("ok: allowedAgents refuses an agent it does not list");
+    console.log("ok: allowedAgents refuses an open for an agent it does not list");
 
     machinePolicy.clear();
     machinePolicy.write({ notASetting: "x" });

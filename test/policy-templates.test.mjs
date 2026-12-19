@@ -297,8 +297,19 @@ test("the Intune profile ingests this ADMX and sets each policy by its CSP path"
 
 async function readThroughManagedPreferences(settings) {
   return readMacOSPolicy({
-    fileSystem: { lstat: () => ({ isFile: () => true, uid: 0 }) },
-    run: async () => ({ code: 0, stdout: JSON.stringify(settings) }),
+    userInfo: () => ({ username: "alice" }),
+    fileSystem: {
+      lstat: (path) => {
+        if (path !== MACOS_POLICY_PATH) {
+          throw Object.assign(new Error("not found"), { code: "ENOENT" });
+        }
+        return { isFile: () => true, uid: 0 };
+      },
+    },
+    run: async (_command, args) => {
+      assert.equal(args.at(-1), MACOS_POLICY_PATH);
+      return { code: 0, stdout: JSON.stringify(settings) };
+    },
   });
 }
 

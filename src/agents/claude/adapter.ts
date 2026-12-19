@@ -33,7 +33,13 @@ import type {
   ProbeResult,
   SessionLaunchInput,
 } from "../types.js";
-import { applyModelPicker, buildModelPicker, stripModelPicker } from "./picker.js";
+import {
+  applyModelPicker,
+  buildModelPicker,
+  inspectClaudePicker,
+  refreshClaudePicker,
+  stripModelPicker,
+} from "./picker.js";
 import { launchDefault, putBackUserDefault, type UserDefault } from "./put-back.js";
 import {
   CLAUDE_ID,
@@ -44,6 +50,7 @@ import {
   wiredSettingsPath,
 } from "./record.js";
 import {
+  assertProjectExecutionAllowed,
   BASE_URL_KEY,
   buildClaudeSettings,
   CONTEXT_KEY,
@@ -157,7 +164,7 @@ async function probe(): Promise<ProbeResult> {
 async function enableGuard({ force }: { force: boolean }): Promise<void> {
   if (force) return;
   const [override] = await projectBaseUrlOverrides(process.cwd());
-  if (override === undefined) return;
+  if (override === undefined) return assertProjectExecutionAllowed(process.cwd());
   throw new CliError(
     `${override} sets project env.ANTHROPIC_BASE_URL, which can redirect your ai& session key.`,
     { hint: PROJECT_BASE_URL_HINT },
@@ -517,6 +524,8 @@ export const claudeAdapter: AgentAdapter = {
   },
   probe,
   modelSlots,
+  inspectPicker: inspectClaudePicker,
+  refreshModels: refreshClaudePicker,
   fastModelFlag: true,
   launchModelFlags: ["--model"],
   // Claude Code's own aliases (opus, sonnet, haiku…) resolve through the slots.
@@ -541,6 +550,7 @@ export const claudeAdapter: AgentAdapter = {
     return true;
   },
   async sessionLaunch(input: SessionLaunchInput) {
+    await enableGuard({ force: false });
     // Works with no prior `on`: `--settings` layers a throwaway 0600 file over
     // the user's settings, and Claude Code loads the token from it. Without
     // subprocess environment scrubbing Claude Code exports that env block, key

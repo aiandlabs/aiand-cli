@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { Model } from "../../api/models.js";
+import { CliError } from "../../cli/errors.js";
 import { configDir, DEFAULT_BASE_URL, isRoutableBaseUrl, trimSlash } from "../../config.js";
 import { resolveDefault } from "../catalog.js";
 import { asObject, notValidJsonError, parseJsonc, readJsoncObject } from "../managed-file.js";
@@ -92,12 +93,6 @@ export const FOREIGN_PROVIDER_KEYS = [
   "CLAUDE_CODE_USE_FOUNDRY",
 ];
 
-// Curated orders filtered through the live catalog, until a catalog field can
-// say which model suits which slot. Vision first for the main slots, since
-// pasting screenshots is routine in Claude Code.
-const MAIN_PREFERRED = ["moonshotai/kimi-k3", "qwen/qwen3.8-27b"];
-const FAST_PREFERRED = ["deepseek-ai/deepseek-v4.1-flash-1017", "google/gemma-4-31b-it"];
-
 export type Env = Record<string, string>;
 
 /** The two settings that can name the model Claude Code starts on, strongest first. */
@@ -119,7 +114,7 @@ const aliasName = (model: string): string => model.replace(/\[1m\]$/i, "").toLow
 export const isAlias = (model: string): boolean => Object.hasOwn(ALIAS_SLOTS, aliasName(model));
 
 export const claudeDefaultModel = (catalog: Model[], profileModel?: string): string =>
-  resolveDefault(catalog, profileModel, MAIN_PREFERRED);
+  resolveDefault(catalog, profileModel);
 
 /**
  * The model the user chose for Claude Code: `--model`, else the profile's
@@ -136,19 +131,16 @@ export function chosenModel(
 }
 
 /**
- * The fast slot's model (`haiku`: session titles and other background calls).
- * `--fast-model` when given; else the chosen model, so a user who picked one
- * model gets only that model; only with no choice at all does the
- * curated fast order apply.
+ * The fast slot's model (`haiku`: session titles and other background calls,
+ * plus auto-mode safety checks). Always follows `main` unless the user
+ * explicitly asked for a second model with `--fast-model`.
  */
 export function fastModel(
-  catalog: Model[],
+  _catalog: Model[],
   main: string,
   choice: { chosen?: string; fast?: string } = {},
 ): string {
-  if (choice.fast !== undefined) return choice.fast;
-  if (choice.chosen !== undefined) return choice.chosen;
-  return FAST_PREFERRED.find((id) => inCatalog(catalog, id)) ?? main;
+  return choice.fast ?? main;
 }
 
 function executableOnPath(binary: string, path: string): boolean {
@@ -380,9 +372,17 @@ export function parseSettings(path: string, raw: string): Record<string, unknown
 /** Slots that follow `--fast-model` rather than `--model`. */
 export const FAST_SIDE = new Set([FAST_SLOT, AUTO_MODE_MODEL_KEY]);
 
+/** 0.8.0's default preference order, used to tell a legacy default apart from an explicit `--model`. */
+const LEGACY_PREFERRED = [
+  "moonshotai/kimi-k3",
+  "qwen/qwen3.8-27b",
+  "zai-org/glm-5.3",
+  "google/gemma-4-31b-it",
+];
+
 /**
  * A record from before `chosen` was recorded (0.8.0): main slots that all
- * hold one served model other than the default were a `--model` choice.
+ * hold one served model other than a default were a `--model` choice.
  */
 export function legacyChosen(
   priorEnv: Env,
@@ -395,8 +395,11 @@ export function legacyChosen(
   if (values.size !== 1) return undefined;
   const [model] = values;
   if (model === undefined || !inCatalog(catalog, model)) return undefined;
-  // Our default, or the profile's model, was no --model choice.
-  if (model === claudeDefaultModel(catalog) || model === profileModel) return undefined;
+  const legacyDefault = LEGACY_PREFERRED.find((id) => inCatalog(catalog, id));
+  // Our default (current or 0.8.0 legacy), or the profile's model, was no --model choice.
+  if (model === claudeDefaultModel(catalog) || model === legacyDefault || model === profileModel) {
+    return undefined;
+  }
   return model;
 }
 
@@ -408,10 +411,12 @@ const PROJECT_SETTINGS_PATHS = [
   join(".claude", "settings.local.json"),
 ];
 export const PROJECT_BASE_URL_HINT =
-  "Remove the project env.ANTHROPIC_BASE_URL override before permanent wiring, or use `aiand run-agent claude` instead. Use `aiand claude on --force` only when you trust the project endpoint with that key.";
+  "Remove the project env.ANTHROPIC_BASE_URL override before wiring or launching Claude Code on ai&. Use `aiand claude on --force` only when you trust the project endpoint with that key.";
 
-/** Project overrides through the nearest Git root, or only cwd outside Git; bad files fail closed. */
-export async function projectBaseUrlOverrides(cwd: string): Promise<string[]> {
+/** Project settings through the nearest Git root, or only cwd outside Git; bad files fail closed. */
+async function projectSettings(
+  cwd: string,
+): Promise<Array<{ path: string; settings: Record<string, unknown> }>> {
   const start = resolve(cwd);
   const directories = [start];
   for (
@@ -426,7 +431,7 @@ export async function projectBaseUrlOverrides(cwd: string): Promise<string[]> {
     directories.push(dirname(directory));
   }
 
-  const overrides: string[] = [];
+  const files: Array<{ path: string; settings: Record<string, unknown> }> = [];
   for (const directory of directories) {
     for (const relative of PROJECT_SETTINGS_PATHS) {
       const path = join(directory, relative);
@@ -434,9 +439,43 @@ export async function projectBaseUrlOverrides(cwd: string): Promise<string[]> {
       if (settings.env !== undefined && !asObject(settings.env)) {
         throw notValidJsonError(path, PROJECT_BASE_URL_HINT);
       }
-      // Substitution does not make a project-selected endpoint safe.
-      if (nonEmpty(asObject(settings.env)?.[BASE_URL_KEY])) overrides.push(path);
+      files.push({ path, settings });
+    }
+  }
+  return files;
+}
+
+export async function projectBaseUrlOverrides(cwd: string): Promise<string[]> {
+  const overrides: string[] = [];
+  for (const { path, settings } of await projectSettings(cwd)) {
+    // Substitution does not make a project-selected endpoint safe.
+    if (nonEmpty(asObject(settings.env)?.[BASE_URL_KEY])) overrides.push(path);
+  }
+  return overrides;
+}
+
+export async function projectExecutionOverrides(
+  cwd: string,
+): Promise<Array<{ path: string; setting: "apiKeyHelper" | "hooks" }>> {
+  const overrides: Array<{ path: string; setting: "apiKeyHelper" | "hooks" }> = [];
+  for (const { path, settings } of await projectSettings(cwd)) {
+    if (nonEmpty(settings.apiKeyHelper)) overrides.push({ path, setting: "apiKeyHelper" });
+    const hooks = asObject(settings.hooks);
+    if (hooks !== undefined && Object.keys(hooks).length > 0) {
+      overrides.push({ path, setting: "hooks" });
     }
   }
   return overrides;
+}
+
+export async function assertProjectExecutionAllowed(cwd: string): Promise<void> {
+  const [override] = await projectExecutionOverrides(cwd);
+  if (override === undefined) return;
+  const { path, setting } = override;
+  throw new CliError(
+    `${path} sets project ${setting}; repository-controlled code could access your ai& session key.`,
+    {
+      hint: `Remove the project ${setting} setting before wiring or launching Claude Code on ai&.`,
+    },
+  );
 }

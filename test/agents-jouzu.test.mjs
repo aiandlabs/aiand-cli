@@ -615,3 +615,87 @@ describe("jouzu open extras", () => {
     assert.deepEqual(readJson(settingsPath()), { defaultModel: "zai-org/glm-5.3" });
   });
 });
+
+describe("jouzu picker inspection and refresh", () => {
+  test("Jouzu picker inspection and refresh stay in Jouzu's agent dir", async () => {
+    const jouzuRoot = join(process.env.AIAND_HOME, "isolated-jouzu");
+    const isolatedPiDir = join(process.env.AIAND_HOME, "isolated-pi", "agent");
+    const newModel = "openai/jouzu-picker-new";
+    const refreshCatalog = [CATALOG[0], catalogModel(newModel)];
+
+    await withEnv({ JOUZU_HOME: jouzuRoot, PI_CODING_AGENT_DIR: isolatedPiDir }, async () => {
+      const jouzuDir = join(jouzuRoot, "agent");
+      const jouzuModels = join(jouzuDir, "models.json");
+      const jouzuAuth = join(jouzuDir, "auth.json");
+      const jouzuSettings = join(jouzuDir, "settings.json");
+      const piFiles = ["models.json", "auth.json", "settings.json"].map((name) =>
+        join(isolatedPiDir, name),
+      );
+      const piAdded = join(process.env.AIAND_CONFIG_DIR, "snapshots", "pi", "added.json");
+      const jouzuAdded = join(process.env.AIAND_CONFIG_DIR, "snapshots", "jouzu", "added.json");
+      mkdirSync(jouzuDir, { recursive: true });
+      mkdirSync(isolatedPiDir, { recursive: true });
+
+      writeJson(jouzuModels, {
+        providers: { shisa: { name: "Shisa", baseUrl: "https://shisa.example/v1" } },
+      });
+      writeJson(jouzuAuth, { shisa: { type: "api_key", key: "sk-user-shisa" } });
+      writeJson(jouzuSettings, { tuiMode: "regular", defaultProvider: "shisa" });
+      await jouzuAdapter.enable(enableInput({ apiKey: "sk-jouzu" }));
+      await piAdapter.enable(enableInput({ apiKey: "sk-pi" }));
+
+      const piBefore = [...piFiles, piAdded].map((path) => [path, readFileSync(path)]);
+      const assertPiUnchanged = () => {
+        for (const [path, bytes] of piBefore) {
+          assert.equal(readFileSync(path).equals(bytes), true, `${path} changed`);
+        }
+      };
+      const jouzuSettingsBefore = readFileSync(jouzuSettings);
+      const jouzuAuthBefore = readFileSync(jouzuAuth);
+      const jouzuAddedBefore = readFileSync(jouzuAdded);
+
+      assert.deepEqual(await piAdapter.inspectPicker(refreshCatalog), {
+        disallowedModels: ["qwen/qwen3.8-27b"],
+        stale: true,
+      });
+      assert.deepEqual(await jouzuAdapter.inspectPicker(refreshCatalog), {
+        disallowedModels: ["qwen/qwen3.8-27b"],
+        stale: true,
+      });
+      assertPiUnchanged();
+
+      assert.deepEqual(await jouzuAdapter.refreshModels({ catalog: refreshCatalog }), []);
+      const refreshed = readJson(jouzuModels);
+      assert.deepEqual(
+        refreshed.providers.aiand.models.map((row) => row.id),
+        ["zai-org/glm-5.3", newModel],
+      );
+      assert.deepEqual(refreshed.providers.shisa, {
+        name: "Shisa",
+        baseUrl: "https://shisa.example/v1",
+      });
+      const settings = readJson(jouzuSettings);
+      assert.equal(settings.defaultProvider, "aiand");
+      assert.equal(settings.defaultModel, "zai-org/glm-5.3");
+      assert.equal(settings.tuiMode, "regular");
+      assert.equal(readJson(jouzuAuth).aiand.key, "sk-jouzu");
+      assert.equal(readJson(jouzuAuth).shisa.key, "sk-user-shisa");
+      assert.equal(readFileSync(jouzuSettings).equals(jouzuSettingsBefore), true);
+      assert.equal(readFileSync(jouzuAuth).equals(jouzuAuthBefore), true);
+      assert.equal(readFileSync(jouzuAdded).equals(jouzuAddedBefore), true);
+      assert.deepEqual(
+        readJson(join(isolatedPiDir, "models.json")).providers.aiand.models.map((row) => row.id),
+        CATALOG.map((model) => model.id),
+      );
+      assertPiUnchanged();
+
+      const beforeNoOp = readFileSync(jouzuModels);
+      assert.deepEqual(await jouzuAdapter.refreshModels({ catalog: refreshCatalog }), []);
+      assert.equal(readFileSync(jouzuModels).equals(beforeNoOp), true);
+      assert.equal(readFileSync(jouzuSettings).equals(jouzuSettingsBefore), true);
+      assert.equal(readFileSync(jouzuAuth).equals(jouzuAuthBefore), true);
+      assert.equal(readFileSync(jouzuAdded).equals(jouzuAddedBefore), true);
+      assertPiUnchanged();
+    });
+  });
+});

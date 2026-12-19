@@ -82,7 +82,7 @@ Language-server downloads happen only when `lsp` is configured (`OPENCODE_DISABL
 | --- | --- | --- | --- |
 | `api.aiand.com` | The ai& gateway, which `aiand opencode on` writes into OpenCode's configuration. | Required | Cannot be turned off |
 | `registry.npmjs.org` | Installing OpenCode with npm, which `aiand opencode` offers when it is missing, and its platform package. | Optional | Needed only to install it; npm uses your configured registry or mirror instead when you have one. |
-| `models.opencode.ai` | The models.dev model catalog, at startup when not cached and then hourly. OpenCode falls back to its bundled copy. ([source](https://github.com/anomalyco/opencode/blob/v1.18.32/packages/core/src/models-dev.ts)) | Optional | `OPENCODE_DISABLE_MODELS_FETCH=1`, or `OPENCODE_MODELS_URL` for a mirror. |
+| `models.opencode.ai` | The models.dev model catalog, at startup when not cached and then hourly. OpenCode falls back to its bundled copy. ([source](https://github.com/anomalyco/opencode/blob/v1.18.32/packages/core/src/models-dev.ts)) | Optional | Already off when launched via `aiand opencode` or `aiand run-agent opencode` (`OPENCODE_DISABLE_MODELS_FETCH=1`). When running `opencode` directly, set `OPENCODE_DISABLE_MODELS_FETCH=1`, or `OPENCODE_MODELS_URL` for a mirror. |
 | `registry.npmjs.org` | OpenCode's update check and automatic upgrade, and a background install of its plugin package into the config directory. ([source](https://github.com/anomalyco/opencode/blob/v1.18.32/packages/opencode/src/installation/index.ts)) | Optional | `"autoupdate": false` in `opencode.json`, or `OPENCODE_DISABLE_AUTOUPDATE=1`. The plugin install has no switch; when it fails OpenCode only logs a warning. |
 | `github.com` | Downloads ripgrep when `rg` is not on `PATH`. ([source](https://github.com/anomalyco/opencode/blob/v1.18.32/packages/core/src/ripgrep/binary.ts)) | Optional | Install ripgrep beforehand. |
 | `release-assets.githubusercontent.com` | Where GitHub serves the ripgrep download from. (via `github.com`) | Optional | Install ripgrep beforehand. |
@@ -111,7 +111,7 @@ Checked at the version aiand installs: `2.1.312`
 
 Checked at the version aiand installs: `0.165.0`
 
-The `aiand` profile sets `[otel] metrics_exporter = "none"` and `[analytics] enabled = false`, so Codex sends no metrics or analytics to OpenAI. It uses ai& with no OpenAI sign-in.
+The `aiand` profile sets `[otel] metrics_exporter = "none"` and `[analytics] enabled = false`, so Codex sends no metrics or analytics to OpenAI. On Codex `>= 0.174` (including `0.177+`), aiand also sets `[features] statsig_gates = false` to suppress Statsig feature-flag checks; on older releases (`< 0.174`) that reject the key, aiand omits it automatically. It uses ai& with no OpenAI sign-in.
 
 | Host | What it is for | Needed | How to turn it off |
 | --- | --- | --- | --- |
@@ -145,7 +145,7 @@ Checked at the version aiand installs: `0.87.1`
 
 Checked at the version aiand installs: `18.4.4`
 
-Local tiny-model weights (`huggingface.co`) are downloaded only when you choose a local model role. Title generation uses the ai& model.
+Local tiny-model weights (`huggingface.co`) are downloaded only when you choose a local model role. Title generation uses the ai& model. `aiand omp` and `aiand run-agent omp` session overlays also disable `startup.checkUpdate` and six unauthenticated third-party startup discovery providers so launched sessions do not dial external endpoints outside ai&.
 
 | Host | What it is for | Needed | How to turn it off |
 | --- | --- | --- | --- |
@@ -297,7 +297,7 @@ unofficial-builds.nodejs.org
 
 ## Telemetry and managed policy
 
-The direct CLI has no separate automatic telemetry reporter or telemetry destination. When managed telemetry is absent or `true`, `aiand run` and `aiand chat` send optional `X-Aiand-Metrics: true` inference request metadata. A managed `telemetry: false` omits only that header, without blocking inference or explicit `aiand usage` reads. It does not govern coding agents' independent traffic.
+The direct CLI has no separate automatic telemetry reporter or telemetry destination. When managed telemetry is absent or `true`, `aiand run` and `aiand chat` send optional `X-Aiand-Metrics: true` inference request metadata. A managed `telemetry: false` omits that header, without blocking inference in `aiand run` or `aiand chat`, or explicit `aiand usage` reads. A managed `telemetry: false` also sets `OPENCODE_DISABLE_MODELS_FETCH=1` for OpenCode Launcher sessions (`aiand run-agent opencode`) and already-wired bare opens (`aiand opencode`), even when discovery opt-ins are inherited. For Oh My Pi, managed `telemetry: false` makes `aiand omp on` and already-wired bare opens persist `startup.checkUpdate: false` and a `disabledProviders` list containing exactly these six managed additions: `alibaba-coding-plan`, `charm-hyper`, `commandcode`, `kilo`, `venice`, `zenmux`. Oh My Pi Launcher overlays retain those controls for every policy value, and `aiand omp off` removes only aiand-owned additions. These targeted suppressions are not a blanket block on every agent-owned connection.
 
 ## Corporate proxy and CA certificates
 
@@ -320,7 +320,7 @@ When none of the proxy variables above is set, `aiand` uses the proxy that the o
 
 | Order | Setting | Where aiand reads it |
 | --- | --- | --- |
-| 1 | Managed policy `proxyPac`: a PAC URL, or `auto` for WPAD | `/etc/aiand/policy.json`, `/Library/Managed Preferences/com.aiand.cli.plist`, `HKLM\Software\Policies\aiand\cli` / `HKCU\Software\Policies\aiand\cli` (REG_SZ) |
+| 1 | Managed policy `proxyPac`: a PAC URL, or `auto` for WPAD | `/etc/aiand/policy.json`, `/Library/Managed Preferences/<username>/com.aiand.cli.plist`, `/Library/Managed Preferences/com.aiand.cli.plist`, `HKLM\Software\Policies\aiand\cli` / `HKCU\Software\Policies\aiand\cli` (REG_SZ) |
 | 2 | `AIAND_PROXY_PAC`: a PAC URL, or `auto` for WPAD | The environment |
 | 3 | Windows proxy settings: automatic detection (WPAD), the automatic configuration script, then the proxy server and its exceptions | Group Policy (`Software\Policies\Microsoft\Windows\CurrentVersion\Internet Settings`) over the per-user Internet Settings, or the machine-wide ones when `ProxySettingsPerUser` is 0; then the WinHTTP proxy (`netsh winhttp set proxy`) |
 | 4 | macOS proxy settings: auto proxy discovery, the automatic proxy configuration URL, the HTTP and HTTPS proxies and their exceptions | `scutil --proxy`, the active network service's settings |
@@ -332,7 +332,7 @@ Automatic detection (WPAD) tries a PAC URL offered by DHCP (option 252, on Windo
 
 When the settings send anything through a proxy, `aiand` starts a bridge on `127.0.0.1` that lives only as long as that `aiand` command, and relaunches itself with `HTTPS_PROXY` and `HTTP_PROXY` pointing at it. The bridge chooses a route for each connection from the PAC (or from the fixed proxy and its exceptions; loopback, such as the sign-in callback, always goes direct whatever the PAC says), opens a CONNECT tunnel through the corporate proxy for https, or sends plain http to it as an ordinary request (only a plain fetch: no body, only basic headers such as `Accept` and `User-Agent`, no query parameter named like a key or token, and no long token-like text in a header value, the path or the query, read both as sent and decoded; anything else needs https, where it stays inside a tunnel), and signs in to it. It does not decrypt TLS, and the relaunch keeps the certificate trust the command started with. Its URL carries a random password, so other users of the same machine cannot use it. Coding agents opened with `aiand <agent>` inherit the same variables, so their requests take the same route. On a network where none of the settings applies, `aiand` reads the settings and does nothing else.
 
-**What each proxy is trusted with.** A proxy named by the managed policy, `AIAND_PROXY_PAC`, the operating system's PAC URL or its fixed proxy gets the user's integrated sign-in and, when they are set, `AIAND_PROXY_USERNAME` and `AIAND_PROXY_PASSWORD`. A proxy named by a PAC file that WPAD found never gets that user name and password; it gets integrated sign-in only when it is a plain host name, a private address, or inside one of the domain suffixes WPAD searched, and otherwise no sign-in at all.
+**What each proxy is trusted with.** A proxy named by the managed policy, `AIAND_PROXY_PAC`, the operating system's PAC URL or its fixed proxy gets the user's integrated sign-in and, when they are set, `AIAND_PROXY_USERNAME` and `AIAND_PROXY_PASSWORD`. A proxy named by a PAC file that WPAD found over unauthenticated HTTP gets no proxy sign-in at all. A proxy named by a PAC file that WPAD found over authenticated HTTPS never gets that user name and password; it gets integrated sign-in only when it is a plain host name, a private address, or inside one of the domain suffixes WPAD searched, and otherwise no sign-in at all.
 
 **What it costs.** `--version`, help, `config`, `restore` and `aiand <agent> off` or `status` start without reading the settings. Other commands read them once and keep the outcome (the PAC file WPAD found, a PAC file that could not be loaded, or "direct"; a fixed proxy and a PAC file the settings name are read again each time, and a kept PAC file is only ever given the limited trust of a WPAD answer) for ten minutes in `proxy-discovery.json` in the config folder (once aiand has made that folder, and never when the folder is inside a git work tree or is itself a link; the file is removed with it by `logout --all` and uninstall), keyed by the machine's network addresses and `AIAND_PROXY_PAC`, so joining another network reads them afresh. No credential is kept there. At most four sign-in handshakes run at once, and a proxy that accepted a sign-in gets it at the start of the next connection.
 
@@ -366,7 +366,7 @@ Node.js cannot call SSPI or GSS-API, so `aiand` has the operating system's own c
 
 ## Coding agents have independent traffic
 
-Coding agents have their own HTTP clients. Variables inherited by an opened agent do not make aiand's proxy relaunch a guarantee about that agent's independent traffic. Configure each agent's proxy and CA according to that agent's documentation. Beyond the hosts listed for it, an agent also reaches any URL its web-fetch tool or an MCP server you add is pointed at. The unconditional Codex Statsig/OTEL shutdown (`statsig_gates = false`, `metrics_exporter = "none"`, and `[analytics] enabled = false`) and the Copilot launcher's `COPILOT_OFFLINE=true` safeguard remain in force independently of managed `telemetry`.
+Coding agents have their own HTTP clients. Variables inherited by an opened agent do not make aiand's proxy relaunch a guarantee about that agent's independent traffic. Configure each agent's proxy and CA according to that agent's documentation. Beyond the hosts listed for it, an agent also reaches any URL its web-fetch tool or an MCP server you add is pointed at. The unconditional Codex Statsig/OTEL shutdown (`statsig_gates = false`, `metrics_exporter = "none"`, and `[analytics] enabled = false`) and the Copilot launcher's `COPILOT_OFFLINE=true` safeguard remain in force when managed `telemetry` is absent, `true`, or `false`.
 
 ## Installing without admin rights or the public internet
 

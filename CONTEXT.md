@@ -36,8 +36,10 @@ Opening an agent and the three verbs - `on`, `off`, `status` - are the
 primary product surface; `init` and the launcher are conveniences layered
 over the same adapters.
 
-**Agent** - a local coding-agent CLI identified by its short id, one of the agents
-shipped, currently opencode, claude, codex, pi, omp, copilot, copilot-app, hermes and jouzu.
+**Agent** - a local coding-agent CLI (or desktop app) identified by its short id;
+9 registered adapters ship today — 8 launchable coding agents (`opencode`,
+`claude`, `codex`, `pi`, `omp`, `copilot`, `hermes`, `jouzu`) plus the
+config-only desktop app (`copilot-app`).
 One adapter per agent. _Avoid:_ harness, integration, connector.
 
 **Adapter** - the module that knows one agent: how to detect its binary,
@@ -88,7 +90,34 @@ it. A model `on` set aside because the gateway cannot serve it, `off` puts
 back. A value the user changed in between is theirs, and `off` says so.
 
 **status** - report an agent's actual routing state by probing its real
-config files. Never trusts the CLI's own bookkeeping. _Avoid:_ flag check.
+config files, plus live compliance verification (`verified` / `needs sync` in
+`aiand status`, and per-slot `✓ allowed` / `✗ blocked` lines in
+`aiand <agent> status`). Never trusts the CLI's own bookkeeping. _Avoid:_ flag check.
+
+**Drift** - mismatch between the model slots or picker list already written in a
+wired agent's config and the organization's current allowed catalog or managed
+policy (`managed_policy`, `org_policy`, or `retired`). Detected before launch
+(`runPreLaunchComplianceCheck`) and during `aiand sync`.
+
+**Compliance** - whether every model slot and picker entry of a wired agent is
+allowed under the intersection of the signed-in organization catalog and any
+managed policy (`verified` vs `drifted`). Never silently switches active models
+on a blocked slot; picker-only drift is pruned automatically.
+
+**sync** - `aiand sync [agent ...]`: audit wired coding agents against the
+signed-in organization catalog and managed policy, prune disallowed picker
+entries, and reconcile blocked or retired slots (`--check`, `--dry-run`,
+`--yes`, `--model`).
+
+**Verbosity** - output detail tier for compliance notices, drift prompts, and
+verification receipts (`quiet`, `normal`, `verbose`), resolved in order:
+`--verbose` / `-q` (`--quiet`) > `AIAND_VERBOSITY` > managed policy `verbosity` >
+profile `verbosity` > `normal`.
+
+**Language** - active CLI display locale (`en` or `ja`) for user-facing terminal
+copy (`msg(en, ja)`), resolved in order: `--lang` > `AIAND_LANG` > managed
+policy `language` > profile `language` > POSIX `LC_ALL` / `LC_MESSAGES` / `LANG`
+/ system locale > `en`. Commands, flags, exit codes, and `--json` stay English.
 
 **Reachable** - whether the gateway could be contacted to verify the key.
 `aiand status` reports three auth states — signed in, signed out,
@@ -281,6 +310,22 @@ _Avoid:_ rewire, resync.
 **Catalog** - the live, priced model list served by the gateway. Defaults resolve
 through it so a retired model id is never written into agent
 config. _Avoid:_ model list.
+
+**Restricted model policy** - organization-level model allowlisting enforced by
+the gateway (`X-Aiand-Model-Policy: restricted`), which filters `/v1/models` to
+only the models the organization allows. Intersected with managed policy
+`allowedModels` when both are active.
+
+**Key-scoped catalog cache** - `<configDir>/model-catalog-scoped.json`, storing
+signed-in org catalogs for 6 hours under a non-reversible salted `scrypt` digest
+of the API key and gateway base URL (never writing the raw key). Signed-in agent
+flows never fall back to the unauthenticated public cache (`model-catalog.json`)
+and fail closed when offline with no fresh scoped entry.
+
+**Default model order** - the curated non-Chinese, US-hosted preference list
+(`meta/muse-spark-open` → `amazon-fmr/ergo` → `google/gemma-4-31b-it` →
+`openai/gpt-oss-120b` → `motif-technologies/motif-3`) filtered through the
+signed-in tool-calling catalog when no `--model` or profile model is set.
 
 **Reasoning level** - one value from the set a model accepts for reasoning
 effort. The catalog publishes that set on the model. GLM-5.3 publishes low,

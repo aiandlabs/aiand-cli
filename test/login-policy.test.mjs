@@ -51,6 +51,8 @@ function sandbox(prefix) {
 function windowsLoginCli({
   root = sandbox("cli-"),
   managedBaseUrl,
+  allowedAgents,
+  allowedModels,
   machineFailure = false,
   malformedMachine = false,
   credential,
@@ -58,16 +60,29 @@ function windowsLoginCli({
   const home = join(root, "home");
   const cfg = join(root, "config");
   const sysroot = join(root, "sysroot");
+  const machineHasPolicy =
+    managedBaseUrl !== undefined || allowedAgents !== undefined || allowedModels !== undefined;
   const machineOutput = malformedMachine
     ? `\r\n${WINDOWS_MACHINE_POLICY_KEY}\r\n  malformed registry output\r\n`
-    : `\r\n${WINDOWS_MACHINE_POLICY_KEY}\r\n    baseUrl    REG_SZ    ${managedBaseUrl}\r\n`;
+    : [
+        "",
+        WINDOWS_MACHINE_POLICY_KEY,
+        ...(managedBaseUrl === undefined ? [] : [`    baseUrl    REG_SZ    ${managedBaseUrl}`]),
+        ...(allowedAgents === undefined
+          ? []
+          : [`    allowedAgents    REG_MULTI_SZ    ${allowedAgents.join("\\0")}`]),
+        ...(allowedModels === undefined
+          ? []
+          : [`    allowedModels    REG_MULTI_SZ    ${allowedModels.join("\\0")}`]),
+        "",
+      ].join("\r\n");
   plantWindowsTools(sysroot, {
     "System32/reg.exe": `
 const hive = process.argv[3];
 if (hive === ${JSON.stringify(WINDOWS_USER_POLICY_KEY)}) process.exit(1);
 if (hive === ${JSON.stringify(WINDOWS_MACHINE_POLICY_KEY)}) {
   if (${JSON.stringify(machineFailure)}) process.exit(2);
-  if (${JSON.stringify(managedBaseUrl === undefined)}) process.exit(1);
+  if (${JSON.stringify(!machineHasPolicy)}) process.exit(1);
   process.stdout.write(${JSON.stringify(machineOutput)});
   process.exit(0);
 }
@@ -121,9 +136,6 @@ exit 0`;
 function windowsAgentCli(options = {}) {
   const cli = windowsLoginCli(options);
   const bin = join(cli.root, "bin");
-  for (const agent of ["opencode", "claude", "copilot"]) {
-    plantStub(bin, agent, AGENT_CAPTURE_STUB);
-  }
   if (process.platform === "win32") {
     // A real .exe avoids sending these fixtures through the fake SystemRoot's
     // (deliberately absent) cmd.exe when the policy registry is also faked.
@@ -140,6 +152,21 @@ if (process.argv[2] === "--settings" && fs.existsSync(process.argv[3])) fs.copyF
         ["opencode", "claude", "copilot"].map((agent) => [`${agent}.exe`, captureExe]),
       ),
     );
+    plantWindowsTools(cli.sysroot, {
+      "System32/whoami.exe": `
+process.stdout.write('"host\\\\me","S-1-5-21-111-222-333-1001"\\r\\n');
+`,
+      "System32/icacls.exe": `
+const [target, ...args] = process.argv.slice(2);
+if (args.length === 0) {
+  process.stdout.write(target + " S-1-5-21-111-222-333-1001:(OI)(CI)(F)\\r\\n\\r\\n");
+}
+`,
+    });
+  } else {
+    for (const agent of ["opencode", "claude", "copilot"]) {
+      plantStub(bin, agent, AGENT_CAPTURE_STUB);
+    }
   }
   const capture = join(cli.root, "agent");
   const hostEnv = { ...cli.env };
@@ -456,7 +483,7 @@ function assertPublicModels(result) {
   assert.equal(result.code, 0, result.stderr);
   assert.deepEqual(
     JSON.parse(result.stdout).models.map((model) => model.id),
-    ["deepseek-ai/deepseek-v4-flash", "openai/gpt-5", "zai-org/glm-5.3"],
+    ["deepseek-ai/deepseek-v4-flash", "meta/muse-spark-open", "openai/gpt-5", "zai-org/glm-5.3"],
   );
 }
 
@@ -689,6 +716,263 @@ describe("managed catalog and config baseUrl", { concurrency: 1 }, () => {
   });
 });
 
+// #5138
+describe("managed org and identity baseUrl", { concurrency: 1 }, () => {
+  test("managed baseUrl wins for aiand orgs and whoami over stored, environment, and --base-url values through dist/index.js", async () => {
+    for (const kind of ["stored-only", "environment-only", "flag-only"]) {
+      const root = sandbox(`managed-org-identity-${kind}-`);
+      await withGatewayPair(root, async ({ managed, competing, managedLog, competingLog }) => {
+        const cli = windowsLoginCli({
+          root,
+          managedBaseUrl: `${managed.url}/`,
+          credential: { url: managed.url },
+        });
+        if (kind === "stored-only") seedStoredProfile(cli, competing.url);
+        const env =
+          kind === "environment-only"
+            ? { ...cli.env, AIAND_BASE_URL: competing.url, AIAND_AUTH_URL: competing.url }
+            : cli.env;
+        const endpointArgs = kind === "flag-only" ? ["--base-url", competing.url] : [];
+        const before = fixtureSnapshot(cli);
+
+        const orgs = await runCli(["orgs", "--json", ...endpointArgs], { env });
+        assert.equal(orgs.code, 0, orgs.stderr);
+        const orgList = JSON.parse(orgs.stdout);
+        assert.ok(Array.isArray(orgList));
+        assert.deepEqual(
+          orgList.map(({ id }) => id),
+          ["org_1"],
+        );
+        assert.deepEqual(
+          requests(managedLog).map(({ method, path, auth }) => ({ method, path, auth })),
+          [{ method: "GET", path: "/api/orgs", auth: `Bearer ${FAKE_API_KEY}` }],
+        );
+
+        const whoami = await runCli(["whoami", "--json", ...endpointArgs], { env });
+        assert.equal(whoami.code, 0, whoami.stderr);
+        const identity = JSON.parse(whoami.stdout);
+        assert.equal(identity.version, 1);
+        assert.equal(identity.user.email, "happy@example.com");
+        assert.equal(identity.api_url, managed.url);
+        assert.equal(identity.auth_url, managed.url);
+        assert.deepEqual(
+          requests(managedLog)
+            .slice(1)
+            .map(({ method, path, auth }) => ({ method, path, auth }))
+            .sort((a, b) => a.path.localeCompare(b.path)),
+          [
+            { method: "GET", path: "/api/orgs", auth: `Bearer ${FAKE_API_KEY}` },
+            { method: "GET", path: "/api/user", auth: `Bearer ${FAKE_API_KEY}` },
+          ],
+        );
+        assert.deepEqual(requests(competingLog), []);
+        assert.deepEqual(fixtureSnapshot(cli), before);
+      });
+    }
+  });
+
+  test("aiand orgs and whoami preserve credential issuer binding under managed baseUrl through dist/index.js", async () => {
+    const root = sandbox("managed-org-identity-binding-");
+    await withGatewayPair(root, async ({ managed, competing, managedLog, competingLog }) => {
+      const cli = windowsLoginCli({
+        root,
+        managedBaseUrl: managed.url,
+        credential: { url: competing.url },
+      });
+      const before = fixtureSnapshot(cli);
+      const expectedReason = `The key stored for profile "default" was issued for ${competing.url}; refusing to send it to ${managed.url}.`;
+
+      for (const args of [
+        ["orgs", "--json"],
+        ["whoami", "--json"],
+      ]) {
+        const result = await runCli(args, { env: cli.env });
+        assert.equal(result.code, 2, result.stderr);
+        assert.equal(result.stdout, "");
+        assert.ok(result.stderr.includes(expectedReason), result.stderr);
+        assert.deepEqual(requests(managedLog), []);
+        assert.deepEqual(requests(competingLog), []);
+        assert.deepEqual(fixtureSnapshot(cli), before);
+      }
+    });
+  });
+
+  test("absent baseUrl policy preserves explicit --base-url behavior for aiand orgs and whoami through dist/index.js", async () => {
+    const root = sandbox("unmanaged-org-identity-flag-");
+    await withGatewayPair(root, async ({ managed, competing, managedLog, competingLog }) => {
+      const cli = windowsLoginCli({ root, credential: { url: managed.url } });
+      seedStoredProfile(cli, competing.url);
+      const env = {
+        ...cli.env,
+        AIAND_BASE_URL: competing.url,
+        AIAND_AUTH_URL: undefined,
+      };
+      const endpointArgs = ["--base-url", managed.url];
+      const before = fixtureSnapshot(cli);
+
+      const orgs = await runCli(["orgs", "--json", ...endpointArgs], { env });
+      assert.equal(orgs.code, 0, orgs.stderr);
+      assert.ok(Array.isArray(JSON.parse(orgs.stdout)));
+      assert.deepEqual(
+        requests(managedLog).map(({ method, path, auth }) => ({ method, path, auth })),
+        [{ method: "GET", path: "/api/orgs", auth: `Bearer ${FAKE_API_KEY}` }],
+      );
+
+      const whoami = await runCli(["whoami", "--json", ...endpointArgs], { env });
+      assert.equal(whoami.code, 0, whoami.stderr);
+      const identity = JSON.parse(whoami.stdout);
+      assert.equal(identity.api_url, managed.url);
+      assert.equal(identity.auth_url, managed.url);
+      assert.deepEqual(
+        requests(managedLog)
+          .slice(1)
+          .map(({ method, path, auth }) => ({ method, path, auth }))
+          .sort((a, b) => a.path.localeCompare(b.path)),
+        [
+          { method: "GET", path: "/api/orgs", auth: `Bearer ${FAKE_API_KEY}` },
+          { method: "GET", path: "/api/user", auth: `Bearer ${FAKE_API_KEY}` },
+        ],
+      );
+      assert.deepEqual(requests(competingLog), []);
+      assert.deepEqual(fixtureSnapshot(cli), before);
+    });
+  });
+});
+
+// #5139
+describe("managed reporting baseUrl", { concurrency: 1 }, () => {
+  test("managed baseUrl wins for aiand logs, usage, and analytics over stored, environment, and --base-url values through dist/index.js", async () => {
+    for (const kind of ["stored-only", "environment-only", "flag-only"]) {
+      const root = sandbox(`managed-reporting-${kind}-`);
+      await withGatewayPair(root, async ({ managed, competing, managedLog, competingLog }) => {
+        const cli = windowsLoginCli({
+          root,
+          managedBaseUrl: `${managed.url}/`,
+          credential: { url: managed.url },
+        });
+        if (kind === "stored-only") seedStoredProfile(cli, competing.url);
+        const env =
+          kind === "environment-only"
+            ? { ...cli.env, AIAND_BASE_URL: competing.url, AIAND_AUTH_URL: competing.url }
+            : cli.env;
+        const endpointArgs = kind === "flag-only" ? ["--base-url", competing.url] : [];
+        const before = fixtureSnapshot(cli);
+
+        for (const { args, document } of [
+          { args: ["logs", "--json"], document: { version: 1, logs: [] } },
+          {
+            args: ["usage", "--metrics", "--json"],
+            document: { version: 1, metrics: [] },
+          },
+          {
+            args: ["analytics", "--metrics", "--json"],
+            document: { version: 1, metrics: [] },
+          },
+        ]) {
+          const result = await runCli([...args, ...endpointArgs], { env });
+          assert.equal(result.code, 0, `${kind}: ${result.stderr}`);
+          assert.deepEqual(JSON.parse(result.stdout), document, kind);
+          assert.equal(result.stderr, "", kind);
+        }
+
+        assert.deepEqual(
+          requests(managedLog).map(({ method, path, auth }) => ({ method, path, auth })),
+          [
+            { method: "GET", path: "/logs", auth: `Bearer ${FAKE_API_KEY}` },
+            { method: "GET", path: "/analytics/metrics", auth: `Bearer ${FAKE_API_KEY}` },
+            { method: "GET", path: "/analytics/metrics", auth: `Bearer ${FAKE_API_KEY}` },
+          ],
+          kind,
+        );
+        assert.deepEqual(requests(competingLog), [], kind);
+        assert.deepEqual(fixtureSnapshot(cli), before, kind);
+      });
+    }
+  });
+
+  test("aiand logs and usage preserve credential and AIAND_ALLOW_KEY_TO issuer binding under managed baseUrl through dist/index.js", async () => {
+    for (const kind of ["stored-credential", "environment-key"]) {
+      const root = sandbox(`managed-reporting-binding-${kind}-`);
+      await withGatewayPair(root, async ({ managed, competing, managedLog, competingLog }) => {
+        const cli = windowsLoginCli({
+          root,
+          managedBaseUrl: managed.url,
+          credential: {
+            url: kind === "stored-credential" ? competing.url : managed.url,
+            ...(kind === "stored-credential" ? { refreshToken: "rt-competing" } : {}),
+          },
+        });
+        seedStoredProfile(cli, competing.url);
+        const env =
+          kind === "environment-key"
+            ? {
+                ...cli.env,
+                AIAND_API_KEY: FAKE_API_KEY,
+                AIAND_ALLOW_KEY_TO: competing.url,
+              }
+            : cli.env;
+        const before = fixtureSnapshot(cli);
+        const expectedReason =
+          kind === "stored-credential"
+            ? `The key stored for profile "default" was issued for ${competing.url}; refusing to send it to ${managed.url}.`
+            : `Refusing to send AIAND_API_KEY to ${managed.url}: the environment key is bound to its allowed origin.`;
+
+        for (const args of [
+          ["logs", "--json"],
+          ["usage", "--metrics", "--json"],
+        ]) {
+          const result = await runCli(args, { env });
+          assert.equal(result.code, 2, `${kind}: ${result.stderr}`);
+          assert.equal(result.stdout, "", kind);
+          assert.ok(result.stderr.includes(expectedReason), `${kind}: ${result.stderr}`);
+          assert.equal(result.stderr.includes(FAKE_API_KEY), false, kind);
+          assert.equal(result.stdout.includes(FAKE_API_KEY), false, kind);
+          assert.equal(result.stderr.includes("rt-competing"), false, kind);
+          assert.equal(result.stdout.includes("rt-competing"), false, kind);
+          assert.deepEqual(requests(managedLog), [], kind);
+          assert.deepEqual(requests(competingLog), [], kind);
+          assert.deepEqual(fixtureSnapshot(cli), before, kind);
+        }
+      });
+    }
+  });
+
+  test("absent baseUrl policy preserves explicit --base-url behavior for aiand logs and usage through dist/index.js", async () => {
+    const root = sandbox("unmanaged-reporting-flag-");
+    await withGatewayPair(root, async ({ managed, competing, managedLog, competingLog }) => {
+      const cli = windowsLoginCli({ root, credential: { url: managed.url } });
+      seedStoredProfile(cli, competing.url);
+      const env = {
+        ...cli.env,
+        AIAND_BASE_URL: competing.url,
+        AIAND_AUTH_URL: undefined,
+      };
+      const endpointArgs = ["--base-url", managed.url];
+      const before = fixtureSnapshot(cli);
+
+      const logs = await runCli(["logs", "--json", ...endpointArgs], { env });
+      assert.equal(logs.code, 0, logs.stderr);
+      assert.deepEqual(JSON.parse(logs.stdout), { version: 1, logs: [] });
+      assert.equal(logs.stderr, "");
+
+      const usage = await runCli(["usage", "--metrics", "--json", ...endpointArgs], { env });
+      assert.equal(usage.code, 0, usage.stderr);
+      assert.deepEqual(JSON.parse(usage.stdout), { version: 1, metrics: [] });
+      assert.equal(usage.stderr, "");
+
+      assert.deepEqual(
+        requests(managedLog).map(({ method, path, auth }) => ({ method, path, auth })),
+        [
+          { method: "GET", path: "/logs", auth: `Bearer ${FAKE_API_KEY}` },
+          { method: "GET", path: "/analytics/metrics", auth: `Bearer ${FAKE_API_KEY}` },
+        ],
+      );
+      assert.deepEqual(requests(competingLog), []);
+      assert.deepEqual(fixtureSnapshot(cli), before);
+    });
+  });
+});
+
 function assertInferenceAndIdentityRequests(log, auth = `Bearer ${FAKE_API_KEY}`) {
   assert.deepEqual(
     requests(log)
@@ -864,6 +1148,108 @@ describe("managed inference and status baseUrl", { concurrency: 1 }, () => {
         await competing.stop();
         await selected.stop();
       }
+    }
+  });
+});
+
+const CHAT_GATEWAY_PATH = "/stub/run-metrics-none";
+
+function assertSuccessfulInteractiveChat(result, log) {
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout, /ai& chat -- model zai-org\/glm-5\.3\./);
+  assert.ok(result.stdout.includes("Metrics answer"), `${result.stdout}\n${result.stderr}`);
+  assert.deepEqual(
+    requests(log).map(({ method, path, model, prompt, auth }) => ({
+      method,
+      path,
+      model,
+      prompt,
+      auth,
+    })),
+    [
+      {
+        method: "POST",
+        path: `${CHAT_GATEWAY_PATH}/v1/chat/completions`,
+        model: "zai-org/glm-5.3",
+        prompt: "hi",
+        auth: `Bearer ${FAKE_API_KEY}`,
+      },
+    ],
+  );
+}
+
+// #5136
+describe("managed interactive chat baseUrl", { concurrency: 1 }, () => {
+  test("managed baseUrl wins for aiand chat over stored, environment, and --base-url values through dist/index.js", async () => {
+    for (const kind of ["stored-only", "environment-only", "flag-only"]) {
+      const root = sandbox(`managed-chat-${kind}-`);
+      await withGatewayPair(root, async ({ managed, competing, managedLog, competingLog }) => {
+        const cli = windowsLoginCli({
+          root,
+          managedBaseUrl: `${managed.url}${CHAT_GATEWAY_PATH}/`,
+          credential: { url: `${managed.url}${CHAT_GATEWAY_PATH}` },
+        });
+        if (kind === "stored-only") {
+          seedStoredProfile(cli, `${competing.url}${CHAT_GATEWAY_PATH}`);
+        }
+        const env = {
+          ...cli.env,
+          AIAND_TEST_FAKE_TTY_STDIN: "1",
+          NODE_OPTIONS: [cli.env.NODE_OPTIONS, FAKE_TTY_PRELOAD].filter(Boolean).join(" "),
+          ...(kind === "environment-only"
+            ? {
+                AIAND_BASE_URL: `${competing.url}${CHAT_GATEWAY_PATH}`,
+                AIAND_AUTH_URL: `${competing.url}${CHAT_GATEWAY_PATH}`,
+              }
+            : {}),
+        };
+        const endpointArgs =
+          kind === "flag-only" ? ["--base-url", `${competing.url}${CHAT_GATEWAY_PATH}`] : [];
+        const before = fixtureSnapshot(cli);
+
+        const result = await runCli(["chat", "-m", "zai-org/glm-5.3", ...endpointArgs], {
+          env,
+          input: "hi\n/exit\n",
+        });
+
+        assertSuccessfulInteractiveChat(result, managedLog);
+        assert.deepEqual(requests(competingLog), []);
+        assert.deepEqual(fixtureSnapshot(cli), before);
+      });
+    }
+  });
+
+  test("absent baseUrl policy preserves aiand chat --base-url behavior through dist/index.js", async () => {
+    const root = sandbox("unmanaged-chat-flag-over-environment-");
+    const selectedLog = join(root, "selected-gateway.log");
+    const competingLog = join(root, "competing-gateway.log");
+    const selected = await startMockGateway({ args: ["--log", selectedLog] });
+    const competing = await startMockGateway({ args: ["--log", competingLog] });
+    try {
+      const cli = windowsLoginCli({
+        root,
+        credential: { url: `${selected.url}${CHAT_GATEWAY_PATH}` },
+      });
+      seedStoredProfile(cli, `${competing.url}${CHAT_GATEWAY_PATH}`);
+      const env = {
+        ...cli.env,
+        AIAND_BASE_URL: `${competing.url}${CHAT_GATEWAY_PATH}`,
+        AIAND_TEST_FAKE_TTY_STDIN: "1",
+        NODE_OPTIONS: [cli.env.NODE_OPTIONS, FAKE_TTY_PRELOAD].filter(Boolean).join(" "),
+      };
+      const before = fixtureSnapshot(cli);
+
+      const result = await runCli(
+        ["chat", "-m", "zai-org/glm-5.3", "--base-url", `${selected.url}${CHAT_GATEWAY_PATH}`],
+        { env, input: "hi\n/exit\n" },
+      );
+
+      assertSuccessfulInteractiveChat(result, selectedLog);
+      assert.deepEqual(requests(competingLog), []);
+      assert.deepEqual(fixtureSnapshot(cli), before);
+    } finally {
+      await competing.stop();
+      await selected.stop();
     }
   });
 });
@@ -1330,7 +1716,9 @@ describe("managed already-routed bare agent baseUrl", { concurrency: 1 }, () => 
           assert.doesNotMatch(opened.stderr, /now using ai&/, `${kind}: no setup message`);
           assert.deepEqual(readFileSync(configPath), before.config, `${kind}: no config rewrite`);
           assert.deepEqual(directorySnapshot(cli.cfg), before.cfg, `${kind}: no wiring rewrite`);
-          assert.deepEqual(requests(managedLog), [], `${kind}: the fresh model map was reused`);
+          // Pre-launch compliance verifies /v1/models against the managed gateway;
+          // the fresh /v1/api.json model map is still reused (no /v1/api.json fetch).
+          assertOnlyCatalogRequest(managedLog, `Bearer ${FAKE_API_KEY}`);
         }
       });
     }
@@ -1469,6 +1857,273 @@ describe("managed already-routed bare agent baseUrl", { concurrency: 1 }, () => 
         assert.deepEqual(readFileSync(opencodeConfigPath(cli)), before.config);
         assert.deepEqual(directorySnapshot(cli.cfg), before.cfg);
         assertNoAgentInvocation(cli);
+      });
+    }
+  });
+});
+
+// #5140
+describe("managed login rebake policy", { concurrency: 1 }, () => {
+  const REBAKE_KEY = "sk-new-rebake";
+
+  async function enableOpencode(root, managed) {
+    const cli = windowsAgentCli({
+      root,
+      managedBaseUrl: managed.url,
+      credential: { url: managed.url },
+    });
+    const enabled = await runCli(["opencode", "on", "--json"], { env: cli.env });
+    assert.equal(enabled.code, 0, enabled.stderr);
+    return cli;
+  }
+
+  async function loginWithTightenedPolicy(root, policy, managedLog, competingLog) {
+    const cli = windowsAgentCli({ root, ...policy });
+    const before = readFileSync(opencodeConfigPath(cli));
+    writeFileSync(managedLog, "");
+    writeFileSync(competingLog, "");
+
+    const result = await runCli(["login", "--with-token", "--force"], {
+      env: cli.env,
+      input: `${REBAKE_KEY}\n`,
+    });
+
+    const plaintext = JSON.parse(readFileSync(join(cli.cfg, "credentials-plaintext.json"), "utf8"));
+    assert.equal(JSON.parse(plaintext.default).access_token, REBAKE_KEY);
+    assert.deepEqual(requests(competingLog), []);
+    for (const key of [FAKE_API_KEY, REBAKE_KEY]) {
+      assert.equal(result.stdout.includes(key), false, "stdout did not print a raw key");
+      assert.equal(result.stderr.includes(key), false, "stderr did not print a raw key");
+    }
+    return { cli, result, before };
+  }
+
+  test("aiand login --with-token does not rebake agents or models excluded by managed policy through dist/index.js", async () => {
+    for (const kind of ["allowedAgents", "allowedModels"]) {
+      const root = sandbox(`managed-login-rebake-${kind}-`);
+      await withGatewayPair(root, async ({ managed, managedLog, competingLog }) => {
+        const wiredCli = await enableOpencode(root, managed);
+        const configured = JSON.parse(readFileSync(opencodeConfigPath(wiredCli), "utf8"));
+        assert.equal(configured.provider.aiand.options.apiKey, FAKE_API_KEY);
+        assert.equal(configured.model, "aiand/meta/muse-spark-open");
+
+        const { cli, result, before } = await loginWithTightenedPolicy(
+          root,
+          {
+            managedBaseUrl: managed.url,
+            allowedAgents: kind === "allowedAgents" ? ["codex"] : ["opencode"],
+            ...(kind === "allowedModels" ? { allowedModels: ["zai-org/glm-5.3"] } : {}),
+          },
+          managedLog,
+          competingLog,
+        );
+
+        assert.equal(result.code, 0, `${kind}: ${result.stderr}`);
+        assert.match(result.stderr, /\[opencode\]/, kind);
+        assert.match(result.stderr, /Managed policy/, kind);
+        assert.match(result.stderr, /aiand sync/, kind);
+        assert.doesNotMatch(result.stderr, /\[opencode\] Key refreshed\./, kind);
+        assert.deepEqual(readFileSync(opencodeConfigPath(cli)), before, kind);
+        const after = JSON.parse(readFileSync(opencodeConfigPath(cli), "utf8"));
+        assert.equal(after.provider.aiand.options.apiKey, FAKE_API_KEY, kind);
+      });
+    }
+  });
+
+  test("aiand login --with-token rebakes a compliant OpenCode key through dist/index.js", async () => {
+    const root = sandbox("managed-login-rebake-compliant-");
+    await withGatewayPair(root, async ({ managed, managedLog, competingLog }) => {
+      const wiredCli = await enableOpencode(root, managed);
+      const configPath = opencodeConfigPath(wiredCli);
+      const configured = JSON.parse(readFileSync(configPath, "utf8"));
+      const slots = [configured.model, configured.small_model]
+        .filter((value) => typeof value === "string" && value.startsWith("aiand/"))
+        .map((value) => value.slice("aiand/".length));
+      const picker = Object.keys(configured.provider.aiand.models);
+      const allowedModels = [...new Set([...slots, ...picker])];
+      assert.ok(slots.every((model) => allowedModels.includes(model)));
+      assert.ok(picker.every((model) => allowedModels.includes(model)));
+
+      const { result, before } = await loginWithTightenedPolicy(
+        root,
+        {
+          managedBaseUrl: managed.url,
+          allowedAgents: ["opencode"],
+          allowedModels,
+        },
+        managedLog,
+        competingLog,
+      );
+
+      assert.equal(result.code, 0, result.stderr);
+      assert.match(result.stderr, /\[opencode\] Key refreshed\./);
+      const afterText = readFileSync(configPath, "utf8");
+      assert.equal(
+        afterText,
+        before.toString("utf8").replace(JSON.stringify(FAKE_API_KEY), JSON.stringify(REBAKE_KEY)),
+        "only the key literal changed",
+      );
+      const after = JSON.parse(afterText);
+      assert.equal(after.provider.aiand.options.apiKey, REBAKE_KEY);
+      assert.deepEqual(after.model, configured.model);
+      assert.deepEqual(after.small_model, configured.small_model);
+      assert.deepEqual(after.provider.aiand.models, configured.provider.aiand.models);
+      assert.deepEqual(
+        requests(managedLog)
+          .map(({ method, path, auth }) => ({ method, path, auth }))
+          .sort((a, b) => a.path.localeCompare(b.path)),
+        [
+          { method: "GET", path: "/api/orgs", auth: `Bearer ${REBAKE_KEY}` },
+          { method: "GET", path: "/api/user", auth: `Bearer ${REBAKE_KEY}` },
+          { method: "GET", path: "/v1/models", auth: `Bearer ${REBAKE_KEY}` },
+        ],
+        "compliance used only the fresh key's signed-in catalog on the managed gateway",
+      );
+      assert.equal(
+        requests(managedLog).some(({ path }) => path === "/v1/api.json"),
+        false,
+      );
+      assert.deepEqual(requests(competingLog), []);
+    });
+  });
+});
+
+describe("managed already-routed agent allowlists", { concurrency: 1 }, () => {
+  test("an already-routed aiand opencode open enforces allowedAgents before refresh or spawn through dist/index.js", async () => {
+    const root = sandbox("managed-routed-open-allowed-agent-");
+    await withGatewayPair(root, async ({ managed, managedLog, competingLog }) => {
+      let cli = windowsAgentCli({
+        root,
+        managedBaseUrl: managed.url,
+        allowedAgents: ["opencode"],
+        credential: { url: managed.url },
+      });
+      const enabled = await runCli(["opencode", "on", "--json"], { env: cli.env });
+      assert.equal(enabled.code, 0, enabled.stderr);
+
+      cli = windowsAgentCli({
+        root,
+        managedBaseUrl: managed.url,
+        allowedAgents: ["codex"],
+      });
+      const configPath = opencodeConfigPath(cli);
+      const before = {
+        config: readFileSync(configPath),
+        cfg: directorySnapshot(cli.cfg),
+      };
+      writeFileSync(managedLog, "");
+      writeFileSync(competingLog, "");
+
+      const opened = await runCli(["opencode", "--", "--version"], { env: cli.env });
+
+      assert.equal(opened.code, 1, opened.stderr);
+      assert.equal(opened.stdout, "");
+      assert.ok(
+        opened.stderr.includes(
+          `Managed policy "${WINDOWS_MACHINE_POLICY_KEY}" does not allow agent "opencode" to be set up.`,
+        ),
+        opened.stderr,
+      );
+      assert.deepEqual(requests(managedLog), []);
+      assert.deepEqual(requests(competingLog), []);
+      assert.deepEqual(readFileSync(configPath), before.config);
+      assert.deepEqual(directorySnapshot(cli.cfg), before.cfg);
+      assertNoAgentInvocation(cli);
+    });
+  });
+
+  test("an already-routed aiand opencode open rejects disallowed passthrough models before refresh or spawn through dist/index.js", async () => {
+    const root = sandbox("managed-routed-open-disallowed-model-");
+    await withGatewayPair(root, async ({ managed, managedLog, competingLog }) => {
+      let cli = windowsAgentCli({
+        root,
+        managedBaseUrl: managed.url,
+        allowedAgents: ["opencode"],
+        allowedModels: ["zai-org/glm-5.3"],
+        credential: { url: managed.url },
+      });
+      const enabled = await runCli(["opencode", "on", "--json"], { env: cli.env });
+      assert.equal(enabled.code, 0, enabled.stderr);
+
+      cli = windowsAgentCli({
+        root,
+        managedBaseUrl: managed.url,
+        allowedAgents: ["opencode"],
+        allowedModels: ["zai-org/glm-5.3", "native"],
+      });
+      const configPath = opencodeConfigPath(cli);
+      const before = {
+        config: readFileSync(configPath),
+        cfg: directorySnapshot(cli.cfg),
+      };
+      writeFileSync(managedLog, "");
+      writeFileSync(competingLog, "");
+
+      for (const { args, model } of [
+        { args: ["--model", "other/model"], model: "other/model" },
+        { args: ["--model=other/model"], model: "other/model" },
+        { args: ["-m", "other/model"], model: "other/model" },
+        { args: ["--model", "aiand/other/model"], model: "other/model" },
+        { args: ["--model", "native"], model: "native" },
+      ]) {
+        const opened = await runCli(["opencode", "--", ...args], { env: cli.env });
+
+        assert.equal(opened.code, 1, `${args.join(" ")}: ${opened.stderr}`);
+        assert.equal(opened.stdout, "");
+        assert.ok(
+          opened.stderr.includes(
+            `Managed policy "${WINDOWS_MACHINE_POLICY_KEY}" does not allow model "${model}" to be written.`,
+          ),
+          `${args.join(" ")}: ${opened.stderr}`,
+        );
+        assert.deepEqual(requests(managedLog), [], args.join(" "));
+        assert.deepEqual(requests(competingLog), [], args.join(" "));
+        assert.deepEqual(readFileSync(configPath), before.config, args.join(" "));
+        assert.deepEqual(directorySnapshot(cli.cfg), before.cfg, args.join(" "));
+        assertNoAgentInvocation(cli);
+      }
+    });
+  });
+
+  test("an already-routed aiand opencode open preserves allowed and unmanaged passthrough models through dist/index.js", async () => {
+    for (const { kind, allowedModels, model } of [
+      {
+        kind: "allowed",
+        allowedModels: ["zai-org/glm-5.3"],
+        model: "aiand/zai-org/glm-5.3",
+      },
+      { kind: "unmanaged", allowedModels: undefined, model: "native" },
+    ]) {
+      const root = sandbox(`managed-routed-open-${kind}-model-`);
+      await withGatewayPair(root, async ({ managed }) => {
+        let cli = windowsAgentCli({
+          root,
+          managedBaseUrl: managed.url,
+          allowedAgents: ["opencode"],
+          allowedModels,
+          credential: { url: managed.url },
+        });
+        const enabled = await runCli(["opencode", "on", "--json"], { env: cli.env });
+        assert.equal(enabled.code, 0, `${kind}: ${enabled.stderr}`);
+
+        cli = windowsAgentCli({
+          root,
+          managedBaseUrl: managed.url,
+          allowedAgents: ["opencode"],
+          allowedModels,
+        });
+        const configPath = opencodeConfigPath(cli);
+        const before = {
+          config: readFileSync(configPath),
+          cfg: directorySnapshot(cli.cfg),
+        };
+
+        const opened = await runCli(["opencode", "--", "--model", model], { env: cli.env });
+
+        assert.equal(opened.code, 0, `${kind}: ${opened.stderr}`);
+        assert.deepEqual(capturedAgentArgs(cli), ["--model", model], kind);
+        assert.deepEqual(readFileSync(configPath), before.config, kind);
+        assert.deepEqual(directorySnapshot(cli.cfg), before.cfg, kind);
       });
     }
   });

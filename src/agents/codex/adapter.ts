@@ -37,6 +37,7 @@ import type {
   ProbeResult,
   SessionLaunchInput,
 } from "../types.js";
+import { CODEX_ALL_FEATURE_KEYS, codexFeatures } from "./features.js";
 import {
   logicalLines,
   readKeys,
@@ -71,21 +72,6 @@ const SHELL_ENV_FILTERS_TABLE = "shell_environment_policy.filters";
 const AIAND_CREDENTIAL_FILTERS: TomlTable = {
   AIAND_API_KEY: "exclude",
   AIAND_SECRET_STORE_MASTER_KEY: "exclude",
-};
-// The guide's `[tools] view_image` is not a Codex setting (0.152 ignores it,
-// 0.158 warns, --strict-config rejects it); the switch lives under features.
-const FEATURES: TomlTable = {
-  unified_exec: false,
-  apps: false,
-  browser_use: false,
-  browser_use_external: false,
-  computer_use: false,
-  image_generation: false,
-  multi_agent: false,
-  in_app_browser: false,
-  view_image: false,
-  // A custom provider does not need OpenAI's feature-gate service at ab.chatgpt.com.
-  statsig_gates: false,
 };
 // Codex's /model writes these into the profile: a pick, not an edit to ai&'s settings.
 const PICK_KEYS = new Set(["model", "model_reasoning_effort", "plan_mode_reasoning_effort"]);
@@ -207,7 +193,7 @@ function ownedTables(session: Session): [string, TomlTable][] {
     [PROVIDER_TABLE, { name: "ai&", base_url: codexBaseUrl(session.baseUrl), wire_api: WIRE_API }],
     [AUTH_TABLE, session.auth],
     [SHELL_ENV_FILTERS_TABLE, AIAND_CREDENTIAL_FILTERS],
-    ["features", FEATURES],
+    ["features", codexFeatures()],
     ["otel", OTEL],
     ["analytics", ANALYTICS],
   ];
@@ -227,7 +213,7 @@ const OWNED_KEYS = new Map<string, Set<string>>([
   [PROVIDER_TABLE, new Set(["name", "base_url", "wire_api"])],
   [AUTH_TABLE, new Set(["command", "args"])],
   [SHELL_ENV_FILTERS_TABLE, new Set(Object.keys(AIAND_CREDENTIAL_FILTERS))],
-  ["features", new Set(Object.keys(FEATURES))],
+  ["features", CODEX_ALL_FEATURE_KEYS],
   ["otel", new Set(Object.keys(OTEL))],
   ["analytics", new Set(Object.keys(ANALYTICS))],
 ]);

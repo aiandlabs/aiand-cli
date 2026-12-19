@@ -951,6 +951,7 @@ describe("init: wiring round-trips", () => {
       }),
     );
     mkdirSync(dirname(settingsPath()), { recursive: true });
+    seedCatalogCache(process.env.AIAND_CONFIG_DIR, { apiKey: "sk-work-profile-1" });
 
     const { code } = await cli(["init", "opencode", "--profile", "work"], {
       withStubs: true,

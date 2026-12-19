@@ -18,12 +18,12 @@ writes only under the user profile and to the user's `Path` in
 
 | What | Where | Kind | Default AppLocker rules |
 | --- | --- | --- | --- |
-| Node.js 22 or later | `%ProgramFiles%\nodejs\node.exe` (all-users install) | Executable, signed by the OpenJS Foundation | Allowed |
+| Node.js 22.21 or later | `%ProgramFiles%\nodejs\node.exe` (all-users install) | Executable, signed by the OpenJS Foundation | Allowed |
 | Node.js installed for one user (nvm-windows, the per-user installer) | `%APPDATA%\nvm\…`, `%LOCALAPPDATA%\Programs\nodejs\…` | Executable | Blocked |
 | aiand itself | `%USERPROFILE%\.aiand\cli\dist\*.js` (installer), or `node_modules\@aiand\cli` under `npm prefix -g` (npm) | JavaScript that `node.exe` reads | No rule applies |
 | Installer launcher | `%USERPROFILE%\.local\bin\aiand.cmd` | Batch file | Blocked |
 | npm launcher | `aiand.cmd` and `aiand.ps1` in `npm prefix -g` (default `%APPDATA%\npm`) | Batch file, script | Blocked |
-| Prebuilt aiand, only when the PC has no Node.js 22+ | `%USERPROFILE%\.aiand\cli\aiand.exe`; checked first as `%USERPROFILE%\.aiand\.cli-staging-*\aiand.exe` | Executable | Blocked |
+| Prebuilt aiand, only when the PC has no Node.js 22.21+ | `%USERPROFILE%\.aiand\cli\aiand.exe`; checked first as `%USERPROFILE%\.aiand\.cli-staging-*\aiand.exe` | Executable | Blocked |
 | Windows key store (DPAPI) | `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -Command …` | Windows | Allowed |
 | Owner-only file permissions, sign-in browser | `icacls.exe`, `whoami.exe`, `rundll32.exe url.dll,FileProtocolHandler`, `cmd.exe` in `System32` | Windows | Allowed |
 | Installer, PATH update in Constrained Language Mode | `%SystemRoot%\System32\reg.exe query HKCU\Environment /v Path` | Windows | Allowed |
@@ -49,11 +49,15 @@ The default rules allow executables and scripts under `%WINDIR%` and
 
 To let users type `aiand`, pick one:
 
-1. **Install aiand for all users.** As an administrator (SCCM, an Intune Win32
-   app, or an elevated Command Prompt):
-   `npm install -g @aiand/cli@<version> --prefix "%ProgramFiles%\aiand"`, and add `%ProgramFiles%\aiand` to the machine `Path`. The launcher then lives
-   under Program Files and the default rules allow it. Users cannot update it;
-   ship new versions the same way.
+1. **Deploy the per-machine MSI (or MSIX).** Preferred for managed fleets:
+   each release ships `aiand-<version>-win32-{x64,arm64}.msi` and `.msix`
+   packages that install under `%ProgramFiles%\aiand\` with no Node.js
+   required, so AppLocker's default Program Files rules allow them. See the
+   [IT administrator deployment and managed settings guide](it-admin-deploy.md)
+   for silent install commands, detection rules, and signing guidance. If you
+   prefer an npm-based all-users install instead, run
+   `npm install -g @aiand/cli@<version> --prefix "%ProgramFiles%\aiand"` as an
+   administrator and add `%ProgramFiles%\aiand` to the machine `Path`.
 2. **A path rule for the installer's launcher.** A script rule, Allow,
    Everyone, path `%OSDRIVE%\Users\*\.local\bin\aiand.cmd`. The user can write
    that file, so the rule lets them run any batch file they save under that

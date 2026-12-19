@@ -217,17 +217,28 @@ allowedAgents  HKLM\Software\Policies\aiand\cli
 | --- | --- | --- | --- |
 | `baseUrl` | `REG_SZ` | string | The ai& API endpoint for sign-in and API calls, for example `https://api.aiand.com`. Use https; leave out `/v1`. |
 | `allowedModels` | `REG_MULTI_SZ` | array of strings | The model ids `aiand <agent> on` may write into a coding agent's configuration. An empty list allows none. |
-| `allowedAgents` | `REG_MULTI_SZ` | array of strings | The coding agents that may be set up (`aiand <agent> on`, `aiand init`, opening an agent): `opencode`, `claude`, `codex`, `pi`, `omp`, `copilot`, `copilot-app`, `hermes`, `jouzu`. An empty list blocks all setup; turning an agent off and `aiand status` stay available. |
-| `telemetry` | `REG_DWORD` `0` or `1` | boolean | `0`/`false` omits optional `X-Aiand-Metrics` inference request metadata from `aiand run` and `aiand chat` (the CLI has no separate telemetry reporter). |
+| `allowedAgents` | `REG_MULTI_SZ` | array of strings | The coding agents that may be set up (`aiand <agent> on`, `aiand init`, opening an agent): `opencode`, `claude`, `codex`, `pi`, `omp`, `copilot`, `copilot-app`, `hermes`, `jouzu`. An empty list blocks all setup and turns off every remaining wired agent during sync. Removing an id also makes the next `aiand sync` turn off that wired agent; explicit off and `aiand status` stay available. |
+| `telemetry` | `REG_DWORD` `0` or `1` | boolean | The direct CLI has no separate automatic telemetry reporter or telemetry destination. When managed telemetry is absent or `true`, `aiand run` and `aiand chat` send optional `X-Aiand-Metrics: true` inference request metadata. A managed `telemetry: false` omits that header, without blocking inference in `aiand run` or `aiand chat`, or explicit `aiand usage` reads. A managed `telemetry: false` also sets `OPENCODE_DISABLE_MODELS_FETCH=1` for OpenCode Launcher sessions (`aiand run-agent opencode`) and already-wired bare opens (`aiand opencode`), even when discovery opt-ins are inherited. For Oh My Pi, managed `telemetry: false` makes `aiand omp on` and already-wired bare opens persist `startup.checkUpdate: false` and a `disabledProviders` list containing exactly these six managed additions: `alibaba-coding-plan`, `charm-hyper`, `commandcode`, `kilo`, `venice`, `zenmux`. Oh My Pi Launcher overlays retain those controls for every policy value, and `aiand omp off` removes only aiand-owned additions. These targeted suppressions are not a blanket block on every agent-owned connection. The unconditional Codex Statsig/OTEL shutdown (`statsig_gates = false` and `metrics_exporter = "none"`) and the Copilot launcher's `COPILOT_OFFLINE=true` safeguard remain in force when managed `telemetry` is absent, `true`, or `false`. |
 | `selfUpdate` | `REG_DWORD` `0` or `1` | boolean | `0`/`false` turns update notices off; IT deploys new versions. |
 | `downloadMirror` | `REG_SZ` | string | The `https://` base URL that `install.sh` and `install.ps1` download release files from (for example `https://artifactory.example.com/artifactory/github-aiand-cli/releases`), with no credentials, query or fragment. |
 | `proxyPac` | `REG_SZ` | string | The PAC file URL every request is routed by (for example `https://proxy.example.com/proxy.pac`), or `auto` for WPAD. Ignored while `HTTPS_PROXY` or `HTTP_PROXY` is set. |
+| `verbosity` | `REG_SZ` | string | Default detail level for model-policy notices, `aiand status`, and `aiand sync`: `quiet`, `normal`, or `verbose`. Overridden by `--verbose`/`--quiet` flags and `AIAND_VERBOSITY`. |
+| `language` | `REG_SZ` | string | Default CLI display language (`en` or `ja`). Commands, flags, exit codes, and `--json` keys stay English. Overridden by `--lang` and `AIAND_LANG`. |
 
 A setting that is absent is not managed. Every string must be non-empty, with
 no spaces around it.
 
-`aiand status` reports every setting above as locked as soon as it is set, and
-the CLI enforces all seven settings.
+`aiand status` reports every setting above as locked as soon as it is set: the
+CLI enforces all nine settings, and `install.sh` / `install.ps1` read
+`downloadMirror` directly from the same administrator-owned locations.
+
+### Removing an agent from `allowedAgents`
+
+Removing an agent id from `allowedAgents` both prevents new setup and retires existing ai& wiring on the next `aiand sync`. Sync turns the denied wired agent off automatically, before any picker pruning or model reconciliation, without requiring `--yes`, a confirmation prompt, or a model replacement. With an empty list, this applies to every wired agent. Removal is subtractive and ownership-aware: sync calls the same teardown as explicit `aiand <agent> off`, leaving unrelated user-owned settings in place rather than restoring a snapshot.
+
+`aiand sync --check` and `aiand sync --dry-run` are read-only for this lifecycle and preview the action as `would-turn-off`. Check exits non-zero for the denied wiring; dry-run exits zero with `compliant: false`. Successful teardown during a real sync is reported as `turned-off`. If an adapter refuses or fails teardown, sync reports a visible per-agent error, continues processing other agents, and the real sync exits non-zero with `compliant: false`. `--force` forwards to the adapter's usual off guard so it can bypass an app quit guard; unforced guard refusals write nothing.
+
+Explicit `aiand <agent> off` and `aiand <agent> status` remain available under every agent allowlist, including after an agent has been removed or the list has become empty.
 
 ### Bad policy stops the CLI
 
@@ -247,8 +258,16 @@ next command runs.
 | OS | Location | Precedence |
 | --- | --- | --- |
 | Windows | `HKLM\Software\Policies\aiand\cli`, then `HKCU\Software\Policies\aiand\cli` | Machine wins over user, setting by setting. |
-| macOS | `/Library/Managed Preferences/com.aiand.cli.plist` (domain `com.aiand.cli`), delivered by a device-scope configuration profile | Must be a regular file owned by root. |
+| macOS | User: `/Library/Managed Preferences/<username>/com.aiand.cli.plist`; device: `/Library/Managed Preferences/com.aiand.cli.plist` (domain `com.aiand.cli`) | Device wins over user, setting by setting. Each file must be a regular file owned by root. |
 | Linux | `/etc/aiand/policy.json` | Must be a regular file owned by root. |
+
+In the macOS user path, `<username>` is replaced with the effective OS
+account's username, not an environment variable or a home-directory basename.
+The CLI reads the user plist first and the device plist second. When both
+contain a setting, the device value and source path win, including an explicit
+`false` or an empty list. Settings present in only one file survive with that
+file's path as their source, so `aiand status` and `locks` identify the exact
+plist responsible for each lock.
 
 ### Group Policy
 
@@ -298,6 +317,8 @@ administrator, can write the values directly:
 ```powershell
 reg add HKLM\Software\Policies\aiand\cli /v allowedAgents /t REG_MULTI_SZ /d "claude\0opencode" /f
 reg add HKLM\Software\Policies\aiand\cli /v telemetry /t REG_DWORD /d 0 /f
+reg add HKLM\Software\Policies\aiand\cli /v verbosity /t REG_SZ /d "normal" /f
+reg add HKLM\Software\Policies\aiand\cli /v language /t REG_SZ /d "en" /f
 ```
 
 ### macOS: configuration profile
@@ -315,8 +336,10 @@ manage, and replace the sample model id. Then:
 - **Other MDMs**: any custom profile or custom settings payload for the
   `com.aiand.cli` domain, at device (computer) level.
 
-User-scope profiles land outside the location the CLI reads, so they have no
-effect.
+For user-scope managed preferences, deliver the same `com.aiand.cli` domain to
+the user plist above. The shipped `.mobileconfig` remains a device-scope
+profile for the existing device plist; these instructions do not add a
+User-scope mobileconfig.
 
 ### Linux
 
@@ -326,7 +349,9 @@ Write `/etc/aiand/policy.json` as root, mode `0644`, with one JSON object:
 {
   "baseUrl": "https://api.aiand.com",
   "allowedAgents": ["claude", "opencode"],
-  "telemetry": false
+  "telemetry": false,
+  "verbosity": "normal",
+  "language": "en"
 }
 ```
 

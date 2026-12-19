@@ -1,13 +1,5 @@
 import assert from "node:assert/strict";
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, join } from "node:path";
 import test, { beforeEach, describe } from "node:test";
@@ -16,8 +8,13 @@ import {
   enableInput as baseEnableInput,
   catalogModel,
   cliEnv,
+  FAKE_API_KEY,
+  hermeticPath,
+  plantStub,
   runCli,
+  symlinkOrSkip,
   withFetch,
+  withMockGateway,
   withTestEnv,
 } from "./helpers.mjs";
 
@@ -97,7 +94,12 @@ function okApiJson() {
 }
 
 const enableInput = (overrides = {}) =>
-  baseEnableInput({ apiKey: "sk-enable-1", baseUrl: "https://api.aiand.com", ...overrides });
+  baseEnableInput({
+    apiKey: "sk-enable-1",
+    baseUrl: "https://api.aiand.com",
+    catalog: [catalogModel("zai-org/glm-5.3"), catalogModel("qwen/qwen3.8-27b")],
+    ...overrides,
+  });
 
 function readConfigJson() {
   return parseJsonc(readFileSync(configPath(), "utf8"));
@@ -145,8 +147,10 @@ describe("opencode adapter", () => {
           assert.ok(error.message.includes(overridePath));
           assert.match(error.message, /baseURL/);
           assert.match(error.message, /session key/);
-          assert.match(error.hint ?? "", /remove/i);
-          assert.match(error.hint ?? "", /aiand run-agent opencode/);
+          assert.equal(
+            error.hint,
+            "Remove the project baseURL override before wiring or launching OpenCode on ai&.",
+          );
           return true;
         },
       );
@@ -185,7 +189,10 @@ describe("opencode adapter", () => {
           assert.ok(error.message.includes(path));
           assert.match(error.message, /baseURL/);
           assert.match(error.message, /session key/);
-          assert.match(error.hint ?? "", /aiand run-agent opencode/);
+          assert.equal(
+            error.hint,
+            "Remove the project baseURL override before wiring or launching OpenCode on ai&.",
+          );
           return true;
         },
       );
@@ -460,7 +467,7 @@ describe("opencode adapter", () => {
     assert.match(result.notes.join(" "), /left small_model because you edited it/);
   });
 
-  test("enable(): refuses an opencode.json stowed into a dotfiles repo", async () => {
+  test("enable(): refuses an opencode.json stowed into a dotfiles repo", async (t) => {
     const repo = join(home(), "dotfiles");
     const target = join(repo, "opencode", "opencode.json");
     mkdirSync(join(repo, ".git"), { recursive: true });
@@ -468,7 +475,7 @@ describe("opencode adapter", () => {
     writeFileSync(target, '{"theme":"dark"}\n');
     mkdirSync(dirname(configPath()), { recursive: true });
     rmSync(configPath(), { force: true });
-    symlinkSync(target, configPath());
+    if (!symlinkOrSkip(t, target, configPath(), "file")) return;
     try {
       await withFetch(
         async () => okApiJson(),
@@ -2482,6 +2489,98 @@ describe("opencode sessionLaunch", () => {
       assert.equal(vision.reasoning_options, undefined);
     });
   });
+
+  test("disables models.dev catalog refresh unless the user overrides it", async () => {
+    const savedDisable = process.env.OPENCODE_DISABLE_MODELS_FETCH;
+    const savedUrl = process.env.OPENCODE_MODELS_URL;
+    delete process.env.OPENCODE_DISABLE_MODELS_FETCH;
+    delete process.env.OPENCODE_MODELS_URL;
+    try {
+      let launch;
+      await withFetch(
+        async () => okApiJson(),
+        async () => {
+          launch = await opencodeAdapter.sessionLaunch({
+            apiKey: "sk-test-launch",
+            model: "zai-org/glm-5.3",
+            catalog: catalogModels(),
+            profileName: "default",
+          });
+        },
+      );
+      try {
+        assert.equal(launch.env.OPENCODE_DISABLE_MODELS_FETCH, "1");
+      } finally {
+        await launch.cleanup?.();
+      }
+      const extras = await opencodeAdapter.openExtras({ args: [] });
+      assert.equal(extras.env?.OPENCODE_DISABLE_MODELS_FETCH, "1");
+
+      process.env.OPENCODE_DISABLE_MODELS_FETCH = "0";
+      const respected = await opencodeAdapter.openExtras({ args: [] });
+      assert.equal(respected.env?.OPENCODE_DISABLE_MODELS_FETCH, undefined);
+    } finally {
+      if (savedDisable === undefined) delete process.env.OPENCODE_DISABLE_MODELS_FETCH;
+      else process.env.OPENCODE_DISABLE_MODELS_FETCH = savedDisable;
+      if (savedUrl === undefined) delete process.env.OPENCODE_MODELS_URL;
+      else process.env.OPENCODE_MODELS_URL = savedUrl;
+    }
+  });
+
+  test("managed telemetry false overrides discovery opt-ins without changing absent or true behavior", async () => {
+    const savedDisable = process.env.OPENCODE_DISABLE_MODELS_FETCH;
+    const savedUrl = process.env.OPENCODE_MODELS_URL;
+    const scenarios = [
+      { label: "no inherited override", inherited: {} },
+      {
+        label: "inherited disable override",
+        inherited: { OPENCODE_DISABLE_MODELS_FETCH: "0" },
+      },
+      {
+        label: "inherited models URL",
+        inherited: { OPENCODE_MODELS_URL: "https://models.example.test" },
+      },
+    ];
+    try {
+      for (const { label, inherited } of scenarios) {
+        delete process.env.OPENCODE_DISABLE_MODELS_FETCH;
+        delete process.env.OPENCODE_MODELS_URL;
+        Object.assign(process.env, inherited);
+        for (const telemetry of [undefined, true, false]) {
+          const expected =
+            telemetry === false || Object.keys(inherited).length === 0 ? "1" : undefined;
+          const context = `${label}, telemetry ${String(telemetry)}`;
+          const launch = await opencodeAdapter.sessionLaunch({
+            apiKey: "sk-test-launch",
+            model: "zai-org/glm-5.3",
+            catalog: catalogModels(),
+            profileName: "default",
+            telemetry,
+          });
+          try {
+            assert.equal(
+              launch.env.OPENCODE_DISABLE_MODELS_FETCH,
+              expected,
+              `sessionLaunch: ${context}`,
+            );
+          } finally {
+            await launch.cleanup?.();
+          }
+          const extras = await opencodeAdapter.openExtras({ args: [], telemetry });
+          assert.equal(
+            extras.env?.OPENCODE_DISABLE_MODELS_FETCH,
+            expected,
+            `openExtras: ${context}`,
+          );
+        }
+      }
+    } finally {
+      if (savedDisable === undefined) delete process.env.OPENCODE_DISABLE_MODELS_FETCH;
+      else process.env.OPENCODE_DISABLE_MODELS_FETCH = savedDisable;
+      if (savedUrl === undefined) delete process.env.OPENCODE_MODELS_URL;
+      else process.env.OPENCODE_MODELS_URL = savedUrl;
+    }
+  });
 });
 
 describe("opencode snapshot round-trip", () => {
@@ -2508,5 +2607,91 @@ describe("opencode snapshot round-trip", () => {
     assert.equal(restored, true);
     assert.equal(readFileSync(configPath(), "utf8"), original);
     assert.equal(await hasSnapshot("opencode"), false);
+  });
+});
+
+describe("opencode real CLI JSONC integration", () => {
+  // Known defect: `on` replaces the whole pre-existing permission object,
+  // dropping this fixture's inline comment before `off` can restore its bytes.
+  test.todo("aiand opencode on/off preserve user JSONC through dist/index.js", async () => {
+    const root = join(home(), "isolated-cli-jsonc");
+    const isolatedHome = join(root, "home");
+    const isolatedConfig = join(root, "config");
+    const stubBin = join(root, "bin");
+    const cwd = join(root, "cwd");
+    const file = join(isolatedHome, ".config", "opencode", "opencode.json");
+    rmSync(root, { recursive: true, force: true });
+    mkdirSync(dirname(file), { recursive: true });
+    mkdirSync(isolatedConfig, { recursive: true });
+    mkdirSync(cwd, { recursive: true });
+    plantStub(stubBin, "opencode");
+
+    const original = `{
+  // The user's model must stay unpinned.
+  "model": "sibling/user\\"model",
+  "provider": {
+    // A sibling provider is user-owned too.
+    "sibling": {
+      "npm": "@ai-sdk/openai-compatible",
+      "options": {
+        "baseURL": "https://user.invalid/v1",
+        "apiKey": "sibling-not-a-real-key",
+      },
+    },
+  },
+  "permission": {
+    // Keep this comment inside the user's permission object.
+    "edit": "ask",
+    "read": { "/notes/**": "allow" },
+  },
+  "escaped": "quote: \\" slash: \\\\ // ,} /* not a comment */",
+  "theme": "dark",
+}
+`;
+    writeFileSync(file, original);
+
+    await withMockGateway(async ({ url }) => {
+      const env = cliEnv({
+        AIAND_HOME: isolatedHome,
+        HOME: isolatedHome,
+        USERPROFILE: isolatedHome,
+        AIAND_CONFIG_DIR: isolatedConfig,
+        AIAND_BASE_URL: url,
+        AIAND_AUTH_URL: url,
+        AIAND_ALLOW_KEY_TO: url,
+        AIAND_API_KEY: FAKE_API_KEY,
+        PATH: hermeticPath(stubBin, "/usr/bin", "/bin"),
+        NO_COLOR: "1",
+      });
+
+      const on = await runCli(["opencode", "on"], { env, cwd });
+      assert.equal(on.code, 0, on.stderr);
+      const routedText = readFileSync(file, "utf8");
+      const routed = parseJsonc(routedText);
+      assert.equal(routed.model, 'sibling/user"model');
+      assert.ok(routed.provider.aiand);
+      assert.equal(routed.provider.aiand.options.apiKey, FAKE_API_KEY);
+      assert.equal(routed.provider.aiand.options.baseURL, `${url}/v1`);
+      assert.deepEqual(routed.provider.sibling, {
+        npm: "@ai-sdk/openai-compatible",
+        options: { baseURL: "https://user.invalid/v1", apiKey: "sibling-not-a-real-key" },
+      });
+      assert.equal(routed.permission.edit, "ask");
+      assert.equal(routed.permission.read["/notes/**"], "allow");
+      assert.equal(routed.escaped, 'quote: " slash: \\ // ,} /* not a comment */');
+      assert.equal(routed.theme, "dark");
+      for (const comment of [
+        "The user's model must stay unpinned.",
+        "A sibling provider is user-owned too.",
+        "Keep this comment inside the user's permission object.",
+      ]) {
+        assert.ok(routedText.includes(comment), `lost comment: ${comment}`);
+      }
+
+      const off = await runCli(["opencode", "off"], { env, cwd });
+      assert.equal(off.code, 0, off.stderr);
+      assert.equal(readFileSync(file, "utf8"), original);
+      assert.equal(parseJsonc(readFileSync(file, "utf8")).provider.aiand, undefined);
+    });
   });
 });

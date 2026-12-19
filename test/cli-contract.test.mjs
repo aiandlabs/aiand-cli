@@ -12,6 +12,8 @@ import { configDir, configPath, credentialsPath } from "../dist/config.js";
 import {
   LINUX_POLICY_PATH,
   MACOS_POLICY_PATH,
+  MACOS_USER_POLICY_PATH,
+  readMacOSPolicy,
   WINDOWS_MACHINE_POLICY_KEY,
   WINDOWS_USER_POLICY_KEY,
 } from "../dist/policy.js";
@@ -290,6 +292,7 @@ const stableDispatchManifest = [
   { kind: "agent", name: "copilot-app", aliases: [] },
   { kind: "agent", name: "hermes", aliases: ["hermes-agent"] },
   { kind: "agent", name: "jouzu", aliases: ["jz"] },
+  { kind: "command", name: "sync", aliases: [] },
 ];
 
 for (const { kind, name, aliases } of englishDispatch) {
@@ -499,6 +502,7 @@ const japaneseFlags = readFlagContract(
 const stableFlagManifest = [
   { owner: "top-level", long: "--profile", short: null, takesValue: true },
   { owner: "top-level", long: "--base-url", short: null, takesValue: true },
+  { owner: "top-level", long: "--lang", short: null, takesValue: true },
   { owner: "top-level", long: "--json", short: null, takesValue: false },
   { owner: "top-level", long: "--help", short: "-h", takesValue: false },
   { owner: "top-level", long: "--version", short: "-v", takesValue: false },
@@ -628,6 +632,38 @@ const stableFlagManifest = [
   { owner: "command:config", long: "--base-url", short: null, takesValue: true },
   { owner: "command:config", long: "--json", short: null, takesValue: false },
   { owner: "command:config", long: "--help", short: "-h", takesValue: false },
+  { owner: "command:status", long: "--verbose", short: null, takesValue: false },
+  { owner: "command:status", long: "--quiet", short: "-q", takesValue: false },
+  { owner: "command:status", long: "--help", short: "-h", takesValue: false },
+  { owner: "command:sync", long: "--model", short: null, takesValue: true },
+  { owner: "command:sync", long: "--yes", short: null, takesValue: false },
+  { owner: "command:sync", long: "--dry-run", short: null, takesValue: false },
+  { owner: "command:sync", long: "--check", short: null, takesValue: false },
+  { owner: "command:sync", long: "--force", short: null, takesValue: false },
+  { owner: "command:sync", long: "--verbose", short: null, takesValue: false },
+  { owner: "command:sync", long: "--quiet", short: "-q", takesValue: false },
+  { owner: "command:sync", long: "--json", short: null, takesValue: false },
+  { owner: "command:sync", long: "--profile", short: null, takesValue: true },
+  { owner: "command:sync", long: "--base-url", short: null, takesValue: true },
+  { owner: "command:sync", long: "--help", short: "-h", takesValue: false },
+  { owner: "agent:opencode", long: "--verbose", short: null, takesValue: false },
+  { owner: "agent:opencode", long: "--quiet", short: "-q", takesValue: false },
+  { owner: "agent:claude", long: "--verbose", short: null, takesValue: false },
+  { owner: "agent:claude", long: "--quiet", short: "-q", takesValue: false },
+  { owner: "agent:codex", long: "--verbose", short: null, takesValue: false },
+  { owner: "agent:codex", long: "--quiet", short: "-q", takesValue: false },
+  { owner: "agent:pi", long: "--verbose", short: null, takesValue: false },
+  { owner: "agent:pi", long: "--quiet", short: "-q", takesValue: false },
+  { owner: "agent:omp", long: "--verbose", short: null, takesValue: false },
+  { owner: "agent:omp", long: "--quiet", short: "-q", takesValue: false },
+  { owner: "agent:copilot", long: "--verbose", short: null, takesValue: false },
+  { owner: "agent:copilot", long: "--quiet", short: "-q", takesValue: false },
+  { owner: "agent:copilot-app", long: "--verbose", short: null, takesValue: false },
+  { owner: "agent:copilot-app", long: "--quiet", short: "-q", takesValue: false },
+  { owner: "agent:hermes", long: "--verbose", short: null, takesValue: false },
+  { owner: "agent:hermes", long: "--quiet", short: "-q", takesValue: false },
+  { owner: "agent:jouzu", long: "--verbose", short: null, takesValue: false },
+  { owner: "agent:jouzu", long: "--quiet", short: "-q", takesValue: false },
 ];
 
 test("stable flag manifest matches runtime and both READMEs", async () => {
@@ -653,7 +689,8 @@ test("stable flag manifest matches runtime and both READMEs", async () => {
 function flagProbeArgs(row, mode) {
   const flag = mode === "short" ? row.short : row.long;
   assert.ok(flag, `${row.owner} ${row.long} has a ${mode} spelling`);
-  const fixture = row.long === "--base-url" ? CLOSED_URL : "flag-probe-fixture";
+  const fixture =
+    row.long === "--base-url" ? CLOSED_URL : row.long === "--lang" ? "en" : "flag-probe-fixture";
   const valid = row.takesValue
     ? mode === "short"
       ? [flag, fixture]
@@ -873,6 +910,10 @@ const stablePathManifest = [
   },
   { key: "managed-policy.windows-user", path: "HKCU\\Software\\Policies\\aiand\\cli" },
   { key: "managed-policy.windows-machine", path: "HKLM\\Software\\Policies\\aiand\\cli" },
+  {
+    key: "managed-policy.macos-user",
+    path: "/Library/Managed Preferences/<username>/com.aiand.cli.plist",
+  },
 ];
 
 /** @param {string} key */
@@ -974,6 +1015,33 @@ const pathOwners = {
     path: WINDOWS_MACHINE_POLICY_KEY,
     check: () =>
       assert.equal(documentedPath("managed-policy.windows-machine"), WINDOWS_MACHINE_POLICY_KEY),
+  },
+  "managed-policy.macos-user": {
+    path: MACOS_USER_POLICY_PATH,
+    check: async () => {
+      const effectiveUserPath = "/Library/Managed Preferences/alice/com.aiand.cli.plist";
+      assert.equal(
+        MACOS_USER_POLICY_PATH,
+        "/Library/Managed Preferences/<username>/com.aiand.cli.plist",
+      );
+      const inspected = [];
+      const loaded = await readMacOSPolicy({
+        userInfo: () => ({ username: "alice" }),
+        fileSystem: {
+          lstat(path) {
+            assert.ok(
+              path === effectiveUserPath || path === MACOS_POLICY_PATH,
+              `hermetic filesystem received an unexpected path: ${path}`,
+            );
+            inspected.push(path);
+            throw Object.assign(new Error("not found"), { code: "ENOENT" });
+          },
+        },
+        run: async () => assert.fail("plutil must not run for absent policy files"),
+      });
+      assert.deepEqual(loaded, { settings: {}, sources: {} });
+      assert.deepEqual(inspected, [effectiveUserPath, MACOS_POLICY_PATH]);
+    },
   },
 };
 
@@ -1972,11 +2040,11 @@ async function jsonContractDocument(invocation) {
         agentStatus || topLevelStatus
           ? {
               models: [
-                catalogModel("moonshotai/kimi-k3", {
+                catalogModel("meta/muse-spark-open", {
                   context_window: 1048576,
                   capabilities: ["tool_calling", "vision"],
                 }),
-                catalogModel("deepseek-ai/deepseek-v4.1-flash-1017", {
+                catalogModel("amazon-fmr/ergo", {
                   context_window: 262144,
                 }),
               ],
@@ -2001,6 +2069,14 @@ async function jsonContractDocument(invocation) {
       if (agentOff || agentStatus || topLevelStatus) {
         const on = await runCli(args, { env });
         assert.equal(on.code, 0, on.stderr);
+        if (agentStatus || topLevelStatus) {
+          // Simulate a hand-edited fast slot so the status JSON contract
+          // exercises its optional warnings array.
+          const settingsPath = join(home, ".claude", "settings.json");
+          const settings = JSON.parse(readFileSync(settingsPath, "utf8"));
+          settings.env.ANTHROPIC_DEFAULT_HAIKU_MODEL = "amazon-fmr/ergo";
+          writeFileSync(settingsPath, JSON.stringify(settings, null, 2));
+        }
         args = topLevelStatus
           ? ["status", "--json", "--local"]
           : [agent, agentOff ? "off" : "status", "--json"];
@@ -2174,7 +2250,7 @@ async function jsonContractDocument(invocation) {
     assert.equal(output.installed, true);
     assert.equal(typeof output.binary, "string");
     assert.equal(output.state, "on");
-    assert.equal(output.model, "moonshotai/kimi-k3");
+    assert.equal(output.model, "meta/muse-spark-open");
     for (const field of ["slots", "warnings"]) {
       assert.ok(
         Array.isArray(output[field]) && output[field].length > 0,

@@ -194,6 +194,77 @@ describe("whoami under a stored Credential Session", () => {
     assert.equal(identity.storage, "plaintext");
     assert.equal(gatewayRequests(), requestsBefore, "--local makes zero gateway requests");
   });
+
+  test("whoami --local aligns Japanese CJK fields and preserves English spacing through dist/index.js", async () => {
+    seedCredential();
+
+    const displayColumns = (text) => {
+      let columns = 0;
+      for (const character of text) {
+        columns += /[　-鿿＀-｠]/.test(character) ? 2 : 1;
+      }
+      return columns;
+    };
+    const readFields = (stdout, labels) => {
+      const lines = stdout.replaceAll("\r\n", "\n").trimEnd().split("\n");
+      assert.equal(lines.length, labels.length, stdout);
+      return lines.map((line, index) => {
+        const label = labels[index];
+        assert.ok(line.startsWith(label), `expected ${label} in ${JSON.stringify(line)}`);
+        const value = line.slice(label.length).trimStart();
+        assert.ok(value, `expected a populated value for ${label}`);
+        const prefix = line.slice(0, line.length - value.length);
+        return { value, prefixColumns: displayColumns(prefix) };
+      });
+    };
+    const expectedIdentity = ["dev@example.com", "u1", "Second Org (org_2)", "default"];
+
+    const japanese = await cli(["whoami", "--local", "--lang", "ja"]);
+    assert.equal(japanese.code, 0, japanese.stderr);
+    const japaneseFields = readFields(japanese.stdout, [
+      "メール",
+      "ユーザー ID",
+      "組織",
+      "プロファイル",
+      "API",
+      "キー",
+      "取得元",
+      "保存先",
+      "有効期限",
+    ]);
+    assert.deepEqual(
+      japaneseFields.slice(0, 4).map(({ value }) => value),
+      expectedIdentity,
+    );
+    assert.deepEqual(
+      japaneseFields.map(({ prefixColumns }) => prefixColumns),
+      Array(9).fill(14),
+      japanese.stdout,
+    );
+
+    const english = await cli(["whoami", "--local", "--lang", "en"]);
+    assert.equal(english.code, 0, english.stderr);
+    const englishFields = readFields(english.stdout, [
+      "email",
+      "user id",
+      "org",
+      "profile",
+      "api",
+      "key",
+      "source",
+      "storage",
+      "expires",
+    ]);
+    assert.deepEqual(
+      englishFields.slice(0, 4).map(({ value }) => value),
+      expectedIdentity,
+    );
+    assert.deepEqual(
+      englishFields.map(({ prefixColumns }) => prefixColumns),
+      Array(9).fill(9),
+      english.stdout,
+    );
+  });
 });
 
 describe("whoami under a pasted-key Credential without an expiry", () => {

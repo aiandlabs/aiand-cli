@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { registerAgent } from "../dist/agents/registry.js";
-import { agentOn } from "../dist/agents/setup.js";
+import { agentOff, agentOn } from "../dist/agents/setup.js";
 import { CliError } from "../dist/cli/errors.js";
+import { run as runAgentCommand } from "../dist/commands/run-agent.js";
+import { run as runSync } from "../dist/commands/sync.js";
 import {
   CLOSED_URL,
+  captureStdio,
   cliEnv,
   FAKE_API_KEY,
   fixtureFile,
@@ -144,6 +147,35 @@ process.exit(2);
     NO_COLOR: "1",
   });
   return { ...paths, env };
+}
+
+async function wiredSyncFixture(id) {
+  const paths = sandbox(`sync-${id}-`);
+  const adapter = makeFixture(paths.home, { id });
+  registerAgent(adapter);
+  seedCatalogCache(paths.cfg);
+  await withEnv(isolatedEnv(paths.home, paths.cfg, paths.copilotHome), () =>
+    agentOn(adapter, {}, async () => policy([id])),
+  );
+  return { ...paths, adapter };
+}
+
+async function runFixtureSync(paths, id, args, loadedPolicy) {
+  const captured = captureStdio();
+  process.exitCode = 0;
+  try {
+    await withEnv(isolatedEnv(paths.home, paths.cfg, paths.copilotHome), () =>
+      runSync([id, ...args], { readPolicy: async () => loadedPolicy }),
+    );
+    return {
+      code: process.exitCode ?? 0,
+      stdout: captured.log.out.join(""),
+      stderr: captured.log.err.join(""),
+    };
+  } finally {
+    captured.restore();
+    process.exitCode = 0;
+  }
 }
 
 test("agentOn leaves setup unchanged when allowedAgents is absent or includes the adapter", async () => {
@@ -414,29 +446,143 @@ test("agentOn fails closed when allowedModels leaves no served default", async (
   }
 });
 
-test("agentOn preserves native model setup under an empty allowedModels list", async () => {
-  const paths = sandbox("native-empty-allowlist-");
-  const adapter = makeFixture(paths.home, { id: FIXTURE_ID });
-  const enable = adapter.enable;
-  let enabledInput;
-  adapter.enable = async (input) => {
-    enabledInput = input;
-    return enable(input);
+test("agentOn rejects native under every managed model allowlist, even when native is listed", async () => {
+  for (const allowedModels of [[], ["native"]]) {
+    const paths = sandbox("native-managed-allowlist-");
+    const { adapter, calls } = trackAdapter(makeFixture(paths.home, { id: FIXTURE_ID }));
+
+    await withEnv(isolatedEnv(paths.home, paths.cfg, paths.copilotHome), () =>
+      assert.rejects(
+        agentOn(adapter, { model: "native" }, async () => policy(undefined, allowedModels)),
+        (error) => {
+          assert.ok(error instanceof CliError);
+          assert.equal(
+            error.message,
+            `Managed policy "${POLICY_SOURCE}" does not allow model "native" to be written.`,
+          );
+          return true;
+        },
+      ),
+    );
+
+    assertNoAdapterWork(calls);
+    assertNoSetupWrites(paths);
+  }
+});
+
+test("runSync turns off denied agents before picker pruning or model reconciliation", async () => {
+  for (const kind of ["picker-only", "blocked-active-model"]) {
+    const id = `sync-denied-${kind}`;
+    const paths = await wiredSyncFixture(id);
+    const { adapter } = paths;
+    const calls = { offGuard: [], disable: 0, refreshModels: 0, enable: 0 };
+    adapter.offGuard = ({ force }) => {
+      calls.offGuard.push(force);
+    };
+    const disable = adapter.disable;
+    adapter.disable = async (...args) => {
+      calls.disable += 1;
+      return disable(...args);
+    };
+    adapter.refreshModels = async () => {
+      calls.refreshModels += 1;
+      return [];
+    };
+    const enable = adapter.enable;
+    adapter.enable = async (...args) => {
+      calls.enable += 1;
+      return enable(...args);
+    };
+    if (kind === "picker-only") {
+      adapter.inspectPicker = async () => ({
+        stale: true,
+        disallowedModels: [OTHER_MODEL],
+      });
+    } else {
+      const file = fixtureFile(paths.home, id);
+      const configured = JSON.parse(readFileSync(file, "utf8"));
+      writeFileSync(file, JSON.stringify({ ...configured, model: OTHER_MODEL }));
+    }
+
+    const result = await runFixtureSync(
+      paths,
+      id,
+      ["--yes", "--json"],
+      policy(["opencode"], kind === "blocked-active-model" ? [MODEL] : undefined),
+    );
+
+    assert.equal(result.code, 0, result.stderr);
+    const [entry] = JSON.parse(result.stdout).agents;
+    assert.equal(entry.agent, id);
+    assert.equal(entry.action, "turned-off");
+    assert.deepEqual(calls, { offGuard: [false], disable: 1, refreshModels: 0, enable: 0 });
+    assert.equal(JSON.parse(readFileSync(fixtureFile(paths.home, id), "utf8")).aiand, undefined);
+    assert.equal(JSON.parse(readFileSync(join(paths.cfg, "wired.json"), "utf8"))[id], undefined);
+  }
+});
+
+test("runSync forwards force and reports denied-agent teardown failures", async () => {
+  const guardedId = "sync-denied-off-guard";
+  const guarded = await wiredSyncFixture(guardedId);
+  const forces = [];
+  let disables = 0;
+  guarded.adapter.offGuard = ({ force }) => {
+    forces.push(force);
+    if (!force) throw new CliError("Fixture off guard refused teardown.");
   };
-  seedCatalogCache(paths.cfg);
+  const guardedDisable = guarded.adapter.disable;
+  guarded.adapter.disable = async (...args) => {
+    disables += 1;
+    return guardedDisable(...args);
+  };
+  const denied = policy(["opencode"]);
+  const guardedFile = fixtureFile(guarded.home, guardedId);
+  const guardedConfig = readFileSync(guardedFile, "utf8");
+  const guardedWired = readFileSync(join(guarded.cfg, "wired.json"), "utf8");
 
-  const result = await withEnv(isolatedEnv(paths.home, paths.cfg, paths.copilotHome), () =>
-    agentOn(adapter, { model: "native" }, async () => policy(undefined, [])),
+  const unforced = await runFixtureSync(guarded, guardedId, ["--json"], denied);
+  assert.equal(unforced.code, 1);
+  const [refused] = JSON.parse(unforced.stdout).agents;
+  assert.equal(refused.action, "drifted");
+  assert.match(refused.error, /Fixture off guard refused teardown/);
+  assert.equal(JSON.parse(unforced.stdout).compliant, false);
+  assert.equal(readFileSync(guardedFile, "utf8"), guardedConfig);
+  assert.equal(readFileSync(join(guarded.cfg, "wired.json"), "utf8"), guardedWired);
+  assert.equal(disables, 0);
+
+  await withEnv(isolatedEnv(guarded.home, guarded.cfg, guarded.copilotHome), () =>
+    assert.rejects(agentOff(guarded.adapter, { force: false }), /Fixture off guard refused/),
   );
+  assert.deepEqual(forces, [false, false]);
+  assert.equal(readFileSync(guardedFile, "utf8"), guardedConfig);
 
-  assert.equal(result.model, "native");
-  assert.equal(enabledInput.model, "native");
-  assert.equal(enabledInput.pinModel, false);
-  assert.deepEqual(enabledInput.catalog, []);
-  assert.deepEqual(JSON.parse(readFileSync(fixtureFile(paths.home, FIXTURE_ID), "utf8")), {
-    aiand: true,
-    model: "native",
-  });
+  const forced = await runFixtureSync(guarded, guardedId, ["--force", "--json"], denied);
+  assert.equal(forced.code, 0, forced.stderr);
+  assert.equal(JSON.parse(forced.stdout).agents[0].action, "turned-off");
+  assert.deepEqual(forces, [false, false, true]);
+  assert.equal(disables, 1);
+
+  const failingId = "sync-denied-disable-failure";
+  const failing = await wiredSyncFixture(failingId);
+  failing.adapter.disable = async () => {
+    throw new Error("denied teardown exploded");
+  };
+  const failingFile = fixtureFile(failing.home, failingId);
+  const failingConfig = readFileSync(failingFile, "utf8");
+  const failed = await runFixtureSync(failing, failingId, ["--json"], denied);
+  assert.equal(failed.code, 1);
+  const failedReport = JSON.parse(failed.stdout);
+  assert.equal(failedReport.compliant, false);
+  assert.equal(failedReport.agents[0].agent, failingId);
+  assert.equal(failedReport.agents[0].action, "drifted");
+  assert.equal(failedReport.agents[0].error, "denied teardown exploded");
+  assert.equal(readFileSync(failingFile, "utf8"), failingConfig);
+
+  const visible = await runFixtureSync(failing, failingId, [], denied);
+  assert.equal(visible.code, 1);
+  assert.match(visible.stderr, new RegExp(`\\[${failingId}\\] denied teardown exploded`));
+  assert.doesNotMatch(visible.stdout, /verified/);
+  assert.equal(readFileSync(failingFile, "utf8"), failingConfig);
 });
 
 test("aiand opencode on enforces allowedAgents through dist/index.js", async () => {
@@ -507,4 +653,127 @@ test("aiand opencode off and status remain available under an agent allowlist", 
   assert.equal(report.agents.find((agent) => agent.agent === "opencode").state, "off");
   assert.equal(report.locks.allowedAgents, WINDOWS_MACHINE_POLICY_KEY);
   assertNoSetupWrites(cli);
+});
+
+test("aiand run-agent enforces allowedAgents through dist/index.js", async () => {
+  const cli = windowsPolicyCli();
+  const result = await runCli(["run-agent", "opencode", "--", "--version"], { env: cli.env });
+
+  assert.equal(result.code, 1, result.stderr);
+  assert.equal(result.stdout, "");
+  assert.ok(result.stderr.includes(POLICY_REJECTION), result.stderr);
+  assert.ok(result.stderr.includes(WINDOWS_MACHINE_POLICY_KEY), result.stderr);
+  assert.doesNotMatch(result.stderr, /not installed|Not logged in|Not signed in/i);
+  assertNoSetupWrites(cli);
+});
+
+test("aiand run-agent --model enforces allowedModels through dist/index.js", async () => {
+  const cli = windowsPolicyCli({ allowedAgents: ["opencode"], allowedModels: [MODEL] });
+  const result = await runCli(
+    ["run-agent", "opencode", "--model", OTHER_MODEL, "--", "--version"],
+    { env: cli.env },
+  );
+
+  assert.equal(result.code, 1, result.stderr);
+  assert.equal(result.stdout, "");
+  assert.ok(
+    result.stderr.includes(
+      `Managed policy "${WINDOWS_MACHINE_POLICY_KEY}" does not allow model "${OTHER_MODEL}" to be written.`,
+    ),
+    result.stderr,
+  );
+  assert.doesNotMatch(result.stderr, /not installed|not logged in|not signed in/i);
+  assertNoSetupWrites(cli);
+});
+
+test("aiand opencode on and run-agent reject native under allowedModels through dist/index.js", async () => {
+  for (const allowedModels of [[], ["native"]]) {
+    for (const args of [
+      ["opencode", "on", "--model", "native"],
+      ["run-agent", "opencode", "--model", "native", "--", "--version"],
+    ]) {
+      const cli = windowsPolicyCli({ allowedAgents: ["opencode"], allowedModels });
+      const result = await runCli(args, { env: cli.env });
+
+      assert.equal(result.code, 1, result.stderr);
+      assert.equal(result.stdout, "");
+      assert.ok(
+        result.stderr.includes(
+          `Managed policy "${WINDOWS_MACHINE_POLICY_KEY}" does not allow model "native" to be written.`,
+        ),
+        result.stderr,
+      );
+      assert.doesNotMatch(result.stderr, /not installed|not logged in|not signed in/i);
+      assertNoSetupWrites(cli);
+    }
+  }
+});
+
+test("run-agent rejects disallowed passthrough --model, --fast-model, and empty allowedModels", async () => {
+  const paths = sandbox("run-agent-policy-");
+  const adapter = makeFixture(paths.home, { id: "run-agent-policy-fixture" });
+  adapter.fastModelFlag = true;
+  adapter.launchModelFlags = ["--model"];
+  adapter.allowUnpinnedModel = true;
+  let sessionLaunchCalls = 0;
+  adapter.sessionLaunch = async (input) => {
+    sessionLaunchCalls += 1;
+    return {
+      env: {},
+      args: [input.model ?? ""],
+      cleanup: async () => {},
+    };
+  };
+  registerAgent(adapter);
+  seedCatalogCache(paths.cfg);
+
+  await withEnv(isolatedEnv(paths.home, paths.cfg, paths.copilotHome), async () => {
+    await assert.rejects(
+      runAgentCommand(
+        ["run-agent-policy-fixture", "--fast-model", OTHER_MODEL, "--", "--version"],
+        async () => policy(undefined, [MODEL]),
+      ),
+      (error) =>
+        error instanceof CliError &&
+        error.message ===
+          `Managed policy "${POLICY_SOURCE}" does not allow model "${OTHER_MODEL}" to be written.`,
+    );
+
+    await assert.rejects(
+      runAgentCommand(["run-agent-policy-fixture", "--", "--model", OTHER_MODEL], async () =>
+        policy(undefined, [MODEL]),
+      ),
+      (error) =>
+        error instanceof CliError &&
+        error.message ===
+          `Managed policy "${POLICY_SOURCE}" does not allow model "${OTHER_MODEL}" to be written.`,
+    );
+
+    await assert.rejects(
+      runAgentCommand(["run-agent-policy-fixture", "--", "--version"], async () =>
+        policy(undefined, ["nonexistent/model"]),
+      ),
+      (error) =>
+        error instanceof CliError &&
+        error.message ===
+          `Managed policy "${POLICY_SOURCE}" does not allow any model in the signed-in catalog.`,
+    );
+    assert.equal(sessionLaunchCalls, 0);
+
+    for (const allowedModels of [[], ["native"]]) {
+      for (const args of [
+        ["run-agent-policy-fixture", "--model", "native", "--", "--version"],
+        ["run-agent-policy-fixture", "--", "--model", "native"],
+      ]) {
+        await assert.rejects(
+          runAgentCommand(args, async () => policy(undefined, allowedModels)),
+          (error) =>
+            error instanceof CliError &&
+            error.message ===
+              `Managed policy "${POLICY_SOURCE}" does not allow model "native" to be written.`,
+        );
+        assert.equal(sessionLaunchCalls, 0);
+      }
+    }
+  });
 });

@@ -335,6 +335,13 @@ export class ProxyResolver {
   /** How far a proxy named by the PAC in use is trusted with the user's sign-in. */
   #trust(host: string): Trust {
     if (!this.#state.fromWpad) return "full";
+    try {
+      if (this.#state.pacUrl === null || new URL(this.#state.pacUrl).protocol !== "https:") {
+        return "none";
+      }
+    } catch {
+      return "none";
+    }
     const name = normalizeEndpointHost(host);
     if (name === null) return "none";
     if (isIP(name) === 4) return PRIVATE_V4.test(name) ? "intranet" : "none";

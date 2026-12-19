@@ -9,11 +9,11 @@ browser, then points your coding agent at ai& (Claude Code, OpenCode, Codex and
 others) without a proxy or a daemon. It also sends prompts, lists models and
 prices, and shows your requests and usage.
 
-Guide: [docs.aiand.com/cli](https://docs.aiand.com/cli/)
+Guide: [docs.aiand.com/cli](https://docs.aiand.com/cli/) · Overview: [code.aiand.com](https://code.aiand.com/)
 
 ## Quick start
 
-1. **Install.** You need Node.js 22 or newer.
+1. **Install.** Prebuilt installers need no Node.js; installing via npm requires Node.js 22.21 or newer.
 
    macOS and Linux:
 
@@ -58,7 +58,7 @@ Open a new terminal if `aiand` is not found after installing.
 
 ## Supported agents
 
-The ai& CLI works with these coding agents:
+The ai& CLI works with 8 coding agents plus the GitHub Copilot desktop app:
 
 | Agent | Command | What the `on` command changes |
 | --- | --- | --- |
@@ -144,6 +144,47 @@ aiand claude off                 # back to Anthropic's models
 The key is stored in `settings.json` while Claude Code is wired. Keep that file
 out of a dotfiles repo. What else `on` changes (context size, `/model` list,
 WebSearch) is in [docs/agents.md](https://github.com/aiandlabs/aiand-cli/blob/main/docs/agents.md#claude-code).
+
+## Staying within your org's model policy
+
+When your organization restricts which models members may use, `aiand` enforces
+that allowlist at setup and before every launch:
+
+- **Compliant defaults:** without `--model`, `aiand` picks from US-hosted,
+  non-Chinese defaults (`meta/muse-spark-open`, `amazon-fmr/ergo`,
+  `google/gemma-4-31b-it`, `openai/gpt-oss-120b`, `motif-technologies/motif-3`)
+  filtered through your org's live catalog, and keeps every Claude Code slot
+  (including fast, subagent, and auto-mode checks) on the chosen model unless
+  `--fast-model` is passed.
+- **Pre-launch drift checks and `aiand sync`:** before launching a wired agent,
+  `aiand` verifies every configured slot against your org's catalog and any
+  managed policy. Picker-only drift is pruned automatically; blocked slots pause
+  with a one-keypress confirmation menu and an expandable **Show full details**
+  view (`aiand` never silently switches your active model). Reconcile all wired
+  agents at once with `aiand sync` (or `aiand sync --check` in CI).
+- **Per-slot compliance status:** `aiand status` shows `verified` or `needs sync`
+  per wired agent; `aiand <agent> status` shows per-slot `✓ allowed` / `✗ blocked`
+  lines.
+
+Full details (default order, key-scoped offline fail-closed cache, all 5 drift
+cases, `aiand sync`, and verbosity levels):
+[docs/models-and-policy.md](docs/models-and-policy.md).
+
+## Language
+
+`aiand` supports English (`en`) and Japanese (`ja`) runtime output with zero
+dependencies:
+
+```bash
+aiand --lang ja status            # one command
+export AIAND_LANG=ja              # current shell
+aiand config set language ja      # active profile
+```
+
+IT administrators can also set a default `language` via managed policy. Commands,
+flags, exit codes, and `--json` output remain English across all locales. Full
+precedence rules (`LC_ALL`, `LC_MESSAGES`, `LANG`):
+[docs/language.md](docs/language.md).
 
 ## Signing in
 
@@ -449,10 +490,11 @@ that size with a message.
 | `aiand login` / `logout` | Start or end this machine's session |
 | `aiand logout --all` | Remove every ai& key and setting from this machine |
 | `aiand whoami` | Identity, organization, and key expiry |
-| `aiand status` | Sign-in state, key storage, and every agent's wiring |
+| `aiand status` | Sign-in state, key storage, and each agent's wiring and compliance (`verified` / `needs sync`) |
+| `aiand sync` | Audit wired coding agents against org/managed policy and reconcile drifted slots |
 | `aiand code` | Open OpenCode on ai&, setting it up first if needed |
 | `aiand <agent>` | Open a coding agent on ai& the same way |
-| `aiand <agent> on\|off\|status` | Wire a coding agent to ai&, or unwire it |
+| `aiand <agent> on\|off\|status` | Wire, unwire, or inspect per-slot compliance (`✓ allowed` / `✗ blocked`) |
 | `aiand init` | Detect installed agents and wire them in one go |
 | `aiand run-agent <agent>` | Run an agent on ai& for one session only |
 | `aiand restore <agent> --force` | Put an agent's config back as it was before aiand |
@@ -493,6 +535,7 @@ agent and is not part of this contract.
 | command | `init` | - | Detect agents and wire them to ai& |
 | command | `restore` | - | Restore a pre-aiand config snapshot |
 | command | `status` | - | Show auth and agent wiring |
+| command | `sync` | - | Reconcile wired agents with allowed models |
 | command | `run-agent` | - | Run a coding agent on ai& for one session |
 | command | `key` | - | Print the active session key |
 | agent | `opencode` | `code` | OpenCode coding agent |
@@ -518,6 +561,7 @@ and are not yet covered by the 1.0 stability promise.
 | --- | --- | --- | --- | --- |
 | top-level | `--profile` | - | yes | Use a stored profile |
 | top-level | `--base-url` | - | yes | Use a different API endpoint |
+| top-level | `--lang` | - | yes | Set display language (`en` or `ja`) |
 | top-level | `--json` | - | no | Produce machine-readable output |
 | top-level | `--help` | `-h` | no | Show help |
 | top-level | `--version` | `-v` | no | Print the version |
@@ -581,7 +625,21 @@ and are not yet covered by the 1.0 stability promise.
 | command:restore | `--help` | `-h` | no | Show help |
 | command:status | `--json` | - | no | Produce machine-readable output |
 | command:status | `--local` | - | no | Read the cached identity without calling the API |
+| command:status | `--verbose` | - | no | Show full compliance and slot breakdown for wired agents |
+| command:status | `--quiet` | `-q` | no | Minimal notices |
 | command:status | `--profile` | - | yes | Use a stored profile |
+| command:status | `--help` | `-h` | no | Show help |
+| command:sync | `--model` | - | yes | Pin an allowed model across synced agents |
+| command:sync | `--yes` | - | no | Apply recommended replacements without prompting |
+| command:sync | `--dry-run` | - | no | Preview planned changes without writing |
+| command:sync | `--check` | - | no | Exit non-zero if any wired agent is drifted |
+| command:sync | `--force` | - | no | Proceed despite the applicable guard |
+| command:sync | `--verbose` | - | no | Show every slot, config path, and pruned picker model |
+| command:sync | `--quiet` | `-q` | no | Minimal notices |
+| command:sync | `--json` | - | no | Produce machine-readable output |
+| command:sync | `--profile` | - | yes | Use a stored profile |
+| command:sync | `--base-url` | - | yes | Use a different API endpoint |
+| command:sync | `--help` | `-h` | no | Show help |
 | command:run-agent | `--model` | - | yes | Select the model |
 | command:run-agent | `--fast-model` | - | yes | Select a separate background-call model |
 | command:run-agent | `--profile` | - | yes | Use a stored profile |
@@ -646,6 +704,24 @@ and are not yet covered by the 1.0 stability promise.
 | agent:jouzu | `--profile` | - | yes | Use a stored profile |
 | agent:jouzu | `--base-url` | - | yes | Use a different API endpoint |
 | agent:jouzu | `--help` | `-h` | no | Show help |
+| agent:opencode | `--verbose` | - | no | Show full compliance and slot details |
+| agent:opencode | `--quiet` | `-q` | no | Minimal notices |
+| agent:claude | `--verbose` | - | no | Show full compliance and slot details |
+| agent:claude | `--quiet` | `-q` | no | Minimal notices |
+| agent:codex | `--verbose` | - | no | Show full compliance and slot details |
+| agent:codex | `--quiet` | `-q` | no | Minimal notices |
+| agent:pi | `--verbose` | - | no | Show full compliance and slot details |
+| agent:pi | `--quiet` | `-q` | no | Minimal notices |
+| agent:omp | `--verbose` | - | no | Show full compliance and slot details |
+| agent:omp | `--quiet` | `-q` | no | Minimal notices |
+| agent:copilot | `--verbose` | - | no | Show full compliance and slot details |
+| agent:copilot | `--quiet` | `-q` | no | Minimal notices |
+| agent:copilot-app | `--verbose` | - | no | Show full compliance and slot details |
+| agent:copilot-app | `--quiet` | `-q` | no | Minimal notices |
+| agent:hermes | `--verbose` | - | no | Show full compliance and slot details |
+| agent:hermes | `--quiet` | `-q` | no | Minimal notices |
+| agent:jouzu | `--verbose` | - | no | Show full compliance and slot details |
+| agent:jouzu | `--quiet` | `-q` | no | Minimal notices |
 
 ### Running prompts
 
@@ -653,7 +729,7 @@ and are not yet covered by the 1.0 stability promise.
 aiand run "why is the sky blue?"
 cat main.ts | aiand run "review this file"
 git diff | aiand run "Review this diff. Be ruthless."
-aiand run -m deepseek-ai/deepseek-v4.1-flash-1017 --system "be terse" "summarize CAP theorem"
+aiand run -m amazon-fmr/ergo --system "be terse" "summarize CAP theorem"
 aiand run --no-stream --json "hello" | jq .usage
 ```
 
@@ -672,7 +748,7 @@ ID (`-q` hides it). Streaming runs also show cost and timing when the gateway's
 equivalent response headers. Unavailable values are omitted:
 
 ```
-deepseek-ai/deepseek-v4.1-flash-1017  ·  9 in / 21 out  ·  0.00001530 USD  ·  181ms  ·  919a9aa4…
+amazon-fmr/ergo  ·  9 in / 21 out  ·  0.00001530 USD  ·  181ms  ·  919a9aa4…
 ```
 
 Without `-m`, aiand uses your profile's model, or the recommended default from
@@ -697,7 +773,9 @@ Both cover your whole organization, not just this machine.
 
 ```bash
 aiand config                                     # current settings
-aiand config set model deepseek-ai/deepseek-v4.1-flash-1017
+aiand config set model amazon-fmr/ergo
+aiand config set verbosity quiet                 # quiet, normal, or verbose
+aiand config set language ja                     # en or ja
 aiand config profiles                            # list profiles
 aiand config use work                            # switch profile
 aiand config path                                # where the files are
@@ -733,6 +811,9 @@ not stored, so it goes wherever you point it.
 | `AIAND_WIPE_OUTSIDE_HOME=1` | Let `logout --all` delete an `AIAND_CONFIG_DIR` outside your home directory |
 | `AIAND_UPDATE_CHECK=0` or `NO_UPDATE_CHECK=1` | Turn off the update notice (it is also off when `CI` is set) |
 | `AIAND_DEBUG=1` | Show details that are normally hidden, such as why a file could not be restricted to your account |
+| `AIAND_LANG` | Display language override (`en` or `ja`); see [docs/language.md](docs/language.md) |
+| `AIAND_VERBOSITY` | Compliance and drift output verbosity (`quiet`, `normal`, or `verbose`); see [docs/models-and-policy.md](docs/models-and-policy.md) |
+| `AIAND_SYSTEM_CA=0` | Stop the CLI from adding the OS certificate store itself and passing it to launched agents |
 | `NO_COLOR` | Turn off color |
 
 The installers read their own variables (`AIAND_VERSION`, `AIAND_DIR`,
@@ -757,6 +838,7 @@ the selected directory, and `~` means the OS home directory.
 | `managed-policy.macos` | `/Library/Managed Preferences/com.aiand.cli.plist` | macOS system managed policy |
 | `managed-policy.windows-user` | `HKCU\Software\Policies\aiand\cli` | Windows per-user managed policy |
 | `managed-policy.windows-machine` | `HKLM\Software\Policies\aiand\cli` | Windows per-machine managed policy |
+| `managed-policy.macos-user` | `/Library/Managed Preferences/<username>/com.aiand.cli.plist` | macOS user-scope managed policy; `<username>` is the effective OS account name, not an environment variable or home-directory basename; device policy at the unchanged `managed-policy.macos` path wins setting by setting on overlaps |
 
 `credentials.json` contains credential metadata, not a promise about where the
 selected storage tier keeps secret material.
@@ -1317,8 +1399,11 @@ Windows proxy settings (including a PAC file from Group Policy, and automatic
 detection through WPAD), the macOS proxy settings, or GNOME's on Linux. Set
 `AIAND_PROXY_PAC` to a PAC URL (or `auto` for WPAD) on any other system. A
 proxy that asks for your Windows sign-in (NTLM or Kerberos) gets it without a
-password prompt; on macOS and Linux a Kerberos ticket is used. For a proxy that
-wants a user name and password, set `AIAND_PROXY_USERNAME` and
+password prompt; on macOS and Linux a Kerberos ticket is used. Proxies named by
+a PAC discovered through WPAD over unauthenticated HTTP get no automatic
+sign-in; sign-in behavior for explicitly configured proxies and PAC files is
+unchanged. For a proxy that wants a user name and password, set
+`AIAND_PROXY_USERNAME` and
 `AIAND_PROXY_PASSWORD`. `AIAND_SYSTEM_PROXY=0` turns this off. Open a coding
 agent with `aiand <agent>` on such a network, so its requests go the same way.
 
@@ -1422,6 +1507,8 @@ that gate on it keep working during an outage.
 ## Contributing and security
 
 Building from source, tests, and releases: [CONTRIBUTING.md](CONTRIBUTING.md).
+Support policy and compatibility promise: [SUPPORT.md](SUPPORT.md) ([日本語](SUPPORT.ja.md)).
+Project governance and release approvals: [GOVERNANCE.md](GOVERNANCE.md) ([日本語](GOVERNANCE.ja.md)).
 Report vulnerabilities privately: [SECURITY.md](SECURITY.md).
 People who have helped build aiand-cli: [THANKS.md](THANKS.md).
 

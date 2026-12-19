@@ -38,15 +38,16 @@ const {
   contextTokens,
   deniedTools,
   projectBaseUrlOverrides,
+  projectExecutionOverrides,
   subprocessScrubSupported,
 } = await import("../dist/agents/claude/settings.js");
 const { CliError } = await import("../dist/cli/errors.js");
 const { agentOn } = await import("../dist/agents/setup.js");
 const { hasSnapshot } = await import("../dist/agents/snapshot.js");
 
-const MAIN = "moonshotai/kimi-k3";
-const FAST = "deepseek-ai/deepseek-v4.1-flash-1017";
-const OTHER = "zai-org/glm-5.3";
+const MAIN = "meta/muse-spark-open";
+const FAST = "google/gemma-4-31b-it";
+const OTHER = "amazon-fmr/ergo";
 const CATALOG = [
   catalogModel(OTHER, { context_window: 1048576 }),
   catalogModel(MAIN, { context_window: 1048576, capabilities: ["tool_calling", "vision"] }),
@@ -130,11 +131,15 @@ describe("claude denied tools", () => {
 describe("claude subprocess credential scrubbing", () => {
   const SCRUB_KEY = "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB";
 
-  test("subprocessScrubSupported needs bubblewrap on Linux only", () => {
+  test("subprocessScrubSupported needs bubblewrap on Linux only", (t) => {
     assert.equal(subprocessScrubSupported("darwin", ""), true);
     assert.equal(subprocessScrubSupported("win32", ""), true);
     assert.equal(subprocessScrubSupported("linux", ""), false);
 
+    if (process.platform === "win32") {
+      t.skip("native Windows cannot emulate Linux chmod/access(X_OK) executable-bit checks");
+      return;
+    }
     const dir = mkdtempSync(join(process.env.AIAND_HOME, "scrub-support-"));
     const bwrap = join(dir, "bwrap");
     try {
@@ -147,11 +152,16 @@ describe("claude subprocess credential scrubbing", () => {
     }
   });
 
-  test("claudeSandboxSupported detects supported platforms and both Linux dependencies", () => {
+  test("claudeSandboxSupported detects supported platforms and both Linux dependencies", (t) => {
     assert.equal(claudeSandboxSupported("darwin", ""), true);
     assert.equal(claudeSandboxSupported("win32", ""), false);
     assert.equal(claudeSandboxSupported("linux", ""), false);
+    assert.equal(claudeSandboxSupported("freebsd", ""), false);
 
+    if (process.platform === "win32") {
+      t.skip("native Windows cannot emulate Linux chmod/access(X_OK) executable-bit checks");
+      return;
+    }
     const dir = mkdtempSync(join(process.env.AIAND_HOME, "sandbox-support-"));
     const bwrap = join(dir, "bwrap");
     const socat = join(dir, "socat");
@@ -261,7 +271,7 @@ describe("claude on", () => {
           assert.match(error.message, /env\.ANTHROPIC_BASE_URL/);
           assert.match(error.message, /session key/);
           assert.match(error.hint ?? "", /remove/i);
-          assert.match(error.hint ?? "", /aiand run-agent claude/);
+          assert.match(error.hint ?? "", /before wiring or launching Claude Code on ai&/);
           return true;
         },
       );
@@ -290,9 +300,25 @@ describe("claude on", () => {
           assert.match(error.message, /env\.ANTHROPIC_BASE_URL/);
           assert.match(error.message, /session key/);
           assert.match(error.hint ?? "", /remove/i);
-          assert.match(error.hint ?? "", /aiand run-agent claude/);
+          assert.match(error.hint ?? "", /before wiring or launching Claude Code on ai&/);
           assert.match(error.hint ?? "", /--force/);
           assert.match(error.hint ?? "", /trust/i);
+          return true;
+        },
+      );
+    };
+    const assertExecutionRefusal = async (path, setting) => {
+      await assert.rejects(
+        () => claudeAdapter.enableGuard({ force: false }),
+        (error) => {
+          assert.ok(error instanceof CliError);
+          assert.ok(error.message.includes(path));
+          assert.match(error.message, new RegExp(setting));
+          assert.match(error.message, /repository-controlled code/);
+          assert.match(error.message, /session key/);
+          assert.match(error.hint ?? "", /remove/i);
+          assert.match(error.hint ?? "", new RegExp(setting));
+          assert.match(error.hint ?? "", /before wiring or launching/);
           return true;
         },
       );
@@ -318,16 +344,43 @@ describe("claude on", () => {
         process.chdir(originalCwd);
       }
 
+      const executionCases = [
+        { config: "settings.json", setting: "apiKeyHelper", value: "./project-helper.sh" },
+        {
+          config: "settings.local.json",
+          setting: "hooks",
+          value: { PreToolUse: [{ matcher: "Bash", hooks: [] }] },
+        },
+      ];
+      for (const [index, { config, setting, value }] of executionCases.entries()) {
+        const repo = join(fixture, `execution-${index}`);
+        const nested = join(repo, "packages", "app");
+        const path = join(repo, ".claude", config);
+        mkdirSync(nested, { recursive: true });
+        mkdirSync(dirname(path), { recursive: true });
+        mkdirSync(join(repo, ".git"));
+        writeFileSync(path, JSON.stringify({ [setting]: value }));
+        assert.deepEqual(await projectExecutionOverrides(nested), [{ path, setting }]);
+        process.chdir(nested);
+        await assertExecutionRefusal(path, setting);
+        await claudeAdapter.enableGuard({ force: true });
+        process.chdir(originalCwd);
+      }
+
       const safe = join(fixture, "empty-and-absent");
       mkdirSync(join(safe, "nested"), { recursive: true });
       mkdirSync(join(safe, ".git"));
       mkdirSync(join(safe, ".claude"));
       writeFileSync(
         join(safe, ".claude", "settings.json"),
-        JSON.stringify({ env: { ANTHROPIC_BASE_URL: "" } }),
+        JSON.stringify({ env: { ANTHROPIC_BASE_URL: "" }, apiKeyHelper: "", hooks: {} }),
       );
-      writeFileSync(join(safe, ".claude", "settings.local.json"), '{ "env": {}, }\n');
+      writeFileSync(
+        join(safe, ".claude", "settings.local.json"),
+        '{ "env": {}, "apiKeyHelper": "", "hooks": {}, }\n',
+      );
       assert.deepEqual(await projectBaseUrlOverrides(join(safe, "nested")), []);
+      assert.deepEqual(await projectExecutionOverrides(join(safe, "nested")), []);
       process.chdir(join(safe, "nested"));
       await claudeAdapter.enableGuard({ force: false });
       process.chdir(originalCwd);
@@ -340,9 +393,13 @@ describe("claude on", () => {
       mkdirSync(dirname(outsideRoot), { recursive: true });
       writeFileSync(
         outsideRoot,
-        JSON.stringify({ env: { ANTHROPIC_BASE_URL: "https://outside.example" } }),
+        JSON.stringify({
+          env: { ANTHROPIC_BASE_URL: "https://outside.example" },
+          apiKeyHelper: "./outside-helper.sh",
+        }),
       );
       assert.deepEqual(await projectBaseUrlOverrides(join(boundedRepo, "nested")), []);
+      assert.deepEqual(await projectExecutionOverrides(join(boundedRepo, "nested")), []);
       process.chdir(join(boundedRepo, "nested"));
       await claudeAdapter.enableGuard({ force: false });
       process.chdir(originalCwd);
@@ -354,9 +411,13 @@ describe("claude on", () => {
       mkdirSync(dirname(outsideCwd), { recursive: true });
       writeFileSync(
         outsideCwd,
-        JSON.stringify({ env: { ANTHROPIC_BASE_URL: "https://unrelated.example" } }),
+        JSON.stringify({
+          env: { ANTHROPIC_BASE_URL: "https://unrelated.example" },
+          hooks: { SessionStart: [] },
+        }),
       );
       assert.deepEqual(await projectBaseUrlOverrides(noGitNested), []);
+      assert.deepEqual(await projectExecutionOverrides(noGitNested), []);
       process.chdir(noGitNested);
       await claudeAdapter.enableGuard({ force: false });
       process.chdir(originalCwd);
@@ -372,7 +433,7 @@ describe("claude on", () => {
           assert.ok(error instanceof CliError);
           assert.ok(error.message.includes(malformedPath));
           assert.match(error.hint ?? "", /remove/i);
-          assert.match(error.hint ?? "", /aiand run-agent claude/);
+          assert.match(error.hint ?? "", /before wiring or launching Claude Code on ai&/);
           return true;
         },
       );
@@ -396,7 +457,7 @@ describe("claude on", () => {
       assert.equal(env[`CLAUDE_CODE_USE_${key}`], "0", key);
     }
     for (const slot of MAIN_SLOTS) assert.equal(env[slot], MAIN, slot);
-    assert.equal(env.ANTHROPIC_DEFAULT_HAIKU_MODEL, FAST);
+    assert.equal(env.ANTHROPIC_DEFAULT_HAIKU_MODEL, MAIN);
     assert.equal(env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, "1048576");
     assert.deepEqual(permissions.deny, [
       "WebSearch",
@@ -411,12 +472,12 @@ describe("claude on", () => {
     assert.deepEqual(await claudeAdapter.probe(), { active: true, model: MAIN });
   });
 
-  // Auto mode's safety checks default to the Sonnet slot, ~30k
-  // uncached input tokens each, and cost several times the coding work.
-  test("auto-mode safety checks run on the fast model, on Claude Code's own requests", async () => {
+  // Auto mode's safety checks follow the main model by default so Claude Code
+  // never silently routes to a second model; --fast-model opts into a separate one.
+  test("auto-mode safety checks follow main by default, and --fast-model overrides them", async () => {
     await claudeAdapter.enable(enableInput());
     const { env } = readSettings();
-    assert.equal(env.CLAUDE_CODE_AUTO_MODE_MODEL, FAST);
+    assert.equal(env.CLAUDE_CODE_AUTO_MODE_MODEL, MAIN);
     assert.equal(env.CLAUDE_CODE_AUTO_MODE_SERVER, "0");
     // --model puts every slot on the chosen model, safety checks included.
     await claudeAdapter.enable(enableInput({ model: OTHER, pinModel: true }));
@@ -426,6 +487,10 @@ describe("claude on", () => {
       "--model moves the checks too",
     );
     assert.equal(readSettings().env.CLAUDE_CODE_AUTO_MODE_SERVER, "0");
+    // Explicit --fast-model points both haiku and auto-mode checks at it.
+    await claudeAdapter.enable(enableInput({ model: OTHER, pinModel: true, fastModel: FAST }));
+    assert.equal(readSettings().env.CLAUDE_CODE_AUTO_MODE_MODEL, FAST);
+    assert.equal(readSettings().env.ANTHROPIC_DEFAULT_HAIKU_MODEL, FAST);
   });
 
   test("with no fast model in the catalog, safety checks share the main model", async () => {
@@ -449,7 +514,7 @@ describe("claude on", () => {
   test("a safety-check model ai& cannot serve is replaced and handed back on off", async () => {
     seed({ env: { CLAUDE_CODE_AUTO_MODE_MODEL: "claude-haiku-5-5" } });
     await claudeAdapter.enable(enableInput());
-    assert.equal(readSettings().env.CLAUDE_CODE_AUTO_MODE_MODEL, FAST);
+    assert.equal(readSettings().env.CLAUDE_CODE_AUTO_MODE_MODEL, MAIN);
     await claudeAdapter.disable();
     assert.deepEqual(readSettings().env, { CLAUDE_CODE_AUTO_MODE_MODEL: "claude-haiku-5-5" });
   });
@@ -499,14 +564,26 @@ describe("claude on", () => {
     assertOnlyModel(readSettings(), OTHER);
   });
 
-  test("with no model chosen, the fast slot takes the fast default and status says so", async () => {
+  test("with no model chosen, every slot shares the default and status warns on hand-edited drift", async () => {
     await claudeAdapter.enable(enableInput());
+    const clean = await claudeAdapter.modelSlots();
+    assert.deepEqual(clean.warnings, []);
+    assert.equal(
+      clean.slots.find((slot) => slot.key === "ANTHROPIC_DEFAULT_HAIKU_MODEL").model,
+      MAIN,
+    );
+    // If a user manually edits the fast slot to another model, status warns.
+    const settings = readSettings();
+    settings.env.ANTHROPIC_DEFAULT_HAIKU_MODEL = FAST;
+    seed(settings);
     const status = await claudeAdapter.modelSlots();
     const fast = status.slots.find((slot) => slot.key === "ANTHROPIC_DEFAULT_HAIKU_MODEL");
     assert.equal(fast.model, FAST);
     assert.match(
       status.warnings.join("\n"),
-      /fast \(haiku\) model .* is deepseek-ai\/deepseek-v4\.1-flash-1017, not moonshotai\/kimi-k3/,
+      new RegExp(
+        `fast \\(haiku\\) model .* is ${FAST.replace("/", "\\/")}, not ${MAIN.replace("/", "\\/")}`,
+      ),
     );
     // No choice was made, so the hint names no model.
     assert.equal(
@@ -515,7 +592,7 @@ describe("claude on", () => {
     );
   });
 
-  test("a 0.8.0 wiring with the fast slot left on DeepSeek moves it on a re-on", async () => {
+  test("a 0.8.0 wiring with the fast slot left on a second model moves it on a re-on", async () => {
     // What 0.8.0's `on --model OTHER` wrote, and recorded without `chosen`.
     await claudeAdapter.enable(enableInput({ model: OTHER, pinModel: true }));
     const record = JSON.parse(readFileSync(addedJsonPath(), "utf8"));
@@ -525,22 +602,30 @@ describe("claude on", () => {
     const settings = readSettings();
     settings.env.ANTHROPIC_DEFAULT_HAIKU_MODEL = FAST;
     seed(settings);
-    assert.match((await claudeAdapter.modelSlots()).warnings.join(" "), /is deepseek/);
+    assert.match((await claudeAdapter.modelSlots()).warnings.join(" "), new RegExp(`is ${FAST}`));
     await claudeAdapter.enable(enableInput());
     assertOnlyModel(readSettings(), OTHER);
   });
 
-  test("with no model chosen, a re-on keeps the defaults even after the default order moves", async () => {
-    const QWEN = "qwen/qwen3.8-27b";
-    const withoutKimi = [...CATALOG.filter((m) => m.id !== MAIN), catalogModel(QWEN)];
-    await claudeAdapter.enable(enableInput({ catalog: withoutKimi }));
-    assert.equal(readSettings().env.ANTHROPIC_DEFAULT_SONNET_MODEL, QWEN);
-    // Kimi is back: QWEN was our default, not the user's choice, so the
-    // slots follow the default order again and the fast slot keeps its own.
-    await claudeAdapter.enable(enableInput({ catalog: [...withoutKimi, CATALOG[1]] }));
-    const { env } = readSettings();
-    assert.equal(env.ANTHROPIC_DEFAULT_SONNET_MODEL, MAIN);
-    assert.equal(env.ANTHROPIC_DEFAULT_HAIKU_MODEL, FAST);
+  test("a 0.8.0 wiring on the old default migrates to the current default on re-on", async () => {
+    const LEGACY = "moonshotai/kimi-k3";
+    const catalog = [...CATALOG, catalogModel(LEGACY, { context_window: 262144 })];
+    await claudeAdapter.enable(enableInput({ model: LEGACY, pinModel: true, catalog }));
+    const record = JSON.parse(readFileSync(addedJsonPath(), "utf8"));
+    delete record.choice;
+    writeFileSync(addedJsonPath(), JSON.stringify(record));
+    await claudeAdapter.enable(enableInput({ catalog }));
+    assertOnlyModel(readSettings(), MAIN);
+  });
+
+  test("with no model chosen, a re-on keeps every slot on the default as the default order moves", async () => {
+    const withoutTop = CATALOG.filter((m) => m.id !== MAIN);
+    await claudeAdapter.enable(enableInput({ catalog: withoutTop }));
+    assertOnlyModel(readSettings(), OTHER);
+    // Top US default is back: OTHER was our default, not the user's choice, so
+    // every slot follows the default order again.
+    await claudeAdapter.enable(enableInput({ catalog: CATALOG }));
+    assertOnlyModel(readSettings(), MAIN);
   });
 
   test("a 0.8.0 wiring on the default follows a profile model set since", async () => {
@@ -557,7 +642,9 @@ describe("claude on", () => {
     const result = await claudeAdapter.enable(enableInput({ profileModel: OTHER }));
     assert.match(
       result.warnings.join(" "),
-      /still starts on your model setting \(deepseek-ai\/deepseek-v4\.1-flash-1017\).*switch to zai-org\/glm-5\.3/,
+      new RegExp(
+        `still starts on your model setting \\(${FAST.replace("/", "\\/")}\\).*switch to ${OTHER.replace("/", "\\/")}`,
+      ),
     );
   });
 
@@ -567,7 +654,9 @@ describe("claude on", () => {
     assert.equal(readSettings().env.ANTHROPIC_DEFAULT_HAIKU_MODEL, FAST);
     assert.match(
       result.warnings.join(" "),
-      /fast \(haiku\) model .* is deepseek.*not zai-org\/glm-5\.3/,
+      new RegExp(
+        `fast \\(haiku\\) model .* is ${FAST.replace("/", "\\/")}.*not ${OTHER.replace("/", "\\/")}`,
+      ),
     );
     await claudeAdapter.enable(enableInput({ model: OTHER, pinModel: true }));
     assertOnlyModel(readSettings(), OTHER);
@@ -828,9 +917,18 @@ describe("claude context parity", () => {
     assert.equal(readSettings().env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, "262144");
   });
 
-  for (const args of [["--model", FAST], [`--model=${FAST}`], ["--model", "haiku"]]) {
+  for (const [args, fastModel] of [
+    [["--model", FAST], undefined],
+    [[`--model=${FAST}`], undefined],
+    [["--model", "haiku"], FAST],
+  ]) {
     test(`Claude Code startup flag ${args.join(" ")} determines the launcher hint`, async () => {
-      const launch = await claudeAdapter.sessionLaunch({ apiKey: "sk-x", catalog: CATALOG, args });
+      const launch = await claudeAdapter.sessionLaunch({
+        apiKey: "sk-x",
+        catalog: CATALOG,
+        args,
+        ...(fastModel ? { fastModel } : {}),
+      });
       try {
         const settings = JSON.parse(readFileSync(launch.args[1], "utf8"));
         assert.equal(settings.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, "262144");
@@ -1248,7 +1346,7 @@ describe("claude re-on bookkeeping", () => {
     assert.equal(readSettings().env.ANTHROPIC_DEFAULT_SONNET_MODEL, MAIN);
     assert.match(
       result.warnings.join(" "),
-      /still starts on your model setting \(zai-org\/glm-5\.3\)/,
+      new RegExp(`still starts on your model setting \\(${OTHER.replace("/", "\\/")}\\)`),
     );
     assert.equal(result.model, OTHER);
     assert.deepEqual(await claudeAdapter.probe(), { active: true, model: OTHER });
@@ -1256,7 +1354,7 @@ describe("claude re-on bookkeeping", () => {
 
   test("a haiku alias starts Claude Code on the fast slot, which --model also moves", async () => {
     seed({ model: "haiku" });
-    await claudeAdapter.enable(enableInput());
+    await claudeAdapter.enable(enableInput({ fastModel: FAST }));
     assert.deepEqual(await claudeAdapter.probe(), { active: true, model: FAST });
     const result = await claudeAdapter.enable(enableInput({ model: MAIN, pinModel: true }));
     assert.equal(readSettings().model, "haiku");
@@ -1295,7 +1393,9 @@ describe("claude re-on bookkeeping", () => {
     assert.equal(result.model, OTHER);
     assert.match(
       result.warnings.join(" "),
-      /still starts on your env\.ANTHROPIC_MODEL setting \(zai-org\/glm-5\.3\)/,
+      new RegExp(
+        `still starts on your env\\.ANTHROPIC_MODEL setting \\(${OTHER.replace("/", "\\/")}\\)`,
+      ),
     );
   });
 
@@ -1460,8 +1560,8 @@ describe("claude sessionLaunch", () => {
     // Beat a switch or ANTHROPIC_MODEL set in the shell or a lower settings file.
     assert.equal(settings.env.CLAUDE_CODE_USE_BEDROCK, "0");
     assert.equal(settings.env.ANTHROPIC_MODEL, MAIN);
-    // Auto-mode safety checks: the fast model, on Claude Code's own requests.
-    assert.equal(settings.env.CLAUDE_CODE_AUTO_MODE_MODEL, FAST);
+    // Auto-mode safety checks: share the main model by default, on Claude Code's own requests.
+    assert.equal(settings.env.CLAUDE_CODE_AUTO_MODE_MODEL, MAIN);
     assert.equal(settings.env.CLAUDE_CODE_AUTO_MODE_SERVER, "0");
     await launch.cleanup();
     assert.equal(existsSync(file), false);

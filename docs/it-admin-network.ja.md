@@ -82,7 +82,7 @@ release-assets.githubusercontent.com
 | --- | --- | --- | --- |
 | `api.aiand.com` | ai& の gateway。`aiand opencode on` が OpenCode の設定に書き込みます。 | 必須 | 無効にできません |
 | `registry.npmjs.org` | npm による OpenCode のインストール(見つからない場合に `aiand opencode` が提案します)と、そのプラットフォーム用パッケージ。 | 任意 | インストール時にだけ必要です。npm にレジストリやミラーを設定している場合は、そちらが使われます。 |
-| `models.opencode.ai` | models.dev のモデルカタログ。キャッシュがない場合は起動時に、その後は 1 時間ごとに取得します。取得できない場合は同梱のコピーを使います。 ([出典](https://github.com/anomalyco/opencode/blob/v1.18.32/packages/core/src/models-dev.ts)) | 任意 | `OPENCODE_DISABLE_MODELS_FETCH=1`。ミラーを使う場合は `OPENCODE_MODELS_URL`。 |
+| `models.opencode.ai` | models.dev のモデルカタログ。キャッシュがない場合は起動時に、その後は 1 時間ごとに取得します。取得できない場合は同梱のコピーを使います。 ([出典](https://github.com/anomalyco/opencode/blob/v1.18.32/packages/core/src/models-dev.ts)) | 任意 | `aiand opencode` や `aiand run-agent opencode` から起動すると自動で無効になります(`OPENCODE_DISABLE_MODELS_FETCH=1`)。`opencode` を直接起動する場合は `OPENCODE_DISABLE_MODELS_FETCH=1`、ミラーを使う場合は `OPENCODE_MODELS_URL` を設定します。 |
 | `registry.npmjs.org` | OpenCode の更新確認と自動アップグレード、および設定ディレクトリへのプラグインパッケージのバックグラウンドインストール。 ([出典](https://github.com/anomalyco/opencode/blob/v1.18.32/packages/opencode/src/installation/index.ts)) | 任意 | `opencode.json` の `"autoupdate": false`、または `OPENCODE_DISABLE_AUTOUPDATE=1`。プラグインのインストールを止める方法はありませんが、失敗しても OpenCode は警告を記録するだけです。 |
 | `github.com` | `PATH` に `rg` がない場合に ripgrep をダウンロードします。 ([出典](https://github.com/anomalyco/opencode/blob/v1.18.32/packages/core/src/ripgrep/binary.ts)) | 任意 | 事前に ripgrep をインストールしてください。 |
 | `release-assets.githubusercontent.com` | GitHub が ripgrep のダウンロードを配信するホスト。 (`github.com` 経由) | 任意 | 事前に ripgrep をインストールしてください。 |
@@ -111,7 +111,7 @@ release-assets.githubusercontent.com
 
 確認したバージョン(aiand がインストールするもの): `0.165.0`
 
-`aiand` プロファイルは `[otel] metrics_exporter = "none"` と `[analytics] enabled = false` を設定するため、Codex はメトリクスや分析データを OpenAI に送信しません。ai& の利用に OpenAI へのサインインは不要です。
+`aiand` プロファイルは `[otel] metrics_exporter = "none"` と `[analytics] enabled = false` を設定するため、Codex はメトリクスや分析データを OpenAI に送信しません。Codex `0.174` 以降（`0.177+` を含む）では Statsig の機能フラグ確認を抑止するため `[features] statsig_gates = false` も設定し、このキーを拒否する `0.174` 未満では自動的に省略します。ai& の利用に OpenAI へのサインインは不要です。
 
 | ホスト | 用途 | 要否 | 無効にする方法 |
 | --- | --- | --- | --- |
@@ -145,7 +145,7 @@ release-assets.githubusercontent.com
 
 確認したバージョン(aiand がインストールするもの): `18.4.4`
 
-ローカルの小型モデルの重み(`huggingface.co`)は、ローカルモデルのロールを選んだ場合だけダウンロードされます。タイトル生成には ai& のモデルが使われます。
+ローカルの小型モデルの重み(`huggingface.co`)は、ローカルモデルのロールを選んだ場合だけダウンロードされます。タイトル生成には ai& のモデルが使われます。`aiand omp` と `aiand run-agent omp` のセッションオーバーレイは `startup.checkUpdate` と 6 つの未認証サードパーティ起動時検出プロバイダーも無効化し、起動したセッションが ai& 以外の外部エンドポイントに接続しないようにします。
 
 | ホスト | 用途 | 要否 | 無効にする方法 |
 | --- | --- | --- | --- |
@@ -297,7 +297,7 @@ unofficial-builds.nodejs.org
 
 ## テレメトリと管理ポリシー
 
-直接実行する CLI には、独立した自動テレメトリレポーターやテレメトリ送信先はありません。managed telemetry が未設定または `true` の場合、`aiand run` と `aiand chat` はオプションの `X-Aiand-Metrics: true` 推論リクエストメタデータを送信します。管理ポリシーの `telemetry: false` はこのヘッダーだけを省略し、推論や明示的な `aiand usage` の読み取りをブロックしません。この設定で、コーディングエージェントの独立した通信は制御しません。
+直接実行する CLI には、独立した自動テレメトリレポーターやテレメトリ送信先はありません。管理ポリシーの `telemetry` が未設定または `true` の場合、`aiand run` と `aiand chat` はオプションの `X-Aiand-Metrics: true` 推論リクエストメタデータを送信します。管理ポリシーの `telemetry: false` はそのヘッダーを省略しますが、`aiand run` と `aiand chat` の推論、および明示的な `aiand usage` の読み取りはブロックしません。管理ポリシーの `telemetry: false` はまた、OpenCode のランチャーセッション(`aiand run-agent opencode`)と、配線済みのエージェントをそのまま開く操作(`aiand opencode`)では、検出を有効にする設定を継承している場合でも `OPENCODE_DISABLE_MODELS_FETCH=1` を設定します。Oh My Pi では、管理ポリシーの `telemetry: false` により、`aiand omp on` と、配線済みのエージェントをそのまま開く操作(`aiand omp`)が `startup.checkUpdate: false` と、次のちょうど 6 つの aiand 管理の追加項目を含む `disabledProviders` リストを永続化します: `alibaba-coding-plan`, `charm-hyper`, `commandcode`, `kilo`, `venice`, `zenmux`。Oh My Pi のランチャーオーバーレイでは、ポリシーの値にかかわらず、これらの制御が維持されます。`aiand omp off` は aiand 所有の追加だけを削除します。これらは対象を限定した抑制であり、エージェント自身のすべての接続を一律にブロックするものではありません。
 
 ## 企業プロキシと CA 証明書
 
@@ -320,7 +320,7 @@ unofficial-builds.nodejs.org
 
 | 順序 | 設定 | aiand の読み取り元 |
 | --- | --- | --- |
-| 1 | 管理ポリシーの `proxyPac`: PAC の URL、または WPAD を使う `auto` | `/etc/aiand/policy.json`, `/Library/Managed Preferences/com.aiand.cli.plist`, `HKLM\Software\Policies\aiand\cli` / `HKCU\Software\Policies\aiand\cli` (REG_SZ) |
+| 1 | 管理ポリシーの `proxyPac`: PAC の URL、または WPAD を使う `auto` | `/etc/aiand/policy.json`, `/Library/Managed Preferences/<username>/com.aiand.cli.plist`, `/Library/Managed Preferences/com.aiand.cli.plist`, `HKLM\Software\Policies\aiand\cli` / `HKCU\Software\Policies\aiand\cli` (REG_SZ) |
 | 2 | `AIAND_PROXY_PAC`: PAC の URL、または WPAD を使う `auto` | 環境変数 |
 | 3 | Windows のプロキシ設定: 設定を自動的に検出する (WPAD)、自動構成スクリプト、プロキシサーバーとその例外の順 | グループポリシー (`Software\Policies\Microsoft\Windows\CurrentVersion\Internet Settings`) をユーザーごとのインターネット設定より優先します。`ProxySettingsPerUser` が 0 の場合はコンピューター全体の設定を使います。その次に WinHTTP のプロキシ (`netsh winhttp set proxy`) |
 | 4 | macOS のプロキシ設定: プロキシの自動検出、自動プロキシ構成の URL、HTTP / HTTPS プロキシとその例外 | `scutil --proxy` (使用中のネットワークサービスの設定) |
@@ -332,7 +332,7 @@ unofficial-builds.nodejs.org
 
 設定によっていずれかの通信がプロキシを経由する場合、`aiand` はその `aiand` コマンドの実行中だけ `127.0.0.1` 上でブリッジを起動し、`HTTPS_PROXY` と `HTTP_PROXY` をそのブリッジに向けて自身を再起動します。ブリッジは接続ごとに PAC (または固定のプロキシとその例外。サインインのコールバックなどループバックへの接続は、PAC の内容にかかわらず常に直接接続) から経路を選び、https には企業プロキシを通る CONNECT トンネルを開き、プレーンな http は通常のリクエストとしてプロキシに送り (ただし送るのは単純な取得リクエストだけです。本文がなく、`Accept` や `User-Agent` などの基本的なヘッダーだけで、キーやトークンを思わせる名前のクエリパラメーターや、ヘッダーの値、パス、クエリ内に (送信されたままの形でもデコード後でも) 長いトークン状の文字列がないもの。それ以外は https が必要で、トンネル内を通ります)、プロキシにサインインします。TLS は復号せず、再起動後もコマンド開始時の証明書の信頼設定を変えません。ブリッジの URL にはランダムなパスワードが含まれるため、同じマシンの他のユーザーは使用できません。`aiand <agent>` で開いたコーディングエージェントも同じ変数を継承するため、その通信も同じ経路を通ります。どの設定も当てはまらないネットワークでは、`aiand` は設定を読み取るだけで、それ以外は何もしません。
 
-**各プロキシに渡すもの。** 管理ポリシー、`AIAND_PROXY_PAC`、オペレーティングシステムの PAC の URL、または固定のプロキシ設定で指定されたプロキシには、ユーザーの統合サインインと、設定されていれば `AIAND_PROXY_USERNAME` と `AIAND_PROXY_PASSWORD` を渡します。WPAD で見つけた PAC ファイルが指定するプロキシには、このユーザー名とパスワードは渡しません。統合サインインは、そのプロキシがドット無しのホスト名、プライベートアドレス、または WPAD が調べたドメインサフィックスの内側にある場合だけ渡し、それ以外にはサインインを一切行いません。
+**各プロキシに渡すもの。** 管理ポリシー、`AIAND_PROXY_PAC`、オペレーティングシステムの PAC の URL、または固定のプロキシ設定で指定されたプロキシには、ユーザーの統合サインインと、設定されていれば `AIAND_PROXY_USERNAME` と `AIAND_PROXY_PASSWORD` を渡します。認証されていない HTTP 経由で WPAD が見つけた PAC ファイルが指定するプロキシには、プロキシへのサインインを一切行いません。認証された HTTPS 経由で WPAD が見つけた PAC ファイルが指定するプロキシには、このユーザー名とパスワードは渡しません。統合サインインは、そのプロキシがドット無しのホスト名、プライベートアドレス、または WPAD が調べたドメインサフィックスの内側にある場合だけ渡し、それ以外にはサインインを一切行いません。
 
 **負荷について。** `--version`、ヘルプ、`config`、`restore`、`aiand <agent> off` または `status` は、設定を読み取らずに起動します。その他のコマンドは設定を一度読み取り、その結果 (WPAD で見つけた PAC ファイル、読み込めなかった PAC ファイル、または「直接接続」。固定のプロキシと設定で指定された PAC ファイルは毎回読み直します。保持した PAC ファイルには WPAD と同じ限定的な信頼しか与えません) を設定フォルダーの `proxy-discovery.json` に 10 分間保持します (aiand がそのフォルダーを作成済みで、かつフォルダーが git の作業ツリー内になく、フォルダー自体がリンクでない場合のみ。`logout --all` とアンインストールでフォルダーと一緒に削除されます)。キーはマシンのネットワークアドレスと `AIAND_PROXY_PAC` なので、別のネットワークに参加すると設定を読み直します。認証情報は保存しません。サインインのハンドシェイクは同時に最大 4 件までで、一度サインインを受け付けたプロキシには、次の接続の最初からサインインを送ります。
 
@@ -366,7 +366,7 @@ Node.js からは SSPI や GSS-API を呼び出せないため、`aiand` は Neg
 
 ## コーディングエージェントの独立した通信
 
-コーディングエージェントには、それぞれ独自の HTTP クライアントがあります。開いたエージェントが環境変数を継承しても、aiand のプロキシ再起動が、そのエージェント自身の独立した通信まで保証するわけではありません。各エージェントのプロキシと CA は、そのエージェントのドキュメントに従って設定してください。また、エージェントは一覧のホストに加えて、Web 取得ツールや追加した MCP サーバーが指す任意の URL にも接続します。Codex アダプターによる無条件の Statsig/OTEL シャットダウン(`statsig_gates = false`、`metrics_exporter = "none"`、`[analytics] enabled = false`)と、Copilot ランチャーの `COPILOT_OFFLINE=true` による保護は、この設定とは独立して引き続き有効です。
+コーディングエージェントには、それぞれ独自の HTTP クライアントがあります。開いたエージェントが環境変数を継承しても、aiand のプロキシ再起動が、そのエージェント自身の独立した通信まで保証するわけではありません。各エージェントのプロキシと CA は、そのエージェントのドキュメントに従って設定してください。また、エージェントは一覧のホストに加えて、Web 取得ツールや追加した MCP サーバーが指す任意の URL にも接続します。Codex アダプターによる無条件の Statsig/OTEL シャットダウン(`statsig_gates = false`、`metrics_exporter = "none"`、`[analytics] enabled = false`)と、Copilot ランチャーの `COPILOT_OFFLINE=true` による保護は、管理ポリシーの `telemetry` が未設定、`true`、`false` のいずれの場合も引き続き有効です。
 
 ## 管理者権限やインターネット接続なしでのインストール
 

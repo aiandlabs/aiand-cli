@@ -1,6 +1,6 @@
 # 2. Claude Code's auto-mode safety checks run on the fast model, on Claude Code's own requests
 
-Status: accepted, 2026-11
+Status: partially superseded, 2026-12 (the `CLAUDE_CODE_AUTO_MODE_SERVER=0` decision stands; the default split onto a separate fast model is superseded — every slot, including `haiku` and `CLAUDE_CODE_AUTO_MODE_MODEL`, now follows the main model unless `--fast-model` is explicitly passed)
 
 ## Context
 

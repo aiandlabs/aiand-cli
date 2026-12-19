@@ -7,6 +7,14 @@ import { fileURLToPath } from "node:url";
 import { findAgent } from "./agents/registry.js";
 import { VERSION } from "./api/client.js";
 import { ApiError, CliError, EXIT } from "./cli/errors.js";
+import {
+  isJa,
+  msg,
+  normalizeLocale,
+  parseStrictLocale,
+  resolveLocale,
+  setLocale,
+} from "./cli/i18n.js";
 import { err, out, safeLine, sanitizeForTerminal, style } from "./cli/output.js";
 import {
   bridgeRelaunchPlan,
@@ -20,7 +28,8 @@ import { redactSecrets } from "./cli/redact.js";
 import { protectProcessEnv } from "./cli/spawn-env.js";
 import { printBanner } from "./cli/ui/banner.js";
 import { agentHelp, runAgentCommand } from "./commands/agent.js";
-import { COMMANDS, findCommand, suggest } from "./commands/index.js";
+import { COMMANDS, commandHelp, commandSummary, findCommand, suggest } from "./commands/index.js";
+import { activeProfileName, loadConfig } from "./config.js";
 import { finalizeOnVersionChange } from "./housekeeping/finalize.js";
 import { installPackage } from "./housekeeping/package-install.js";
 import { checkForUpdate } from "./housekeeping/update.js";
@@ -32,8 +41,44 @@ import {
   type SystemBridge,
   startSystemBridge,
 } from "./net/system-bridge.js";
+import { type LoadedPolicy, readManagedPolicy } from "./policy.js";
 
-const USAGE = `${style.bold("aiand")} -- the ai& command line interface
+function renderUsage(): string {
+  const commandLines = COMMANDS.map((c) => `  ${c.name.padEnd(9)} ${commandSummary(c)}`).join("\n");
+  if (isJa()) {
+    return `${style.bold("aiand")} -- ai& コマンドラインインターフェース
+
+使い方
+  aiand <command> [options]
+  aiand <agent> [args…]
+  aiand <agent> on|off|status [options]
+
+コマンド
+${commandLines}
+
+エージェント
+  aiand code [args…]             デフォルトエージェント（OpenCode）を ai& で起動
+  aiand <agent> [args…]          コーディングエージェントを ai& で起動（必要に応じ設定）
+  aiand <agent> on|off|status    コーディングエージェントの ai& 接続を管理
+  aiand init                     エージェントを検出して接続設定
+  aiand run-agent <agent>        コーディングエージェントを 1 セッション実行
+  aiand status                   認証状態とエージェント設定を表示
+
+グローバルオプション
+  --profile <name>    使用するプロファイルを指定
+  --base-url <url>    接続先の API エンドポイントを指定
+  --lang <en|ja>      表示言語を指定（en または ja）
+  --json              機械可読な JSON 出力
+  -h, --help          ヘルプを表示
+  -v, --version       バージョンを表示
+
+クイックスタート
+  aiand code
+  aiand run "hello"
+
+各コマンドのオプションは \`aiand <command> --help\` で確認できます。`;
+  }
+  return `${style.bold("aiand")} -- the ai& command line interface
 
 Usage
   aiand <command> [options]
@@ -41,7 +86,7 @@ Usage
   aiand <agent> on|off|status [options]
 
 Commands
-${COMMANDS.map((c) => `  ${c.name.padEnd(9)} ${c.summary}`).join("\n")}
+${commandLines}
 
 Agents
   aiand code [args…]             open OpenCode on ai&, the default agent
@@ -54,6 +99,7 @@ Agents
 Global options
   --profile <name>    use a stored profile
   --base-url <url>    point at a different API endpoint
+  --lang <en|ja>      display language (en or ja)
   --json              machine-readable output
   -h, --help          help for any command
   -v, --version       print the version
@@ -63,11 +109,12 @@ Get started
   aiand run "hello"
 
 Run \`aiand <command> --help\` for a command's own flags.`;
+}
 
 function showHelp(topicHelp?: string): void {
   printBanner({ version: VERSION });
   out("");
-  out(topicHelp ?? USAGE);
+  out(topicHelp ?? renderUsage());
 }
 
 /** The command that upgrades this install: npm for an npm install, or the
@@ -132,7 +179,10 @@ async function runSystemHousekeeping(): Promise<void> {
   if (update) {
     err(
       style.dim(
-        `Update available: v${safeLine(update.current)} → v${safeLine(update.latest)}  (${updateInstallHint()})`,
+        msg(
+          `Update available: v${safeLine(update.current)} → v${safeLine(update.latest)}  (${updateInstallHint()})`,
+          `アップデートがあります: v${safeLine(update.current)} → v${safeLine(update.latest)}  (${updateInstallHint()})`,
+        ),
       ),
     );
   }
@@ -153,16 +203,23 @@ function splitLeadingGlobals(argv: string[]): { globalArgs: string[]; rest: stri
     if (arg === "--json") {
       globalArgs.push(arg);
       i += 1;
-    } else if (arg === "--profile" || arg === "--base-url") {
+    } else if (arg === "--profile" || arg === "--base-url" || arg === "--lang") {
       const value = argv[i + 1];
       if (value === undefined) {
-        throw new CliError(`Missing value for ${arg}.`, {
-          hint: `Usage: aiand ${arg} <value> <command>`,
+        throw new CliError(msg(`Missing value for ${arg}.`, `${arg} の値が指定されていません。`), {
+          hint: msg(
+            `Usage: aiand ${arg} <value> <command>`,
+            `使い方: aiand ${arg} <value> <command>`,
+          ),
         });
       }
       globalArgs.push(arg, value);
       i += 2;
-    } else if (arg.startsWith("--profile=") || arg.startsWith("--base-url=")) {
+    } else if (
+      arg.startsWith("--profile=") ||
+      arg.startsWith("--base-url=") ||
+      arg.startsWith("--lang=")
+    ) {
       globalArgs.push(arg);
       i += 1;
     } else {
@@ -184,10 +241,86 @@ function isMain(): boolean {
   }
 }
 
+/** Extract a flag value before `--` without strict parsing; optionally fail on missing operand. */
+function findFlagValue(
+  args: readonly string[],
+  flag: string,
+  requireOperand = false,
+): string | undefined {
+  let found: string | undefined;
+  const prefix = `${flag}=`;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (arg === "--") break;
+    if (arg === flag) {
+      if (args[i + 1] === undefined) {
+        if (requireOperand) {
+          throw new CliError(
+            msg(`Missing value for ${flag}.`, `${flag} の値が指定されていません。`),
+            {
+              hint: msg(
+                `Usage: aiand ${flag} <value> <command>`,
+                `使い方: aiand ${flag} <value> <command>`,
+              ),
+            },
+          );
+        }
+        break;
+      }
+      found = args[i + 1];
+      i += 1;
+    } else if (arg.startsWith(prefix)) {
+      found = arg.slice(prefix.length);
+    }
+  }
+  return found;
+}
+
+async function initLocale(globalArgs: readonly string[], rest: readonly string[]): Promise<void> {
+  // Match dispatch order (`[...rest, ...globalArgs]`): leading globals re-append after rest.
+  const effectiveArgs = [...rest, ...globalArgs];
+  const flagLang = findFlagValue(effectiveArgs, "--lang", true);
+  if (flagLang !== undefined) {
+    const parsed = parseStrictLocale(flagLang);
+    if (!parsed) {
+      throw new CliError(
+        msg(`Invalid --lang value "${flagLang}".`, `--lang の値 "${flagLang}" は無効です。`),
+        { hint: msg("Use one of: en, ja.", "en または ja を指定してください。") },
+      );
+    }
+    setLocale(parsed);
+    return;
+  }
+  const envLang = normalizeLocale(process.env.AIAND_LANG);
+  if (envLang !== undefined) {
+    setLocale(envLang);
+    return;
+  }
+  const profileFlag = findFlagValue(effectiveArgs, "--profile");
+  let profileLanguage: ReturnType<typeof loadConfig>["profiles"][string]["language"];
+  try {
+    const name = activeProfileName(profileFlag);
+    profileLanguage = loadConfig().profiles[name]?.language;
+  } catch {
+    // Broken config.json should not crash `--help` or locale detection.
+  }
+  const policy: LoadedPolicy = await readManagedPolicy().catch(() => ({
+    settings: {},
+    sources: {},
+  }));
+  setLocale(
+    resolveLocale({
+      policyLanguage: policy.settings.language,
+      profileLanguage,
+    }),
+  );
+}
+
 async function main(): Promise<number> {
   protectProcessEnv();
   const argv = process.argv.slice(2);
   const { globalArgs, rest } = splitLeadingGlobals(argv);
+  await initLocale(globalArgs, rest);
   const first = rest[0];
   const restArgs = rest.slice(1);
 
@@ -198,14 +331,25 @@ async function main(): Promise<number> {
   }
 
   if (!first || first === "help") {
-    const topicName = rest.slice(1).find((arg) => !arg.startsWith("-"));
+    let topicName: string | undefined;
+    for (let i = 1; i < rest.length; i += 1) {
+      const arg = rest[i]!;
+      if (arg === "--lang" || arg === "--profile" || arg === "--base-url") {
+        i += 1;
+        continue;
+      }
+      if (!arg.startsWith("-")) {
+        topicName = arg;
+        break;
+      }
+    }
     if (!topicName) {
       showHelp();
       return 0;
     }
     const commandTopic = findCommand(topicName);
     if (commandTopic) {
-      showHelp(commandTopic.help);
+      showHelp(commandHelp(commandTopic));
       return 0;
     }
     const agentTopic = findAgent(topicName);
@@ -213,8 +357,17 @@ async function main(): Promise<number> {
       showHelp(agentHelp(agentTopic));
       return 0;
     }
-    err(style.red(`Unknown help topic "${safeLine(topicName)}".`));
-    err("Run `aiand help` to see the commands.");
+    err(
+      style.red(
+        msg(
+          `Unknown help topic "${safeLine(topicName)}".`,
+          `不明なヘルプトピック "${safeLine(topicName)}" です。`,
+        ),
+      ),
+    );
+    err(
+      msg("Run `aiand help` to see the commands.", "コマンド一覧は `aiand help` で確認できます。"),
+    );
     return 1;
   }
   if (first === "--version" || first === "-v") {
@@ -235,8 +388,19 @@ async function main(): Promise<number> {
       return 0;
     }
     const guess = suggest(first);
-    err(style.red(`Unknown command "${safeLine(first)}".`));
-    err(guess ? `Did you mean \`aiand ${guess}\`?` : "Run `aiand help` to see the commands.");
+    err(
+      style.red(
+        msg(`Unknown command "${safeLine(first)}".`, `不明なコマンド "${safeLine(first)}" です。`),
+      ),
+    );
+    err(
+      guess
+        ? msg(`Did you mean \`aiand ${guess}\`?`, `もしかして \`aiand ${guess}\` ですか？`)
+        : msg(
+            "Run `aiand help` to see the commands.",
+            "コマンド一覧は `aiand help` で確認できます。",
+          ),
+    );
     return EXIT.NOT_FOUND;
   }
 

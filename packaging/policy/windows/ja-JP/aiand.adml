@@ -68,6 +68,22 @@
 無効または未構成: CLI は AIAND_PROXY_PAC、次にオペレーティングシステムのプロキシ設定を読み取ります。
 
 レジストリ値: Software\Policies\aiand\cli の proxyPac（REG_SZ）。</string>
+      <string id="verbosity">ポリシーと構成ドリフト通知の詳細度</string>
+      <string id="verbosity_Explain">モデルポリシー通知、「aiand status」、「aiand sync」 の既定の詳細度です（「quiet」、「normal」、「verbose」）。
+
+有効: 「--verbose」/「--quiet」 フラグや 「AIAND_VERBOSITY」 環境変数が指定されていない場合の既定の詳細度を設定します。
+
+無効または未構成: ユーザー設定の詳細度、または 「normal」 を使います。
+
+レジストリ値: Software\Policies\aiand\cli の verbosity（REG_SZ）。</string>
+      <string id="language">CLI の表示言語</string>
+      <string id="language_Explain">CLI のプロンプト、通知、ヘルプの既定の表示言語です（「en」 または 「ja」）。コマンド名、フラグ、終了コード、「--json」 のキーは英語のまま固定されます。
+
+有効: 「--lang」 フラグや 「AIAND_LANG」 環境変数が指定されていない場合の既定の表示言語を設定します。
+
+無効または未構成: ユーザー設定の表示言語、またはオペレーティングシステムのロケールを使います。
+
+レジストリ値: Software\Policies\aiand\cli の language（REG_SZ）。</string>
     </stringTable>
     <presentationTable>
       <presentation id="baseUrl"><textBox refId="baseUrl"><label>エンドポイント URL</label></textBox></presentation>
@@ -75,6 +91,8 @@
       <presentation id="allowedAgents"><multiTextBox refId="allowedAgents">エージェント ID（1 行に 1 つ）</multiTextBox></presentation>
       <presentation id="downloadMirror"><textBox refId="downloadMirror"><label>ミラーのベース URL</label></textBox></presentation>
       <presentation id="proxyPac"><textBox refId="proxyPac"><label>PAC の URL または auto</label></textBox></presentation>
+      <presentation id="verbosity"><textBox refId="verbosity"><label>詳細度（quiet、normal、または verbose）</label></textBox></presentation>
+      <presentation id="language"><textBox refId="language"><label>表示言語（en または ja）</label></textBox></presentation>
     </presentationTable>
   </resources>
 </policyDefinitionResources>

@@ -41,8 +41,14 @@ function auditRequests(expectedModel, label) {
 
 async function auditProjectOverride(printed, originalBaseUrl, projectBaseUrl) {
   const label = "Codex project-provider override audit";
-  if (!printed.includes(`echo:${CHOSEN_MODEL}:effort=low`)) {
-    fail(`${label}: the trusted project reasoning setting was not applied:\n${printed}`);
+  // Older Codex let a trusted project override reasoning effort (low); 0.177+
+  // gives `--profile aiand` precedence (high). Either is safe as long as the
+  // trusted project's provider redirect is completely ignored below.
+  if (
+    !printed.includes(`echo:${CHOSEN_MODEL}:effort=low`) &&
+    !printed.includes(`echo:${CHOSEN_MODEL}:effort=high`)
+  ) {
+    fail(`${label}: the trusted project run did not echo the chosen model:\n${printed}`);
     return;
   }
 
