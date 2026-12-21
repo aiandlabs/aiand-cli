@@ -270,6 +270,10 @@ async function enable(input: EnableInput): Promise<EnableResult> {
   const strippedEnvLines = prior?.strippedEnvLines ?? [];
   await recordAddedState(HERMES_ID, {
     previousProviderSpot,
+    providerWasAlreadyAiand: prior
+      ? prior.providerWasAlreadyAiand
+      : currentProvider === HERMES_PROVIDER_ID,
+    previousProviderAt: prior?.previousProviderAt ?? currentProviderSpot?.at,
     previousDefaultSpot: wroteDefault !== undefined ? previousDefaultSpot : undefined,
     wroteDefault,
     wroteProvider,
@@ -339,14 +343,40 @@ async function disable(): Promise<DisableResult> {
     }
   }
 
+  // Remove a provider inserted by on before using the other original body
+  // indexes. An existing provider stays as a positional anchor until last.
+  let providerHandled = false;
+  if (
+    added?.wroteProvider === true &&
+    added.providerWasAlreadyAiand === false &&
+    added.previousProviderSpot === undefined &&
+    readModelField(configText, "provider") === HERMES_PROVIDER_ID
+  ) {
+    configText = restoreHermesModelLine(configText, "provider", undefined);
+    providerHandled = true;
+  }
+
   // The model section's base_url first, while the section still holds the
-  // lines on wrote: restoring it last would run after the default and
-  // provider restores emptied the section, and the line we owe the user is
-  // stranded by the empty-section guard. A line the user wrote in between
-  // is theirs and stays, with a note.
-  if (added?.previousBaseUrlSpot !== undefined) {
+  // lines on wrote. Its recorded index crosses the routed default whenever
+  // on moved that default from one side of base_url to the other. A line the
+  // user wrote in between is theirs and stays, with a note.
+  let baseUrlSpot = added?.previousBaseUrlSpot;
+  if (
+    baseUrlSpot !== undefined &&
+    added?.wroteDefault !== undefined &&
+    added.providerWasAlreadyAiand !== undefined
+  ) {
+    const originalAt = baseUrlSpot.at;
+    const providerAt = added.previousProviderAt ?? added.previousProviderSpot?.at;
+    const defaultSpot = added.previousDefaultSpot;
+    const defaultWasBefore = defaultSpot !== undefined && defaultSpot.at < originalAt;
+    const defaultIsBefore = providerAt === undefined || providerAt < originalAt;
+    const shift = Number(defaultIsBefore) - Number(defaultWasBefore);
+    if (shift !== 0) baseUrlSpot = { ...baseUrlSpot, at: originalAt + shift };
+  }
+  if (baseUrlSpot !== undefined) {
     if (modelFieldLineAt(configText, "base_url") === undefined) {
-      configText = restoreHermesModelLine(configText, "base_url", added.previousBaseUrlSpot);
+      configText = restoreHermesModelLine(configText, "base_url", baseUrlSpot);
     } else {
       notes.push("left model.base_url because you edited it");
     }
@@ -362,7 +392,7 @@ async function disable(): Promise<DisableResult> {
       notes.push("left model.default because you edited it");
     }
   }
-  if (added?.wroteProvider === true) {
+  if (added?.wroteProvider === true && !providerHandled) {
     const current = readModelField(configText, "provider");
     if (current === HERMES_PROVIDER_ID) {
       configText = restoreHermesModelLine(configText, "provider", added.previousProviderSpot);
