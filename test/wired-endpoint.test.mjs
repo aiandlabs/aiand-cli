@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { describe } from "node:test";
@@ -37,11 +37,13 @@ function sandbox(prefix) {
   mkdirSync(join(dir, "cfg"), { recursive: true });
   const cfg = (name) => join(dir, "cfg", name);
   const opencode = join(dir, "home", ".config", "opencode", "opencode.json");
+  const codex = join(dir, "home", ".codex", "aiand.config.toml");
   return {
     dir,
     env,
     cfg,
     opencode,
+    codex,
     writeConfig: (profiles, active = "default") =>
       writeFileSync(cfg("config.json"), `${JSON.stringify({ profile: active, profiles })}\n`),
     // Add a stored credential for `name`, bound to `apiUrl` when given.
@@ -70,10 +72,17 @@ function sandbox(prefix) {
         })}\n`,
       );
     },
-    recordWired: (apiUrl, profile = "default") =>
+    wireCodex(profile) {
+      mkdirSync(join(dir, "home", ".codex"), { recursive: true });
+      writeFileSync(
+        codex,
+        `# Managed by aiand: \`aiand codex off\` removes it. Use with \`codex --profile aiand\`.\nmodel = "aiand/m-default"\nmodel_provider = "aiand"\n\n[model_providers.aiand]\nname = "ai&"\nbase_url = "${PROD}/v1"\nwire_api = "responses"\n\n[model_providers.aiand.auth]\ncommand = "aiand"\nargs = ["key", "export", "--profile", "${profile}", "--for", "${PROD}"]\n`,
+      );
+    },
+    recordWired: (apiUrl, profile = "default", agent = "opencode") =>
       writeFileSync(
         cfg("wired.json"),
-        `${JSON.stringify({ opencode: { profile, api_url: apiUrl } })}\n`,
+        `${JSON.stringify({ [agent]: { profile, api_url: apiUrl } })}\n`,
       ),
     bakedKey: () => JSON.parse(readFileSync(opencode, "utf8")).provider.aiand.options.apiKey,
   };
@@ -269,6 +278,27 @@ describe("logout strips only the logged-out profile's baked key", () => {
       assert.equal(box.credentials().other, undefined);
       assert.equal(box.credentials().default.origin, "paste");
       assert.equal(box.wired().opencode, undefined);
+    } finally {
+      rmSync(box.dir, { recursive: true, force: true });
+    }
+  });
+
+  test("logout --profile strips a Codex profile pinned to the logged-out profile", async () => {
+    const box = sandbox("aiand-wired-logout-codex-");
+    try {
+      box.writeConfig({ default: {}, other: {} });
+      box.writeCredential("default", "sk-default", PROD);
+      box.writeCredential("other", "sk-other", PROD);
+      box.wireCodex("other");
+      box.recordWired(PROD, "other", "codex");
+
+      const r = await runCli(["logout", "--profile", "other"], { env: box.env });
+
+      assert.equal(r.code, 0, r.stderr);
+      assert.equal(existsSync(box.codex), false);
+      assert.equal(box.credentials().other, undefined);
+      assert.equal(box.credentials().default.origin, "paste");
+      assert.equal(box.wired().codex, undefined);
     } finally {
       rmSync(box.dir, { recursive: true, force: true });
     }

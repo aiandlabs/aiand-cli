@@ -516,6 +516,16 @@ describe("codex on, the profile's own shapes", () => {
     assert.equal(readProfile(), mine);
   });
 
+  test("logging out another profile leaves a moved profile for an explicit off", async () => {
+    await codexAdapter.enable(enableInput({ profileName: "work" }));
+    const wired = profilePath();
+    process.env.CODEX_HOME = join(process.env.AIAND_HOME, "elsewhere");
+    assert.equal((await codexAdapter.disable({ loggingOut: "work" })).stripped, false);
+    assert.equal(existsSync(wired), true);
+    assert.equal((await codexAdapter.disable()).stripped, true);
+    assert.equal(existsSync(wired), false);
+  });
+
   test("on refuses to move while the profile is still on at another CODEX_HOME, and off finds it", async () => {
     await codexAdapter.enable(enableInput());
     const wired = profilePath();

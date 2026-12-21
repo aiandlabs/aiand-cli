@@ -485,7 +485,11 @@ async function enable(input: EnableInput): Promise<EnableResult> {
 
 async function disable(input: DisableInput = {}): Promise<DisableResult> {
   const added = await getAddedState<CodexRecord>(CODEX_ID);
-  const path = added?.path ?? currentProfilePath();
+  const currentPath = currentProfilePath();
+  const path = added?.path ?? currentPath;
+  if (input.loggingOut && input.loggingOut !== loadConfig().profile && path !== currentPath) {
+    return { stripped: false };
+  }
   const { sections } = await readProfile(path);
   const keys = readKeys(sections);
   if (!markedByUs(keys)) {
