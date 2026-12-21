@@ -88,6 +88,13 @@ place. `off` never replays the snapshot; that is `aiand restore <agent>
 that write; when the user already had a model, `on` left it and `off` leaves
 it. A model `on` set aside because the gateway cannot serve it, `off` puts
 back. A value the user changed in between is theirs, and `off` says so.
+The Copilot app is the exception (see Managed file): `on` replaced the
+model its new sessions start on, so `off` puts the replaced one back while
+the selection still names an ai& model, even one the user picked since,
+because that model's provider goes with `off`; `off` then says it replaced
+that pick. Only a pick of another provider's model, made since, stays as
+the user's. A previous pick names a provider the app has (or is `auto`),
+otherwise `off` lets the app fall back to its own default.
 
 **status** - report an agent's actual routing state by probing its real
 config files, plus live compliance verification (`verified` / `needs sync` in
@@ -132,7 +139,11 @@ passed `--model` (the literal `native` is the skip). OpenCode's `--model`
 sets its root model. Claude Code's pins its model slots but leaves a `model`
 setting ai& can serve in place, warning when that setting still decides where
 Claude Code starts; a `model` the gateway cannot serve would fail every
-request, so `on` sets it aside, says so, and `off` restores it.
+request, so `on` sets it aside, says so, and `off` restores it. The Copilot
+app is the exception: its one model setting is the model its new sessions
+start on, and leaving the user's there would send each new session's first
+message to that provider instead of ai&, so `on` always makes it the ai& model
+(unless `--model native`), and `off` hands back the one it replaced.
 
 **Snapshot** - the byte-for-byte capture of an agent's managed files, taken
 before the first write to a file we don't own. Backs `restore --force` only;
@@ -159,7 +170,10 @@ fields, so a marker field would not survive as proof — ownership is the baked
 row shape plus the baseUrl recorded in `on`'s added-state. For the Copilot app
 it is the recorded `model_providers` row id in `data.db` (`on`'s added-state):
 the `aiand-` prefix is only a naming convention, not a marker, while the
-recorded row id is what `off` matches. For Hermes it is `managed_by: "aiand"`
+recorded row id is what `off` matches. The same added-state records the exact
+`copilot-selected-model` value `on` wrote (`selection`) and the plain value it
+replaced (`previousSelectedModel`), so `off` recognises its own selection even
+after the app replaced the row, and hands the earlier pick back. For Hermes it is `managed_by: "aiand"`
 on the `providers.aiand` block, with the key in the dedicated
 `AIAND_HERMES_API_KEY` var: Hermes ignores the unknown stamp key, and probe
 and `off` stay tolerant when a Hermes rewrite drops the stamp (the AddedState
