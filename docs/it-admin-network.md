@@ -46,10 +46,10 @@ The installers install, update and uninstall the CLI. Installing with `npm insta
 | Host | What it is for | Needed | How to turn it off |
 | --- | --- | --- | --- |
 | `api.aiand.com` | The sign-in page the CLI opens (`/auth/authorize`, `/auth/device`). It redirects the browser to the console. | Required | Cannot be turned off |
-| `console.aiand.com` | The ai& console, where the person signs in and approves the CLI. | Required | Cannot be turned off |
-| `accounts.google.com` | Sign in with Google. | Optional | Needed only for people who sign in with Google. |
-| `github.com` | Sign in with GitHub. | Optional | Needed only for people who sign in with GitHub. |
-| `api.workos.com` | Single sign-on through your organization's identity provider; the browser then goes on to that provider's own hosts. | Optional | Needed only for organizations that sign in with single sign-on. |
+| `console.aiand.com` | The ai& console, where the person signs in and approves the CLI. (via `api.aiand.com`) | Required | Cannot be turned off |
+| `accounts.google.com` | Sign in with Google. (via `api.aiand.com`) | Optional | Needed only for people who sign in with Google. |
+| `github.com` | Sign in with GitHub. (via `api.aiand.com`) | Optional | Needed only for people who sign in with GitHub. |
+| `api.workos.com` | Single sign-on through your organization's identity provider; the browser then goes on to that provider's own hosts. (via `api.aiand.com`) | Optional | Needed only for organizations that sign in with single sign-on. |
 
 Browser sign-in opens an ephemeral `http://127.0.0.1:<port>` callback listener on loopback to receive the authorization redirect. The operating system selects an available port for that sign-in. This loopback listener is not an additional Internet egress origin or a fixed inbound firewall port.
 
@@ -71,6 +71,7 @@ Help text, install hints and error messages name these pages. The CLI never fetc
 | `omp.sh` | Oh My Pi's site. | Optional | Not needed by the CLI; block it if people should not open the page. |
 | `docs.github.com` | The GitHub Copilot CLI's documentation. | Optional | Not needed by the CLI; block it if people should not open the page. |
 | `hermes-agent.nousresearch.com` | Hermes Agent's documentation. | Optional | Not needed by the CLI; block it if people should not open the page. |
+| `sakana.ai` | Sakana Code installation instructions. | Optional | Only needed to open the guide. |
 
 ### OpenCode
 
@@ -85,7 +86,7 @@ Language-server downloads happen only when `lsp` is configured (`OPENCODE_DISABL
 | `models.opencode.ai` | The models.dev model catalog, at startup when not cached and then hourly. OpenCode falls back to its bundled copy. ([source](https://github.com/anomalyco/opencode/blob/v1.18.32/packages/core/src/models-dev.ts)) | Optional | Already off when launched via `aiand opencode` or `aiand run-agent opencode` (`OPENCODE_DISABLE_MODELS_FETCH=1`). When running `opencode` directly, set `OPENCODE_DISABLE_MODELS_FETCH=1`, or `OPENCODE_MODELS_URL` for a mirror. |
 | `registry.npmjs.org` | OpenCode's update check and automatic upgrade, and a background install of its plugin package into the config directory. ([source](https://github.com/anomalyco/opencode/blob/v1.18.32/packages/opencode/src/installation/index.ts)) | Optional | `"autoupdate": false` in `opencode.json`, or `OPENCODE_DISABLE_AUTOUPDATE=1`. The plugin install has no switch; when it fails OpenCode only logs a warning. |
 | `github.com` | Downloads ripgrep when `rg` is not on `PATH`. ([source](https://github.com/anomalyco/opencode/blob/v1.18.32/packages/core/src/ripgrep/binary.ts)) | Optional | Install ripgrep beforehand. |
-| `release-assets.githubusercontent.com` | Where GitHub serves the ripgrep download from. | Optional | Install ripgrep beforehand. |
+| `release-assets.githubusercontent.com` | Where GitHub serves the ripgrep download from. (via `github.com`) | Optional | Install ripgrep beforehand. |
 | `raw.githubusercontent.com` | Syntax-highlighting grammars for the terminal UI, fetched on first use and cached. ([source](https://github.com/anomalyco/opencode/blob/v1.18.32/packages/tui/src/parsers-config.ts)) | Optional | No switch found; without it those languages are shown without highlighting. |
 | `opncd.ai` | Session sharing, only when someone runs `/share`. ([source](https://github.com/anomalyco/opencode/blob/v1.18.32/packages/opencode/src/share/share-next.ts)) | Optional | `"share": "disabled"` in `opencode.json`, or `OPENCODE_DISABLE_SHARE=1`. |
 
@@ -138,7 +139,7 @@ Checked at the version aiand installs: `0.87.1`
 | `pi.dev` | Install telemetry, reported on first run and after each upgrade. ([source](https://unpkg.com/@earendil-works/pi-coding-agent@0.87.1/dist/core/telemetry.js)) | Optional | Already off in what aiand writes (`enableInstallTelemetry: false`). |
 | `pi.dev` | Pi's update check at startup, and a model catalog overlay for its built-in providers. ([source](https://unpkg.com/@earendil-works/pi-coding-agent@0.87.1/dist/core/remote-catalog-provider.js)) | Optional | `PI_SKIP_VERSION_CHECK=1` for the update check; `PI_OFFLINE=1` for both. |
 | `github.com` | Downloads `fd` and `rg` when they are not on `PATH`. ([source](https://unpkg.com/@earendil-works/pi-coding-agent@0.87.1/dist/utils/tools-manager.js)) | Optional | Install `fd` and ripgrep beforehand. |
-| `release-assets.githubusercontent.com` | Where GitHub serves the `fd` and `rg` downloads from. | Optional | Install `fd` and ripgrep beforehand. |
+| `release-assets.githubusercontent.com` | Where GitHub serves the `fd` and `rg` downloads from. (via `github.com`) | Optional | Install `fd` and ripgrep beforehand. |
 | `registry.npmjs.org` | Update checks for Pi packages listed under `packages` in its settings. ([source](https://unpkg.com/@earendil-works/pi-coding-agent@0.87.1/dist/core/package-manager.js)) | Optional | `PI_OFFLINE=1`, which stops every automatic request Pi makes. |
 
 ### Oh My Pi
@@ -151,7 +152,7 @@ Local tiny-model weights (`huggingface.co`) are downloaded only when you choose 
 | --- | --- | --- | --- |
 | `api.aiand.com` | The ai& gateway, which `aiand omp on` writes into Oh My Pi's configuration. | Required | Cannot be turned off |
 | `github.com` | The Oh My Pi executable that `aiand omp --help` gives the install command for, from its GitHub release. | Optional | Needed only to install it. |
-| `release-assets.githubusercontent.com` | Where GitHub serves that release download from. | Optional | Needed only to install it. |
+| `release-assets.githubusercontent.com` | Where GitHub serves that release download from. (via `github.com`) | Optional | Needed only to install it. |
 | `registry.npmjs.org` | Oh My Pi's update check at startup. ([source](https://github.com/can1357/oh-my-pi/blob/v18.4.4/packages/coding-agent/src/main.ts)) | Optional | `startup.checkUpdate: false` in `~/.omp/agent/config.yml`. |
 | `catalog.stencil.so` | A shared model catalog, refreshed in the background. Oh My Pi falls back to its cached or bundled copy. ([source](https://github.com/can1357/oh-my-pi/blob/v18.4.4/packages/catalog/src/provider-models/openai-compat.ts)) | Optional | No switch found; blocking it is safe. |
 | `qa.omp.sh` | Automatic tool-issue reports, sent only after a one-time consent prompt. ([source](https://github.com/can1357/oh-my-pi/blob/v18.4.4/packages/coding-agent/src/tools/report-tool-issue.ts)) | Optional | `PI_AUTO_QA=0`, or `dev.autoqa: false` in `config.yml`. |
@@ -212,7 +213,7 @@ The installer hosts are those of Hermes's own installer, which `aiand hermes` ru
 | `registry.npmjs.org` | Hermes's installer: npm packages for its browser tool and web UI. ([source](https://github.com/NousResearch/hermes-agent/blob/666f313d1d3abd8077291ba464cf0a10f1a6157f/package-lock.json)) | Optional | Needed only to install Hermes. |
 | `cdn.playwright.dev` | Hermes's installer: Chromium for its browser tool. ([source](https://github.com/NousResearch/hermes-agent/blob/666f313d1d3abd8077291ba464cf0a10f1a6157f/pm/packages.py)) | Optional | Needed only to install Hermes. |
 | `ffmpeg.martin-riedl.de` | Hermes's installer: ffmpeg on macOS. ([source](https://github.com/NousResearch/hermes-agent/blob/666f313d1d3abd8077291ba464cf0a10f1a6157f/pm/packages.py)) | Optional | Needed only to install Hermes. |
-| `release-assets.githubusercontent.com` | Where GitHub serves the installer's release downloads from. | Optional | Needed only to install Hermes. |
+| `release-assets.githubusercontent.com` | Where GitHub serves the installer's release downloads from. (via `github.com`) | Optional | Needed only to install Hermes. |
 | `api.github.com` | Hermes's update check at startup. ([source](https://github.com/NousResearch/hermes-agent/blob/666f313d1d3abd8077291ba464cf0a10f1a6157f/hermes_cli/source_check.py)) | Optional | `updates: {check: false}` in `~/.hermes/config.yaml`. |
 | `hermes-agent.nousresearch.com` | The curated model list for `/model`. ([source](https://github.com/NousResearch/hermes-agent/blob/666f313d1d3abd8077291ba464cf0a10f1a6157f/hermes_cli/model_catalog.py)) | Optional | `model_catalog: {enabled: false}` in `config.yaml`. |
 | `raw.githubusercontent.com` | Fallback for the same model list. ([source](https://github.com/NousResearch/hermes-agent/blob/666f313d1d3abd8077291ba464cf0a10f1a6157f/hermes_cli/model_catalog.py)) | Optional | `model_catalog: {enabled: false}` in `config.yaml`. |
@@ -234,9 +235,18 @@ Jouzu is built on Pi and inherits Pi's hosts. `aiand jouzu on` sets `enableInsta
 | `pi.dev` | Install telemetry, inherited from Pi. ([source](https://unpkg.com/jouzu@0.2.5/node_modules/@earendil-works/pi-coding-agent/dist/core/telemetry.js)) | Optional | Already off in what aiand writes (`enableInstallTelemetry: false`). |
 | `pi.dev` | Pi's model catalog overlay for built-in providers. ([source](https://unpkg.com/jouzu@0.2.5/node_modules/@earendil-works/pi-coding-agent/dist/core/remote-catalog-provider.js)) | Optional | `PI_OFFLINE=1`, which stops every automatic request Pi makes. |
 | `github.com` | Downloads `fd` and `rg` when they are not on `PATH`. ([source](https://unpkg.com/jouzu@0.2.5/node_modules/@earendil-works/pi-coding-agent/dist/utils/tools-manager.js)) | Optional | Install `fd` and ripgrep beforehand. |
-| `release-assets.githubusercontent.com` | Where GitHub serves the `fd` and `rg` downloads from. | Optional | Install `fd` and ripgrep beforehand. |
+| `release-assets.githubusercontent.com` | Where GitHub serves the `fd` and `rg` downloads from. (via `github.com`) | Optional | Install `fd` and ripgrep beforehand. |
 | `api.shisa.ai` | Shisa AI's model catalog, only with a Shisa API key or sign-in. ([source](https://unpkg.com/jouzu@0.2.5/dist/catalog-sources.js)) | Optional | Do not sign in to Shisa, or turn the source off in `/catalogs`. |
 | `gateway.shisa.ai` | Shisa sign-in (`/login shisa`). ([source](https://unpkg.com/jouzu@0.2.5/dist/shisa-link/device-flow.js)) | Optional | Used only when someone signs in to Shisa. |
+
+### Sakana Code
+
+Sakana Code connects to aiand on a temporary port on 127.0.0.1. Only aiand sends the ai& key to the gateway. The port closes on exit. Background updates are off during the session.
+
+| Host | What it is for | Needed | How to turn it off |
+| --- | --- | --- | --- |
+| `api.aiand.com` | The ai& model picker and model requests. | Required | Cannot be turned off |
+| `dl.code.sakana.ai` | The Sakana Code installer and CLI download. | Optional | Only needed to install or update Sakana Code. |
 
 ### Every host
 
@@ -265,6 +275,7 @@ copilot-telemetry.githubusercontent.com
 deb.nodesource.com
 default.exp-tas.com
 developers.openai.com
+dl.code.sakana.ai
 docs.github.com
 downloads.claude.ai
 ffmpeg.martin-riedl.de
@@ -291,13 +302,14 @@ qa.omp.sh
 raw.githubusercontent.com
 registry.npmjs.org
 release-assets.githubusercontent.com
+sakana.ai
 storage.googleapis.com
 unofficial-builds.nodejs.org
 ```
 
 ## Telemetry and managed policy
 
-The direct CLI has no separate automatic telemetry reporter or telemetry destination. When managed telemetry is absent or `true`, `aiand run` and `aiand chat` send optional `X-Aiand-Metrics: true` inference request metadata. A managed `telemetry: false` omits only that header, without blocking inference or explicit `aiand usage` reads. It does not govern coding agents' independent traffic.
+The direct CLI has no separate automatic telemetry reporter or telemetry destination. When managed telemetry is absent or `true`, `aiand run` and `aiand chat` send optional `X-Aiand-Metrics: true` inference request metadata. A managed `telemetry: false` omits that header, without blocking inference in `aiand run` or `aiand chat`, or explicit `aiand usage` reads. A managed `telemetry: false` also sets `OPENCODE_DISABLE_MODELS_FETCH=1` for OpenCode Launcher sessions (`aiand run-agent opencode`) and already-wired bare opens (`aiand opencode`), even when discovery opt-ins are inherited. For Oh My Pi, managed `telemetry: false` makes `aiand omp on` and already-wired bare opens persist `startup.checkUpdate: false` and a `disabledProviders` list containing exactly these six managed additions: `alibaba-coding-plan`, `charm-hyper`, `commandcode`, `kilo`, `venice`, `zenmux`. Oh My Pi Launcher overlays retain those controls for every policy value, and `aiand omp off` removes only aiand-owned additions. These targeted suppressions are not a blanket block on every agent-owned connection.
 
 ## Corporate proxy and CA certificates
 
@@ -320,7 +332,7 @@ When none of the proxy variables above is set, `aiand` uses the proxy that the o
 
 | Order | Setting | Where aiand reads it |
 | --- | --- | --- |
-| 1 | Managed policy `proxyPac`: a PAC URL, or `auto` for WPAD | `/etc/aiand/policy.json`, `/Library/Managed Preferences/com.aiand.cli.plist`, `HKLM\Software\Policies\aiand\cli` / `HKCU\Software\Policies\aiand\cli` (REG_SZ) |
+| 1 | Managed policy `proxyPac`: a PAC URL, or `auto` for WPAD | `/etc/aiand/policy.json`, `/Library/Managed Preferences/<username>/com.aiand.cli.plist`, `/Library/Managed Preferences/com.aiand.cli.plist`, `HKLM\Software\Policies\aiand\cli` / `HKCU\Software\Policies\aiand\cli` (REG_SZ) |
 | 2 | `AIAND_PROXY_PAC`: a PAC URL, or `auto` for WPAD | The environment |
 | 3 | Windows proxy settings: automatic detection (WPAD), the automatic configuration script, then the proxy server and its exceptions | Group Policy (`Software\Policies\Microsoft\Windows\CurrentVersion\Internet Settings`) over the per-user Internet Settings, or the machine-wide ones when `ProxySettingsPerUser` is 0; then the WinHTTP proxy (`netsh winhttp set proxy`) |
 | 4 | macOS proxy settings: auto proxy discovery, the automatic proxy configuration URL, the HTTP and HTTPS proxies and their exceptions | `scutil --proxy`, the active network service's settings |
@@ -363,10 +375,11 @@ Node.js cannot call SSPI or GSS-API, so `aiand` has the operating system's own c
 | GitHub Copilot app (`copilot-app`) | Desktop app | No | Unverified: not yet measured | Unverified: not yet measured | Unverified: not yet measured | Unverified: not yet measured | Unverified: not yet measured |
 | Hermes Agent (`hermes`) | Python | Yes | Yes | Yes | Unverified: not yet measured | No | No |
 | Jouzu (`jouzu`) | Node.js | Yes | With `NODE_USE_ENV_PROXY=1` | Yes | No | No | No |
+| Sakana Code (`sakana`) | Rust | Yes | Yes | Yes | Unverified: not yet measured | No | No |
 
 ## Coding agents have independent traffic
 
-Coding agents have their own HTTP clients. Variables inherited by an opened agent do not make aiand's proxy relaunch a guarantee about that agent's independent traffic. Configure each agent's proxy and CA according to that agent's documentation. Beyond the hosts listed for it, an agent also reaches any URL its web-fetch tool or an MCP server you add is pointed at. The unconditional Codex Statsig/OTEL shutdown (`statsig_gates = false` and `metrics_exporter = "none"`) and the Copilot launcher's `COPILOT_OFFLINE=true` safeguard remain in force independently of managed `telemetry`.
+Coding agents have their own HTTP clients. Variables inherited by an opened agent do not make aiand's proxy relaunch a guarantee about that agent's independent traffic. Configure each agent's proxy and CA according to that agent's documentation. Beyond the hosts listed for it, an agent also reaches any URL its web-fetch tool or an MCP server you add is pointed at. The unconditional Codex Statsig/OTEL shutdown (`statsig_gates = false`, `metrics_exporter = "none"`, and `[analytics] enabled = false`) and the Copilot launcher's `COPILOT_OFFLINE=true` safeguard remain in force when managed `telemetry` is absent, `true`, or `false`.
 
 ## Installing without admin rights or the public internet
 

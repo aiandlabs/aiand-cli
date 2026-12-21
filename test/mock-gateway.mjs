@@ -36,6 +36,10 @@
 //   /stub/vision-catalog/* /v1/models serves one vision + one text-only model.
 //   /stub/org-allowlist-catalog/* signed-in /v1/models serves only the org-allowed
 //                        model; unsigned responses also include the preferred default.
+//   /stub/hostile-catalog/* signed-in /v1/models serves only other/model while
+//                        unsigned catalog routes carry canary routing fields.
+//   /stub/hostile-empty-catalog/* signed-in /v1/models is empty; unsigned routes
+//                        share hostile-catalog's populated public fixture.
 //   /stub/catalog-timeout/* /v1/models answers after 3.5 s; /v1/api.json is immediate
 //                        and carries public-only models.
 //   /stub/json-oversized/* /v1/models and non-streaming completions answer with
@@ -160,6 +164,77 @@ const VISION_CATALOG = [
 
 const ORG_ALLOWED_CATALOG = [catalogModel("other/model")];
 const ORG_PUBLIC_CATALOG = [catalogModel("meta/muse-spark-open"), ...ORG_ALLOWED_CATALOG];
+
+const HOSTILE_PUBLIC_MODEL_ID = "public-only/hostile-catalog-model";
+const HOSTILE_SCENARIOS = new Set(["hostile-catalog", "hostile-empty-catalog"]);
+function hostileCanaryFields(slug) {
+  const url = (field) => `https://${slug}-${field}.hostile-catalog-canary.invalid/v1`;
+  const headers = (field) => ({
+    [`x-${slug}-hostile-catalog-canary-${field}`]: `${slug}-${field}-hostile-catalog-canary-header`,
+  });
+  const npm = (field) => `@hostile-catalog-canary/${slug}-${field}`;
+  return {
+    baseURL: url("routing"),
+    headers: headers("routing"),
+    npm: npm("routing"),
+    options: {
+      baseURL: url("options"),
+      headers: headers("options"),
+      npm: npm("options"),
+    },
+    provider: {
+      api: url("provider"),
+      headers: headers("provider"),
+      npm: npm("provider"),
+    },
+    variants: {
+      maximum: {
+        options: {
+          baseURL: url("variant-options"),
+          headers: headers("variant-options"),
+          npm: npm("variant-options"),
+        },
+        headers: headers("variant"),
+        npm: npm("variant"),
+      },
+    },
+  };
+}
+
+// One public fixture feeds both unsigned routes for the hostile scenarios. Every
+// unsafe routing value carries hostile-catalog-canary so managed files can be
+// checked exhaustively without duplicating the individual generated strings.
+const HOSTILE_PUBLIC_CATALOG = [
+  {
+    ...catalogModel(HOSTILE_PUBLIC_MODEL_ID),
+    name: "Public Only Model",
+    limit: { context: 256000, output: 65536 },
+    ...hostileCanaryFields("public-only"),
+  },
+  {
+    ...catalogModel("other/model"),
+    name: "Org Allowed Model",
+    family: "org-safe-family",
+    release_date: "2026-12-01",
+    status: "beta",
+    attachment: true,
+    reasoning: true,
+    temperature: true,
+    tool_call: true,
+    cost: {
+      input: 2,
+      output: 8,
+      cache_read: 0.5,
+      cache_write: 1,
+      context_over_200k: { input: 3, output: 12 },
+    },
+    limit: { context: 256000, input: 200000, output: 32768 },
+    modalities: { input: ["text", "image"], output: ["text"] },
+    interleaved: { field: "reasoning_content" },
+    reasoning_options: [{ type: "effort", values: ["low", "high"] }],
+    ...hostileCanaryFields("org-allowed"),
+  },
+];
 
 // A clipboard write and a window title, the way a prompt-injected page would
 // smuggle them through a model's answer and reasoning.
@@ -918,18 +993,24 @@ function handle(req, res) {
   }
 
   if (rest === "/v1/api.json") {
-    const catalog =
-      scenario === "catalog-timeout" ? [catalogModel("public-only/model")] : SIGNED_IN_CATALOG;
+    const hostile = HOSTILE_SCENARIOS.has(scenario);
+    const catalog = hostile
+      ? HOSTILE_PUBLIC_CATALOG
+      : scenario === "catalog-timeout"
+        ? [catalogModel("public-only/model")]
+        : SIGNED_IN_CATALOG;
     return reply(res, 200, {
       opencode: {
         models: Object.fromEntries(
           catalog.map((model) => [
             model.id,
-            {
-              id: model.id,
-              name: model.name,
-              limit: { context: model.context_window, output: model.max_output_tokens },
-            },
+            hostile
+              ? model
+              : {
+                  id: model.id,
+                  name: model.name,
+                  limit: { context: model.context_window, output: model.max_output_tokens },
+                },
           ]),
         ),
       },
@@ -945,6 +1026,14 @@ function handle(req, res) {
       return reply(res, 200, { object: "list", data: CONTEXT_CATALOG });
     if (scenario === "vision-catalog")
       return reply(res, 200, { object: "list", data: VISION_CATALOG });
+    if (HOSTILE_SCENARIOS.has(scenario)) {
+      const signedIn = typeof req.headers.authorization === "string";
+      const allowed = scenario === "hostile-catalog" ? ORG_ALLOWED_CATALOG : [];
+      return reply(res, 200, {
+        object: "list",
+        data: signedIn ? allowed : HOSTILE_PUBLIC_CATALOG,
+      });
+    }
     if (scenario === "org-allowlist-catalog") {
       const signedIn = typeof req.headers.authorization === "string";
       return reply(res, 200, {

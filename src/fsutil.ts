@@ -273,8 +273,8 @@ export async function restrictToOwner(
  * one, so the files written into it afterwards are ours alone; create them
  * with flag "wx". The caller removes the dir.
  */
-export async function makePrivateTempDir(prefix: string): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), prefix));
+export async function makePrivateTempDir(prefix: string, root = tmpdir()): Promise<string> {
+  const dir = await mkdtemp(join(root, prefix));
   try {
     // Fails closed: a dir that could not be restricted keeps the ACL it
     // inherited, and the key would be written under it.
@@ -533,6 +533,7 @@ export async function writeFileAtomic(
   const realDir = dirname(real);
   const targetMode = options.mode ?? (await existingFileMode(real));
   const tempPath = join(realDir, `.${process.pid}-${randomBytes(6).toString("hex")}.tmp`);
+  let temporaryWriteError: unknown;
   try {
     const handle = await open(tempPath, "w", targetMode ?? PRIVATE_FILE_MODE);
     try {
@@ -542,7 +543,12 @@ export async function writeFileAtomic(
       if (options.mode === PRIVATE_FILE_MODE && !restrictedDirs.has(realDir)) {
         await restrictToOwner(tempPath, { dir: false, recordAs: real });
       }
-      await handle.writeFile(data);
+      try {
+        await handle.writeFile(data);
+      } catch (error) {
+        temporaryWriteError = error;
+        throw error;
+      }
       await handle.sync();
     } finally {
       await handle.close();
@@ -566,6 +572,16 @@ export async function writeFileAtomic(
     }
   } catch (error) {
     await unlink(tempPath).catch(() => {});
+    if (
+      error === temporaryWriteError &&
+      (error as NodeJS.ErrnoException | null | undefined)?.code === "ENOSPC"
+    ) {
+      throw new CliError(`Cannot write ${filePath}: no space left on device.`);
+    }
+    const code = (error as NodeJS.ErrnoException | null | undefined)?.code;
+    if (code === "EACCES" || code === "EPERM") {
+      throw new CliError(`Cannot write ${filePath}: permission denied.`);
+    }
     throw error;
   }
   if (targetMode !== undefined) {

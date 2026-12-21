@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { Model } from "../../api/models.js";
 import { safeLine } from "../../cli/output.js";
 import { PRIVATE_FILE_MODE } from "../../fsutil.js";
-import { sanitizeCatalogModels, visionLabel } from "../catalog.js";
+import { printableModelId, sanitizeCatalogModels, visionLabel } from "../catalog.js";
 import {
   asObject,
   jsoncDelete,
@@ -36,7 +36,6 @@ function contextLabel(tokens: number): string {
 }
 
 /** Control, format/bidi, line/paragraph separator, private-use, and surrogate characters. */
-const UNPRINTABLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cs}]/u;
 const UNPRINTABLE_ALL = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cs}]/gu;
 
 function cleanPickerText(value: string): string {
@@ -46,7 +45,7 @@ function cleanPickerText(value: string): string {
 export function buildModelPicker(catalog: Model[]): ModelPicker {
   return {
     options: sanitizeCatalogModels(catalog)
-      .filter((model) => !UNPRINTABLE.test(model.id))
+      .filter((model) => printableModelId(model.id))
       .map((model) => {
         const label = cleanPickerText(model.name ?? "") || model.id;
         const description = cleanPickerText(

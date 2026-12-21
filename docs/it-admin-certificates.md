@@ -111,6 +111,7 @@ itself runs.
 | Pi | No (Node.js's own roots only) | Set `NODE_USE_SYSTEM_CA=1` (Node.js 22.19+), or `NODE_EXTRA_CA_CERTS` to a PEM file holding the company root |
 | Oh My Pi | No (Bun's own roots only) | Set `NODE_EXTRA_CA_CERTS` to a PEM file holding the company root. `NODE_USE_SYSTEM_CA=1` works on Bun 1.2.23+ |
 | Jouzu | No (Node.js's own roots only) | As for Pi |
+| Sakana Code | Yes (Rust native roots) | No extra setup |
 
 For Pi, Oh My Pi and Jouzu, `aiand <agent> on` checks the gateway's
 certificate against the agent's own roots and prints a note naming

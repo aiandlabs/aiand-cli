@@ -272,10 +272,9 @@ async function enable(input: EnableInput): Promise<EnableResult> {
 
   const rawModels = await getApiModels(input.baseUrl);
   const allowedIds = new Set(input.catalog.map((m) => m.id));
-  const models: Record<string, OpencodeModelEntry> =
-    allowedIds.size > 0
-      ? Object.fromEntries(Object.entries(rawModels).filter(([id]) => allowedIds.has(id)))
-      : rawModels;
+  const models: Record<string, OpencodeModelEntry> = Object.fromEntries(
+    Object.entries(rawModels).filter(([id]) => allowedIds.has(id)),
+  );
   if (allowedIds.size > 0 && Object.keys(models).length === 0) {
     Object.assign(models, modelsFromCatalog(input.catalog));
   }

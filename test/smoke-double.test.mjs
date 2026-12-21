@@ -138,7 +138,13 @@ describe("smoke double request log", () => {
     );
     assert.deepEqual(
       events.map((event) => event.type),
-      ["response.created", "response.output_item.done", "response.completed"],
+      [
+        "response.created",
+        "response.output_item.added",
+        "response.output_text.delta",
+        "response.output_item.done",
+        "response.completed",
+      ],
     );
     const completedMessage = {
       id: "msg-smoke",
@@ -147,9 +153,11 @@ describe("smoke double request log", () => {
       role: "assistant",
       content: [{ type: "output_text", text: "echo:zai-org/glm-5.3:effort=high", annotations: [] }],
     };
-    assert.deepEqual(events[1].item, completedMessage);
-    assert.equal(events[2].response.status, "completed");
-    assert.deepEqual(events[2].response.output, [completedMessage]);
+    assert.equal(events[1].item.id, completedMessage.id);
+    assert.equal(events[2].delta, completedMessage.content[0].text);
+    assert.deepEqual(events[3].item, completedMessage);
+    assert.equal(events[4].response.status, "completed");
+    assert.deepEqual(events[4].response.output, [completedMessage]);
 
     const withoutModel = await fetch(`${baseUrl}/v1/responses`, {
       method: "POST",
