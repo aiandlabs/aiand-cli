@@ -21,6 +21,7 @@ import {
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { resolveWindowsCommand } from "../../dist/cli/win-spawn.js";
 import {
   auditAgentFiles,
   auditPolicyCompliance,
@@ -37,6 +38,7 @@ const ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 const DIST_BIN = join(ROOT, "dist", "index.js");
 const CLOSED_URL = "http://127.0.0.1:9";
 const TEST_API_KEY = "sk-test-metaharness-000000000000";
+const STUB_POLICY_ARG = "policy-check &|<>^%PATH%!PATH!()[];,*?\"'`$ C:\\literal\\";
 
 export const SUPPORTED_AGENTS = [
   "claude",
@@ -57,7 +59,7 @@ const AGENT_SPECS = {
     fastModelFlag: true,
     liveWiredArgs: () => ["-p", "Say hi", "--output-format", "json", "--max-turns", "1"],
     liveSessionArgs: () => ["-p", "Say hi", "--output-format", "json", "--max-turns", "1"],
-    stubArgs: () => ["-p", "policy-check"],
+    stubArgs: () => ["-p", STUB_POLICY_ARG],
     managedFiles: (sb) => [join(sb.claudeConfigDir, "settings.json")],
   },
   opencode: {
@@ -67,7 +69,7 @@ const AGENT_SPECS = {
     fastModelFlag: false,
     liveWiredArgs: () => ["run", "Say hi"],
     liveSessionArgs: () => ["run", "Say hi"],
-    stubArgs: () => ["run", "policy-check"],
+    stubArgs: () => ["run", STUB_POLICY_ARG],
     managedFiles: (sb) => [join(sb.xdgConfig, "opencode", "opencode.json")],
   },
   codex: {
@@ -96,7 +98,7 @@ const AGENT_SPECS = {
       "--skip-git-repo-check",
       "Say hi",
     ],
-    stubArgs: () => ["exec", "policy-check"],
+    stubArgs: () => ["exec", STUB_POLICY_ARG],
     managedFiles: (sb) => [join(sb.codexHome, "aiand.config.toml")],
   },
   pi: {
@@ -106,7 +108,7 @@ const AGENT_SPECS = {
     fastModelFlag: false,
     liveWiredArgs: (model) => ["--print", "--provider", "aiand", "--model", model, "Say hi"],
     liveSessionArgs: () => ["Say hi"],
-    stubArgs: () => ["--print", "policy-check"],
+    stubArgs: () => ["--print", STUB_POLICY_ARG],
     managedFiles: (sb) => [
       join(sb.piDir, "models.json"),
       join(sb.piDir, "auth.json"),
@@ -120,7 +122,7 @@ const AGENT_SPECS = {
     fastModelFlag: false,
     liveWiredArgs: (model) => ["--model", `aiand/${model}`, "--no-session", "-p", "Say hi"],
     liveSessionArgs: () => ["--no-session", "-p", "Say hi"],
-    stubArgs: () => ["-p", "policy-check"],
+    stubArgs: () => ["-p", STUB_POLICY_ARG],
     managedFiles: (sb) => [join(sb.ompDir, "models.yml"), join(sb.ompDir, "config.yml")],
   },
   copilot: {
@@ -130,7 +132,7 @@ const AGENT_SPECS = {
     fastModelFlag: false,
     liveWiredArgs: () => ["-p", "hi", "-s", "--no-auto-update"],
     liveSessionArgs: () => ["-p", "hi", "-s", "--no-auto-update"],
-    stubArgs: () => ["-p", "policy-check", "-s"],
+    stubArgs: () => ["-p", STUB_POLICY_ARG, "-s"],
     managedFiles: (sb) => [
       join(sb.copilotHome, "providers.json"),
       join(sb.copilotHome, "settings.json"),
@@ -143,7 +145,7 @@ const AGENT_SPECS = {
     fastModelFlag: false,
     liveWiredArgs: () => ["-z", "Say hi"],
     liveSessionArgs: () => ["-z", "Say hi"],
-    stubArgs: () => ["-z", "policy-check"],
+    stubArgs: () => ["-z", STUB_POLICY_ARG],
     managedFiles: (sb) => [
       join(sb.hermesHome, ".env"),
       join(sb.hermesHome, "config.yaml"),
@@ -158,7 +160,7 @@ const AGENT_SPECS = {
     fastModelFlag: false,
     liveWiredArgs: () => ["--print", "Say hi"],
     liveSessionArgs: () => ["--print", "Say hi"],
-    stubArgs: () => ["--print", "policy-check"],
+    stubArgs: () => ["--print", STUB_POLICY_ARG],
     managedFiles: (sb) => [
       join(sb.jouzuHome, "agent", "models.json"),
       join(sb.jouzuHome, "agent", "auth.json"),
@@ -172,11 +174,25 @@ const AGENT_SPECS = {
 // real HTTP inference requests covering every configured slot to the configured
 // baseUrl so the strict gateway audits real wire traffic.
 const STUB_AGENT_SOURCE = `import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const agentId = process.argv[2];
 const args = process.argv.slice(3);
+
+if (process.env.AIAND_TEST_METAHARNESS_CAPTURE) {
+  appendFileSync(
+    process.env.AIAND_TEST_METAHARNESS_CAPTURE,
+    JSON.stringify({
+      agentId,
+      route: process.env.AIAND_TEST_METAHARNESS_ROUTE,
+      baseUrl: process.env.AIAND_BASE_URL,
+      home: process.env.HOME,
+      userProfile: process.env.USERPROFILE,
+      args,
+    }) + "\\n",
+  );
+}
 
 function flagValue(list, names) {
   for (let i = 0; i < list.length; i += 1) {
@@ -651,6 +667,7 @@ export function createSandbox({
     ...scrubbed,
     PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`,
     HOME: home,
+    USERPROFILE: home,
     AIAND_HOME: home,
     AIAND_CONFIG_DIR: cfg,
     XDG_CONFIG_HOME: xdgConfig,
@@ -673,6 +690,7 @@ export function createSandbox({
     AIAND_CLAUDE_RELOAD_MS: "0",
     NO_COLOR: "1",
     CI: "1",
+    AIAND_TEST_METAHARNESS_CAPTURE: process.env.AIAND_TEST_METAHARNESS_CAPTURE,
   };
 
   const agentRunEnv = egressUrl
@@ -712,11 +730,32 @@ export function createSandbox({
 
 function runCommandAsync(command, args, { env, cwd, timeoutMs = 60_000 } = {}) {
   return new Promise((resolve) => {
-    const child = spawn(command, args, {
-      env,
-      cwd,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    let child;
+    if (process.platform === "win32" && command !== process.execPath && !/[\\/:]/.test(command)) {
+      const resolved = resolveWindowsCommand(command, args, env ?? process.env);
+      if (!resolved) {
+        resolve({
+          status: -1,
+          signal: null,
+          stdout: "",
+          stderr: `\nspawn ${command} ENOENT`,
+          timedOut: false,
+        });
+        return;
+      }
+      child = spawn(resolved.command, resolved.args, {
+        env: resolved.env ?? env,
+        cwd,
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsVerbatimArguments: resolved.verbatim,
+      });
+    } else {
+      child = spawn(command, args, {
+        env,
+        cwd,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    }
     let stdout = "";
     let stderr = "";
     let timedOut = false;
@@ -749,9 +788,9 @@ function runCommandAsync(command, args, { env, cwd, timeoutMs = 60_000 } = {}) {
   });
 }
 
-function runAiand(args, sb, { useAgentEnv = false, timeoutMs = 60_000 } = {}) {
+function runAiand(args, sb, { useAgentEnv = false, timeoutMs = 60_000, envOverrides = {} } = {}) {
   return runCommandAsync(process.execPath, [DIST_BIN, ...args], {
-    env: useAgentEnv ? sb.agentRunEnv : sb.env,
+    env: { ...(useAgentEnv ? sb.agentRunEnv : sb.env), ...envOverrides },
     cwd: sb.work,
     timeoutMs,
   });
@@ -775,12 +814,14 @@ async function driveWiredAndSession(spec, sb, { model, liveBinaries }) {
       ? ["--config", sb.ompNoDiscoveryConfig, ...spec.liveWiredArgs(model)]
       : spec.liveWiredArgs(model)
     : spec.stubArgs();
-  const wiredEnv =
-    spec.id === "copilot" && liveBinaries
+  const wiredEnv = {
+    ...(spec.id === "copilot" && liveBinaries
       ? { ...sb.agentRunEnv, COPILOT_OFFLINE: "true" }
       : spec.id === "opencode" && liveBinaries
         ? { ...sb.agentRunEnv, OPENCODE_DISABLE_MODELS_FETCH: "1" }
-        : sb.agentRunEnv;
+        : sb.agentRunEnv),
+    AIAND_TEST_METAHARNESS_ROUTE: "wired",
+  };
   const wiredRes = await runCommandAsync(spec.bin, wiredArgs, {
     env: wiredEnv,
     cwd: sb.work,
@@ -798,6 +839,7 @@ async function driveWiredAndSession(spec, sb, { model, liveBinaries }) {
     const sessionRes = await runAiand(["run-agent", spec.id, "--", ...sessionArgs], sb, {
       useAgentEnv: true,
       timeoutMs: liveBinaries ? 180_000 : 30_000,
+      envOverrides: { AIAND_TEST_METAHARNESS_ROUTE: "launcher" },
     });
     if (sessionRes.status !== 0) {
       return {

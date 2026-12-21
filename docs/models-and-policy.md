@@ -132,7 +132,13 @@ aiand sync --model meta/muse-spark-open
 aiand sync claude
 ```
 
-Add `--json` for a machine-readable compliance and sync report, or `--force` to bypass quit-guards when an app holds configuration in memory.
+When managed `allowedAgents` is defined, `aiand sync` checks agent membership as soon as it finds a wired agent, before picker pruning or model reconciliation. A wired agent whose id has been removed from the list is turned off automatically during a real sync—even when every model slot is otherwise verified. An empty allowlist turns off every wired agent. This automatic teardown needs neither `--yes` nor an interactive confirmation or replacement model.
+
+Automatic teardown uses the same subtractive, ownership-aware operation as `aiand <agent> off`: it removes only ai&-owned wiring and preserves unrelated user settings. `--check` and `--dry-run` instead report `would-turn-off` without changing configuration or recorded wired state. Check exits non-zero because the denied wiring is drift; dry-run retains its zero exit and reports `compliant: false`. A successful real sync reports `turned-off`.
+
+If the adapter's off guard or subtractive teardown fails, sync records and prints that agent's error, continues with other agents, and exits non-zero after a real sync with `compliant: false`. Pass `--force` to bypass the adapter's existing quit guard when an app holds configuration in memory; it does not replace ownership checks or teardown errors. Explicit `aiand <agent> off` and `aiand <agent> status` remain available while the agent is denied by `allowedAgents`.
+
+Add `--json` for a machine-readable compliance and sync report. A successful real teardown reports `turned-off`, and overall compliance can be `true` once no other failure remains.
 
 ## Reading `aiand status` vs `aiand <agent> status`
 

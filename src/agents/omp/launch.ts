@@ -1,26 +1,30 @@
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { CliError } from "../../cli/errors.js";
 import { agentHome } from "../../config.js";
 import { PRIVATE_FILE_MODE } from "../../fsutil.js";
 import { resolveDefault } from "../catalog.js";
-import { createSessionOverlay, readTextIfExists, writeKeyFile } from "../managed-file.js";
+import { asObject, createSessionOverlay, readTextIfExists, writeKeyFile } from "../managed-file.js";
+import { getAddedState } from "../snapshot.js";
 import type { SessionLaunchInput } from "../types.js";
 import { withOmpKeyExportDeny } from "./approvals.js";
 import {
   buildOmpProviderBlock,
   editOmpProviderBlock,
+  OMP_MARKER,
+  OMP_MARKER_KEY,
   OMP_PROVIDER_ID,
   type OmpProviderOwnership,
   readOmpProviderBlock,
 } from "./provider.js";
-import { type YamlValue, yamlRender } from "./yaml.js";
+import { type YamlValue, yamlDelete, yamlRender, yamlSet } from "./yaml.js";
 
 /**
  * Built-in OMP providers whose startup discovery probes external hosts without
  * credentials (including Alibaba DashScope). Disabled inside the ephemeral
  * `run-agent omp` overlay so a session aimed solely at ai& does not dial them.
  */
-const OMP_UNAUTH_DISCOVERY_PROVIDERS = [
+export const OMP_UNAUTH_DISCOVERY_PROVIDERS = [
   "alibaba-coding-plan",
   "charm-hyper",
   "commandcode",
@@ -29,7 +33,17 @@ const OMP_UNAUTH_DISCOVERY_PROVIDERS = [
   "zenmux",
 ] as const;
 
-/** The agent config dir: ~/.omp/agent/, or $PI_CODING_AGENT_DIR when set. */
+/** The stamp as a models.yml line, bare or quoted. */
+const OMP_MARKER_RE = new RegExp(
+  `^[ \\t]*["']?${OMP_MARKER_KEY}["']?[ \\t]*:[ \\t]*["']?${OMP_MARKER}["']?[ \\t]*$`,
+  "m",
+);
+
+export function ompCarriesWiring(text: string): boolean {
+  return OMP_MARKER_RE.test(text);
+}
+
+/** The agent config dir: ~/.omp/agent/, or $PI_CONFIG_DIR when set. */
 function ompAgentDir(): string {
   if (process.env.PI_CODING_AGENT_DIR) return process.env.PI_CODING_AGENT_DIR;
   return join(agentHome(), process.env.PI_CONFIG_DIR || ".omp", "agent");
@@ -55,6 +69,117 @@ export function ompModelsPath(): string {
 }
 export function ompConfigPath(): string {
   return join(ompAgentDir(), "config.yml");
+}
+
+/** Refuse to strand the old dir's key when a second omp dir is wired. */
+export async function ompEnableGuard(): Promise<void> {
+  const wired = (await getAddedState<{ modelsPath?: string }>("omp"))?.modelsPath;
+  if (!wired || resolve(wired) === resolve(ompModelsPath())) return;
+  if (!OMP_MARKER_RE.test(await readTextIfExists(wired).catch(() => ""))) return;
+  throw new CliError(`Oh My Pi is already wired through ${dirname(wired)}.`, {
+    hint: "Run aiand omp off first, then aiand omp on for the new agent dir.",
+  });
+}
+
+/** JSON-safe telemetry ownership retained by the adapter's private added-state record. */
+export type OmpTelemetryRecord = {
+  /** The startup.checkUpdate before the first managed false-policy `on`. */
+  previousCheckUpdate?: YamlValue;
+  /** The checkUpdate suppression aiand owns; absent when false predated `on`. */
+  wroteCheckUpdate?: false;
+  /** The disabledProviders sequence before the first managed false-policy `on`. */
+  previousDisabledProviders?: YamlValue[];
+  /** Shared discovery provider ids absent before `on`, hence removable by `off`. */
+  addedDisabledProviders?: string[];
+};
+
+/** Apply explicit false-policy suppression, or carry existing ownership without relaxing it. */
+export function applyOmpTelemetry(
+  text: string,
+  config: Record<string, unknown>,
+  telemetry: boolean | undefined,
+  prior: OmpTelemetryRecord | undefined,
+  providers: readonly string[],
+): { text: string; record: OmpTelemetryRecord | undefined } {
+  if (telemetry !== false) return { text, record: prior };
+
+  let previousCheckUpdate = prior?.previousCheckUpdate;
+  let wroteCheckUpdate = prior?.wroteCheckUpdate;
+  const checkUpdate = asObject(config.startup)?.checkUpdate as YamlValue | undefined;
+  if (wroteCheckUpdate === undefined) {
+    if (checkUpdate !== false) {
+      previousCheckUpdate = checkUpdate;
+      wroteCheckUpdate = false;
+    } else {
+      // Suppression that predates aiand stays the user's: off must not delete it.
+      previousCheckUpdate = undefined;
+    }
+  }
+  if (wroteCheckUpdate === false && checkUpdate !== false) {
+    text = yamlSet(text, ["startup", "checkUpdate"], false);
+  }
+
+  const disabled = config.disabledProviders;
+  if (disabled !== undefined && disabled !== null && !Array.isArray(disabled)) {
+    throw new SyntaxError("disabledProviders is not a sequence");
+  }
+  const current = (disabled as YamlValue[] | null | undefined) ?? [];
+  let previousDisabledProviders = prior?.previousDisabledProviders;
+  let addedDisabledProviders = prior?.addedDisabledProviders;
+  if (addedDisabledProviders === undefined) {
+    previousDisabledProviders = disabled == null ? undefined : [...current];
+    addedDisabledProviders = providers.filter((provider) => !current.includes(provider));
+  }
+  const merged = [...current, ...providers.filter((provider) => !current.includes(provider))];
+  if (merged.length !== current.length) text = yamlSet(text, ["disabledProviders"], merged);
+
+  const record =
+    prior === undefined && wroteCheckUpdate === undefined && addedDisabledProviders === undefined
+      ? undefined
+      : {
+          previousCheckUpdate,
+          wroteCheckUpdate,
+          previousDisabledProviders,
+          addedDisabledProviders,
+        };
+  return { text, record };
+}
+
+/** Remove only managed telemetry values whose ownership the record proves. */
+export function stripOmpTelemetry(
+  text: string,
+  config: Record<string, unknown>,
+  added: OmpTelemetryRecord | undefined,
+  notes: string[],
+): string {
+  if (added === undefined) return text;
+  const checkUpdate = asObject(config.startup)?.checkUpdate;
+  if (added.wroteCheckUpdate === false) {
+    if (checkUpdate === false) {
+      text =
+        added.previousCheckUpdate !== undefined
+          ? yamlSet(text, ["startup", "checkUpdate"], added.previousCheckUpdate)
+          : yamlDelete(text, ["startup", "checkUpdate"]);
+    } else if (checkUpdate !== undefined) {
+      notes.push("left startup.checkUpdate because you edited it");
+    }
+  }
+
+  if (added.addedDisabledProviders === undefined) return text;
+  const disabled = config.disabledProviders;
+  if (disabled === undefined || disabled === null) return text;
+  if (!Array.isArray(disabled)) {
+    notes.push("left disabledProviders because you edited it");
+    return text;
+  }
+  const owned = new Set(added.addedDisabledProviders);
+  const remaining = (disabled as YamlValue[]).filter(
+    (provider) => !(typeof provider === "string" && owned.has(provider)),
+  );
+  if (remaining.length === disabled.length) return text;
+  return remaining.length === 0 && added.previousDisabledProviders === undefined
+    ? yamlDelete(text, ["disabledProviders"])
+    : yamlSet(text, ["disabledProviders"], remaining);
 }
 
 /**

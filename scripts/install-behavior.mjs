@@ -5,6 +5,7 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  appendFileSync,
   chmodSync,
   copyFileSync,
   existsSync,
@@ -23,6 +24,16 @@ import { gzipSync } from "node:zlib";
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const PWSH_SMOKE_TIMEOUT_MS = 60_000;
+
+// The installer job's next step downloads the pinned Hermes install.ps1.
+// Give that direct curl bounds for transient rate limits without changing the
+// runner's real home; GitHub applies CURL_HOME only to subsequent steps.
+if (process.env.GITHUB_ENV && process.env.RUNNER_TEMP) {
+  const curlHome = mkdtempSync(join(process.env.RUNNER_TEMP, "aiand-curl-home-"));
+  writeFileSync(join(curlHome, ".curlrc"), "retry = 5\nretry-delay = 2\nretry-all-errors\n");
+  appendFileSync(process.env.GITHUB_ENV, `CURL_HOME=${curlHome}\n`);
+}
+
 // What the installers stamp to mark a checkout and a launcher as their own.
 const OWNERSHIP_MARKER = ".aiand-installer-owned";
 const LAUNCHER_HEADER = "aiand launcher";

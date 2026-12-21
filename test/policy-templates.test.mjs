@@ -50,6 +50,23 @@ test("the template table names every reader setting with the reader's shape", ()
   );
 });
 
+test("deployable policy examples keep the agent list understood before Sakana", () => {
+  assert.deepEqual(EXAMPLES.allowedAgents, [
+    "opencode",
+    "claude",
+    "codex",
+    "pi",
+    "omp",
+    "copilot",
+    "copilot-app",
+    "hermes",
+    "jouzu",
+  ]);
+  for (const locale of ["en-US", "ja-JP"]) {
+    assert.match(read(`windows/${locale}/aiand.adml`), /\bsakana\b/);
+  }
+});
+
 // --- Windows: ADMX, ADML, and what Group Policy writes ------------------------
 
 const admx = parseXml(read("windows/aiand.admx"));
@@ -297,8 +314,19 @@ test("the Intune profile ingests this ADMX and sets each policy by its CSP path"
 
 async function readThroughManagedPreferences(settings) {
   return readMacOSPolicy({
-    fileSystem: { lstat: () => ({ isFile: () => true, uid: 0 }) },
-    run: async () => ({ code: 0, stdout: JSON.stringify(settings) }),
+    userInfo: () => ({ username: "alice" }),
+    fileSystem: {
+      lstat: (path) => {
+        if (path !== MACOS_POLICY_PATH) {
+          throw Object.assign(new Error("not found"), { code: "ENOENT" });
+        }
+        return { isFile: () => true, uid: 0 };
+      },
+    },
+    run: async (_command, args) => {
+      assert.equal(args.at(-1), MACOS_POLICY_PATH);
+      return { code: 0, stdout: JSON.stringify(settings) };
+    },
   });
 }
 

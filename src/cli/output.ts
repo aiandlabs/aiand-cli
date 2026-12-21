@@ -455,7 +455,7 @@ export function table<T>(rows: T[], columns: Column<T>[]): void {
 }
 
 export function fields(pairs: [string, CellValue][]): void {
-  const keyWidth = Math.max(...pairs.map(([k]) => k.length));
+  const keyWidth = Math.max(...pairs.map(([k]) => width(k)));
   for (const [k, v] of pairs) {
     out(`${style.dim(pad(k, keyWidth, "left"))}  ${renderCell(v)}`);
   }

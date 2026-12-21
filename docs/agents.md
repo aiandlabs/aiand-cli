@@ -15,7 +15,8 @@ Every agent takes the same commands:
 | `aiand run-agent <agent>` | Use ai& for one session and write nothing to the agent's config |
 | `aiand restore <agent> --force` | Put the agent's config back byte for byte as it was before aiand first touched it |
 
-Three agents do not fit the table. The GitHub Copilot app is a desktop app with
+Four agents differ. [Sakana Code](#sakana-code) runs one session at a time.
+It needs no permanent setup. The GitHub Copilot app is a desktop app with
 no session launch, so `aiand run-agent copilot-app` does not apply: it stops
 with "GitHub Copilot app does not support session launches", and
 `aiand copilot-app on` is the only way to wire it. Jouzu has no session launch
@@ -43,8 +44,8 @@ turn them off).
   afterwards too. A plain `jouzu` has ai& available afterwards, but starts on
   its own last-used or project model when it has one; `aiand jouzu` starts on
   the ai& model. That is the difference from `aiand run-agent <agent>`,
-  which changes nothing. `aiand claude` is the exception: it runs one session,
-  the same as `aiand run-agent claude`, and wires nothing.
+  which changes nothing. `aiand claude` and `aiand sakana` open a single
+  session, just like `aiand run-agent`.
 - Everything after the agent name goes to the agent as typed, such as
   `aiand claude -p "explain this repo"`. Put aiand's own flags before the agent
   name (`aiand --profile work codex`), and put `--` before an argument aiand
@@ -80,8 +81,9 @@ The agent CLIs are the vendors' own. Their install commands and docs:
 [Oh My Pi](https://omp.sh),
 [GitHub Copilot CLI](https://docs.github.com/en/copilot/get-started/cli-quickstart),
 the [GitHub Copilot app](https://github.com/features/ai/github-app),
-[Hermes Agent](https://hermes-agent.nousresearch.com/docs/) (Nous Research) and
-[Jouzu](https://github.com/shisa-ai/jouzu) (Shisa AI).
+[Hermes Agent](https://hermes-agent.nousresearch.com/docs/) (Nous Research),
+[Jouzu](https://github.com/shisa-ai/jouzu) (Shisa AI) and
+[Sakana Code](https://sakana.ai/code/).
 
 ## OpenCode
 
@@ -205,6 +207,14 @@ What else `on` changes:
   may keep its built-in window for model ids it recognizes as Claude models;
   see its
   [context override rules](https://code.claude.com/docs/en/model-config#which-ids-claude_code_max_context_tokens-applies-to).
+  For a window above 200k, Claude Code notes at start that
+  `CLAUDE_CODE_DISABLE_1M_CONTEXT` is set but its 200K limit isn't enforced;
+  that is expected, since the catalog window applies instead.
+- **Skill list.** `SLASH_COMMAND_TOOL_CHAR_BUDGET=30000` gives Claude Code's
+  skill list the room it gives Anthropic's own 1M models. Otherwise Claude
+  Code sizes the list at 1% of the context window (6,000 characters at 200k),
+  and past that lists your skills by name only, without the descriptions it
+  uses to pick them.
 - **Attribution header.** It is turned off, since ai& would otherwise pass it
   to the model as prompt text.
 - **`/model`.** It lists every ai& model. Claude Code only discovers gateway
@@ -259,18 +269,26 @@ dotfiles repo. Claude Code passes it to every command and hook it runs, as it
 does every `env` value.
 
 A project's `.claude/settings.json` or `.claude/settings.local.json` can set
-`env.ANTHROPIC_BASE_URL`, replacing the user-scope endpoint while retaining the
-ai& session key from permanent wiring. `aiand claude on` refuses that state
-before snapshotting or writing user settings. It checks both project files from
+`env.ANTHROPIC_BASE_URL`, replacing the configured endpoint while retaining the
+ai& session key. `aiand claude on`, `aiand claude`, and `aiand run-agent claude`
+all refuse that state. Permanent wiring refuses before snapshotting or writing
+user settings; both session-launch commands refuse before creating the
+key-bearing overlay or starting Claude Code. They check both project files from
 the current directory through the nearest Git root (a `.git` directory or file),
-inclusive; outside Git, it checks only the current directory. Malformed project
+inclusive; outside Git, they check only the current directory. Malformed project
 settings are also refused, so the check fails closed. Remove the
-`env.ANTHROPIC_BASE_URL` override before permanent wiring.
+`env.ANTHROPIC_BASE_URL` override before wiring or launching.
 
-`aiand run-agent claude` is the safer way to use such a repository without
-editing its project files: its inline session settings outrank project files and
-leave permanent user settings alone. Use `aiand claude on --force` only when you
-trust the project endpoint with your ai& session key.
+The same three commands refuse a non-empty project `apiKeyHelper` string or a
+project `hooks` object with at least one own property: either can execute
+repository-controlled code with your ai& session key. An absent or empty-string
+`apiKeyHelper`, and `hooks: {}`, remain allowed. Remove the offending project
+setting before wiring or launching.
+
+Use `aiand claude on --force` only for deliberate permanent wiring when you
+trust both the project endpoint and any repository-controlled helpers or hooks
+with your ai& session key. This bypass applies only to permanent wiring; neither
+session-launch command has a force bypass.
 
 `off` removes what aiand wrote and hands back a `model` it set aside, so Claude
 Code uses your own sign-in and Anthropic's models again.
@@ -342,6 +360,23 @@ other providers and credentials are untouched. A `defaultModel` ai& cannot
 serve is set aside until `off`; one it can serve is kept. Pass
 `--model <id>` to switch, or `--model native` to leave Pi's own default.
 
+Pi reads project configuration only from the current working directory's
+`.pi/`, never from parent directories. That configuration could expose the ai&
+session key to repository-controlled code, so `aiand pi on`, bare `aiand pi`,
+and `aiand run-agent pi` refuse every `.pi/settings.json` key except
+`sessionDir`, malformed or non-object settings, and the presence of
+`.pi/extensions`, `.pi/skills`, `.pi/prompts`, `.pi/themes`, `.pi/SYSTEM.md`,
+or `.pi/APPEND_SYSTEM.md`. A missing `.pi/`, absent or empty settings, settings
+containing only `sessionDir`, and unrelated entries such as `.pi/.gitkeep`
+remain allowed. A fresh bare open refuses before snapshotting or writing
+persistent Pi config; an already-wired bare open refuses before starting Pi;
+and a one-session launch refuses before creating the key-bearing overlay.
+
+Use `aiand pi on --force` only for deliberate permanent wiring when you trust
+the project configuration with your ai& session key. That exception does not
+apply to bare `aiand pi` or `aiand run-agent pi`: neither session-launch path
+has a force or approval bypass.
+
 Persistent `on` wiring and Launcher overlays also register aiand's packaged Pi
 extension in `settings.json`'s top-level `extensions` array. Its `tool_call`
 handler denies direct Bash tool invocations of `aiand`, `aiand.cmd`, or
@@ -360,9 +395,13 @@ publish stays hidden. Pi's own default is medium. When medium is not in the
 model's list, Pi moves up to the next level it does publish. On
 `google/gemma-4-31b-it` that level is high.
 
-`on` and `aiand run-agent pi` also set `enableInstallTelemetry: false`, so Pi
-does not report installs and upgrades to pi.dev; a value of your own is left
-as it is, and `off` removes only the `false` it wrote.
+`on` also sets `enableInstallTelemetry: false`, so Pi does not report installs
+and upgrades to pi.dev; a value of your own is left as it is, and `off` removes
+only the `false` it wrote. `aiand run-agent pi` always writes
+`enableInstallTelemetry: false` into its temporary session overlay. It does not
+modify `~/.pi/agent/settings.json` or inherit `enableInstallTelemetry` from it.
+If `PI_CODING_AGENT_SESSION_DIR` is unset or empty, the launcher reads Pi's user
+settings and the project's `.pi/settings.json` to resolve `sessionDir`.
 
 Pi's config root moves wholesale with `PI_CODING_AGENT_DIR`.
 
@@ -438,17 +477,40 @@ The desktop app takes the same wiring through its own provider store, and
 nothing else. `aiand copilot-app on` writes an `aiand-`-prefixed provider row
 and one model row per catalog model into `~/.copilot/data.db` (or
 `$COPILOT_HOME/data.db`); the app has to have created that database, so open it
-once first. The app still requires GitHub sign-in even when a BYOK chat uses
-ai&.
+once first.
 
-`aiand copilot-app on --model <id>` is advisory only: it neither persists a
-default nor pins the app's requests to that model. The app keeps its own
-provider/model pick per session, so you must select the ai& model in its model
-menu. This per-session selection is the exception to aiand's chosen-model
-request guarantee. Requests from sessions left on GitHub Copilot or another
-provider continue to that provider and model rather than ai&. aiand therefore
-cannot promise that every desktop-app request, including auxiliary/background
-traffic, uses one chosen ai& model.
+The app needs a GitHub account with Copilot access, even when every request
+goes to ai&: without it, the app stops at "You need an active GitHub Copilot
+subscription" and will not start a session. Copilot Free is enough: turn it on
+at <https://github.com/settings/copilot>, then reopen the app. `on` and `status`
+read the access the app cached for each signed-in account (github.com and
+GitHub Enterprise Server) when it last ran, and say when one has none or when
+no account is signed in. Copilot Free is not offered on GitHub Enterprise
+Server, so an account there without access is told to ask its administrator
+for a seat; they never read the app's tokens and make no network
+call. The app picks an account for each project, so when only some accounts
+lack access, only projects using one of them are affected.
+
+`on` makes the ai& model (the profile default, or `--model <id>`) the one the
+app's new sessions start on, by setting the app's selected model in the same
+transaction as the provider rows; `status` shows it. Sessions you already have
+keep their own model, and you can still pick another provider or model in any
+session. `off` puts back the model the app had selected before `on`, unless you
+picked another provider's model since, in which case it leaves yours and says
+so. An ai& model you picked since cannot stay, since its provider goes with
+`off`: `off` replaces it with the earlier pick and says so. When the earlier
+pick named a provider the app no longer has, `off` lets the app fall back to
+its own default.
+`--model native` leaves the app's selection alone. An older app with no
+selected-model store starts new sessions on Copilot Fusion (GitHub's own
+model): `on` says so, and you pick the ai& model in the app's model menu before
+you send.
+
+The app keeps its provider and model pick per session, which makes it the
+exception to aiand's chosen-model request guarantee. Requests from a session
+you switch to GitHub Copilot or another provider go to that provider and model
+rather than ai&, so aiand cannot promise that every desktop-app request,
+including auxiliary or background traffic, uses one chosen ai& model.
 
 Quit the app before `on` or `off`, since it rewrites the database as it exits
 and would clobber the change; `--force` goes ahead anyway. The app is a GUI, so
@@ -557,3 +619,64 @@ Jouzu's sessions and state, so a one-session overlay would hide your history.
 Jouzu is third-party software that ai& does not control. ai&'s data residency
 and retention commitments cover only the data our API receives, not what Jouzu
 itself stores, sends or does on your machine.
+
+## Sakana Code
+
+Install the [Sakana Code CLI](https://sakana.ai/code/) on macOS or Linux.
+Make sure `sakana` is on your PATH. A personal install in `~/.local/bin`
+works. When you launch from home, aiand skips tool directories inside Git
+checkouts under your home directory. Sign in to ai&.
+
+```bash
+aiand sakana
+aiand sakana --model <id>
+aiand sakana exec "Explain this project"
+aiand sakana resume --last
+```
+
+Open `/model` to choose from your organization's tool-calling models.
+As with every other agent, models without tool calling are not listed.
+For models with reasoning levels, the first option is the published default.
+aiand applies your device's `allowedModels` policy to the list at launch and
+checks each request against that list. Restart the session to refresh it.
+If you see only Sakana's built-in choices, reopen the picker after the list loads.
+
+`aiand sakana` and `aiand run-agent sakana` use a temporary `SAKANA_HOME`.
+Your provider and saved model stay unchanged. There is no permanent `on`
+setting. Background updates and provider web search are off. Run
+`sakana update` separately. Sakana keeps transcripts in the workspace and
+session names in its normal index. Resume through aiand with the same
+profile or environment key, endpoint, directory and permission flags.
+Plain `sakana resume` uses your usual provider.
+
+Keep `sessions.db` and `trusted_repos.json` inside your Sakana home. Links
+within that directory work. To move both files elsewhere, set `SAKANA_HOME`
+to the directory that holds them. If `skills` links to a shared directory,
+aiand copies each `<name>/SKILL.md` into the session. It skips nested links
+and other files. Changes to the copies last only until you exit.
+
+For an external editor, use a program name or an absolute path with simple
+flags, such as `code --wait`. aiand ignores editor commands that refer to
+project tools, relative paths or shell expressions.
+
+Use `aiand sakana -- --help` or `aiand sakana -- --version` for Sakana's
+own help or version without signing in. Keep `SAKANA_HOME`, its session files,
+its `skills` directory and your temporary directory outside Git repositories.
+This includes the targets of symbolic links. For a custom temporary directory,
+use its real path. If the path goes through a custom link, aiand uses the
+system temporary directory for the session. If a new home would
+be created inside a repository, Sakana uses temporary storage and forgets
+session names and project trust on exit. An existing home inside a repository
+blocks launch. The session omits tool and middleware manifest lists.
+Your original `config.toml` stays unchanged.
+
+After `aiand login`, run `aiand sakana` directly. You can also set
+`AIAND_API_KEY`. Your ai& key stays in aiand. Sakana connects to aiand on
+`127.0.0.1` with a temporary token. Helpers such as Git and editors can inherit
+that token and use the session while it is open. When Sakana exits, aiand
+closes the connection and the token stops working. Each request, including
+images, can be up to 64 MiB.
+
+Use only tools and projects you trust. Sakana's `exec` and `-p` skip the
+interactive project trust prompt. On macOS, Sakana's `/login` and `/logout`
+change your usual Keychain entry.

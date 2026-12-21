@@ -73,6 +73,8 @@ export type AgentStatusResult = {
   slots?: ModelSlots["slots"];
   /** A slot holding a model the user did not choose. */
   warnings?: string[];
+  /** The probe's own notes: a known reason the wired agent still cannot work. */
+  notes?: string[];
   /** Online compliance verification against the org's allowed catalog and managed policy. */
   compliance?: AgentCompliance;
 };
@@ -175,7 +177,7 @@ export function assertAgentAllowedByPolicy(adapter: AgentAdapter, policy: Loaded
 
 export function assertModelAllowedByPolicy(policy: LoadedPolicy, model: string): void {
   const allowedModels = policy.settings.allowedModels;
-  if (allowedModels === undefined || allowedModels.includes(model)) return;
+  if (allowedModels === undefined || (model !== "native" && allowedModels.includes(model))) return;
   throw new CliError(
     `Managed policy "${policy.sources.allowedModels}" does not allow model "${model}" to be written.`,
   );
@@ -203,16 +205,20 @@ export async function agentOn(
 
   // Launcher-only adapters have no persistent wiring to turn on.
   if (adapter.launcherOnly) {
-    throw new CliError(`${adapter.label} runs on ai& per session only.`, {
-      hint: `Use: aiand run-agent ${adapter.id}`,
-    });
+    throw new CliError(
+      msg(
+        `${adapter.label} runs on ai& per session only.`,
+        `${adapter.label} はセッションごとに ai& で起動します。`,
+      ),
+      {
+        hint: msg(`Run \`aiand ${adapter.id}\`.`, `\`aiand ${adapter.id}\` を実行してください。`),
+      },
+    );
   }
 
   if (opts.fastModel !== undefined) assertFastModelFlag(adapter);
 
-  if (opts.model !== undefined && opts.model !== "native") {
-    assertModelAllowedByPolicy(policy, opts.model);
-  }
+  if (opts.model !== undefined) assertModelAllowedByPolicy(policy, opts.model);
   if (opts.fastModel !== undefined) assertModelAllowedByPolicy(policy, opts.fastModel);
 
   // Detect before resolving a session: a missing binary exits 127 with an
@@ -262,7 +268,7 @@ export async function agentOn(
     }
     model = resolveDefault(catalog, profile.model);
   }
-  if (model !== "native") assertModelAllowedByPolicy(policy, model);
+  assertModelAllowedByPolicy(policy, model);
   if (opts.fastModel !== undefined) {
     validateAllowedCatalogModel(servedCatalog, opts.fastModel, "--fast-model");
   }
@@ -291,6 +297,7 @@ export async function agentOn(
       profileName: profile.name,
       catalog,
       baseUrl: profile.apiUrl,
+      telemetry: policy.settings.telemetry,
     });
     await recordWired(adapter.id, profile.name, normalizeBaseUrl(profile.apiUrl));
     // The wired model warns when it is text-only and can't take images. A
@@ -399,5 +406,6 @@ export async function agentStatus(adapter: AgentAdapter): Promise<AgentStatusRes
     model: probe.model,
     ...(probe.changedOutsideAiand ? { baseUrl: redactUrl(probe.changedOutsideAiand.baseUrl) } : {}),
     ...(slots ? { slots: slots.slots, warnings: slots.warnings } : {}),
+    ...(probe.warnings?.length ? { notes: probe.warnings } : {}),
   };
 }

@@ -8,9 +8,10 @@ import { PAC_FUNCTIONS } from "./pac-functions.js";
  * How far a proxy is trusted with the user's sign-in. `full`: one the user or
  * an administrator named (settings, policy, a configured PAC); it may get the
  * explicit username and password as well as integrated sign-in. `intranet`:
- * named by a PAC that WPAD found, but inside the machine's own domain or a
- * private address; integrated sign-in only. `none`: named by WPAD and outside
- * that; no sign-in at all. Absent means `full`, for routes built by hand.
+ * named by an authenticated HTTPS PAC that WPAD found, and inside the
+ * machine's own domain or a private address; integrated sign-in only. `none`:
+ * named by an unauthenticated HTTP WPAD PAC, or outside those limits for an
+ * HTTPS WPAD PAC; no sign-in at all. Absent means `full`, for routes built by hand.
  */
 export type Trust = "full" | "intranet" | "none";
 

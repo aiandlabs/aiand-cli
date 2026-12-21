@@ -16,6 +16,7 @@ import { join } from "node:path";
 import test, { after, before } from "node:test";
 import { pathToFileURL } from "node:url";
 import { bridgeRelaunchPlan, wantsSystemProxy } from "../dist/cli/proxy.js";
+import { discoveryKey } from "../dist/net/discovery-cache.js";
 import { startBridge } from "../dist/net/forwarder.js";
 import { systemCurl } from "../dist/net/proxy-auth.js";
 import { loadPac, ProxyResolver } from "../dist/net/resolver.js";
@@ -438,7 +439,7 @@ function probeRogue(extraHeader) {
   }
 });
 
-test("WPAD (lookup mocked) finds a PAC served locally; its proxies are trusted only inside the domain", async () => {
+test("HTTP WPAD gives every PAC proxy trust none, including intranet names and private addresses", async () => {
   pacScripts.set(
     "/wpad.dat",
     `function FindProxyForURL(url, host) {
@@ -465,7 +466,7 @@ test("WPAD (lookup mocked) finds a PAC served locally; its proxies are trusted o
     assert.equal(await resolver.prepare(), true);
     assert.equal(resolver.pacUrl, "http://wpad.corp.example/wpad.dat");
     assert.deepEqual(await resolver.routes(new URL("https://api.aiand.com/")), [
-      { kind: "proxy", host: "proxy.corp.example", port: 8080, trust: "intranet" },
+      { kind: "proxy", host: "proxy.corp.example", port: 8080, trust: "none" },
       { kind: "direct" },
     ]);
     assert.deepEqual(await resolver.routes(new URL("http://intranet/")), [{ kind: "direct" }]);
@@ -474,14 +475,87 @@ test("WPAD (lookup mocked) finds a PAC served locally; its proxies are trusted o
     ]);
     assert.deepEqual(await resolver.routes(new URL("https://ip.example/")), [
       { kind: "proxy", host: "203.0.113.9", port: 8080, trust: "none" },
-      { kind: "proxy", host: "10.0.0.9", port: 8080, trust: "intranet" },
-      { kind: "proxy", host: "bare", port: 3128, trust: "intranet" },
+      { kind: "proxy", host: "10.0.0.9", port: 8080, trust: "none" },
+      { kind: "proxy", host: "bare", port: 3128, trust: "none" },
     ]);
     assert.deepEqual(lookups.slice(0, 2), ["wpad.eng.corp.example", "wpad.corp.example"]);
     assert.ok(lookups.includes("intranet.corp.example"));
     assert.equal(resolver.state.myIp, "10.0.0.2");
   } finally {
     resolver.close();
+  }
+});
+
+test("HTTPS WPAD keeps limited intranet trust and a configured PAC stays fully trusted", async () => {
+  const pacSource = `function FindProxyForURL() {
+    return "PROXY proxy.corp.example:8080; PROXY 10.0.0.9:3128; PROXY bare:3128; PROXY far.example:3128; PROXY 203.0.113.9:3128";
+  }`;
+  const deps = {
+    loadPac: async () => pacSource,
+    resolve: async () => "10.0.0.1",
+    localAddress: async () => "10.0.0.2",
+    now: () => 0,
+  };
+  const wpad = new ProxyResolver(
+    {
+      source: "test",
+      autoDetect: true,
+      wpadDomains: ["corp.example"],
+      wpadDhcp: ["https://wpad.corp.example/wpad.dat"],
+    },
+    deps,
+  );
+  const configured = new ProxyResolver(
+    { source: "test", autoDetect: false, pacUrl: "http://pac.example/p.pac" },
+    deps,
+  );
+  try {
+    assert.equal(await wpad.prepare(), true);
+    assert.deepEqual(await wpad.routes(new URL("https://api.aiand.com/")), [
+      { kind: "proxy", host: "proxy.corp.example", port: 8080, trust: "intranet" },
+      { kind: "proxy", host: "10.0.0.9", port: 3128, trust: "intranet" },
+      { kind: "proxy", host: "bare", port: 3128, trust: "intranet" },
+      { kind: "proxy", host: "far.example", port: 3128, trust: "none" },
+      { kind: "proxy", host: "203.0.113.9", port: 3128, trust: "none" },
+    ]);
+    assert.equal(await configured.prepare(), true);
+    assert.deepEqual(await configured.routes(new URL("https://api.aiand.com/")), [
+      { kind: "proxy", host: "proxy.corp.example", port: 8080, trust: "full" },
+      { kind: "proxy", host: "10.0.0.9", port: 3128, trust: "full" },
+      { kind: "proxy", host: "bare", port: 3128, trust: "full" },
+      { kind: "proxy", host: "far.example", port: 3128, trust: "full" },
+      { kind: "proxy", host: "203.0.113.9", port: 3128, trust: "full" },
+    ]);
+  } finally {
+    wpad.close();
+    configured.close();
+  }
+
+  for (const pacUrl of [null, "http://["]) {
+    const restored = new ProxyResolver(
+      { source: "test", autoDetect: true, wpadDomains: ["corp.example"] },
+      deps,
+    );
+    try {
+      assert.equal(
+        restored.restore({
+          pacUrl,
+          pacSource:
+            'function FindProxyForURL() { return "PROXY proxy.corp.example:8080; PROXY 10.0.0.9:3128; PROXY bare:3128"; }',
+          fromWpad: true,
+          myIp: "10.0.0.2",
+          pacFailure: null,
+        }),
+        true,
+      );
+      assert.deepEqual(await restored.routes(new URL("https://api.aiand.com/")), [
+        { kind: "proxy", host: "proxy.corp.example", port: 8080, trust: "none" },
+        { kind: "proxy", host: "10.0.0.9", port: 3128, trust: "none" },
+        { kind: "proxy", host: "bare", port: 3128, trust: "none" },
+      ]);
+    } finally {
+      restored.close();
+    }
   }
 });
 
@@ -734,6 +808,43 @@ test("a PAC the settings name is fetched again on each command, and the cache ke
     assert.equal(pacHits.filter((url) => url === "/cached.pac").length, hits + 1);
     const cached = readFileSync(join(home, "config", "proxy-discovery.json"), "utf8");
     assert.doesNotMatch(cached, /correct horse|alice/);
+  } finally {
+    await proxy.close();
+  }
+});
+
+test("models --json accepts cached HTTP WPAD state and keeps the loopback gateway direct", async () => {
+  const proxy = await startAuthProxy({ schemes: ["Negotiate", "NTLM"] });
+  const home = mkdtempSync(join(root, "home-"));
+  mkdirSync(join(home, "config"), { recursive: true });
+  writeConfigMarker(join(home, "config"));
+  const pacUrl = `${pacOrigin}/cached-http-wpad.pac`;
+  const env = { AIAND_PROXY_PAC: "auto", AIAND_DEBUG: "1" };
+  writeFileSync(
+    join(home, "config", "proxy-discovery.json"),
+    JSON.stringify({
+      key: discoveryKey(env, process.platform),
+      at: Date.now(),
+      config: { source: "AIAND_PROXY_PAC", autoDetect: true },
+      state: {
+        pacUrl,
+        pacSource: `function FindProxyForURL() { return "PROXY 127.0.0.1:${proxy.port}"; }`,
+        fromWpad: true,
+        myIp: "127.0.0.1",
+        pacFailure: null,
+      },
+    }),
+  );
+  try {
+    const result = await runCli(env, undefined, home);
+    assert.equal(result.code, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), { version: 1, models: [] });
+    assert.match(result.stderr, /using the proxy settings read in the last few minutes/);
+    assert.ok(result.stderr.includes(`PAC ${pacUrl}`), result.stderr);
+    assert.match(result.stderr, new RegExp(`127\\.0\\.0\\.1:${apiPort}: DIRECT`));
+    assert.deepEqual(proxy.requests, []);
+    assert.deepEqual(proxy.tunnels, []);
+    assert.deepEqual(proxy.signIns, []);
   } finally {
     await proxy.close();
   }

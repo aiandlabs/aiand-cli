@@ -16,7 +16,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { hostname, tmpdir } from "node:os";
-import { join, relative, win32 } from "node:path";
+import { dirname, join, relative, win32 } from "node:path";
 import test, { after, before, describe } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -31,6 +31,7 @@ import {
 } from "../dist/filelock.js";
 import {
   configDir,
+  decodeWindowsToolOutput,
   makePrivateTempDir,
   ownerRestrictionFailedFor,
   PRIVATE_FILE_MODE,
@@ -52,6 +53,19 @@ after(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+function symlinkOrSkip(t, target, path, type) {
+  try {
+    symlinkSync(target, path, type);
+    return true;
+  } catch (error) {
+    if (process.platform === "win32" && (error.code === "EPERM" || error.code === "EACCES")) {
+      t.skip("creating a symlink requires a privilege on Windows");
+      return false;
+    }
+    throw error;
+  }
+}
+
 describe("writeFileAtomic", () => {
   test("a file where a directory belongs is a CliError, not a raw errno", async () => {
     const sandbox = mkdtempSync(join(dir, "squat-"));
@@ -67,12 +81,12 @@ describe("writeFileAtomic", () => {
     assert.equal(readFileSync(blocker, "utf8"), "in the way\n");
   });
 
-  test("writes through a symlink instead of replacing the link", async () => {
+  test("writes through a symlink instead of replacing the link", async (t) => {
     const sandbox = mkdtempSync(join(dir, "link-"));
     const real = join(sandbox, "real.json");
     const link = join(sandbox, "link.json");
     writeFileSync(real, '{"old":true}\n');
-    symlinkSync(real, link);
+    if (!symlinkOrSkip(t, real, link, "file")) return;
 
     const next = '{"new":true}\n';
     await writeFileAtomic(link, next, { mode: 0o600 });
@@ -102,17 +116,60 @@ describe("writeFileAtomic", () => {
     );
   });
 
-  test("writes through a relative symlink", async () => {
+  test("writes through a relative symlink", async (t) => {
     const sandbox = mkdtempSync(join(dir, "rel-"));
     const real = join(sandbox, "real.json");
     const link = join(sandbox, "link.json");
     writeFileSync(real, '{"old":true}\n');
-    symlinkSync("real.json", link);
+    if (!symlinkOrSkip(t, "real.json", link, "file")) return;
 
     const next = '{"new":true}\n';
     await writeFileAtomic(link, next, { mode: 0o600 });
     assert.equal(lstatSync(link).isSymbolicLink(), true);
     assert.equal(readFileSync(real, "utf8"), next);
+  });
+
+  test("refuses file and parent-directory symlinks from outside configDir into the credential store", async (t) => {
+    mkdirSync(configDir(), { recursive: true });
+    for (const shape of ["file", "parent-directory"]) {
+      const sandbox = mkdtempSync(join(dir, `credential-link-${shape}-`));
+      const credential = join(configDir(), `credentials-${shape}.json`);
+      const before = `{"sentinel":"keep ${shape} credential bytes"}\n`;
+      writeFileSync(credential, before);
+      const requested =
+        shape === "file"
+          ? join(sandbox, "opencode.json")
+          : join(sandbox, "linked-parent", `credentials-${shape}.json`);
+      const link = shape === "file" ? requested : dirname(requested);
+      if (
+        !symlinkOrSkip(
+          t,
+          shape === "file" ? credential : configDir(),
+          link,
+          shape === "file" ? "file" : "dir",
+        )
+      ) {
+        return;
+      }
+
+      await assert.rejects(
+        () => writeFileAtomic(requested, '{"overwritten":true}\n'),
+        (error) => {
+          assert.equal(error.name, "CliError");
+          assert.ok(error.message.includes(requested), error.message);
+          assert.match(error.message, /link resolves into aiand's credential directory/);
+          assert.ok(!error.message.includes(before), "the refusal does not print file contents");
+          return true;
+        },
+      );
+      assert.equal(lstatSync(link).isSymbolicLink(), true);
+      assert.equal(readFileSync(credential, "utf8"), before);
+      assert.deepEqual(
+        readdirSync(configDir()).filter((name) => name.endsWith(".tmp")),
+        [],
+        `${shape}: no temporary file was created`,
+      );
+    }
   });
 
   test("does not chmod third-party parent directories", async () => {
@@ -159,28 +216,23 @@ describe("writeFileAtomic", () => {
     assert.equal(readFileSync(target, "utf8"), '{"ok":true}\n');
   });
 
-  test("does not chmod symlinked-outside parent directories under configDir", async () => {
-    if (process.platform === "win32") return;
+  test("does not chmod symlinked-outside parent directories under configDir", async (t) => {
     const cfgRoot = configDir();
     mkdirSync(cfgRoot, { recursive: true });
     const outside = mkdtempSync(join(dir, "outside-"));
     chmodSync(outside, 0o755);
     const linkPath = join(cfgRoot, "outside-link");
-    try {
-      symlinkSync(outside, linkPath);
-    } catch {
-      return;
-    }
+    if (!symlinkOrSkip(t, outside, linkPath, "dir")) return;
     const target = join(linkPath, "nested", "config.json");
     await writeFileAtomic(target, '{"ok":true}\n', { mode: 0o600 });
     assertMode(outside, 0o755);
     assert.equal(readFileSync(target, "utf8"), '{"ok":true}\n');
   });
 
-  test("replaces a broken symlink with a regular file", async () => {
+  test("replaces a broken symlink with a regular file", async (t) => {
     const sandbox = mkdtempSync(join(dir, "broken-"));
     const link = join(sandbox, "link.json");
-    symlinkSync(join(sandbox, "missing.json"), link);
+    if (!symlinkOrSkip(t, join(sandbox, "missing.json"), link, "file")) return;
 
     const next = '{"new":true}\n';
     await writeFileAtomic(link, next, { mode: 0o600 });
@@ -502,7 +554,7 @@ describe("withFileLock", () => {
     test("reg.exe comes from System32 under SystemRoot via windowsSystemTool", async () => {
       const seen = async (root) => {
         let ran = "";
-        await withEnv({ SystemRoot: root, SYSTEMROOT: undefined }, () => {
+        await withEnv({ SystemRoot: root }, () => {
           machineIdentity({
             platform: "win32",
             run: (file) => {
@@ -620,9 +672,7 @@ describe("withFileLock", () => {
     assert.equal(existsSync(`${lock}.steal`), false);
   });
 
-  test("a lock that vanishes between the open and the read is retried, never judged stale", {
-    skip: process.platform === "win32" && "creating a symlink needs a privilege on Windows",
-  }, async () => {
+  test("a lock that vanishes between the open and the read is retried, never judged stale", async (t) => {
     // A dangling symlink answers the exclusive open with EEXIST and every read
     // with ENOENT, which is what a lock released mid-check looks like. The
     // waiter removes the link itself, since aiand never makes one, and must
@@ -630,7 +680,7 @@ describe("withFileLock", () => {
     const lock = join(dir, "locks", "vanished");
     const nowhere = join(dir, "nowhere");
     mkdirSync(join(dir, "locks"), { recursive: true });
-    symlinkSync(nowhere, lock);
+    if (!symlinkOrSkip(t, nowhere, lock, "file")) return;
     const pending = withFileLock(lock, async () => "ran");
     await new Promise((resolve) => setTimeout(resolve, 100));
     rmSync(lock, { force: true });
@@ -737,6 +787,48 @@ describe("withFileLock", () => {
   });
 });
 
+describe("decodeWindowsToolOutput", () => {
+  test("decodes CP932 whoami and icacls bytes split inside multibyte characters", () => {
+    // CP932: "host\田中太郎","S-1-5-21-111-222-333-1001"\r\n. The first
+    // chunk ends after the first byte of 田.
+    const whoami = [
+      "22686f73745c93",
+      "63928691be9859222c22532d312d352d32312d3131312d3232322d3333332d31303031220d0a",
+    ].map((hex) => Buffer.from(hex, "hex"));
+    // CP932: C:\Users\田中太郎\aiand-秘密-キー plus an owner and another
+    // principal. It, too, is split between the two bytes of its first 田.
+    const icacls = [
+      "433a5c55736572735c93",
+      "63928691be98595c6169616e642d94e996a72d834c815b20484f53545c9363928691be98593a284f4929284349292846290d0a202020204255494c54494e5c55736572733a284f4929284349292846290d0a0d0a5375636365737366756c6c792070726f63657373656420312066696c65733b204661696c65642070726f63657373696e6720302066696c65730d0a",
+    ].map((hex) => Buffer.from(hex, "hex"));
+
+    const whoamiText = decodeWindowsToolOutput(whoami);
+    const icaclsText = decodeWindowsToolOutput(icacls);
+    assert.equal(whoamiText, '"host\\田中太郎","S-1-5-21-111-222-333-1001"\r\n');
+    assert.equal(
+      icaclsText,
+      "C:\\Users\\田中太郎\\aiand-秘密-キー HOST\\田中太郎:(OI)(CI)(F)\r\n" +
+        "    BUILTIN\\Users:(OI)(CI)(F)\r\n\r\n" +
+        "Successfully processed 1 files; Failed processing 0 files\r\n",
+    );
+    assert.ok(!whoamiText.includes("\uFFFD"));
+    assert.ok(!icaclsText.includes("\uFFFD"));
+  });
+
+  test("preserves valid UTF-8 and ASCII tool output", () => {
+    const utf8 = Buffer.from('"host\\太郎","S-1-5-32-545"\r\nC:\\Users\\田中\\カギ\r\n');
+    const split = utf8.indexOf(Buffer.from("田")) + 1;
+    assert.equal(
+      decodeWindowsToolOutput([utf8.subarray(0, split), utf8.subarray(split)]),
+      utf8.toString("utf8"),
+    );
+    assert.equal(
+      decodeWindowsToolOutput([Buffer.from("host\\me\r\n"), Buffer.from("plain ASCII")]),
+      "host\\me\r\nplain ASCII",
+    );
+  });
+});
+
 // Windows ignores 0600/0700, so key-holding paths get an owner-only DACL.
 // The tools are stubbed under a fake SystemRoot: the CLI spawns them by
 // absolute path, never through PATH (a cloned repo could plant one).
@@ -827,6 +919,55 @@ process.exit(path.includes("icacls-fails") || (path.includes("remove-fails") && 
       "/remove",
       "*S-1-5-32-545",
     ]);
+  });
+
+  test("accepts a CP932 owner and non-ASCII path without removing the owner", async () => {
+    const windowsPath = "C:\\Users\\田中太郎\\aiand-秘密-キー";
+    const principal = "host\\田中太郎";
+    const cp932Root = mkdtempSync(join(dir, "sysroot-cp932-"));
+    const cp932Log = join(cp932Root, "calls.log");
+    const readCalls = () =>
+      readFileSync(cp932Log, "utf8")
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+    const emit = (hex, split) => `
+const bytes = Buffer.from(${JSON.stringify(hex)}, "hex");
+process.stdout.write(bytes.subarray(0, ${split}));
+setImmediate(() => process.stdout.write(bytes.subarray(${split})));
+`;
+    plantWindowsTools(cp932Root, {
+      "System32/whoami.exe": `
+import { appendFileSync } from "node:fs";
+appendFileSync(process.env.AIAND_TEST_TOOL_LOG, JSON.stringify({ tool: "whoami", argv: process.argv.slice(2) }) + "\\n");
+${emit("22686f73745c9363928691be9859222c22532d312d352d32312d3131312d3232322d3333332d31303031220d0a", 7)}
+`,
+      "System32/icacls.exe": `
+import { appendFileSync } from "node:fs";
+const argv = process.argv.slice(2);
+appendFileSync(process.env.AIAND_TEST_TOOL_LOG, JSON.stringify({ tool: "icacls", argv }) + "\\n");
+if (argv.length === 1) {
+${emit("433a5c55736572735c9363928691be98595c6169616e642d94e996a72d834c815b20484f53545c9363928691be98593a284f4929284349292846290d0a202020204255494c54494e5c55736572733a284f4929284349292846290d0a0d0a5375636365737366756c6c792070726f63657373656420312066696c65733b204661696c65642070726f63657373696e6720302066696c65730d0a", 10)}
+}
+`,
+    });
+
+    const result = await withEnv({ SystemRoot: cp932Root, AIAND_TEST_TOOL_LOG: cp932Log }, () =>
+      asWin32(async () => {
+        resetOwnerRestriction();
+        const ok = await restrictToOwner(windowsPath, { dir: true });
+        return { ok, failed: ownerRestrictionFailedFor([windowsPath]) };
+      }),
+    );
+
+    assert.deepEqual(result, { ok: true, failed: false });
+    const seen = readCalls();
+    const grant = seen.find((call) => call.argv.includes("/grant:r"));
+    assert.deepEqual(grant.argv, [windowsPath, "/inheritance:r", "/grant:r", `*${SID}:(OI)(CI)F`]);
+    const removal = seen.find((call) => call.argv.includes("/remove"));
+    assert.deepEqual(removal.argv, [windowsPath, "/remove", "BUILTIN\\Users"]);
+    assert.ok(!removal.argv.some((arg) => arg.toLowerCase().includes(principal)));
   });
 
   test("a listing that shows the user by SID, in any case, is left alone", async () => {

@@ -383,13 +383,21 @@ test("a request retries with the current key after the profile changes sign-in",
   );
 });
 
-test("a lock path left as a link to nothing is cleared instead of waited on forever", async () => {
+test("a lock path left as a link to nothing is cleared instead of waited on forever", async (t) => {
   const { withFileLock } = await import("../dist/filelock.js");
   const dir = mkdtempSync(join(env.dir, "dangling-lock-"));
   const lockPath = join(dir, "locks", "refresh-default");
   const target = join(dir, "gone");
   await fsp.mkdir(join(dir, "locks"));
-  await fsp.symlink(target, lockPath);
+  try {
+    await fsp.symlink(target, lockPath, "file");
+  } catch (error) {
+    if (process.platform === "win32" && (error.code === "EPERM" || error.code === "EACCES")) {
+      t.skip("creating a symlink requires a privilege on Windows");
+      return;
+    }
+    throw error;
+  }
 
   let timer;
   const ran = await Promise.race([

@@ -1,5 +1,5 @@
 import { ApiError, CliError, EXIT, loginCancelled } from "../cli/errors.js";
-import { isValidKeyShape } from "../cli/redact.js";
+import { isValidKeyShape, redactSecrets } from "../cli/redact.js";
 import { isLoopbackHost } from "../config.js";
 import { SECOND_MS } from "../time.js";
 import { parseJsonResponse, publicRequest, readBoundedText } from "./client.js";
@@ -262,10 +262,28 @@ export async function pollForToken(
       default:
         throw new ApiError(
           response.status,
-          (body.error_description || body.error || "Device login failed.").slice(0, 500),
+          redactSecrets(
+            (body.error_description || body.error || "Device login failed.").slice(0, 500),
+          ),
           { hint: "Run `aiand login` again." },
         );
     }
+  }
+}
+
+/** Keep the CLI's existing sign-in error and expose transient failures to native clients. */
+export class TokenRefreshError extends CliError {
+  readonly retryStatus?: number;
+  readonly retryAfter: string | null;
+
+  constructor(response: Response) {
+    super("Your CLI session could not be refreshed.", {
+      exitCode: EXIT.NOT_SIGNED_IN,
+      hint: "Run `aiand login` to sign in again.",
+    });
+    const { status } = response;
+    if (status === 408 || status === 429 || status >= 500) this.retryStatus = status;
+    this.retryAfter = response.headers.get("retry-after");
   }
 }
 
@@ -280,10 +298,8 @@ export async function rotateTokens(
     AbortSignal.timeout(timeoutMs),
   );
   if (!response.ok) {
-    throw new CliError("Your CLI session could not be refreshed.", {
-      exitCode: EXIT.NOT_SIGNED_IN,
-      hint: "Run `aiand login` to sign in again.",
-    });
+    await response.body?.cancel().catch(() => {});
+    throw new TokenRefreshError(response);
   }
   const body = await parseJsonResponse<unknown>(response);
   try {

@@ -159,6 +159,9 @@ function runSmoke(
       ...harnessEnv(),
       HOME: home,
       USERPROFILE: home,
+      // The smoke children use a minimal environment, but native Windows Node
+      // still needs the real SystemRoot before it can start.
+      SystemRoot: process.platform === "win32" ? process.env.SystemRoot : undefined,
       AIAND_HOME: aiandHome,
       AIAND_CONFIG_DIR: config,
       PATH: binary ? hermeticPath(bin, "/usr/bin", "/bin") : hermeticPath(bin),
@@ -215,6 +218,8 @@ function assertSuccessfulRun(run, channel, version) {
     assert.equal(env.COPILOT_OFFLINE, "true");
     assert.equal(env.CI, "1");
     assert.notEqual(env.HOME, run.home);
+    assert.equal(env.USERPROFILE, env.HOME);
+    assert.notEqual(env.USERPROFILE, run.home);
     for (const [name, token] of Object.entries(HOST_GITHUB_TOKENS)) {
       assert.equal(env[name], undefined);
       assert.ok(!JSON.stringify(env).includes(token));
@@ -298,6 +303,7 @@ test("copilot-smoke.mjs rejects stable drift, selected-version drift and a missi
   });
   assertFailedBeforeInference(missing);
   assert.match(missing.result.stderr, /copilot/i);
+  assert.match(missing.result.stderr, /ENOENT/);
   assert.deepEqual(missing.invocations(), []);
 
   for (const args of [
