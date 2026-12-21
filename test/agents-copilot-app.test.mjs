@@ -892,6 +892,59 @@ describe("copilot-app adapter", () => {
     assert.equal(inspection?.stale, true);
     assert.deepEqual(inspection?.disallowedModels, ["bad/model"]);
   });
+
+  test("disable() still removes a recorded row whose settings_json is corrupt", async () => {
+    createAppDb();
+    seedForeignProvider();
+    await copilotAppAdapter.enable(enableInput());
+    const providerId = ownedProviderId();
+    const db = new DatabaseSync(dbPath());
+    db.prepare("UPDATE model_providers SET settings_json = '{not json' WHERE id = ?").run(
+      providerId,
+    );
+    db.close();
+
+    const result = await copilotAppAdapter.disable();
+    assert.equal(result.stripped, true);
+    assert.equal(rows(`SELECT * FROM model_providers WHERE id = '${providerId}'`).length, 0);
+    assert.equal(
+      rows(`SELECT * FROM provider_models WHERE provider_id = '${providerId}'`).length,
+      0,
+    );
+    assert.equal(rows("SELECT * FROM model_providers WHERE id = 'user-1'").length, 1);
+    assert.equal(existsSync(addedStatePath()), false);
+  });
+
+  test("repurposed recorded row: picker inspection stands down, while disable() still strips it", async () => {
+    createAppDb();
+    seedForeignProvider();
+    await copilotAppAdapter.enable(enableInput());
+    const providerId = ownedProviderId();
+    const db = new DatabaseSync(dbPath());
+    db.prepare("UPDATE model_providers SET name = 'Custom', settings_json = ? WHERE id = ?").run(
+      JSON.stringify({
+        authKind: "keychain",
+        wireApi: "responses",
+        baseUrl: "https://api.user.example/v1",
+        headersJson: JSON.stringify({ Authorization: "Bearer sk-enable-1" }),
+      }),
+      providerId,
+    );
+    db.prepare(
+      "INSERT INTO provider_models (id, provider_id, model_id, wire_model, display_name) VALUES ('pm-custom', ?, 'user/model', 'user/model', 'User Model')",
+    ).run(providerId);
+    db.close();
+
+    const before = readFileSync(dbPath());
+    assert.equal(await copilotAppAdapter.inspectPicker(CATALOG), undefined);
+    assert.deepEqual(await copilotAppAdapter.refreshModels({ catalog: CATALOG }), []);
+    assert.equal(readFileSync(dbPath()).equals(before), true, "picker refresh leaves row alone");
+
+    const off = await copilotAppAdapter.disable();
+    assert.equal(off.stripped, true);
+    assert.equal(rows(`SELECT * FROM model_providers WHERE id = '${providerId}'`).length, 0);
+    assert.equal(readFileSync(dbPath()).includes("sk-enable-1"), false);
+  });
 });
 
 // New sessions start on the app's selected model, and the app needs Copilot

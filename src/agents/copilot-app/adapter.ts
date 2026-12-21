@@ -60,9 +60,9 @@ const COPILOT_APP_PROVIDER_NAME = "ai&";
 
 /**
  * What enable() recorded so off can tell its rows from the user's. The
- * provider row id selects the row, whose shape must still match ours:
- * the `aiand-` prefix is a naming convention, not a marker, so a
- * user-made `aiand-` row must never be deleted as ours.
+ * provider row id is the only per-row ownership proof: the `aiand-`
+ * prefix is a naming convention, not a marker, so a user-made `aiand-`
+ * row must never be deleted as ours.
  */
 type CopilotAppRecord = SelectionRecord & {
   /** The model_providers row id `on` wrote (and reuses on re-on). */
@@ -218,9 +218,9 @@ type AppProviderRow = {
 };
 
 /**
- * The row `on` wrote. A recorded id must match a row that still has our
- * shape; with no record (state dir wiped), only a row shaped exactly like
- * ours counts — the same shape `off` deletes by (`rowShapeMatchesOurs`):
+ * The row `on` wrote, identified by the record's id when one exists;
+ * with no record (state dir wiped), only a row shaped exactly like ours
+ * counts — the same shape `off` deletes by (`rowShapeMatchesOurs`):
  * name `ai&` + `authKind: "none"` + `wireApi: "completions"` + routable
  * `baseUrl`. Sharing that predicate keeps status and off agreed: a row
  * `off` would refuse to strip must never read active. The
@@ -252,22 +252,17 @@ async function findAppProvider(
  * A corrupt row reads quietly where a mid-write db must not wedge status.
  * With no record, the no-record proof is exactly the shape `off` deletes
  * by (`rowShapeMatchesOurs`): name `ai&` + `authKind: "none"` +
- * `wireApi: "completions"` + routable `baseUrl`. A wider predicate here
- * would read a row active that `off` refuses to remove — stuck on with
- * nothing to turn off.
+ * `wireApi: "completions"` + routable `baseUrl`.
  */
 function rowLooksOurs(
   row: Record<string, string | number | null>,
   recordedId: string | undefined,
 ): boolean {
-  const matchesRecordedId = String(row.id) === recordedId;
-  if ((!matchesRecordedId && recordedId !== undefined) || row.name !== COPILOT_APP_PROVIDER_NAME) {
-    return false;
-  }
+  if (String(row.id) === recordedId) return true;
+  if (recordedId !== undefined || row.name !== COPILOT_APP_PROVIDER_NAME) return false;
   try {
     return rowShapeMatchesOurs(row);
-  } catch (error) {
-    if (matchesRecordedId) throw error;
+  } catch {
     // An unparsable settings_json cannot be proven ours: never mint a
     // second row beside it, and never delete what we cannot prove.
     return false;
@@ -348,7 +343,13 @@ async function ownedPickerInspection(allowedCatalog: readonly Model[], validateM
   const recordedId = (await getAddedState<CopilotAppRecord>(COPILOT_APP_ID))?.providerId;
   if (!isCopilotProviderId(recordedId)) return undefined;
   const provider = await findAppProvider(recordedId, { strictSchema: true });
-  if (!provider) return undefined;
+  if (
+    !provider ||
+    provider.name !== COPILOT_APP_PROVIDER_NAME ||
+    !settingsMatchOurs(provider.settings)
+  ) {
+    return undefined;
+  }
   const rows = await readCopilotAppModels(copilotDataDbPath(), provider.id);
   return {
     providerId: provider.id,
@@ -490,13 +491,8 @@ async function enable(input: EnableInput): Promise<EnableResult> {
   };
 }
 
-/**
- * True when a row's settings look like what `on` writes: our settings
- * shape with a routable baseUrl. Recorded rows must retain this shape;
- * without a record, it is the last durable proof available.
- */
-function rowShapeMatchesOurs(row: Record<string, string | number | null>): boolean {
-  const settings = parseAppRowSettings(row);
+/** True when settings match what `on` writes: our shape with a routable baseUrl. */
+function settingsMatchOurs(settings: Record<string, unknown>): boolean {
   return (
     settings.authKind === "none" &&
     settings.wireApi === "completions" &&
@@ -505,10 +501,14 @@ function rowShapeMatchesOurs(row: Record<string, string | number | null>): boole
   );
 }
 
+function rowShapeMatchesOurs(row: Record<string, string | number | null>): boolean {
+  return settingsMatchOurs(parseAppRowSettings(row));
+}
+
 /**
- * off removes exactly the row `on` created. The recorded row id must
- * still name a row of our shape: the `aiand-` prefix is only a naming
- * convention, so a user-made `aiand-` row is never collateral damage.
+ * off removes exactly the row `on` created. The recorded row id is the
+ * ownership proof: the `aiand-` prefix is only a naming convention, so a
+ * user-made `aiand-` row is never collateral damage.
  */
 async function disable(): Promise<DisableResult> {
   const dbPath = copilotDataDbPath();
@@ -520,11 +520,6 @@ async function disable(): Promise<DisableResult> {
     );
     const added = await getAddedState<CopilotAppRecord>(COPILOT_APP_ID);
     const recordedId = added?.providerId;
-    // The `aiand-` prefix is a naming convention, not a proof: a recorded
-    // row must retain our shape, or — with no record (state dir wiped) —
-    // the shape is the only proof available. A lone user-made `aiand-`
-    // row is therefore never collateral damage, the same way a foreign
-    // block is refused, never overwritten.
     const ours = prefixRows.filter((row) => rowLooksOurs(row, recordedId));
     // Two unclaimed rows of our exact shape are ambiguous — no record
     // names one, so none is deleted, resolving ambiguity in the user's
