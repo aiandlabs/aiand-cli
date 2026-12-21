@@ -571,9 +571,25 @@ describe("job layout", () => {
     assert.match(JOBS.packages, /\n {4}permissions:\n {6}contents: read\n/);
     assert.doesNotMatch(JOBS.packages, /id-token|: write|environment:/);
     assert.match(JOBS.publish, /\n {4}if: github\.ref_type == 'tag'\n/);
-    assert.match(JOBS["publish-next"], /\n {4}if: github\.ref_type == 'branch'\n/);
+    assert.match(
+      JOBS["publish-next"],
+      /\n {4}if: github\.ref_type == 'branch' && vars\.PUBLISH_NEXT == 'true'\n/,
+    );
     assert.match(JOBS.publish, /npm publish "\$TARBALL" --tag "\$DIST_TAG"/);
     assert.match(JOBS["publish-next"], /npm publish "\$TARBALL" --tag next --provenance/);
+  });
+
+  // Until npm has a trusted publisher for `next`, every push to main failed
+  // with ENEEDAUTH. PUBLISH_NEXT keeps main from trying; tags are untouched.
+  test("a push to main builds and publishes next only once PUBLISH_NEXT is true", () => {
+    assert.match(
+      JOBS.build,
+      /\n {4}if: github\.ref_type == 'tag' \|\| vars\.PUBLISH_NEXT == 'true'\n/,
+    );
+    assert.match(JOBS["publish-next-manifest"], /\n {4}needs: \[build, publish-next\]\n/);
+    assert.doesNotMatch(JOBS["publish-next-manifest"], /always\(\)/);
+    assert.doesNotMatch(JOBS.publish, /PUBLISH_NEXT/);
+    assert.doesNotMatch(JOBS.packages, /PUBLISH_NEXT/);
   });
 
   test("the build job packs with no publish credential and no write access", () => {
