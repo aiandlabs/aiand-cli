@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import test, { beforeEach, describe } from "node:test";
-import { plantStub, withEnv, withTestEnv } from "./helpers.mjs";
+import { plantKeychainStub, plantStub, withEnv, withTestEnv } from "./helpers.mjs";
 
 const env = withTestEnv("aiand-secrets-test-", (dir) => {
   process.env.AIAND_CONFIG_DIR = dir;
@@ -14,6 +14,7 @@ const env = withTestEnv("aiand-secrets-test-", (dir) => {
 
 const secrets = await import("../dist/secrets.js");
 const { CliError } = await import("../dist/cli/errors.js");
+const { readStore } = await import("../dist/secrets-file.js");
 
 const KEY_A = randomBytes(32).toString("hex");
 const KEY_B = randomBytes(32).toString("hex");
@@ -163,6 +164,270 @@ describe("keychain spawn", () => {
         assert.equal(await secrets.loadSecret("epipe", "file"), blob);
       },
     );
+  });
+});
+
+const keychainTool = process.platform === "darwin" ? "security" : "secret-tool";
+
+describe("keychain children", { skip: process.platform === "win32" }, () => {
+  beforeEach(() => resetDir());
+
+  test("never see the CLI's own secrets, whatever the platform's tool", async () => {
+    const bin = mkdtempSync(join(env.dir, "shim-"));
+    const dump = join(bin, "env.txt");
+    plantStub(bin, keychainTool, `env > "${dump}"\nexit 1`);
+    await withEnv(
+      {
+        PATH: `${bin}${delimiter}${process.env.PATH}`,
+        AIAND_KEY_STORAGE: "keychain",
+        AIAND_API_KEY: "sk-must-not-leak",
+        AIAND_SECRET_STORE_MASTER_KEY: KEY_A,
+      },
+      async () => {
+        assert.equal(await secrets.storeSecret("leak", "blob"), "file");
+        await secrets.deleteSecret("leak");
+      },
+    );
+    const seen = readFileSync(dump, "utf8");
+    assert.match(seen, /^PATH=/m, "the stub ran with an environment");
+    assert.doesNotMatch(seen, /AIAND_API_KEY|sk-must-not-leak|AIAND_SECRET_STORE_MASTER_KEY/);
+  });
+
+  test("a tool planted in the current directory is not run through an empty or . PATH entry", async () => {
+    const repo = mkdtempSync(join(env.dir, "repo-"));
+    const marker = join(repo, "planted-ran");
+    plantStub(repo, keychainTool, `echo ran > "${marker}"\nexit 1`);
+    const originalCwd = process.cwd();
+    try {
+      process.chdir(repo);
+      for (const entry of ["", ".", "./"]) {
+        await withEnv(
+          {
+            PATH: [entry, process.env.AIAND_TEST_STUB_BIN, process.env.PATH].join(delimiter),
+            AIAND_KEY_STORAGE: "keychain",
+            AIAND_SECRET_STORE_MASTER_KEY: KEY_A,
+          },
+          async () => {
+            await secrets.storeSecret("planted", "blob");
+            await secrets.loadSecret("planted", "keychain");
+            await secrets.deleteSecret("planted");
+          },
+        );
+        assert.equal(existsSync(marker), false, `planted ${keychainTool} ran with PATH "${entry}"`);
+      }
+    } finally {
+      process.chdir(originalCwd);
+    }
+  });
+});
+
+describe("removing a key from the keychain", { skip: process.platform === "win32" }, () => {
+  beforeEach(() => resetDir());
+
+  /** A working keychain stub first on PATH; `fail` breaks it the way a locked keychain does. */
+  const withKeychain = (body, extra = {}) => {
+    const bin = join(env.dir, "keychain-bin");
+    plantKeychainStub(bin);
+    return withEnv(
+      {
+        PATH: `${bin}${delimiter}${process.env.PATH}`,
+        AIAND_TEST_KEYCHAIN_DIR: join(env.dir, "keychain"),
+        AIAND_KEY_STORAGE: "keychain",
+        AIAND_SECRET_STORE_MASTER_KEY: KEY_A,
+        ...extra,
+      },
+      body,
+    );
+  };
+  const stillThere = (error) =>
+    error instanceof CliError &&
+    /still in the OS keychain/.test(error.message) &&
+    /keychain/.test(error.hint ?? "");
+
+  test("a delete that fails while the key still reads back is an error, not a no-op", async () => {
+    await withKeychain(async () => {
+      assert.equal(await secrets.storeSecret("kc", "blob"), "keychain");
+    });
+    await withKeychain(
+      async () => {
+        await assert.rejects(secrets.deleteSecret("kc", "keychain"), stillThere);
+        assert.equal(await secrets.loadSecret("kc", "keychain"), "blob");
+      },
+      { AIAND_TEST_KEYCHAIN_FAIL: "delete" },
+    );
+  });
+
+  test("a locked keychain that held the key is reported, though it cannot be read either", async () => {
+    await withKeychain(async () => {
+      assert.equal(await secrets.storeSecret("kc", "blob"), "keychain");
+    });
+    await withKeychain(
+      async () => {
+        await assert.rejects(secrets.deleteSecret("kc", "keychain"), stillThere);
+      },
+      { AIAND_TEST_KEYCHAIN_FAIL: "locked" },
+    );
+    await withKeychain(async () => {
+      assert.equal(await secrets.loadSecret("kc", "keychain"), "blob");
+    });
+  });
+
+  test("an item that is simply absent is still a no-op", async () => {
+    await withKeychain(async () => {
+      await secrets.deleteSecret("never-stored", "keychain");
+      await secrets.deleteSecret("never-stored");
+    });
+  });
+
+  test("an unreachable keychain that never held the key does not block removal", async () => {
+    useFileTier();
+    try {
+      await secrets.storeSecret("fl", "blob");
+    } finally {
+      unuseTier();
+    }
+    await withKeychain(
+      async () => {
+        await secrets.deleteSecret("fl", "file");
+        assert.equal(await secrets.loadSecret("fl", "file"), null);
+      },
+      { AIAND_TEST_KEYCHAIN_FAIL: "locked" },
+    );
+  });
+
+  test("a keychain this machine cannot reach does not block removal, whatever was recorded", async () => {
+    // A config folder shared from a Mac, read on a machine with no usable keychain.
+    const bin = join(env.dir, "dead-keychain-bin");
+    plantStub(bin, keychainTool, "exit 1");
+    useFileTier();
+    try {
+      await secrets.storeSecret("shared", "blob");
+    } finally {
+      unuseTier();
+    }
+    await withEnv(
+      { PATH: `${bin}${delimiter}${process.env.PATH}`, AIAND_SECRET_STORE_MASTER_KEY: KEY_A },
+      async () => {
+        await secrets.deleteSecret("shared", "keychain");
+        assert.equal(await secrets.loadSecret("shared", "keychain"), null);
+      },
+    );
+  });
+
+  test("storing a key in the keychain drops the copy an earlier fallback left in the file", async () => {
+    // The keychain failed once, so the key went to the encrypted file.
+    await withKeychain(
+      async () => {
+        assert.equal(await secrets.storeSecret("kc", "old-blob"), "file");
+      },
+      { AIAND_TEST_KEYCHAIN_FAIL: "locked" },
+    );
+    await withKeychain(async () => {
+      assert.equal(await secrets.storeSecret("kc", "new-blob"), "keychain");
+    });
+    await withEnv({ AIAND_SECRET_STORE_MASTER_KEY: KEY_A }, async () => {
+      assert.deepEqual(await readStore(), {}, "no stale copy for loadSecret to fall back to");
+    });
+    // A keychain read that fails later must not resurrect the old key.
+    await withKeychain(
+      async () => {
+        assert.equal(await secrets.loadSecret("kc", "keychain"), null);
+      },
+      { AIAND_TEST_KEYCHAIN_FAIL: "locked" },
+    );
+  });
+
+  test("storing a key in the keychain fails if removing the stale fallback file copy fails", async () => {
+    await withKeychain(
+      async () => {
+        assert.equal(await secrets.storeSecret("kc", "old-blob"), "file");
+      },
+      { AIAND_TEST_KEYCHAIN_FAIL: "locked" },
+    );
+    const fsp = (await import("node:fs/promises")).default;
+    const realRename = fsp.rename;
+    fsp.rename = async (from, to) => {
+      if (String(to).endsWith("secret-store.json")) {
+        throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+      }
+      return realRename(from, to);
+    };
+    (await import("node:module")).syncBuiltinESMExports();
+    try {
+      await withKeychain(async () => {
+        await assert.rejects(secrets.storeSecret("kc", "new-blob"), /permission denied/);
+      });
+    } finally {
+      fsp.rename = realRename;
+      (await import("node:module")).syncBuiltinESMExports();
+    }
+    await withEnv({ AIAND_SECRET_STORE_MASTER_KEY: KEY_A }, async () => {
+      assert.deepEqual(await readStore(), { kc: "old-blob" });
+    });
+  });
+});
+
+describe("Windows has no keychain tier", () => {
+  beforeEach(() => resetDir());
+
+  // process.platform is patched, not the host: the real proof is logout on
+  // windows-latest (scripts/e2e.mjs); this pins that nothing is spawned.
+  async function asWindows(fn) {
+    const realPlatform = process.platform;
+    Object.defineProperty(process, "platform", { value: "win32" });
+    try {
+      const bin = mkdtempSync(join(env.dir, "shim-"));
+      const marker = join(bin, "ran");
+      for (const tool of ["security", "secret-tool"]) {
+        plantStub(bin, tool, `echo ran >> "${marker}"\nexit 0`);
+      }
+      await withEnv(
+        { PATH: `${bin}${delimiter}${process.env.PATH}`, AIAND_SECRET_STORE_MASTER_KEY: KEY_A },
+        () => fn(marker),
+      );
+    } finally {
+      Object.defineProperty(process, "platform", { value: realPlatform });
+    }
+  }
+
+  test("logout (deleteSecret) spawns no secret-tool, so none can be found in the cwd", async () => {
+    await asWindows(async (marker) => {
+      await withEnv({ AIAND_KEY_STORAGE: "file" }, async () => {
+        await secrets.storeSecret("win", "blob");
+        await secrets.deleteSecret("win");
+        assert.equal(await secrets.loadSecret("win"), null);
+      });
+      assert.equal(existsSync(marker), false);
+    });
+  });
+
+  test("a recorded keychain tier reads from the file tier without spawning anything", async () => {
+    await asWindows(async (marker) => {
+      await withEnv({ AIAND_KEY_STORAGE: "file" }, () => secrets.storeSecret("win", "blob"));
+      assert.equal(await secrets.loadSecret("win", "keychain"), "blob");
+      assert.equal(existsSync(marker), false);
+    });
+  });
+
+  test("AIAND_KEY_STORAGE=keychain is refused with a clear error", async () => {
+    await asWindows(async (marker) => {
+      await withEnv({ AIAND_KEY_STORAGE: "keychain" }, async () => {
+        for (const call of [
+          () => secrets.detectTier(),
+          () => secrets.storeSecret("win", "blob"),
+          () => secrets.loadSecret("win"),
+        ]) {
+          await assert.rejects(
+            call(),
+            (error) =>
+              error instanceof CliError &&
+              /keychain is not supported on Windows/.test(error.message) &&
+              /file/.test(error.hint ?? ""),
+          );
+        }
+      });
+      assert.equal(existsSync(marker), false);
+    });
   });
 });
 

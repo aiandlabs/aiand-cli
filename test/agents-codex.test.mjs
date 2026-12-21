@@ -1,21 +1,50 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFile, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import test, { beforeEach, describe } from "node:test";
-import { enableInput as baseEnableInput, catalogModel, withTestEnv } from "./helpers.mjs";
+import { promisify } from "node:util";
+import {
+  enableInput as baseEnableInput,
+  catalogModel,
+  hermeticPath,
+  withTestEnv,
+} from "./helpers.mjs";
+
+const codexProbe = spawnSync("codex", ["--version"], { encoding: "utf8" });
+const installedCodexVersion = /codex-cli\s+(\S+)/.exec(
+  `${codexProbe.stdout ?? ""}\n${codexProbe.stderr ?? ""}`,
+)?.[1];
+const KEEP_HOST_PATH =
+  installedCodexVersion === "0.174.0-alpha.7" || installedCodexVersion === "0.174.0-alpha.9";
 
 withTestEnv("aiand-codex-test-", (dir) => {
   process.env.AIAND_HOME = join(dir, "home");
   process.env.AIAND_CONFIG_DIR = join(dir, "cfg");
   process.env.AIAND_API_KEY = "sk-test-123";
+  if (!KEEP_HOST_PATH) process.env.PATH = hermeticPath();
   mkdirSync(process.env.AIAND_HOME, { recursive: true });
   mkdirSync(process.env.AIAND_CONFIG_DIR, { recursive: true });
 });
 
-const { codexAdapter } = await import("../dist/agents/codex/adapter.js");
-const { pickWindowsExecutable } = await import("../dist/cli/win-spawn.js");
+const { codexAdapter, resolveAuthLauncher } = await import("../dist/agents/codex/adapter.js");
 const { CliError } = await import("../dist/cli/errors.js");
 const { hasSnapshot, snapshotFiles } = await import("../dist/agents/snapshot.js");
+
+// The auth table as this platform bakes it: bare `aiand` on POSIX, node plus
+// this install's entry script on Windows (no shim, no PATH walk).
+const WIN = process.platform === "win32";
+const ENTRY = join(import.meta.dirname, "..", "dist", "index.js");
+const CODEX_SMOKE = join(import.meta.dirname, "..", "scripts", "codex-smoke.mjs");
+const execFileAsync = promisify(execFile);
+const authCommand = WIN ? JSON.stringify(process.execPath) : '"aiand"';
+const authArgs = (...rest) =>
+  `[${[...(WIN ? [ENTRY] : []), "key", "export", ...rest].map((a) => JSON.stringify(a)).join(", ")}]`;
+const literal = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const authCommandPattern = () => new RegExp(`command = ${literal(authCommand)}`);
+const authArgsPattern = (...rest) => new RegExp(`^args = ${literal(authArgs(...rest))}$`, "m");
 
 const KIMI = "moonshotai/kimi-k3";
 const GLM = "zai-org/glm-5.3";
@@ -72,6 +101,14 @@ beforeEach(() => {
 });
 
 describe("codex on", () => {
+  test("bakedBaseUrl(): reads back the https://api.aiand.com/v1 `on` baked, and nothing once off", async () => {
+    assert.equal(await codexAdapter.bakedBaseUrl(), undefined, "nothing wired yet");
+    await codexAdapter.enable(enableInput());
+    assert.equal(await codexAdapter.bakedBaseUrl(), "https://api.aiand.com/v1");
+    await codexAdapter.disable();
+    assert.equal(await codexAdapter.bakedBaseUrl(), undefined, "off: nothing baked");
+  });
+
   test("writes a profile that asks aiand for the key and turns hosted tools off", async () => {
     const result = await codexAdapter.enable(enableInput());
     const text = readProfile();
@@ -82,17 +119,113 @@ describe("codex on", () => {
     assert.match(text, /^wire_api = "responses"$/m);
     assert.match(
       text,
-      /^\[model_providers\.aiand\.auth\]\ncommand = "aiand"\nargs = \["key", "export"\]$/m,
+      new RegExp(
+        `^\\[model_providers\\.aiand\\.auth\\]\\ncommand = ${literal(authCommand)}\\nargs = ${literal(authArgs("--for", "https://api.aiand.com"))}$`,
+        "m",
+      ),
     );
     assert.match(text, /^in_app_browser = false\nview_image = false$/m);
     assert.doesNotMatch(text, /\[tools\]/);
     assert.match(text, /^image_generation = false$/m);
+    assert.match(text, /^statsig_gates = false$/m);
+    assert.match(text, /^\[otel\]\nmetrics_exporter = "none"$/m);
+    // Product analytics would reach chatgpt.com whenever an OpenAI sign-in is also present.
+    assert.match(text, /^\[analytics\]\nenabled = false$/m);
     assert.doesNotMatch(text, /sk-/, "no key in the file");
     assert.equal(result.model, GLM);
     assert.equal(result.catalogModel, GLM);
     assert.ok(result.warnings.some((w) => w.includes("codex --profile aiand")));
     assert.equal((await codexAdapter.probe()).active, true);
   });
+
+  test("on and sessionLaunch exclude aiand credentials from Codex tool environments", async () => {
+    await codexAdapter.enable(enableInput());
+    assert.match(
+      readProfile(),
+      /^\[shell_environment_policy\.filters\]\nAIAND_API_KEY = "exclude"\nAIAND_SECRET_STORE_MASTER_KEY = "exclude"$/m,
+    );
+
+    const launch = await codexAdapter.sessionLaunch({
+      apiKey: "sk-test-launch",
+      model: KIMI,
+      catalog: CATALOG,
+      baseUrl: "https://api.aiand.com",
+      profileName: "work",
+    });
+    assert.ok(launch.args.includes('shell_environment_policy.filters.AIAND_API_KEY="exclude"'));
+    assert.ok(
+      launch.args.includes(
+        'shell_environment_policy.filters.AIAND_SECRET_STORE_MASTER_KEY="exclude"',
+      ),
+    );
+    assert.ok(!launch.args.some((arg) => arg.includes("sk-test-launch")));
+    assert.deepEqual(launch.env, { AIAND_API_KEY: "sk-test-launch" });
+  });
+
+  // #5041 Drive the real journey and refuse Statsig at a CONNECT allowlist, as
+  // its oracle does. Run this file with each version's `codex` first on PATH;
+  // the other version's binary check skips rather than claiming it ran.
+  for (const version of ["0.174.0-alpha.7", "0.174.0-alpha.9"]) {
+    test(`Codex ${version}: codex-on makes no Statsig connections and completes a turn`, {
+      skip:
+        installedCodexVersion === version
+          ? false
+          : `requires codex-cli ${version}; found ${installedCodexVersion ?? "no Codex binary"}`,
+      timeout: 480_000,
+    }, async () => {
+      const connections = [];
+      const sockets = new Set();
+      const proxy = createServer((socket) => {
+        sockets.add(socket);
+        socket.on("close", () => sockets.delete(socket));
+        socket.on("error", () => {});
+        let headers = "";
+        let captured = false;
+        socket.on("data", (chunk) => {
+          if (captured) return;
+          headers += chunk.toString("latin1");
+          if (!headers.includes("\r\n")) return;
+          captured = true;
+          connections.push(headers.split("\r\n", 1)[0]);
+          socket.end("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
+        });
+      });
+      proxy.listen(0, "127.0.0.1");
+      await once(proxy, "listening");
+      const proxyUrl = `http://127.0.0.1:${proxy.address().port}`;
+      try {
+        const { stdout } = await execFileAsync(process.execPath, [CODEX_SMOKE], {
+          encoding: "utf8",
+          timeout: 420_000,
+          maxBuffer: 4 * 1024 * 1024,
+          env: {
+            ...process.env,
+            HTTPS_PROXY: proxyUrl,
+            https_proxy: proxyUrl,
+            HTTP_PROXY: proxyUrl,
+            http_proxy: proxyUrl,
+            ALL_PROXY: proxyUrl,
+            all_proxy: proxyUrl,
+            NO_PROXY: "127.0.0.1,localhost",
+            no_proxy: "127.0.0.1,localhost",
+          },
+        });
+        assert.match(stdout, /PASS codex exec routes the profile model/);
+        assert.match(stdout, /PASS codex exec request model audit/);
+        assert.match(
+          stdout,
+          /^PASS Codex NOT CONFIRMED: trusted project model_providers overrides are ignored; the original gateway receives every Responses request$/m,
+        );
+        assert.ok(
+          !connections.some((line) => line.split(" ")[1] === "ab.chatgpt.com:443"),
+          `Codex contacted Statsig: ${connections.join("\n")}`,
+        );
+      } finally {
+        for (const socket of sockets) socket.destroy();
+        await new Promise((resolve) => proxy.close(resolve));
+      }
+    });
+  }
 
   test("pins a published effort: high, else the model's default, else none at all", async () => {
     await codexAdapter.enable(enableInput({ model: KIMI, pinModel: true }));
@@ -142,7 +275,7 @@ describe("codex on", () => {
     await codexAdapter.enableGuard({ force: true });
     await snapshotFiles("codex", [profilePath()]);
     await codexAdapter.enable(enableInput());
-    assert.match(readProfile(), /command = "aiand"/);
+    assert.match(readProfile(), authCommandPattern());
     const off = await codexAdapter.disable();
     assert.ok(off.notes.some((n) => n.includes("aiand restore codex --force")));
   });
@@ -183,6 +316,39 @@ describe("codex on", () => {
     assert.ok(!result.warnings.some((w) => w.includes("replaced")), "their keys are not ours");
   });
 
+  test("on/off preserves user shell environment policy beside aiand credential filters", async () => {
+    const userConfig = `[shell_environment_policy]
+inherit = "all"
+
+[shell_environment_policy.filters]
+USER_ONLY = "exclude"
+
+[shell_environment_policy.set]
+USER_SETTING = "kept"
+
+[mcp_servers.docs]
+command = "docs-mcp"
+`;
+    const assertPolicy = (text) => {
+      assert.match(text, /^\[shell_environment_policy\]\ninherit = "all"$/m);
+      assert.match(text, /^USER_ONLY = "exclude"$/m);
+      assert.match(text, /^\[shell_environment_policy\.set\]\nUSER_SETTING = "kept"$/m);
+      assert.match(text, /^\[mcp_servers\.docs\]\ncommand = "docs-mcp"$/m);
+      assert.match(text, /^AIAND_API_KEY = "exclude"$/m);
+      assert.match(text, /^AIAND_SECRET_STORE_MASTER_KEY = "exclude"$/m);
+    };
+
+    seed(userConfig);
+    await codexAdapter.enable(enableInput());
+    assertPolicy(readProfile());
+    await codexAdapter.enable(enableInput());
+    assertPolicy(readProfile());
+
+    await codexAdapter.disable();
+    const tables = (text) => text.trim().split("\n\n").sort();
+    assert.deepEqual(tables(readProfile()), tables(userConfig));
+  });
+
   test("CODEX_HOME moves the profile", async () => {
     process.env.CODEX_HOME = join(process.env.AIAND_HOME, "elsewhere");
     await codexAdapter.enable(enableInput());
@@ -202,11 +368,57 @@ describe("codex on", () => {
 });
 
 describe("codex on, the profile's own shapes", () => {
+  test("names the origin Codex sends to, so key export can refuse another's credential", async () => {
+    await codexAdapter.enable(enableInput({ baseUrl: "https://staging.example.com/" }));
+    assert.match(readProfile(), /^base_url = "https:\/\/staging\.example\.com\/v1"$/m);
+    assert.match(readProfile(), authArgsPattern("--for", "https://staging.example.com"));
+  });
+
+  test("a config written before --for is still ours", async () => {
+    seed(
+      HAND_WRITTEN.replace('command = "sh"', `command = ${authCommand}`).replace(
+        /args = .*/,
+        `args = ${authArgs()}`,
+      ),
+    );
+    assert.equal((await codexAdapter.probe()).active, true);
+    assert.equal((await codexAdapter.disable()).stripped, true);
+  });
+
+  test("warns when the env key's endpoint is not the one the stored login was issued for", async () => {
+    const config = await import("../dist/config.js");
+    const stash = process.env.AIAND_KEY_STORAGE;
+    process.env.AIAND_KEY_STORAGE = "plaintext";
+    try {
+      await config.saveCredential("default", {
+        access_token: "sk-stored",
+        origin: "paste",
+        bound_to: { auth_url: "https://api.aiand.com", api_url: "https://api.aiand.com" },
+      });
+      const staging = await codexAdapter.enable(
+        enableInput({ baseUrl: "https://staging.example.com" }),
+      );
+      assert.ok(
+        staging.warnings.some((w) => /issued for https:\/\/api\.aiand\.com/.test(w)),
+        staging.warnings.join("\n"),
+      );
+      const same = await codexAdapter.enable(enableInput());
+      assert.ok(!same.warnings.some((w) => /issued for/.test(w)));
+    } finally {
+      await config.clearCredential("default");
+      if (stash === undefined) delete process.env.AIAND_KEY_STORAGE;
+      else process.env.AIAND_KEY_STORAGE = stash;
+    }
+  });
+
   test("pins the aiand profile only when it is not the active one", async () => {
     await codexAdapter.enable(enableInput({ profileName: "work" }));
-    assert.match(readProfile(), /^args = \["key", "export", "--profile", "work"\]$/m);
+    assert.match(
+      readProfile(),
+      authArgsPattern("--profile", "work", "--for", "https://api.aiand.com"),
+    );
     await codexAdapter.enable(enableInput());
-    assert.match(readProfile(), /^args = \["key", "export"\]$/m);
+    assert.match(readProfile(), authArgsPattern("--for", "https://api.aiand.com"));
   });
 
   test("logging out another profile leaves a profile pinned to work alone", async () => {
@@ -356,16 +568,64 @@ describe("codex status and keys", () => {
     assert.equal((await codexAdapter.probe()).active, true);
   });
 
-  test("on Windows, the shim Codex can spawn wins over the extensionless launcher", () => {
-    const where = "C:\\Users\\me\\.local\\bin\\aiand\r\nC:\\Users\\me\\.local\\bin\\aiand.cmd\r\n";
-    const env = { PATHEXT: ".COM;.EXE;.BAT;.CMD" };
-    assert.equal(pickWindowsExecutable(where, env), "C:\\Users\\me\\.local\\bin\\aiand.cmd");
-    assert.equal(pickWindowsExecutable("", env), null);
+  test("on Windows, the baked auth command is node plus this install's entry script, no shim", () => {
+    const node = {
+      execPath: "C:\\Program Files\\nodejs\\node.exe",
+      entry: "C:\\aiand\\dist\\index.js",
+    };
+    // No PATH walk at all: an npm shim would run a bare `node` out of Codex's working directory.
+    const never = () => assert.fail("Windows must not look aiand up on PATH");
+    assert.deepEqual(resolveAuthLauncher("win32", never, node), {
+      command: node.execPath,
+      lead: [node.entry],
+    });
+  });
+
+  test("on POSIX the bare name is baked once aiand resolves outside the cwd", () => {
+    assert.deepEqual(
+      resolveAuthLauncher("linux", () => "/opt/aiand/bin/aiand"),
+      { command: "aiand", lead: [] },
+    );
+    assert.equal(
+      resolveAuthLauncher("darwin", () => null),
+      null,
+    );
+  });
+
+  test("a node + dist\\index.js auth command (what Windows bakes) marks the profile as ours", async () => {
+    await codexAdapter.enable(enableInput());
+    seed(
+      readProfile()
+        .replace('command = "aiand"', 'command = "C:\\\\Program Files\\\\nodejs\\\\node.exe"')
+        .replace(
+          'args = ["key", "export"',
+          'args = ["C:\\\\Users\\\\me\\\\aiand\\\\dist\\\\index.js", "key", "export"',
+        ),
+    );
+    assert.match(readProfile(), /node\.exe"/);
+    assert.match(readProfile(), /dist\\\\index\.js", "key", "export", "--for"/);
+    assert.equal((await codexAdapter.probe()).active, true);
+  });
+
+  test("another node script is not ours, and neither is an extra argument before key export", async () => {
+    await codexAdapter.enable(enableInput());
+    const baked = readProfile();
+    for (const [command, lead] of [
+      ['"node"', '"other.js", '],
+      ['"node"', '"C:\\\\x\\\\dist\\\\index.js", "--flag", '],
+    ]) {
+      const swapped = baked
+        .replace(`command = ${authCommand}`, `command = ${command}`)
+        .replace(`args = ${authArgs().slice(0, -1)}`, `args = [${lead}"key", "export"`);
+      assert.notEqual(swapped, baked);
+      seed(swapped);
+      assert.equal((await codexAdapter.probe()).active, false, `${command} ${lead}`);
+    }
   });
 
   test("a trailing comment on a key line keeps the profile ours", async () => {
     await codexAdapter.enable(enableInput());
-    seed(readProfile().replace('command = "aiand"', 'command = "aiand"  # mine'));
+    seed(readProfile().replace(`command = ${authCommand}`, `command = ${authCommand}  # mine`));
     assert.equal((await codexAdapter.probe()).active, true);
   });
 
@@ -400,10 +660,13 @@ describe("codex sessionLaunch", () => {
     assert.ok(overrides.includes('model_provider="aiand"'));
     assert.ok(
       overrides.includes(
-        `model_providers.aiand={name = "ai&", base_url = "https://api.aiand.com/v1", wire_api = "responses", auth = {command = ${JSON.stringify(process.execPath)}, args = ${JSON.stringify([process.argv[1], "key", "export", "--profile", "work"]).replaceAll(",", ", ")}}}`,
+        `model_providers.aiand={name = "ai&", base_url = "https://api.aiand.com/v1", wire_api = "responses", auth = {command = ${JSON.stringify(process.execPath)}, args = ${JSON.stringify([process.argv[1], "key", "export", "--profile", "work", "--for", "https://api.aiand.com"]).replaceAll(",", ", ")}}}`,
       ),
     );
     assert.ok(overrides.includes("features.image_generation=false"));
+    assert.ok(overrides.includes("features.statsig_gates=false"));
+    assert.ok(overrides.includes('otel.metrics_exporter="none"'));
+    assert.ok(overrides.includes("analytics.enabled=false"));
     assert.ok(!launch.args.join(" ").includes("sk-"), "the key never rides in argv");
     assert.equal(existsSync(profilePath()), false);
   });
@@ -421,6 +684,54 @@ describe("codex sessionLaunch", () => {
       assert.deepEqual(launch.env, {});
     } finally {
       process.env.AIAND_API_KEY = saved;
+    }
+  });
+
+  test("omits features.statsig_gates on Codex < 0.174 and keeps it on >= 0.174", async () => {
+    const savedPath = process.env.PATH;
+    const makeStub = (label, version) => {
+      const binDir = join(process.env.AIAND_HOME, `bin-${label}`);
+      mkdirSync(binDir, { recursive: true });
+      if (WIN) {
+        writeFileSync(join(binDir, "codex.cmd"), `@echo codex-cli ${version}\r\n`);
+      } else {
+        const bin = join(binDir, "codex");
+        writeFileSync(bin, `#!/bin/sh\necho "codex-cli ${version}"\n`);
+        chmodSync(bin, 0o755);
+      }
+      return binDir;
+    };
+    try {
+      const sysDirs = WIN ? [] : ["/usr/bin", "/bin"];
+      const oldDir = makeStub("old", "0.169.1");
+      process.env.PATH = hermeticPath(oldDir, ...sysDirs);
+      const oldLaunch = await codexAdapter.sessionLaunch({
+        apiKey: "sk-test-old",
+        model: KIMI,
+        catalog: CATALOG,
+        profileName: "default",
+      });
+      assert.equal(
+        oldLaunch.args.includes("features.statsig_gates=false"),
+        false,
+        "Codex 0.169.1 rejects unknown features.statsig_gates",
+      );
+
+      const newDir = makeStub("new", "0.177.0");
+      process.env.PATH = hermeticPath(newDir, ...sysDirs);
+      const newLaunch = await codexAdapter.sessionLaunch({
+        apiKey: "sk-test-new",
+        model: KIMI,
+        catalog: CATALOG,
+        profileName: "default",
+      });
+      assert.equal(
+        newLaunch.args.includes("features.statsig_gates=false"),
+        true,
+        "Codex 0.177.0 supports features.statsig_gates=false",
+      );
+    } finally {
+      process.env.PATH = savedPath;
     }
   });
 });

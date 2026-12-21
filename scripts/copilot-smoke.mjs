@@ -11,7 +11,9 @@
 // coverage drives through the mock gateway.
 //
 // Requires: dist/index.js built, `copilot` on PATH. Exits non-zero on any
-// failure.
+// failure. No arguments selects the pinned stable release; the explicit
+// `<stable|latest|next> <version>` form checks that caller-selected release
+// without another registry request, before any inference.
 //
 // Observed against copilot 1.0.89 (this script is the record):
 //   - providers.json IS read for BYOK, with no extra env: the bare
@@ -37,14 +39,48 @@
 //   - A real prompt run writes config.json/logs/session-store* into
 //     COPILOT_HOME; `off` still deletes exactly the two files `on` created
 //     from a fresh sandbox (phase 3 asserts that).
-import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveWindowsCommand } from "../dist/cli/win-spawn.js";
+import { resolveAgentRelease } from "./agent-release-channels.mjs";
+import { auditRequestLog, startSmokeDouble } from "./smoke-double.mjs";
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const DIST = join(ROOT, "dist", "index.js");
+const USAGE = `Usage: node scripts/copilot-smoke.mjs
+       node scripts/copilot-smoke.mjs <stable|latest|next> <version>`;
+
+function selectedRelease(args) {
+  if (args.length !== 0 && args.length !== 2) throw new Error("missing or extra arguments");
+  const channel = args[0] ?? "stable";
+  if (!["stable", "latest", "next"].includes(channel)) {
+    throw new Error(`unknown channel: ${channel}`);
+  }
+  const suppliedVersion = args[1];
+  const release = resolveAgentRelease("copilot", channel, () => suppliedVersion);
+  if (!release) throw new Error(`Copilot CLI ${channel} release is unavailable`);
+  if (
+    channel === "stable" &&
+    suppliedVersion !== undefined &&
+    suppliedVersion !== release.version
+  ) {
+    throw new Error(`stable is pinned to ${release.version}, not ${suppliedVersion}`);
+  }
+  return release;
+}
+
+let release;
+try {
+  release = selectedRelease(process.argv.slice(2));
+} catch (error) {
+  process.stderr.write(
+    `FAIL ${error instanceof Error ? error.message : String(error)}\n${USAGE}\n`,
+  );
+  process.exit(1);
+}
 
 // Two catalog models the double serves: the default pins the slashed id in
 // providers.json/settings.json, the second proves --model selection moves.
@@ -68,45 +104,8 @@ const SMOKE_MODELS = ["zai-org/glm-5.3", "other/model"].map((id, index) => ({
   cached_input_per_1m: null,
 }));
 
-// Loopback gateway double in its own process (the CLI child blocks in
-// execFileSync, so the double cannot live here). Echoes the request body's
-// model: stdout proving `echo:<catalog id>` means the CLI accepted our
-// provider row, resolved the `aiand/<id>` selection, and sent the wireModel.
-const DOUBLE = `import { createServer } from "node:http";
-const MODELS = ${JSON.stringify(SMOKE_MODELS)};
-const server = createServer((req, res) => {
-  if (req.url === "/v1/models") {
-    res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify({ object: "list", data: MODELS }));
-    return;
-  }
-  if (req.url === "/v1/chat/completions" && req.method === "POST") {
-    let raw = "";
-    req.on("data", (chunk) => (raw += chunk));
-    req.on("end", () => {
-      let model = "";
-      try {
-        model = JSON.parse(raw).model ?? "";
-      } catch {}
-      const body = {
-        id: "chatcmpl-smoke",
-        object: "chat.completion",
-        model,
-        choices: [{ index: 0, message: { role: "assistant", content: "echo:" + model }, finish_reason: "stop" }],
-        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
-      };
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify(body));
-    });
-    return;
-  }
-  res.writeHead(404, { "content-type": "application/json" });
-  res.end(JSON.stringify({ error: "not found" }));
-});
-server.listen(0, "127.0.0.1", () => console.log("READY " + server.address().port));
-`;
-
 const S = mkdtempSync(join(tmpdir(), "aiand-copilot-smoke-"));
+const requestLog = join(S, "requests.jsonl");
 let doubleChild;
 let failed = false;
 
@@ -115,27 +114,23 @@ function fail(message) {
   failed = true;
 }
 
+function auditRequests(expectedModel, label) {
+  try {
+    auditRequestLog(requestLog, { expectedModel, expectedPath: "/v1/chat/completions" });
+  } catch (error) {
+    fail(`${label}: ${error.message}`);
+    return;
+  }
+  process.stdout.write(`PASS ${label}\n`);
+}
+
 try {
-  writeFileSync(join(S, "double.mjs"), DOUBLE);
-  doubleChild = spawn(process.execPath, [join(S, "double.mjs")], {
-    stdio: ["ignore", "pipe", "inherit"],
+  const { child, baseUrl } = await startSmokeDouble(S, {
+    logPath: requestLog,
+    models: SMOKE_MODELS,
+    stream: false,
   });
-  const baseUrl = await new Promise((resolve, reject) => {
-    let buf = "";
-    const timer = setTimeout(() => reject(new Error("smoke double did not start")), 15_000);
-    doubleChild.stdout.on("data", (chunk) => {
-      buf += String(chunk);
-      const ready = buf.match(/READY (\d+)/);
-      if (ready) {
-        clearTimeout(timer);
-        resolve(`http://127.0.0.1:${ready[1]}`);
-      }
-    });
-    doubleChild.on("error", (error) => {
-      clearTimeout(timer);
-      reject(error);
-    });
-  });
+  doubleChild = child;
 
   const home = join(S, "home");
   const cfg = join(S, "cfg");
@@ -143,10 +138,12 @@ try {
   const env = {
     ...process.env,
     HOME: home,
+    USERPROFILE: home,
     AIAND_HOME: home,
     AIAND_CONFIG_DIR: cfg,
     AIAND_API_KEY: "sk-e2e-copilot-smoke-key-00000000",
     AIAND_BASE_URL: baseUrl,
+    AIAND_ALLOW_KEY_TO: baseUrl,
   };
   // The real copilot, never a stub: it reads the config `aiand copilot on`
   // wrote under $HOME/.copilot. Scrub the launcher's own knobs, the BYOK env
@@ -170,6 +167,52 @@ try {
   ]) {
     delete env[name];
   }
+
+  mkdirSync(home, { recursive: true });
+  const releaseArgs = ["--no-auto-update", "--version"];
+  const releaseEnv = { ...env, NO_COLOR: "1", COPILOT_OFFLINE: "true", CI: "1" };
+  let releaseProbe;
+  if (process.platform === "win32") {
+    const resolved = resolveWindowsCommand("copilot", releaseArgs, releaseEnv);
+    releaseProbe = resolved
+      ? spawnSync(resolved.command, resolved.args, {
+          env: resolved.env ?? releaseEnv,
+          encoding: "utf8",
+          timeout: 180_000,
+          cwd: home,
+          windowsVerbatimArguments: resolved.verbatim,
+        })
+      : {
+          error: Object.assign(new Error("spawn copilot ENOENT"), { code: "ENOENT" }),
+        };
+  } else {
+    releaseProbe = spawnSync("copilot", releaseArgs, {
+      env: releaseEnv,
+      encoding: "utf8",
+      timeout: 180_000,
+      cwd: home,
+    });
+  }
+  if (releaseProbe.error) {
+    throw new Error(`Copilot CLI release check could not execute: ${releaseProbe.error.message}`);
+  }
+  if (releaseProbe.status !== 0) {
+    const detail = releaseProbe.stderr || releaseProbe.stdout || `exit ${releaseProbe.status}`;
+    throw new Error(`Copilot CLI release check failed: ${detail}`);
+  }
+  const releaseOutput = `${releaseProbe.stdout ?? ""}\n${releaseProbe.stderr ?? ""}`;
+  const escapedVersion = release.version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const versionToken = new RegExp(
+    `(?<![0-9A-Za-z.+-])${escapedVersion}(?![0-9A-Za-z+-])(?!\\.[0-9A-Za-z])`,
+  );
+  if (!versionToken.test(releaseOutput)) {
+    throw new Error(
+      `Copilot CLI release check expected version ${release.version}, got ${JSON.stringify(releaseOutput.trim())}`,
+    );
+  }
+  process.stdout.write(
+    `Copilot CLI release: channel=${release.channel} version=${release.version}\n`,
+  );
 
   // 1. Wire with the real CLI against the double (loopback http is a legal
   //    routable base URL; a refusal to load that config surfaces here).
@@ -195,15 +238,31 @@ try {
   //    needed for providers.json (observed) but cuts the run from ~11s to
   //    ~1.4s by skipping network attempts; CI=1 implies
   //    --no-auto-update's default.
-  const run = (args) =>
-    execFileSync("copilot", ["-p", "hi", "-s", "--no-auto-update", ...args], {
-      env: { ...env, NO_COLOR: "1", COPILOT_OFFLINE: "true", CI: "1" },
+  const run = (args) => {
+    const commandArgs = ["-p", "hi", "-s", "--no-auto-update", ...args];
+    const runEnv = { ...env, NO_COLOR: "1", COPILOT_OFFLINE: "true", CI: "1" };
+    if (process.platform === "win32") {
+      const resolved = resolveWindowsCommand("copilot", commandArgs, runEnv);
+      if (!resolved) throw Object.assign(new Error("spawn copilot ENOENT"), { code: "ENOENT" });
+      return execFileSync(resolved.command, resolved.args, {
+        env: resolved.env ?? runEnv,
+        encoding: "utf8",
+        timeout: 180_000,
+        cwd: home,
+        windowsVerbatimArguments: resolved.verbatim,
+      });
+    }
+    return execFileSync("copilot", commandArgs, {
+      env: runEnv,
       encoding: "utf8",
       timeout: 180_000,
       cwd: home,
     });
+  };
   try {
+    writeFileSync(requestLog, "");
     const printed = run([]);
+    auditRequests("zai-org/glm-5.3", "copilot default request model audit");
     if (printed.includes("echo:zai-org/glm-5.3")) {
       process.stdout.write("PASS copilot -p routes the slashed default through the gateway\n");
     } else {
@@ -216,7 +275,9 @@ try {
     fail(`copilot default round-trip failed: ${error.stderr ?? error.message}`);
   }
   try {
+    writeFileSync(requestLog, "");
     const printed = run(["--model", "aiand/other/model"]);
+    auditRequests("other/model", "copilot --model request model audit");
     if (printed.includes("echo:other/model")) {
       process.stdout.write("PASS copilot --model selects the other provider-qualified id\n");
     } else {

@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import test, { after, before, describe } from "node:test";
-import { cliEnv, runCli, startMockGateway, withTestEnv } from "./helpers.mjs";
+import {
+  cliEnv,
+  FAKE_API_KEY,
+  runCli,
+  startMockGateway,
+  withMockGateway,
+  withTestEnv,
+} from "./helpers.mjs";
 
 // The models command lists the live catalog over HTTP (it has no cache), so
 // point AIAND_BASE_URL at test/mock-gateway.mjs's vision-catalog scenario:
@@ -50,15 +57,38 @@ describe("models table", () => {
     assert.match(textLine, /\btext-only\b/, "text-only model labeled text-only");
   });
 
-  test("--json returns the raw catalog without a vision field", async () => {
-    const { code, stdout } = await cli(["--json"]);
-    assert.equal(code, 0);
+  test("--json returns a versioned envelope containing the raw catalog without a vision field", async () => {
+    const { code, stdout, stderr } = await cli(["--json"]);
+    assert.equal(code, 0, stderr);
     const parsed = JSON.parse(stdout);
-    assert.ok(Array.isArray(parsed));
-    assert.equal(parsed.length, CATALOG_SIZE);
-    // JSON stays the raw catalog: no injected presentation field.
-    assert.equal(parsed[0].vision, undefined);
-    assert.equal(parsed[0].id, "vendor/text-model"); // sorted by id ascending
+    assert.equal(parsed.version, 1);
+    assert.ok(Array.isArray(parsed.models));
+    assert.equal(parsed.models.length, CATALOG_SIZE);
+    assert.deepEqual(
+      parsed.models.map((model) => model.id),
+      ["vendor/text-model", "vendor/vision-model"],
+    );
+    for (const model of parsed.models) {
+      // JSON stays the raw catalog: no injected presentation field.
+      assert.equal(Object.hasOwn(model, "vision"), false);
+    }
+  });
+
+  test("--json preserves search and capability filtering", async () => {
+    const { code, stdout, stderr } = await cli([
+      "--search",
+      "vendor",
+      "--capability",
+      "vision",
+      "--json",
+    ]);
+    assert.equal(code, 0, stderr);
+    const parsed = JSON.parse(stdout);
+    assert.equal(parsed.version, 1);
+    assert.deepEqual(
+      parsed.models.map((model) => model.id),
+      ["vendor/vision-model"],
+    );
   });
 
   test("invalid --sort fails closed listing the allowed values", async () => {
@@ -71,10 +101,50 @@ describe("models table", () => {
   });
 
   test("valid --sort values keep working", async () => {
+    const expectedIds = {
+      id: ["vendor/text-model", "vendor/vision-model"],
+      input: ["vendor/vision-model", "vendor/text-model"],
+      output: ["vendor/vision-model", "vendor/text-model"],
+      context: ["vendor/vision-model", "vendor/text-model"],
+    };
     for (const sort of ["id", "input", "output", "context"]) {
-      const { code, stdout } = await cli(["--sort", sort, "--json"]);
-      assert.equal(code, 0, sort);
-      assert.equal(JSON.parse(stdout).length, CATALOG_SIZE);
+      const { code, stdout, stderr } = await cli(["--sort", sort, "--json"]);
+      assert.equal(code, 0, stderr || sort);
+      const parsed = JSON.parse(stdout);
+      assert.equal(parsed.version, 1);
+      assert.deepEqual(
+        parsed.models.map((model) => model.id),
+        expectedIds[sort],
+        sort,
+      );
     }
+  });
+});
+
+describe("models org allowlist", () => {
+  test("signed-in models lists only models allowed by the organization", async () => {
+    await withMockGateway(async ({ url }) => {
+      const env = cliEnv({
+        AIAND_API_KEY: FAKE_API_KEY,
+        AIAND_BASE_URL: `${url}/stub/org-allowlist-catalog`,
+      });
+      const allowedId = "other/model";
+      const disallowedId = "zai-org/glm-5.3";
+
+      const json = await runCli(["models", "--json"], { env });
+      assert.equal(json.code, 0, json.stderr);
+      const output = JSON.parse(json.stdout);
+      assert.equal(output.version, 1);
+      assert.deepEqual(
+        output.models.map((model) => model.id),
+        [allowedId],
+      );
+      assert.equal(json.stdout.includes(disallowedId), false);
+
+      const table = await runCli(["models"], { env });
+      assert.equal(table.code, 0, table.stderr);
+      assert.ok(table.stdout.includes(allowedId), table.stdout);
+      assert.equal(table.stdout.includes(disallowedId), false);
+    });
   });
 });

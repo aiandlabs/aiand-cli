@@ -2,13 +2,14 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { publicJson, VERSION } from "../api/client.js";
 import { configDir, writeFileAtomic } from "../config.js";
+import { type LoadedPolicy, readManagedPolicy } from "../policy.js";
 import { DAY_MS, HOUR_MS, SECOND_MS } from "../time.js";
 
 const CACHE_TTL_MS = DAY_MS; // fresh ok-cache window
 const FAILURE_RETRY_MS = HOUR_MS; // retry window after a failed check
 const FETCH_TIMEOUT_MS = 3 * SECOND_MS;
 
-const REGISTRY_URL = "https://registry.npmjs.org/@aiand/cli/latest";
+export const REGISTRY_URL = "https://registry.npmjs.org/@aiand/cli/latest";
 
 export type UpdateInfo = {
   current: string;
@@ -29,6 +30,9 @@ function updateDisabled(env: NodeJS.ProcessEnv): boolean {
   return env.AIAND_UPDATE_CHECK === "0" || env.NO_UPDATE_CHECK === "1" || env.CI !== undefined;
 }
 
+/** A registry `version` is printed in the update notice, so only a version-shaped string counts. */
+const VERSION_SHAPE = /^v?\d+(\.\d+){0,3}(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/;
+
 function updateCachePath(): string {
   return join(configDir(), "update-check.json");
 }
@@ -40,7 +44,10 @@ function readUpdateCache(): UpdateCache | null {
     return {
       checkedAt: parsed.checkedAt,
       ok: parsed.ok,
-      latest: typeof parsed.latest === "string" ? parsed.latest : undefined,
+      latest:
+        typeof parsed.latest === "string" && VERSION_SHAPE.test(parsed.latest)
+          ? parsed.latest
+          : undefined,
     };
   } catch {
     return null;
@@ -92,11 +99,17 @@ function shouldOfferUpdate(latest: string, current: string): boolean {
 
 /**
  * Check the npm registry for a newer @aiand/cli, caching the result for 24h
- * (or retrying after 1h on failure). Never throws: any failure degrades to
- * "no update" and writes a failed cache so the next run retries later.
+ * (or retrying after 1h on failure). Managed selfUpdate: false skips all
+ * cache and registry work. Registry/cache failures degrade to "no update"
+ * and write a failed cache; managed-policy reader failures propagate.
  */
-export async function checkForUpdate(): Promise<UpdateInfo | null> {
+export async function checkForUpdate(
+  readPolicy: () => Promise<LoadedPolicy> = readManagedPolicy,
+): Promise<UpdateInfo | null> {
   if (updateDisabled(process.env)) return null;
+
+  const policy = await readPolicy();
+  if (policy.settings.selfUpdate === false) return null;
 
   const cache = readUpdateCache();
   const checkedAt = cache?.checkedAt ?? 0;
@@ -123,7 +136,9 @@ export async function checkForUpdate(): Promise<UpdateInfo | null> {
       clearTimeout(timer);
     }
     const latest = data?.version;
-    if (typeof latest !== "string") throw new Error("registry response missing version");
+    if (typeof latest !== "string" || !VERSION_SHAPE.test(latest)) {
+      throw new Error("registry response has no usable version");
+    }
     const payload: UpdateCache = { checkedAt: Date.now(), ok: true, latest };
     await writeUpdateCache(payload).catch(() => {});
     return shouldOfferUpdate(latest, VERSION) ? { current: VERSION, latest } : null;

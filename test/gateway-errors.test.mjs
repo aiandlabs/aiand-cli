@@ -74,17 +74,19 @@ describe("mid-stream abort", () => {
     });
     try {
       const controller = new AbortController();
-      const { chunks } = await streamChatCompletion(
-        sessionFor(server.url, null),
-        { model: "m", messages: [] },
-        controller.signal,
-      );
-      const it = chunks[Symbol.asyncIterator]();
-      const first = await it.next();
-      assert.equal(first.done, false);
-      assert.equal(first.value.text, "hi");
-      controller.abort();
-      const failure = await capture(it.next());
+      const failure = await withEnv({ AIAND_ALLOW_KEY_TO: server.url }, async () => {
+        const { chunks } = await streamChatCompletion(
+          sessionFor(server.url, null),
+          { model: "m", messages: [] },
+          controller.signal,
+        );
+        const it = chunks[Symbol.asyncIterator]();
+        const first = await it.next();
+        assert.equal(first.done, false);
+        assert.equal(first.value.text, "hi");
+        controller.abort();
+        return capture(it.next());
+      });
       assert.ok(failure instanceof CliError);
       assert.equal(failure.name, "CliError");
       assert.equal(failure.exitCode, 130);
@@ -104,8 +106,8 @@ describe("401 hint", () => {
   test("env key names AIAND_API_KEY, never aiand login", async () => {
     const server = await startServer(unauthorized);
     try {
-      const failure = await capture(
-        requestJson(sessionFor(server.url, null), { path: "/api/user" }),
+      const failure = await withEnv({ AIAND_ALLOW_KEY_TO: server.url }, () =>
+        capture(requestJson(sessionFor(server.url, null), { path: "/api/user" })),
       );
       assert.ok(failure instanceof ApiError);
       assert.equal(failure.status, 401);
@@ -122,9 +124,14 @@ describe("401 hint", () => {
       // Pre-save login Sessions use this shape too (unsaved LoadedCredential).
       // No refresh_token, so no resend is attempted: the 401 surfaces as-is.
       const failure = await capture(
-        requestJson(sessionFor(server.url, { access_token: FAKE_API_KEY, origin: "device" }), {
-          path: "/api/user",
-        }),
+        requestJson(
+          sessionFor(server.url, {
+            access_token: FAKE_API_KEY,
+            origin: "device",
+            bound_to: { auth_url: server.url, api_url: server.url },
+          }),
+          { path: "/api/user" },
+        ),
       );
       assert.ok(failure instanceof ApiError);
       assert.equal(failure.status, 401);
@@ -143,8 +150,8 @@ describe("200 non-JSON", () => {
       res.end("<html><body>gateway down for maintenance</body></html>");
     });
     try {
-      const failure = await capture(
-        requestJson(sessionFor(server.url, null), { path: "/api/user" }),
+      const failure = await withEnv({ AIAND_ALLOW_KEY_TO: server.url }, () =>
+        capture(requestJson(sessionFor(server.url, null), { path: "/api/user" })),
       );
       assert.ok(failure instanceof ApiError);
       assert.equal(failure.status, 502);
@@ -161,8 +168,8 @@ describe("200 non-JSON", () => {
       res.end("Service temporarily unavailable");
     });
     try {
-      const failure = await capture(
-        createChatCompletion(sessionFor(server.url, null), { model: "m", messages: [] }),
+      const failure = await withEnv({ AIAND_ALLOW_KEY_TO: server.url }, () =>
+        capture(createChatCompletion(sessionFor(server.url, null), { model: "m", messages: [] })),
       );
       assert.ok(failure instanceof ApiError);
       assert.equal(failure.status, 502);
@@ -204,14 +211,16 @@ describe("200 non-JSON", () => {
       }
     });
     try {
-      const user = await requestJson(sessionFor(server.url, null), { path: "/api/user" });
-      assert.equal(user.email, "happy@example.com");
-      const completion = await createChatCompletion(sessionFor(server.url, null), {
-        model: "m",
-        messages: [],
+      await withEnv({ AIAND_ALLOW_KEY_TO: server.url }, async () => {
+        const user = await requestJson(sessionFor(server.url, null), { path: "/api/user" });
+        assert.equal(user.email, "happy@example.com");
+        const completion = await createChatCompletion(sessionFor(server.url, null), {
+          model: "m",
+          messages: [],
+        });
+        assert.equal(completion.text, "hello");
+        assert.equal(completion.finishReason, "stop");
       });
-      assert.equal(completion.text, "hello");
-      assert.equal(completion.finishReason, "stop");
     } finally {
       await server.close();
     }
@@ -227,8 +236,8 @@ describe("200 HTML on streaming and auth paths", () => {
       res.end(html);
     });
     try {
-      const failure = await capture(
-        streamChatCompletion(sessionFor(server.url, null), { model: "m", messages: [] }),
+      const failure = await withEnv({ AIAND_ALLOW_KEY_TO: server.url }, () =>
+        capture(streamChatCompletion(sessionFor(server.url, null), { model: "m", messages: [] })),
       );
       assert.ok(failure instanceof ApiError);
       assert.equal(failure.status, 502);
@@ -245,15 +254,17 @@ describe("200 HTML on streaming and auth paths", () => {
       res.end(html);
     });
     try {
-      const { chunks } = await streamChatCompletion(sessionFor(server.url, null), {
-        model: "m",
-        messages: [],
+      const failure = await withEnv({ AIAND_ALLOW_KEY_TO: server.url }, async () => {
+        const { chunks } = await streamChatCompletion(sessionFor(server.url, null), {
+          model: "m",
+          messages: [],
+        });
+        return capture(
+          (async () => {
+            for await (const chunk of chunks) void chunk;
+          })(),
+        );
       });
-      const failure = await capture(
-        (async () => {
-          for await (const chunk of chunks) void chunk;
-        })(),
-      );
       assert.ok(failure instanceof ApiError);
       assert.equal(failure.status, 502);
       assert.match(failure.message, /not valid JSON/);
@@ -298,6 +309,57 @@ describe("200 HTML on streaming and auth paths", () => {
     }
   });
 
+  test("pollForToken turns a non-object or non-string error body into ApiError, not a TypeError", async () => {
+    const device = {
+      device_code: "dc-test",
+      verification_uri: "http://127.0.0.1/activate",
+      expires_in: 300,
+      interval: 0,
+    };
+    for (const body of [
+      "null",
+      "[]",
+      "7",
+      '"text"',
+      '{"error":5}',
+      '{"error_description":{"a":1}}',
+    ]) {
+      const server = await startServer((_req, res) => {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(body);
+      });
+      try {
+        const failure = await capture(pollForToken(server.url, { ...device }));
+        assert.ok(failure instanceof ApiError, `${body}: ${failure?.name}`);
+        assert.equal(failure.status, 400);
+        assert.equal(failure.message, "Device login failed.", body);
+      } finally {
+        await server.close();
+      }
+    }
+  });
+
+  test("pollForToken still reports a string error_description from the server", async () => {
+    const server = await startServer((_req, res) => {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end('{"error":"invalid_request","error_description":"device code was revoked"}');
+    });
+    try {
+      const failure = await capture(
+        pollForToken(server.url, {
+          device_code: "dc-test",
+          verification_uri: `${server.url}/activate`,
+          expires_in: 300,
+          interval: 0,
+        }),
+      );
+      assert.ok(failure instanceof ApiError);
+      assert.equal(failure.message, "device code was revoked");
+    } finally {
+      await server.close();
+    }
+  });
+
   test("rotateTokens maps 200 HTML to ApiError 502", async () => {
     const server = await startServer((_req, res) => {
       res.writeHead(200, { "Content-Type": "text/html" });
@@ -330,6 +392,139 @@ describe("200 HTML on streaming and auth paths", () => {
   });
 });
 
+describe("device-login reflected error bodies", () => {
+  const canary = "sk-test-device-error-body-canary";
+  const deviceFor = (url) => ({
+    device_code: canary,
+    user_code: "BCDF-GHJK",
+    verification_uri: `${url}/activate`,
+    expires_in: 300,
+    interval: 0,
+  });
+  const sleep = async () => {};
+
+  test("pollForToken redacts a reflected device secret without losing the useful diagnostic", async () => {
+    let submitted = "";
+    const server = await startServer((req, res) => {
+      let raw = "";
+      req.setEncoding("utf8");
+      req.on("data", (chunk) => (raw += chunk));
+      req.on("end", () => {
+        submitted = raw;
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            error: "invalid_request",
+            error_description: `useful-gateway-diagnostic ${canary}`,
+          }),
+        );
+      });
+    });
+    try {
+      const failure = await capture(pollForToken(server.url, deviceFor(server.url), { sleep }));
+      assert.ok(failure instanceof ApiError);
+      assert.equal(failure.status, 400);
+      assert.equal(failure.message, "useful-gateway-diagnostic sk-[redacted]");
+      assert.equal(failure.hint, "Run `aiand login` again.");
+      assert.equal(failure.message.includes(canary), false);
+      assert.equal(JSON.parse(submitted).device_code, canary);
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("pollForToken clips an error description to exactly 500 characters before returning it", async () => {
+    const description = `useful-${"x".repeat(600)}`;
+    const server = await startServer((_req, res) => {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "invalid_request", error_description: description }));
+    });
+    try {
+      const failure = await capture(pollForToken(server.url, deviceFor(server.url), { sleep }));
+      assert.ok(failure instanceof ApiError);
+      assert.equal(failure.status, 400);
+      assert.equal(failure.message, description.slice(0, 500));
+      assert.equal(failure.message.length, 500);
+      assert.equal(failure.message.endsWith("…"), false);
+      assert.equal(failure.hint, "Run `aiand login` again.");
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("pollForToken preserves pending, slow-down, denial, and expiry behavior", async () => {
+    const responses = [
+      { status: 400, body: { error: "authorization_pending" } },
+      { status: 400, body: { error: "slow_down" } },
+      {
+        status: 200,
+        body: {
+          access_token: "sk-poll-success",
+          refresh_token: "rt-poll-success",
+          token_type: "Bearer",
+          expires_in: 3600,
+        },
+      },
+    ];
+    let polls = 0;
+    const server = await startServer((_req, res) => {
+      const response = responses[polls];
+      polls += 1;
+      res.writeHead(response.status, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(response.body));
+    });
+    const waits = [];
+    const slowDowns = [];
+    try {
+      const tokens = await pollForToken(server.url, deviceFor(server.url), {
+        onSlowDown: (interval) => slowDowns.push(interval),
+        sleep: async (ms) => waits.push(ms),
+      });
+      assert.equal(tokens.access_token, "sk-poll-success");
+      assert.equal(tokens.refresh_token, "rt-poll-success");
+      assert.equal(polls, 3, "pending polls again, then slow_down polls again");
+      assert.deepEqual(waits, [1000, 1000, 6000]);
+      assert.deepEqual(slowDowns, [6]);
+    } finally {
+      await server.close();
+    }
+
+    for (const [body, message, hint] of [
+      ["access_denied", "Login was denied in the browser.", undefined],
+      [
+        "expired_token",
+        "The login code expired before it was approved.",
+        "Run `aiand login` again.",
+      ],
+    ]) {
+      let controlPolls = 0;
+      const controlServer = await startServer((_req, res) => {
+        controlPolls += 1;
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: body, error_description: canary }));
+      });
+      const controlWaits = [];
+      try {
+        const failure = await capture(
+          pollForToken(controlServer.url, deviceFor(controlServer.url), {
+            sleep: async (ms) => controlWaits.push(ms),
+          }),
+        );
+        assert.ok(failure instanceof CliError);
+        assert.equal(failure.name, "CliError");
+        assert.equal(failure.message, message);
+        assert.equal(failure.exitCode, 3);
+        assert.equal(failure.hint, hint);
+        assert.equal(failure.message.includes(canary), false);
+        assert.equal(controlPolls, 1);
+        assert.deepEqual(controlWaits, [1000]);
+      } finally {
+        await controlServer.close();
+      }
+    }
+  });
+});
+
 describe("probe reachability", () => {
   test("a 200-HTML gateway reports unreachable with the parse error", async () => {
     const server = await startServer((_req, res) => {
@@ -340,6 +535,7 @@ describe("probe reachability", () => {
       await withEnv(
         {
           AIAND_API_KEY: FAKE_API_KEY,
+          AIAND_ALLOW_KEY_TO: server.url,
           AIAND_BASE_URL: server.url,
           AIAND_AUTH_URL: server.url,
         },
@@ -369,6 +565,7 @@ describe("probe reachability", () => {
       await withEnv(
         {
           AIAND_API_KEY: FAKE_API_KEY,
+          AIAND_ALLOW_KEY_TO: server.url,
           AIAND_BASE_URL: server.url,
           AIAND_AUTH_URL: server.url,
         },

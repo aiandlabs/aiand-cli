@@ -1,16 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import type { Model } from "../../api/models.js";
 import { CliError } from "../../cli/errors.js";
-import {
-  activeProfileName,
-  agentHome,
-  DEFAULT_BASE_URL,
-  isRoutableBaseUrl,
-  loadCredential,
-  trimSlash,
-} from "../../config.js";
+import { msg } from "../../cli/i18n.js";
+import { systemToolEnv } from "../../cli/spawn-env.js";
+import { windowsSystemTool } from "../../cli/win-spawn.js";
+import { agentHome, DEFAULT_BASE_URL, isRoutableBaseUrl, trimSlash } from "../../config.js";
 import { clearAddedState, getAddedState, recordAddedState } from "../snapshot.js";
 import type {
   AgentAdapter,
@@ -18,8 +14,28 @@ import type {
   DisableResult,
   EnableInput,
   EnableResult,
+  ProbeDetail,
   ProbeResult,
 } from "../types.js";
+import {
+  accessWarning,
+  copilotAccess,
+  hasAppState,
+  isPlainValue,
+  previousSelection,
+  readSelectedModel,
+  restoreSelection,
+  selectedAiandModel,
+  selectionFor,
+  setSelectedModelSql,
+} from "./app-state.js";
+import {
+  type AppProviderRow,
+  COPILOT_APP_ID,
+  type CopilotAppRecord,
+  finishPendingKey,
+  refreshAppKey,
+} from "./pending-key.js";
 import {
   COPILOT_APP_PROVIDER_PREFIX,
   type CopilotAppModel,
@@ -33,35 +49,12 @@ import {
   vacuumCopilotSql,
 } from "./sqlite.js";
 
-const COPILOT_APP_ID = "copilot-app";
-
 /**
  * The app's provider name in the picker. The name is not the ownership
  * marker (the recorded row id is), so the human-readable brand form is
  * safe here.
  */
 const COPILOT_APP_PROVIDER_NAME = "ai&";
-
-/**
- * What enable() recorded so off can tell its rows from the user's. The
- * provider row id is the only per-row ownership proof: the `aiand-`
- * prefix is a naming convention, not a marker, so a user-made `aiand-`
- * row must never be deleted as ours.
- */
-type CopilotAppRecord = {
-  /** The model_providers row id `on` wrote (and reuses on re-on). */
-  providerId?: string;
-  /**
-   * A key rotation the open app blocked: the SHA-256 of the stale key the
-   * row still holds (never the key) and the aiand profile whose current key
-   * replaces it. The next aiand command run while the app is closed
-   * finishes the swap, and a later rotation matches the stale key by this
-   * fingerprint, since its own `previousKey` is already newer.
-   */
-  pendingKey?: { staleSha256: string; profile?: string };
-};
-
-const fingerprint = (key: string): string => createHash("sha256").update(key, "utf8").digest("hex");
 
 /** The app's config tree: ~/.copilot/, or $COPILOT_HOME when set. */
 function copilotAppHomeDir(): string {
@@ -134,15 +127,17 @@ export function copilotAppProcessMatches(
 /** True while the desktop app process is live (CLI probe tools included). */
 function copilotAppProcessRunning(): boolean {
   if (process.platform === "win32") {
-    const listing = spawnSync("tasklist", ["/FI", "IMAGENAME eq github.exe", "/NH"], {
+    const tasklist = windowsSystemTool("tasklist.exe", process.env);
+    const listing = spawnSync(tasklist, ["/FI", "IMAGENAME eq github.exe", "/NH"], {
       encoding: "utf8",
+      env: systemToolEnv(),
     });
     if (listing.error || listing.status !== 0) return false;
     return /github\.exe/i.test(listing.stdout ?? "");
   }
   const pattern =
     process.platform === "darwin" ? copilotAppProcessSpec.darwin : copilotAppProcessSpec.linux;
-  const probe = spawnSync("pgrep", ["-fi", pattern], { encoding: "utf8" });
+  const probe = spawnSync("pgrep", ["-fi", pattern], { encoding: "utf8", env: systemToolEnv() });
   if (probe.error || probe.status !== 0) return false;
   return Boolean(probe.stdout?.trim());
 }
@@ -200,14 +195,6 @@ function copilotAppSettingsJson(baseUrl: string, apiKey: string): string {
     wireApi: "completions",
   });
 }
-
-/** The app provider row plus its settings object, parsed back for the header. */
-type AppProviderRow = {
-  id: string;
-  name: string;
-  settings: Record<string, unknown>;
-  apiKey: string | undefined;
-};
 
 /**
  * The row `on` wrote, identified by the record's id when one exists;
@@ -301,37 +288,62 @@ function parseAppProviderRow(row: Record<string, string | number | null>): AppPr
   return { id: String(row.id), name: String(row.name), settings, apiKey: bearer?.[1] };
 }
 
+/**
+ * The app sends max_output_tokens as max_tokens, and the gateway rejects a
+ * prompt plus max_tokens over the context window, so the two share it.
+ * Output takes at most half, because a catalog cap can equal the whole
+ * window and leave the prompt nothing. A missing or sub-1 cap writes NULL.
+ */
+function tokenBudget(model: Model): Pick<CopilotAppModel, "maxPromptTokens" | "maxOutputTokens"> {
+  const cap = model.max_output_tokens;
+  const output =
+    typeof cap === "number" && cap >= 1 ? Math.min(cap, Math.floor(model.context_window / 2)) : 0;
+  return {
+    maxPromptTokens: model.context_window - output,
+    maxOutputTokens: output >= 1 ? output : null,
+  };
+}
+
 function copilotAppModels(input: EnableInput): CopilotAppModel[] {
   return input.catalog.map((model) => ({
     id: model.id,
     name: model.name,
-    // The catalog carries no separate output cap; mirror the context
-    // window, the cap the gateway enforces (opencode's policy).
-    contextWindow: model.context_window,
+    ...tokenBudget(model),
     // NULL hides the app's effort picker (live-app finding); an empty
     // JSON array is the honest "no efforts" answer.
     reasoningEfforts: JSON.stringify(model.reasoning_efforts ?? []),
   }));
 }
 
-async function probe(): Promise<ProbeResult> {
+async function probeDetail(): Promise<ProbeDetail> {
   let provider: AppProviderRow | null;
+  let model: string | null = null;
   try {
     provider = await findAppProvider(
       (await getAddedState<CopilotAppRecord>(COPILOT_APP_ID))?.providerId,
     );
+    // The model new sessions start on, when it is one of ours; each
+    // session keeps its own pick after that.
+    if (provider) model = await selectedAiandModel(copilotDataDbPath(), provider.id);
   } catch {
     // A db mid-write or a drifted schema must not wedge `status`.
     return { active: false, model: null };
   }
   if (!provider) return { active: false, model: null };
-  // GitHub sign-in is required for the app regardless of BYOK, and the
-  // app keeps its model pick per session (no persisted default), so probe
-  // reports routing only.
+  const active = isRoutableBaseUrl(provider.settings.baseUrl);
   return {
-    active: isRoutableBaseUrl(provider.settings.baseUrl),
-    model: null,
+    active,
+    model: active ? model : null,
+    ...(active ? { baseUrl: String(provider.settings.baseUrl) } : {}),
   };
+}
+
+async function probe(): Promise<ProbeResult> {
+  const { active, model } = await probeDetail();
+  if (!active) return { active, model };
+  // Only a known reason the wired app still cannot work, and only while wired.
+  const warning = accessWarning(await copilotAccess(copilotDataDbPath()), "status");
+  return { active, model, ...(warning ? { warnings: [warning] } : {}) };
 }
 
 async function enable(input: EnableInput): Promise<EnableResult> {
@@ -345,6 +357,18 @@ async function enable(input: EnableInput): Promise<EnableResult> {
   // The guarded write returns the row id it committed: the durable
   // ownership proof off deletes by, recorded only
   // after the write succeeded.
+  const record = await getAddedState<CopilotAppRecord>(COPILOT_APP_ID);
+  // Only a model `on` writes a row for can be the one new sessions start on,
+  // and only a plain one is stored in the app's selection and aiand's record.
+  const selectModel =
+    input.model !== "native" &&
+    isPlainValue(input.model) &&
+    input.catalog.some((model) => model.id === input.model);
+  let previousSelectedModel = record?.previousSelectedModel;
+  // A native re-on writes no selection, so the one an earlier `on` wrote
+  // stays the one `off` recognises, even when its row has since been replaced.
+  let selection = record?.selection;
+  let selectionWritten = false;
   const providerId = await guardSchema(async () => {
     // Reuse an existing aiand- provider id: stored app sessions resolve
     // their model by provider row, and a fresh id each `on` would orphan
@@ -353,9 +377,7 @@ async function enable(input: EnableInput): Promise<EnableResult> {
     // reuses the row it names. No .catch: a corrupt existing row fails
     // loud through guardSchema instead of silently minting a
     // second row beside it.
-    const existing = await findAppProvider(
-      (await getAddedState<CopilotAppRecord>(COPILOT_APP_ID))?.providerId,
-    );
+    const existing = await findAppProvider(record?.providerId);
     const providerId = existing?.id ?? newCopilotProviderId();
     const statements = [
       `INSERT OR REPLACE INTO model_providers (id, name, type, settings_json, account_id) VALUES (${sqlString(providerId)}, ${sqlString(COPILOT_APP_PROVIDER_NAME)}, 'openai', ${sqlString(settingsJson)}, NULL);`,
@@ -364,19 +386,46 @@ async function enable(input: EnableInput): Promise<EnableResult> {
       `DELETE FROM provider_models WHERE provider_id = ${sqlString(providerId)};`,
       ...copilotAppModels(input).map((model) => copilotModelInsert(providerId, model)),
     ];
+    // New sessions open on the app's selected model: make it the ai& one,
+    // keeping the pick it replaces for off. Re-read on every on, so a pick
+    // the user made since the last on is the one off hands back. An app too
+    // old to keep one (no app_state) gets the advice below instead.
+    if (selectModel && (await hasAppState(dbPath))) {
+      const current = await readSelectedModel(dbPath);
+      previousSelectedModel = await previousSelection(dbPath, current, providerId, record);
+      selection = selectionFor(providerId, input.model);
+      statements.push(setSelectedModelSql(selection));
+      selectionWritten = true;
+    }
     await execCopilotSql(dbPath, statements);
     return providerId;
   });
-  await recordAddedState(COPILOT_APP_ID, { providerId });
-  // The app resolves its own model per session; there is no ai& "model in
-  // effect" to report, so enable reports the resolved pick without
-  // claiming the app pinned it.
-  const warnings = [
-    "The app keeps GitHub sign-in even for BYOK providers, and you pick the ai& model in its model menu.",
-  ];
-  if (input.pinModel) {
-    warnings.push(`The app keeps its own model pick: choose ${input.model} in its model menu.`);
+  await recordAddedState(COPILOT_APP_ID, {
+    providerId,
+    // Every value here is plain: our row id and catalog model id, or a
+    // previous pick previousSelection() kept only when plain.
+    ...(selection !== undefined
+      ? { selection, previousSelectedModel: previousSelectedModel ?? null }
+      : {}),
+  });
+  const warnings: string[] = [];
+  if (selectionWritten) {
+    warnings.push(
+      msg(
+        `New sessions in the GitHub Copilot app start on ${input.model}; sessions you already have keep their model.`,
+        `GitHub Copilot アプリの新しいセッションは ${input.model} で始まります。既存のセッションは、それぞれのモデルのままです。`,
+      ),
+    );
+  } else if (input.model !== "native") {
+    warnings.push(
+      msg(
+        `New sessions in the GitHub Copilot app start on Copilot Fusion (GitHub's own model): pick ${input.model} under ai& in its model menu before you send.`,
+        `GitHub Copilot アプリの新しいセッションは Copilot Fusion(GitHub 自身のモデル)で始まります。送信する前に、モデルメニューの ai& から ${input.model} を選んでください。`,
+      ),
+    );
   }
+  const access = accessWarning(await copilotAccess(dbPath), "on");
+  if (access) warnings.push(access);
   return {
     model: input.model,
     catalogModel: input.model === "native" ? undefined : input.model,
@@ -414,7 +463,6 @@ async function disable(): Promise<DisableResult> {
       dbPath,
       `SELECT id, name, settings_json FROM model_providers WHERE id LIKE '${COPILOT_APP_PROVIDER_PREFIX}%';`,
     );
-    if (prefixRows.length === 0) return { stripped: false };
     const added = await getAddedState<CopilotAppRecord>(COPILOT_APP_ID);
     const recordedId = added?.providerId;
     // The `aiand-` prefix is a naming convention, not a proof: a row is
@@ -429,24 +477,34 @@ async function disable(): Promise<DisableResult> {
           row.name === COPILOT_APP_PROVIDER_NAME &&
           rowShapeMatchesOurs(row)),
     );
-    if (ours.length === 0) return { stripped: false };
     // Two unclaimed rows of our exact shape are ambiguous — no record
     // names one, so none is deleted, resolving ambiguity in the user's
     // favour.
     if (recordedId === undefined && ours.length > 1) return { stripped: false };
     const ids = ours.map((row) => String(row.id));
+    // The recorded row counts for the selection even when the app already
+    // removed it: the selection would still name it, and the record is
+    // about to go, so this is the last chance to hand the pick back.
+    const selection = await restoreSelection(
+      dbPath,
+      recordedId !== undefined && !ids.includes(recordedId) ? [...ids, recordedId] : ids,
+      added,
+    );
+    const notes = selection.note ? { notes: [selection.note] } : {};
+    if (ids.length === 0 && selection.sql.length === 0) return { stripped: false, ...notes };
     // Both DELETEs run explicitly: rely on the FK cascade for nothing, and
     // a provider_models table without matching rows stays clean either way.
     // Id equality, never the prefix pattern: a foreign `aiand-` row must
     // not be caught.
     await execCopilotSql(dbPath, [
+      ...selection.sql,
       ...ids.map((id) => `DELETE FROM provider_models WHERE provider_id = ${sqlString(id)};`),
       ...ids.map((id) => `DELETE FROM model_providers WHERE id = ${sqlString(id)};`),
     ]);
     // A DELETE leaves the row's bytes readable in freed pages — the session
     // key baked into settings_json must not stay recoverable in the file.
-    await vacuumCopilotSql(dbPath);
-    return { stripped: true };
+    if (ids.length > 0) await vacuumCopilotSql(dbPath);
+    return { stripped: true, ...notes };
   });
   await clearAddedState(COPILOT_APP_ID);
   return result;
@@ -495,115 +553,27 @@ export const copilotAppAdapter: AgentAdapter = {
   // edits a row of yours, so `off` already puts the database back.
   restoreUnsupported:
     "The app keeps its providers in data.db together with its own data, so aiand keeps no copy of it. aiand only adds its own provider and model rows and never changes yours: run `aiand copilot-app off` to remove them.",
+  keyScanFiles(): string[] {
+    return [copilotDataDbPath()];
+  },
   probe,
+  bakedBaseUrl: async () => (await probeDetail()).baseUrl,
   enable,
   enableGuard: refuseRunningApp,
   offGuard: refuseRunningApp,
   disable,
-  async refreshKey(input: {
-    apiKey: string;
-    previousKey?: string;
-    profile?: string;
-  }): Promise<boolean> {
-    const record = await getAddedState<CopilotAppRecord>(COPILOT_APP_ID);
-    let provider: AppProviderRow | null;
-    try {
-      provider = await findAppProvider(record?.providerId);
-    } catch {
-      return false;
-    }
-    if (!provider) return false;
-    // Same-key rotation is a no-op that still counts as touched; a
-    // rotation swaps only the key it replaced, or a stale key an earlier
-    // rotation could not reach while the app was open.
-    if (provider.apiKey === undefined) return false;
-    if (provider.apiKey === input.apiKey) return true;
-    const pending = record?.pendingKey?.staleSha256 === fingerprint(provider.apiKey);
-    if (input.previousKey !== undefined && provider.apiKey !== input.previousKey && !pending) {
-      return false;
-    }
-    // Guard only once a write is due: the app rewrites data.db on exit
-    // and would clobber the swap. Blocked, the rotation is recorded so it
-    // is finished later instead of lost.
-    if (copilotAppProcessRunning()) {
-      await recordAddedState(COPILOT_APP_ID, {
-        ...record,
-        pendingKey: {
-          staleSha256: fingerprint(provider.apiKey),
-          profile: input.profile ?? record?.pendingKey?.profile,
-        },
-      } satisfies CopilotAppRecord);
-      throw new CliError(
-        "The GitHub Copilot app is open, so it keeps your old ai& key for now. Quit the app: the next aiand command you run updates the key (or run `aiand copilot-app on`).",
-      );
-    }
-    try {
-      await swapAppKey(provider, input.apiKey);
-    } catch (error) {
-      if (isCopilotSchemaError(error)) return false;
-      throw error;
-    }
-    if (record?.pendingKey) {
-      await recordAddedState(COPILOT_APP_ID, {
-        providerId: record.providerId,
-      } satisfies CopilotAppRecord);
-    }
-    return true;
-  },
+  refreshKey: (input: { apiKey: string; previousKey?: string; profile?: string }) =>
+    refreshAppKey(input, {
+      dbPath: copilotDataDbPath,
+      findProvider: findAppProvider,
+      isRunning: copilotAppProcessRunning,
+    }),
 };
 
-/** Write `apiKey` as the bearer inside the provider row's settings_json. */
-async function swapAppKey(provider: AppProviderRow, apiKey: string): Promise<void> {
-  const headers = JSON.parse(String(provider.settings.headersJson ?? "{}")) as Record<
-    string,
-    unknown
-  >;
-  headers.Authorization = `Bearer ${apiKey}`;
-  const settings = { ...provider.settings, headersJson: JSON.stringify(headers) };
-  await execCopilotSql(copilotDataDbPath(), [
-    `UPDATE model_providers SET settings_json = ${sqlString(JSON.stringify(settings))} WHERE id = ${sqlString(provider.id)};`,
-  ]);
-}
-
-/**
- * Finish a key rotation the open app blocked, once it is closed: called
- * after every aiand command. Silent unless a rotation is pending; returns
- * the line to print. Reads the recorded profile's current key; a row the
- * user (or `on`) changed since, or a profile with no key, drops the pending
- * note instead of guessing.
- */
-export async function finishPendingAppKey(): Promise<string | undefined> {
-  const record = await getAddedState<CopilotAppRecord>(COPILOT_APP_ID);
-  const pending = record?.pendingKey;
-  if (!record || !pending) return undefined;
-  if (copilotAppProcessRunning()) return undefined;
-  const drop = (): Promise<void> =>
-    recordAddedState(COPILOT_APP_ID, { providerId: record.providerId } satisfies CopilotAppRecord);
-  let provider: AppProviderRow | null;
-  try {
-    provider = await findAppProvider(record.providerId);
-  } catch {
-    return undefined;
-  }
-  if (!provider?.apiKey || fingerprint(provider.apiKey) !== pending.staleSha256) {
-    await drop();
-    return undefined;
-  }
-  const profile = pending.profile ?? activeProfileName();
-  const credential = await loadCredential(profile).catch(() => null);
-  if (!credential?.access_token || credential.access_token === provider.apiKey) {
-    await drop();
-    return undefined;
-  }
-  try {
-    await swapAppKey(provider, credential.access_token);
-  } catch (error) {
-    if (isCopilotSchemaError(error)) {
-      await drop();
-      return undefined;
-    }
-    throw error;
-  }
-  await drop();
-  return "Updated the GitHub Copilot app's ai& key, which a key rotation could not reach while the app was open.";
-}
+/** Finish a key rotation the open app blocked, once it is closed. */
+export const finishPendingAppKey = (): Promise<string | undefined> =>
+  finishPendingKey({
+    dbPath: copilotDataDbPath,
+    findProvider: findAppProvider,
+    isRunning: copilotAppProcessRunning,
+  });

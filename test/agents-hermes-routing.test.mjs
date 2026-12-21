@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import test, { describe } from "node:test";
-import { readEnvValue, renderHermesEnv, replaceEnvValue } from "../dist/agents/hermes/env.js";
+import {
+  HERMES_KEY_EXPORT_DENY,
+  withHermesKeyExportDeny,
+  withoutHermesKeyExportDeny,
+} from "../dist/agents/hermes/approvals.js";
+import {
+  readEnvValue,
+  renderHermesEnv,
+  replaceEnvValue,
+  withoutOwnedEnv,
+} from "../dist/agents/hermes/env.js";
 import {
   assertNoLegacyAiand,
   buildHermesWrites,
@@ -111,6 +121,114 @@ describe("empty flow containers", () => {
     const modelRemoved = restoreHermesModelLine(modelPinned, "default", undefined);
     assert.equal(readModelField(modelRemoved, "default"), undefined);
     assert.equal(readModelField(modelRemoved, "provider"), "aiand");
+  });
+});
+
+describe("Hermes key-export approval deny", () => {
+  const item = `    - "${HERMES_KEY_EXPORT_DENY}"`;
+
+  test("key-export approval deny adds once and preserves existing approvals.deny entries", () => {
+    assert.equal(HERMES_KEY_EXPORT_DENY, "aiand key export*");
+    assert.deepEqual(withHermesKeyExportDeny(""), {
+      text: `approvals:\n  deny:\n${item}`,
+      added: true,
+    });
+    assert.deepEqual(withHermesKeyExportDeny("theme: dark\n"), {
+      text: `theme: dark\napprovals:\n  deny:\n${item}\n`,
+      added: true,
+    });
+
+    const populated =
+      "# top\n" +
+      "approvals:  # keep approvals\n" +
+      "  mode: manual\n" +
+      "  deny:  # keep commands\n" +
+      '    - "rm -rf *"\n' +
+      "    - git clean*  # user rule\n" +
+      "  # keep this note\n" +
+      "other:\n" +
+      "  key: 1\n";
+    const merged = withHermesKeyExportDeny(populated);
+    assert.equal(merged.added, true);
+    assert.equal(
+      merged.text,
+      populated.replace(
+        "    - git clean*  # user rule\n",
+        `    - git clean*  # user rule\n${item}\n`,
+      ),
+    );
+    assert.deepEqual(withHermesKeyExportDeny(merged.text), { text: merged.text, added: false });
+
+    const withoutDeny = "approvals:\n  mode: manual\nother:\n  key: 1";
+    assert.deepEqual(withHermesKeyExportDeny(withoutDeny), {
+      text: `approvals:\n  mode: manual\n  deny:\n${item}\nother:\n  key: 1`,
+      added: true,
+    });
+
+    for (const rule of ["aiand key export*", "'aiand key export*'", '"aiand key export*"']) {
+      const original = `approvals:\n  mode: manual\n  deny:\n    - "rm -rf *"\n    - ${rule}\n`;
+      assert.deepEqual(withHermesKeyExportDeny(original), { text: original, added: false });
+    }
+
+    const emptyFlow = "approvals:\n  deny: []  # empty\n  mode: manual\n";
+    assert.deepEqual(withHermesKeyExportDeny(emptyFlow), {
+      text: `approvals:\n  deny:  # empty\n${item}\n  mode: manual\n`,
+      added: true,
+    });
+  });
+
+  test("key-export approval deny refuses unsupported inline shapes without rewriting them", () => {
+    for (const seed of [
+      'approvals: {mode: manual, deny: ["rm -rf *"]}\n',
+      'approvals:\n  deny: ["rm -rf *"]\n',
+      "approvals: []\n",
+      "approvals:\n  - manual\n",
+      "approvals:\n- manual\n",
+      "approvals:\n  {mode: manual}\n",
+      "- manual\n",
+      "approvals:\n  deny:\n    - aiand key export*\n      continuation\n",
+      "approvals:\n  deny:\n    - |\n      # literal content, not a YAML comment\n",
+    ]) {
+      let output = seed;
+      assert.throws(
+        () => {
+          output = withHermesKeyExportDeny(seed).text;
+        },
+        (error) => error instanceof CliError && error.hint === INVALID_CONFIG_HINT,
+        JSON.stringify(seed),
+      );
+      assert.equal(output, seed, "the input is not replaced by a partial rewrite");
+    }
+  });
+
+  test("key-export approval deny round-trips only what on added", () => {
+    for (const seed of [
+      "",
+      "theme: dark",
+      "theme: dark\n",
+      "theme: dark\n\n",
+      "theme: dark\r\n",
+      "theme: dark\r\nother: keep",
+      "approvals:\r\n  mode: manual\r\nother:\r\n  key: 1",
+      "approvals:  # keep\r\n  deny:  # commands",
+      "approvals:  # keep\n",
+      "approvals:\n  deny:  # commands\n",
+    ]) {
+      const added = withHermesKeyExportDeny(seed);
+      assert.equal(added.added, true, JSON.stringify(seed));
+      assert.equal(withoutHermesKeyExportDeny(added.text), seed, JSON.stringify(seed));
+    }
+
+    const otherRules = "approvals:\n  deny:\n    - rm -rf *\n    - aiand key export-all\n";
+    const withRule = withHermesKeyExportDeny(otherRules);
+    assert.equal(withRule.added, true);
+    assert.equal(withoutHermesKeyExportDeny(withRule.text), otherRules);
+
+    const preExisting = "approvals:\n  deny:\n    - 'aiand key export*'\n";
+    const found = withHermesKeyExportDeny(preExisting);
+    assert.deepEqual(found, { text: preExisting, added: false });
+    // The adapter honors `added: false`: a user's own rule is not owned by off.
+    assert.equal(found.added ? withoutHermesKeyExportDeny(found.text) : found.text, preExisting);
   });
 });
 
@@ -560,6 +678,99 @@ describe("multi-line quoted .env values", () => {
     assert.ok(!out.text.includes("u\nv"), "shadowed ANTHROPIC line gone, body included");
     // The dropped report names the header, the way enable() warns about it.
     assert.deepEqual(out.droppedUserLines, ['ANTHROPIC_API_KEY="u']);
+  });
+});
+
+describe("a quote only opens a multi-line .env value right after the =", () => {
+  // python-dotenv reads `GREETING=it's fine` and `URL=http://x?a="b` as plain
+  // unquoted values; treating the stray quote as an opener hid every later
+  // line, our own appended key included, from set-aside and from off.
+  const ASIDE = { setAside: "comment" };
+  const ROUTING = { apiKey: "sk-new", baseUrl: "https://x/v1" };
+
+  for (const stray of ["GREETING=it's fine", 'URL=http://x?a="b', 'NOTE=say "hi', "A=b'c"]) {
+    test(`${stray} does not swallow the entries after it`, () => {
+      const out = renderHermesEnv(`${stray}\nANTHROPIC_API_KEY=sk-user\nKEEP=1\n`, ROUTING, ASIDE);
+      assert.equal(
+        out.text,
+        `${stray}\n# aiand set aside: ANTHROPIC_API_KEY=sk-user\nKEEP=1\nAIAND_HERMES_API_KEY="sk-new"\nAIAND_HERMES_BASE_URL="https://x/v1"\n`,
+      );
+      assert.deepEqual(out.droppedUserLines, ["ANTHROPIC_API_KEY=sk-user"]);
+    });
+
+    test(`off still strips our key from a file holding ${stray}`, () => {
+      const kept = withoutOwnedEnv([stray, 'AIAND_HERMES_API_KEY="sk-new"', "KEEP=1"]);
+      assert.deepEqual(kept, [stray, "KEEP=1"]);
+    });
+  }
+
+  test("text after a closing quote opens nothing", () => {
+    const out = renderHermesEnv('A="x" it\'s\nANTHROPIC_TOKEN=t\n', ROUTING);
+    assert.ok(!out.text.includes("ANTHROPIC_TOKEN=t"));
+  });
+
+  test("a stray quote does not hide a later value from read or replace", () => {
+    const text = 'G=it\'s\nAIAND_HERMES_API_KEY="old"\nZ=1\n';
+    assert.equal(readEnvValue(text, "AIAND_HERMES_API_KEY"), "old");
+    assert.equal(
+      replaceEnvValue(text, "AIAND_HERMES_API_KEY", "sk-new"),
+      'G=it\'s\nAIAND_HERMES_API_KEY="sk-new"\nZ=1\n',
+    );
+    assert.equal(replaceEnvValue("A=it's\nB=old\nC=it's\n", "B", "n"), "A=it's\nB=\"n\"\nC=it's\n");
+  });
+
+  test("a quote after the = still opens a multi-line value, spaces and export included", () => {
+    const text = "KEEP = \"a\nb\"\nexport ANTHROPIC_TOKEN= 'tok\nen'\nZ=1\n";
+    const out = renderHermesEnv(text, ROUTING, ASIDE);
+    assert.ok(out.text.includes('KEEP = "a\nb"\n'), "the user's value stays whole");
+    assert.ok(
+      out.text.includes(
+        "# aiand set aside: export ANTHROPIC_TOKEN= 'tok\n# aiand set aside: en'\n",
+      ),
+    );
+    assert.equal(readEnvValue(out.text, "Z"), "1");
+  });
+
+  test("a comment line or a junk line with a quote opens nothing", () => {
+    const out = renderHermesEnv("# it's\njunk \"\nANTHROPIC_API_KEY=x\n", ROUTING);
+    assert.ok(!out.text.includes("ANTHROPIC_API_KEY=x"));
+  });
+});
+
+describe("set-aside .env entries", () => {
+  test("comment mode keeps the entry in place, body included", () => {
+    const out = renderHermesEnv(
+      'KEEP=1\nANTHROPIC_API_KEY="u\nv"\nZ=2\n',
+      { apiKey: "sk-new", baseUrl: "https://x/v1" },
+      { setAside: "comment" },
+    );
+    assert.equal(
+      out.text,
+      'KEEP=1\n# aiand set aside: ANTHROPIC_API_KEY="u\n# aiand set aside: v"\nZ=2\nAIAND_HERMES_API_KEY="sk-new"\nAIAND_HERMES_BASE_URL="https://x/v1"\n',
+    );
+    assert.deepEqual(out.droppedUserLines, ['ANTHROPIC_API_KEY="u']);
+  });
+
+  test("an apostrophe in a comment does not swallow the next entry", () => {
+    const out = renderHermesEnv(
+      "# don't\nANTHROPIC_API_KEY=x\nKEEP=1 # it's fine\nANTHROPIC_TOKEN=t\n",
+      {
+        apiKey: "sk-new",
+        baseUrl: "https://x/v1",
+      },
+    );
+    assert.ok(!out.text.includes("ANTHROPIC_API_KEY=x"));
+    assert.ok(!out.text.includes("ANTHROPIC_TOKEN=t"));
+    assert.ok(out.text.includes("KEEP=1 # it's fine"));
+  });
+
+  test("drop mode leaves no set-aside entry behind", () => {
+    const out = renderHermesEnv(
+      'KEEP=1\n# aiand set aside: ANTHROPIC_API_KEY="u\n# aiand set aside: v"\n',
+      { apiKey: "sk-new", baseUrl: "https://x/v1" },
+    );
+    assert.ok(!out.text.includes("aiand set aside"));
+    assert.ok(out.text.startsWith("KEEP=1\n"));
   });
 });
 

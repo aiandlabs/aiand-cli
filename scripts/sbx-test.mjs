@@ -31,6 +31,7 @@
  */
 
 import { spawn, spawnSync } from "node:child_process";
+import { scryptSync } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -86,9 +87,12 @@ const MODE = argv.includes("--plan") ? "plan" : argv.includes("--smoke") ? "smok
 const positional = argv.find((a) => !a.startsWith("--"));
 const CLI = positional ?? join(process.cwd(), "dist", "index.js");
 const KEY = process.env.AIAND_API_KEY ?? "";
-// A placeholder session for offline paths that demand one; never sent anywhere.
+// A placeholder session for offline paths that demand one; sent only to closed loopback.
 const SMOKE_KEY = "sk-smoke-local-offline";
 const KEY_EFFECTIVE = MODE === "smoke" ? SMOKE_KEY : KEY;
+// Offline launches fail closed on loopback, then use the seeded catalog.
+// Full runs continue to use the production gateway and real key.
+const LAUNCH_BASE_URL = MODE === "smoke" ? "http://127.0.0.1:9" : "https://api.aiand.com";
 
 // The clean scenario's PATH: the failing `which` shim first (agent-free even
 // when the base image installs real agents into /usr/local/bin), then /bin for
@@ -115,6 +119,7 @@ const SCRUB = [
   "XDG_CONFIG_HOME",
   "AIAND_PROFILE",
   "AIAND_BASE_URL",
+  "AIAND_ALLOW_KEY_TO",
   "AIAND_AUTH_URL",
   "AIAND_CONFIG_DIR",
   "AIAND_HOME",
@@ -124,6 +129,7 @@ const SCRUB = [
   "CLAUDE_CONFIG_DIR",
   "CODEX_HOME",
   "HERMES_HOME",
+  "JOUZU_HOME",
   "PI_CODING_AGENT_DIR",
   "PI_CONFIG_DIR",
   "XDG_DATA_HOME",
@@ -179,6 +185,14 @@ function parseJson(text) {
   }
 }
 
+// Frozen 1.0 list outputs (`models`, `logs`, `usage --metrics`) are `{ version: 1, <key>: [...] }`.
+// Returns the list only when the whole envelope matches, so this smoke also checks the contract.
+function listJson(text, key) {
+  const out = parseJson(text);
+  if (out === null || typeof out !== "object" || out.version !== 1) return null;
+  return Array.isArray(out[key]) ? out[key] : null;
+}
+
 const sleepSync = (ms) => {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 };
@@ -195,6 +209,17 @@ const PI_DIR = join(MAIN_HOME, ".pi", "agent");
 const PI_MODELS = join(PI_DIR, "models.json");
 const PI_AUTH = join(PI_DIR, "auth.json");
 const PI_SETTINGS = join(PI_DIR, "settings.json");
+// Jouzu keeps Pi's files in its own per-platform agent dir; with
+// JOUZU_HOME scrubbed, AIAND_HOME stands in for the OS home.
+const JOUZU_DIR =
+  process.platform === "darwin"
+    ? join(MAIN_HOME, "Library", "Application Support", "Jouzu", "agent")
+    : process.platform === "win32"
+      ? join(MAIN_HOME, "AppData", "Roaming", "Jouzu", "agent")
+      : join(MAIN_HOME, ".config", "jouzu", "agent");
+const JOUZU_MODELS = join(JOUZU_DIR, "models.json");
+const JOUZU_AUTH = join(JOUZU_DIR, "auth.json");
+const JOUZU_SETTINGS = join(JOUZU_DIR, "settings.json");
 // omp's config root honors PI_CONFIG_DIR like pi's honors
 // PI_CODING_AGENT_DIR; the scenarios scrub both, so the default
 // ~/.omp/agent is what the matrix wires.
@@ -245,7 +270,17 @@ function readCopilotDb(...sqls) {
 /* Sandbox setup                                                              */
 /* -------------------------------------------------------------------------- */
 
-const STUB_NAMES = ["opencode", "claude", "codex", "pi", "omp", "copilot", "copilot-app", "hermes"];
+const STUB_NAMES = [
+  "opencode",
+  "claude",
+  "codex",
+  "pi",
+  "omp",
+  "copilot",
+  "copilot-app",
+  "hermes",
+  "jouzu",
+];
 
 function writeStubs() {
   mkdirSync(BIN, { recursive: true });
@@ -314,11 +349,11 @@ process.exit(Number(process.env.STUB_EXIT ?? 0));
   }
 }
 
-// Offline catalog so --smoke never needs the live gateway: the launcher
-// bad-model check validates --model against the CLI's 6h catalog cache.
+// Offline catalog fallback for launcher checks, after the authenticated
+// catalog request fails fast against the closed loopback endpoint.
 function seedSmokeCatalogCache() {
   const models = [
-    ["zai-org/glm-5.3", "GLM 5.3", "zai-org", ["text", "tool_calling"], "0.60", "2.40"],
+    ["meta/muse-spark-open", "Muse Spark Open", "meta", ["text", "tool_calling"], "0.60", "2.40"],
     ["google/gemma-4-31b-it", "Gemma 4 31B", "google", ["text", "vision"], "0.20", "0.50"],
   ].map(([id, name, provider, capabilities, input, output]) => ({
     id,
@@ -338,10 +373,29 @@ function seedSmokeCatalogCache() {
     output_per_1m: output,
     cached_input_per_1m: "0.10",
   }));
+  const fetchedAt = Date.now();
   writeFileSync(
     join(MAIN_CFG, "model-catalog.json"),
-    JSON.stringify({ fetchedAt: Date.now(), baseUrl: "https://api.aiand.com", models }, null, 2),
+    JSON.stringify({ fetchedAt, baseUrl: LAUNCH_BASE_URL, models }, null, 2),
   );
+  if (KEY_EFFECTIVE) {
+    const scope = `key:${scryptSync(KEY_EFFECTIVE, "aiand-catalog-scope-v1", 8).toString("hex")}`;
+    writeFileSync(
+      join(MAIN_CFG, "model-catalog-scoped.json"),
+      JSON.stringify(
+        {
+          [`${scope}|${LAUNCH_BASE_URL}`]: {
+            fetchedAt,
+            baseUrl: LAUNCH_BASE_URL,
+            models,
+            policyRestricted: false,
+          },
+        },
+        null,
+        2,
+      ),
+    );
+  }
 }
 
 function cleanupSandbox() {
@@ -366,24 +420,36 @@ function loadCatalog() {
   if (catalog) return catalog;
   if (MODE === "smoke") return null;
   const r = cli(["models", "--json"], { env: mainEnv(), timeout: GATEWAY_TIMEOUT_MS });
-  catalog = parseJson(r.stdout);
+  catalog = listJson(r.stdout, "models");
   return catalog;
+}
+
+// Coding-agent pickers list only models that can call tools (src/agents/catalog.ts toolCallingCatalog).
+function agentCatalogIds() {
+  return (loadCatalog() ?? [])
+    .filter((m) => m.capabilities?.includes("tool_calling") || m.capabilities?.includes("tools"))
+    .map((m) => m.id);
 }
 
 function modelId() {
   const models = loadCatalog();
   if (Array.isArray(models) && models.length > 0) {
+    const toolCapable = models.filter(
+      (m) => m.capabilities?.includes("tool_calling") || m.capabilities?.includes("tools"),
+    );
+    const pool = toolCapable.length > 0 ? toolCapable : models;
     for (const preferred of [
-      "zai-org/glm-5.3",
-      "moonshotai/kimi-k3",
-      "qwen/qwen3.8-27b",
+      "meta/muse-spark-open",
+      "amazon-fmr/ergo",
       "google/gemma-4-31b-it",
+      "openai/gpt-oss-120b",
+      "motif-technologies/motif-3",
     ]) {
-      if (models.some((m) => m.id === preferred)) return preferred;
+      if (pool.some((m) => m.id === preferred)) return preferred;
     }
-    return models[0].id;
+    return pool[0].id;
   }
-  return "zai-org/glm-5.3";
+  return "meta/muse-spark-open";
 }
 
 /* -------------------------------------------------------------------------- */
@@ -480,7 +546,7 @@ const AGENT_DEFS = {
         "env.ANTHROPIC_BASE_URL is the gateway origin",
         String(env.ANTHROPIC_BASE_URL),
       );
-      const ids = (loadCatalog() ?? []).map((m) => m.id);
+      const ids = agentCatalogIds();
       t.ok(
         ids.length === 0 || ids.includes(env.ANTHROPIC_DEFAULT_SONNET_MODEL),
         "sonnet slot is a catalog id",
@@ -548,7 +614,7 @@ const AGENT_DEFS = {
       );
       // `aiand models --json` sorts by id while the provider array keeps
       // gateway order: compare the sets, not the sequences.
-      const ids = (loadCatalog() ?? []).map((m) => m.id);
+      const ids = agentCatalogIds();
       const modelIds = (aiand.models ?? []).map((m) => m.id);
       t.ok(
         ids.length === 0 || [...modelIds].sort().join() === [...ids].sort().join(),
@@ -568,6 +634,41 @@ const AGENT_DEFS = {
         `${settings.defaultProvider}/${settings.defaultModel}`,
       );
       t.ok(settings.theme === "dark", "user settings survive");
+    },
+  },
+  jouzu: {
+    bin: "jouzu",
+    seed(state) {
+      state.created = [JOUZU_MODELS];
+      seedFile(
+        state,
+        JOUZU_AUTH,
+        `${JSON.stringify({ shisa: { type: "api_key", key: "sk-user-shisa" } }, null, 2)}\n`,
+      );
+      seedFile(state, JOUZU_SETTINGS, `${JSON.stringify({ tuiMode: "regular" }, null, 2)}\n`);
+    },
+    contents(t) {
+      const models = parseJson(readFileSync(JOUZU_MODELS, "utf8")) ?? {};
+      const aiand = models.providers?.aiand ?? {};
+      t.ok(aiand.api === "openai-completions", "provider speaks openai-completions");
+      t.ok(
+        aiand.baseUrl === "https://api.aiand.com/v1",
+        "provider baseUrl is gateway /v1",
+        String(aiand.baseUrl),
+      );
+      const auth = parseJson(readFileSync(JOUZU_AUTH, "utf8")) ?? {};
+      t.ok(
+        auth.aiand?.key === KEY && auth.aiand?.managedBy === "aiand",
+        "auth.json aiand credential carries the key and marker",
+      );
+      t.ok(auth.shisa?.key === "sk-user-shisa", "user credential survives");
+      const settings = parseJson(readFileSync(JOUZU_SETTINGS, "utf8")) ?? {};
+      t.ok(
+        settings.defaultProvider === "aiand" && settings.defaultModel === modelId(),
+        "settings pin provider and model",
+        `${settings.defaultProvider}/${settings.defaultModel}`,
+      );
+      t.ok(settings.tuiMode === "regular", "user settings survive");
     },
   },
   omp: {
@@ -658,7 +759,7 @@ const AGENT_DEFS = {
           providers.models?.some((row) => row?.id === "kimi"),
         "foreign provider and model rows survive",
       );
-      const ids = (loadCatalog() ?? []).map((m) => m.id);
+      const ids = agentCatalogIds();
       const modelIds = (providers.models ?? [])
         .filter((row) => row?.provider === "aiand")
         .map((row) => row.id);
@@ -712,7 +813,7 @@ INSERT INTO model_providers (id, name, type, settings_json) VALUES ('user-1', 'm
         String(settings.headersJson ?? "").includes(`Bearer ${KEY}`),
         "the key rides the Authorization header",
       );
-      const ids = (loadCatalog() ?? []).map((m) => m.id);
+      const ids = agentCatalogIds();
       const modelIds = models.map((row) => row.model_id);
       t.ok(
         ids.length === 0 || [...modelIds].sort().join() === [...ids].sort().join(),
@@ -764,8 +865,10 @@ INSERT INTO model_providers (id, name, type, settings_json) VALUES ('user-1', 'm
       t.ok(envText.includes(KEY), "the session key rides the dedicated var");
       t.ok(envText.includes("https://api.aiand.com"), "the .env carries the gateway base URL");
       t.ok(
-        envText.includes("USER_KEY=keep") && !envText.includes("user-key"),
-        "unrelated .env lines survive, the user ANTHROPIC key is set aside",
+        envText.includes("USER_KEY=keep") &&
+          !/^\s*(export\s+)?ANTHROPIC_API_KEY\s*=/m.test(envText) &&
+          envText.includes('# aiand set aside: ANTHROPIC_API_KEY="user-key"'),
+        "unrelated .env lines survive, the user ANTHROPIC key is commented out in place",
       );
       // POSIX only: win32 reports 0666 regardless of the mode `on` wrote.
       if (process.platform !== "win32") {
@@ -780,7 +883,17 @@ INSERT INTO model_providers (id, name, type, settings_json) VALUES ('user-1', 'm
   },
 };
 
-const WIRING_ONE = ["opencode", "claude", "codex", "pi", "omp", "copilot", "copilot-app", "hermes"];
+const WIRING_ONE = [
+  "opencode",
+  "claude",
+  "codex",
+  "pi",
+  "omp",
+  "copilot",
+  "copilot-app",
+  "hermes",
+  "jouzu",
+];
 
 // Whole-registry assertion (`status` lists every shipped adapter) reads the
 // shipped registry instead of a hand-kept list, which goes stale silently as
@@ -954,7 +1067,7 @@ define("auth", "auth-missing-key", (t) => {
 define("auth", "auth-public-models", (t) => {
   const r = cli(["models", "--json"], { env: noKeyEnv(), timeout: GATEWAY_TIMEOUT_MS });
   okStatus(t, r, "models --json without a key");
-  const models = parseJson(r.stdout) ?? [];
+  const models = listJson(r.stdout, "models") ?? [];
   t.ok(models.length > 0, "public catalog lists models", String(models.length));
   t.ok(
     models.every((m) => m.currency === "usd"),
@@ -1097,7 +1210,7 @@ define("run", "run-no-prompt", (t) => {
 define("models", "models-json", (t) => {
   const r = cli(["models", "--json"], { env: mainEnv(), timeout: GATEWAY_TIMEOUT_MS });
   okStatus(t, r, "models --json");
-  const models = parseJson(r.stdout) ?? [];
+  const models = listJson(r.stdout, "models") ?? [];
   t.ok(models.length > 0, "catalog non-empty", String(models.length));
   t.ok(
     models.every((m) => typeof m.id === "string" && Array.isArray(m.capabilities)),
@@ -1111,7 +1224,7 @@ define("models", "models-vision", (t) => {
     timeout: GATEWAY_TIMEOUT_MS,
   });
   okStatus(t, r, "models --capability vision --json");
-  const models = parseJson(r.stdout) ?? [];
+  const models = listJson(r.stdout, "models") ?? [];
   t.ok(models.length > 0, "vision-capable models exist", String(models.length));
   t.ok(
     models.every((m) => m.capabilities.includes("vision")),
@@ -1125,7 +1238,7 @@ define("models", "models-sort", (t) => {
     timeout: GATEWAY_TIMEOUT_MS,
   });
   okStatus(t, r, "models --sort input --json");
-  const models = parseJson(r.stdout) ?? [];
+  const models = listJson(r.stdout, "models") ?? [];
   t.ok(models.length > 0, "catalog non-empty");
   const sorted = models.every(
     (m, i, arr) => i === 0 || Number(arr[i - 1].input_per_1m) <= Number(m.input_per_1m),
@@ -1144,7 +1257,7 @@ define("models", "models-search", (t) => {
     timeout: GATEWAY_TIMEOUT_MS,
   });
   okStatus(t, r, `models --search ${query}`);
-  const results2 = parseJson(r.stdout) ?? [];
+  const results2 = listJson(r.stdout, "models") ?? [];
   t.ok(results2.length > 0, "search matched", String(results2.length));
   t.ok(
     results2.every((m) =>
@@ -1186,11 +1299,11 @@ define("logs", "logs-recent", (t) => {
       env: mainEnv(),
       timeout: GATEWAY_TIMEOUT_MS,
     });
-    const entries = parseJson(r.stdout);
+    const entries = listJson(r.stdout, "logs");
     if (r.status === 0 && Array.isArray(entries) && entries.length > 0) return { r, entries };
     return null;
   };
-  const firstEntries = parseJson(first.stdout);
+  const firstEntries = listJson(first.stdout, "logs");
   const found =
     first.status === 0 && Array.isArray(firstEntries) && firstEntries.length > 0
       ? { r: first, entries: firstEntries }
@@ -1223,10 +1336,10 @@ define("logs", "logs-errors", (t) => {
     return;
   }
   okStatus(t, r, "logs --errors --json");
-  const entries = parseJson(r.stdout) ?? [];
-  t.ok(Array.isArray(entries), "errors output is an array", String(entries.length));
+  const entries = listJson(r.stdout, "logs");
+  t.ok(Array.isArray(entries), "errors output is a version 1 list", String(entries?.length ?? 0));
   t.ok(
-    entries.every((e) => e.status_code >= 400),
+    Array.isArray(entries) && entries.every((e) => e.status_code >= 400),
     "every error entry has status_code >= 400",
   );
 });
@@ -1320,10 +1433,10 @@ define("usage", "usage-range", (t) => {
 define("usage", "usage-metrics", (t) => {
   const r = cli(["usage", "--metrics", "--json"], { env: mainEnv(), timeout: GATEWAY_TIMEOUT_MS });
   okStatus(t, r, "usage --metrics --json");
-  const metrics = parseJson(r.stdout) ?? [];
-  t.ok(Array.isArray(metrics), "metrics output is an array", String(metrics.length));
+  const metrics = listJson(r.stdout, "metrics");
+  t.ok(Array.isArray(metrics), "metrics output is a version 1 list", String(metrics?.length ?? 0));
   t.ok(
-    metrics.every((m) => typeof m.metric_name === "string"),
+    Array.isArray(metrics) && metrics.every((m) => typeof m.metric_name === "string"),
     "every metric has metric_name",
   );
 });
@@ -1437,7 +1550,7 @@ define(
   (t) => {
     const r = cli(["config", "profiles", "--json"], { env: mainEnv() });
     okStatus(t, r, "config profiles --json");
-    const rows = parseJson(r.stdout) ?? [];
+    const rows = parseJson(r.stdout)?.profiles ?? [];
     const def = rows.find((row) => row.name === "default");
     t.ok(
       def?.active === true && def?.signed_in === false,
@@ -1455,7 +1568,7 @@ define(
     let r = cli(["config", "use", "work"], { env: mainEnv() });
     okStatus(t, r, "config use work");
     r = cli(["config", "profiles", "--json"], { env: mainEnv() });
-    const rows = parseJson(r.stdout) ?? [];
+    const rows = parseJson(r.stdout)?.profiles ?? [];
     t.ok(
       rows.some((row) => row.name === "work" && row.active === true),
       "work profile active",
@@ -1737,7 +1850,11 @@ define(
 
 function launchCheck(name, args, { extra = {}, timeout = GATEWAY_TIMEOUT_MS } = {}) {
   rmSync(join(LAUNCHED, `${name}.json`), { force: true });
-  return cli(["run-agent", ...args], { env: mainEnv(extra), timeout });
+  const offline =
+    MODE === "smoke"
+      ? { AIAND_BASE_URL: LAUNCH_BASE_URL, AIAND_ALLOW_KEY_TO: LAUNCH_BASE_URL }
+      : {};
+  return cli(["run-agent", ...args], { env: mainEnv({ ...offline, ...extra }), timeout });
 }
 
 define("launcher", "launcher-opencode", (t) => {
@@ -1932,7 +2049,7 @@ define(
     const r = launchCheck("opencode", ["opencode", "--model", "definitely-bogus", "--", "x"]);
     t.ok(r.status === 1, "off-catalog --model exits 1", `exit ${r.status}`);
     t.ok(
-      (r.stderr + r.stdout).includes("not in the catalog"),
+      (r.stderr + r.stdout).includes("not in the signed-in catalog"),
       "refusal names the catalog membership rule",
       r.stderr.split("\n")[0],
     );
@@ -1975,7 +2092,8 @@ define(
     // shadow or confuse the overlay routing.
     const r = launchCheck(
       "hermes",
-      ["hermes", "--model", model, "--", "--provider", "x", "--model", "y", "--dump"],
+      // Hermes's own --model after `--` names the session model, so it must agree.
+      ["hermes", "--model", model, "--", "--provider", "x", "--model", model, "--dump"],
       {
         extra: {
           ANTHROPIC_API_KEY: "inherited-anthropic-key",
@@ -2015,7 +2133,7 @@ define(
     );
     t.ok(overlayEnv.includes("AIAND_HERMES_API_KEY="), "overlay .env uses the dedicated key name");
     t.ok(
-      overlayEnv.includes("https://api.aiand.com/v1"),
+      overlayEnv.includes(`${LAUNCH_BASE_URL}/v1`),
       "overlay .env carries the gateway base URL with /v1",
     );
     t.ok(overlayEnv.includes("USER_KEY=keep"), "unrelated user .env lines carried");

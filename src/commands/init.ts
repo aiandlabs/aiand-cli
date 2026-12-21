@@ -3,8 +3,10 @@ import { agentOff, agentOn } from "../agents/setup.js";
 import type { AgentAdapter } from "../agents/types.js";
 import { bool, parse, str } from "../cli/args.js";
 import { CliError, cancelled } from "../cli/errors.js";
-import { err, json, out, style } from "../cli/output.js";
+import { msg } from "../cli/i18n.js";
+import { err, json, out, printNotes, safeLine, style } from "../cli/output.js";
 import { isInteractive } from "../cli/prompt.js";
+import { redactSecrets } from "../cli/redact.js";
 import { promptCheckbox } from "../cli/select.js";
 import { routedAgents } from "./agent.js";
 
@@ -42,7 +44,7 @@ type InitResult = {
 };
 
 function noteFromError(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  return redactSecrets(error instanceof Error ? error.message : String(error));
 }
 
 async function isolateWire(
@@ -75,13 +77,12 @@ function failBatchIfNeeded(results: InitResult[]): void {
 }
 
 function emitInitLine(result: InitResult, okLine: string): void {
-  const line = result.note ? `  ${style.dim(result.agent)} — ${result.note}` : okLine;
+  // A note is an error message and a hint can list catalog ids; both can quote the gateway.
+  const line = result.note ? `  ${style.dim(result.agent)} — ${safeLine(result.note)}` : okLine;
   if (result.failed) err(line);
   else out(line);
-  if (result.hint) {
-    for (const hintLine of result.hint.split("\n")) err(style.dim(`  ${hintLine}`));
-  }
-  for (const warning of result.warnings ?? []) err(style.dim(`  ${warning}`));
+  if (result.hint) printNotes(result.hint.split("\n"), "  ");
+  printNotes(result.warnings ?? [], "  ");
 }
 
 async function wireOn(
@@ -168,7 +169,13 @@ async function runOnAll(
   force?: boolean,
 ): Promise<void> {
   if (targets.length === 0 && skipped.length === 0) {
-    if (jsonOut) return json({ agents: [], message: "No coding agents detected on this machine." });
+    if (jsonOut) {
+      return json({
+        version: 1,
+        agents: [],
+        message: "No coding agents detected on this machine.",
+      });
+    }
     out("No coding agents detected on this machine.");
     out(style.dim("Install one, then re-run `aiand init --all`."));
     return;
@@ -186,9 +193,12 @@ async function runOnAll(
     });
   }
   failBatchIfNeeded(results);
-  if (jsonOut) return json({ agents: results });
+  if (jsonOut) return json({ version: 1, agents: results });
   for (const result of results) {
-    emitInitLine(result, `  ${style.green(result.agent)}  ${style.bold(result.model ?? "on")}`);
+    emitInitLine(
+      result,
+      `  ${style.green(result.agent)}  ${style.bold(safeLine(result.model ?? "on"))}`,
+    );
   }
 }
 
@@ -197,7 +207,7 @@ async function runOff(names: string[], jsonOut: boolean, force: boolean): Promis
   // still wired, so a leftover snapshot never makes an off agent a target.
   const targets = names.length > 0 ? resolveNames(names) : await routedAgents("include");
   if (targets.length === 0 && names.length === 0) {
-    if (jsonOut) return json({ agents: [] });
+    if (jsonOut) return json({ version: 1, agents: [] });
     out("No agents are currently wired to ai&.");
     return;
   }
@@ -206,7 +216,7 @@ async function runOff(names: string[], jsonOut: boolean, force: boolean): Promis
     results.push(await isolateWire(adapter.id, "on", () => wireOff(adapter, force)));
   }
   failBatchIfNeeded(results);
-  if (jsonOut) return json({ agents: results });
+  if (jsonOut) return json({ version: 1, agents: results });
   for (const result of results) {
     emitInitLine(result, `  ${style.dim(result.agent)} — off`);
   }
@@ -219,19 +229,35 @@ function printInstallHints(adapters: AgentAdapter[]): void {
 }
 
 async function runInteractive(jsonOut: boolean, profile?: string, force?: boolean): Promise<void> {
-  const detected = installedAgents();
-  const missing = AGENTS.filter((adapter) => !detected.includes(adapter));
+  const installed = installedAgents();
+  const detected = installed.filter((adapter) => !adapter.launcherOnly);
+  const missing = AGENTS.filter((adapter) => !installed.includes(adapter));
+  const sessions = installed.filter((adapter) => adapter.launcherOnly);
+  if (sessions.length > 0) {
+    const commands = sessions.map((adapter) => `aiand ${adapter.id}`).join(", ");
+    const hint = msg(
+      `No setup needed. Start a session with ${commands}.`,
+      `設定は不要です。${commands} でセッションを開始してください。`,
+    );
+    if (!jsonOut) out(hint);
+    if (detected.length === 0) {
+      if (jsonOut) json({ version: 1, agents: [], message: hint });
+      return;
+    }
+  }
 
   // --json never prompts: a TTY gets the same machine-readable shape as a
   // pipe, with stdout exclusively JSON.
   if (jsonOut && detected.length === 0) {
     return json({
+      version: 1,
       agents: [],
       message: "No coding agents detected on this machine. Install one and re-run aiand init.",
     });
   }
   if (jsonOut) {
     return json({
+      version: 1,
       agents: [],
       message: isInteractive()
         ? "Pass --all or name agents to wire them."
@@ -290,7 +316,10 @@ async function runInteractive(jsonOut: boolean, profile?: string, force?: boolea
   for (const adapter of targets) {
     const result = await isolateWire(adapter.id, "off", () => wireOn(adapter, { profile, force }));
     results.push(result);
-    emitInitLine(result, `  ${style.green(result.agent)}  ${style.bold(result.model ?? "on")}`);
+    emitInitLine(
+      result,
+      `  ${style.green(result.agent)}  ${style.bold(safeLine(result.model ?? "on"))}`,
+    );
   }
   failBatchIfNeeded(results);
 }

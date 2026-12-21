@@ -1,3 +1,6 @@
+import { msg } from "./i18n.js";
+import { safeLine } from "./output.js";
+
 /** Process exit codes; README "Exit codes" documents each one. */
 export const EXIT = {
   OK: 0,
@@ -41,17 +44,32 @@ export const LOGIN_CANCELLED_MESSAGE = "Login cancelled.";
 
 /** The user cancelled (Ctrl-C, Esc): exit 130 with a one-line message. */
 export function cancelled(): CliError {
-  return new CliError(CANCELLED_MESSAGE, { exitCode: EXIT.INTERRUPTED });
+  return new CliError(msg(CANCELLED_MESSAGE, "キャンセルしました。"), {
+    exitCode: EXIT.INTERRUPTED,
+  });
 }
 
 /** A sign-in the user cancelled mid-flow. */
 export function loginCancelled(): CliError {
-  return new CliError(LOGIN_CANCELLED_MESSAGE, { exitCode: EXIT.INTERRUPTED });
+  return new CliError(msg(LOGIN_CANCELLED_MESSAGE, "サインインをキャンセルしました。"), {
+    exitCode: EXIT.INTERRUPTED,
+  });
+}
+
+/** A stored sign-in exists, but for an endpoint other than the one asked for. */
+export class NotBoundError extends CliError {
+  constructor(message: string, hint: string) {
+    super(message, { exitCode: EXIT.NOT_SIGNED_IN, hint });
+    this.name = "NotBoundError";
+  }
 }
 
 export class NotLoggedInError extends CliError {
   constructor() {
-    super("Not logged in.", { exitCode: EXIT.NOT_SIGNED_IN, hint: "Run `aiand login` first." });
+    super(msg("Not logged in.", "サインインしていません。"), {
+      exitCode: EXIT.NOT_SIGNED_IN,
+      hint: msg("Run `aiand login` first.", "先に `aiand login` を実行してください。"),
+    });
     this.name = "NotLoggedInError";
   }
 }
@@ -66,10 +84,12 @@ export class ApiError extends CliError {
     message: string,
     opts: { requestId?: string; type?: string; hint?: string } = {},
   ) {
-    super(message, { exitCode: EXIT.ERROR, hint: opts.hint });
+    // A message, request id and type quote the gateway's response, so they are
+    // made safe once, here, and every later print or log is safe with them.
+    super(safeLine(String(message)), { exitCode: EXIT.ERROR, hint: opts.hint });
     this.name = "ApiError";
     this.status = status;
-    this.requestId = opts.requestId;
-    this.type = opts.type;
+    this.requestId = opts.requestId === undefined ? undefined : safeLine(String(opts.requestId));
+    this.type = opts.type === undefined ? undefined : safeLine(String(opts.type));
   }
 }
