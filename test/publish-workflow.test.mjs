@@ -959,8 +959,10 @@ describe("sbom publish step", () => {
     const r = runSbomStep();
     assert.equal(r.status, 0, r.output);
     assert.deepEqual(r.list, [RUNTIME, TOOLCHAIN]);
+    // Git Bash's sha256sum emits " *" (binary mode) on Windows when it shadows
+    // the stub in PATH; Linux GNU coreutils emits "  ".
     assert.equal(
-      r.sums,
+      r.sums.replace(/^([0-9a-f]{64}) \*/gm, "$1  "),
       `${sha256("runtime-sbom")}  ${RUNTIME}\n${sha256("toolchain-sbom")}  ${TOOLCHAIN}\n`,
     );
   });
