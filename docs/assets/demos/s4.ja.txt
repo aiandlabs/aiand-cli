@@ -30,7 +30,7 @@ $ aiand status
 保存先        keychain
 
 エージェント  状態  モデル           ポリシー  バイナリ
-opencode      無効  —                —         /home/demo/.local/bin/opencode
+opencode      無効  —                —         terminal: /home/demo/.local/bin/opencode
 claude        有効  amazon-fmr/ergo  要同期    /home/demo/.local/bin/claude
 codex         無効  —                —         /home/demo/.local/bin/codex
 pi            無効  —                —         /home/demo/.local/bin/pi
