@@ -27,6 +27,7 @@ import { restoreShimsFromOverlay } from "./hermes/shims.js";
 import {
   ensureOverlayKey,
   ensurePrivateLocksDir,
+  inspectPrivateLocksDir,
   OVERLAY_SWEEP_KEY_BYTES,
   OVERLAY_SWEEP_KEY_FILE,
   overlayScopeTag,
@@ -360,72 +361,99 @@ async function removeOwnedOverlayDir(dir: string): Promise<"gone" | "removed"> {
   return "removed";
 }
 
+type SharedSweepOutcome = "gone" | "own" | "inUse" | "removed" | "hermesHeld";
+
+async function evaluateSharedSweep(
+  dir: string,
+  locksDir: string | null,
+): Promise<SharedSweepOutcome> {
+  const marker = await readMarker(dir);
+  if (marker === null) return "gone";
+  const now = Date.now();
+  if (marker.holders === undefined) {
+    if (marker.pid === process.pid) return "own";
+    if (holderAlive(marker.pid) && now - marker.createdAt < ABANDONED_MS) return "inUse";
+    if (!(await restoreShimsFromOverlay(dir))) return "hermesHeld";
+    return removeOwnedOverlayDir(dir);
+  }
+  const holders = marker.holders;
+  const canonDir = await realpath(dir).catch(() => dir);
+  const mine = joinedHere.get(canonDir);
+  if (holders.some((h) => h.pid === process.pid && mine?.has(h.id))) return "own";
+  // Only holders signed with this config dir's sweep key can keep a crashed
+  // overlay on disk. An overlay scoped to another config dir (when our key
+  // is genuinely missing, or valid with a different scope tag) still spares
+  // a live overlay whose marker pid is live and not abandoned and that
+  // carries a live holder with a 64-hex sweepTag, so sweeping under one
+  // AIAND_CONFIG_DIR never removes another's live overlay while a forged
+  // sweepTag on a dead/abandoned marker is still swept. A corrupt/invalid
+  // local overlay-key never falls back to unverified sweepTags.
+  const keyState =
+    locksDir === null ? { state: "missing" as const } : await readSweepKeyState(locksDir);
+  const dirScope = /^aiand-claude-([0-9a-f]{8})[0-9a-f]{24}$/.exec(basename(dir))?.[1] ?? null;
+  const foreignScoped =
+    dirScope !== null &&
+    (keyState.state === "missing" ||
+      (keyState.state === "ok" && dirScope !== overlayScopeTag(keyState.key)));
+  const keep = foreignScoped
+    ? holderAlive(marker.pid) &&
+      now - marker.createdAt < ABANDONED_MS &&
+      holders.some(
+        (h) =>
+          h.pid !== process.pid &&
+          isLive(h, now) &&
+          typeof h.sweepTag === "string" &&
+          /^[0-9a-f]{64}$/.test(h.sweepTag),
+      )
+    : holders.some(
+        (h) =>
+          h.pid !== process.pid &&
+          isSweepSigned(keyState.state === "ok" ? keyState.key : null, dir, h) &&
+          isLive(h, now),
+      );
+  if (keep) return "inUse";
+  if (!(await restoreShimsFromOverlay(dir))) return "hermesHeld";
+  return removeOwnedOverlayDir(dir);
+}
+
 /** A shared overlay is judged and removed under its lock, so a launch joining it is never cut off. */
 async function sweepShared(dir: string, result: OverlaySweep): Promise<void> {
+  const locks = await inspectPrivateLocksDir();
+  if (locks.state === "invalid") {
+    result.failed.push({ dir, reason: locks.reason });
+    return;
+  }
+  let outcome: SharedSweepOutcome;
   try {
-    const locksDir = await ensurePrivateLocksDir();
-    const lockPath = join(locksDir, `overlay-${basename(dir).slice(OVERLAY_PREFIX.length)}`);
-    const outcome = await withFileLock(
-      lockPath,
-      async () => {
-        const marker = await readMarker(dir);
-        if (marker === null) return "gone";
-        const now = Date.now();
-        if (marker.holders === undefined) {
-          if (marker.pid === process.pid) return "own";
-          if (holderAlive(marker.pid) && now - marker.createdAt < ABANDONED_MS) return "inUse";
-          if (!(await restoreShimsFromOverlay(dir))) return "hermesHeld";
-          return removeOwnedOverlayDir(dir);
+    if (locks.state === "absent") {
+      outcome = await evaluateSharedSweep(dir, null);
+    } else {
+      const lockPath = join(
+        locks.locksDir,
+        `overlay-${basename(dir).slice(OVERLAY_PREFIX.length)}`,
+      );
+      try {
+        outcome = await withFileLock(lockPath, () => evaluateSharedSweep(dir, locks.locksDir), {
+          acquireTimeoutMs: SHARED_LOCK_TIMEOUT_MS,
+        });
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "EACCES" || code === "EROFS") {
+          outcome = await evaluateSharedSweep(dir, locks.locksDir);
+        } else {
+          throw error;
         }
-        const holders = marker.holders;
-        const canonDir = await realpath(dir).catch(() => dir);
-        const mine = joinedHere.get(canonDir);
-        if (holders.some((h) => h.pid === process.pid && mine?.has(h.id))) return "own";
-        // Only holders signed with this config dir's sweep key can keep a crashed
-        // overlay on disk. An overlay scoped to another config dir (when our key
-        // is genuinely missing, or valid with a different scope tag) still spares
-        // a live overlay whose marker pid is live and not abandoned and that
-        // carries a live holder with a 64-hex sweepTag, so sweeping under one
-        // AIAND_CONFIG_DIR never removes another's live overlay while a forged
-        // sweepTag on a dead/abandoned marker is still swept. A corrupt/invalid
-        // local overlay-key never falls back to unverified sweepTags.
-        const keyState = await readSweepKeyState(locksDir);
-        const dirScope =
-          /^aiand-claude-([0-9a-f]{8})[0-9a-f]{24}$/.exec(basename(dir))?.[1] ?? null;
-        const foreignScoped =
-          dirScope !== null &&
-          (keyState.state === "missing" ||
-            (keyState.state === "ok" && dirScope !== overlayScopeTag(keyState.key)));
-        const keep = foreignScoped
-          ? holderAlive(marker.pid) &&
-            now - marker.createdAt < ABANDONED_MS &&
-            holders.some(
-              (h) =>
-                h.pid !== process.pid &&
-                isLive(h, now) &&
-                typeof h.sweepTag === "string" &&
-                /^[0-9a-f]{64}$/.test(h.sweepTag),
-            )
-          : holders.some(
-              (h) =>
-                h.pid !== process.pid &&
-                isSweepSigned(keyState.state === "ok" ? keyState.key : null, dir, h) &&
-                isLive(h, now),
-            );
-        if (keep) return "inUse";
-        if (!(await restoreShimsFromOverlay(dir))) return "hermesHeld";
-        return removeOwnedOverlayDir(dir);
-      },
-      { acquireTimeoutMs: SHARED_LOCK_TIMEOUT_MS },
-    );
-    if (outcome === "inUse") result.inUse.push(dir);
-    else if (outcome === "removed") result.removed.push(dir);
-    else if (outcome === "hermesHeld") result.failed.push({ dir, reason: HERMES_SHIM_HELD });
+      }
+    }
   } catch (error) {
     // A lock held this long belongs to one of this user's launches, joining or leaving.
     if ((error as NodeJS.ErrnoException).code === FILE_LOCK_TIMEOUT) result.inUse.push(dir);
     else result.failed.push({ dir, reason: reasonOf(error) });
+    return;
   }
+  if (outcome === "inUse") result.inUse.push(dir);
+  else if (outcome === "removed") result.removed.push(dir);
+  else if (outcome === "hermesHeld") result.failed.push({ dir, reason: HERMES_SHIM_HELD });
 }
 
 export type OverlaySweep = {

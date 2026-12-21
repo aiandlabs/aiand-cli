@@ -728,6 +728,105 @@ describe("claude --settings overlay on resume", () => {
     }
   });
 
+  // #280
+  test("concurrent cold-start ensureOverlayKey and sessionLaunch calls agree on one key and overlay path", async () => {
+    const { ensureOverlayKey } = await import("../dist/agents/overlays.js");
+    for (let i = 0; i < 10; i += 1) {
+      const cfgKey = join(process.env.AIAND_HOME, `cfg-race-key-${i}`);
+      const cfgLaunch = join(process.env.AIAND_HOME, `cfg-race-launch-${i}`);
+      try {
+        await withEnv({ AIAND_CONFIG_DIR: cfgKey }, async () => {
+          const keys = await Promise.all([
+            ensureOverlayKey(),
+            ensureOverlayKey(),
+            ensureOverlayKey(),
+          ]);
+          const hexes = new Set(keys.map((k) => k.toString("hex")));
+          assert.equal(hexes.size, 1, `expected one shared key, got ${[...hexes]}`);
+          assert.equal(existsSync(join(cfgKey, "locks", "overlay-key.lock")), false);
+        });
+        await withEnv({ AIAND_CONFIG_DIR: cfgLaunch }, async () => {
+          const sessions = await Promise.all([launch(), launch(), launch()]);
+          try {
+            const paths = new Set(sessions.map((s) => s.args[1]));
+            assert.equal(paths.size, 1, `expected one shared path, got ${[...paths]}`);
+          } finally {
+            await Promise.all(sessions.map((s) => s.cleanup()));
+          }
+        });
+      } finally {
+        rmSync(cfgKey, { recursive: true, force: true });
+        rmSync(cfgLaunch, { recursive: true, force: true });
+      }
+    }
+  });
+
+  // #280
+  test("sweepOverlays removes dead shared overlays without mutating missing, foreign, or read-only config dirs", async () => {
+    const plantDead = (suffix) => {
+      const dir = join(tmpdir(), `aiand-claude-${suffix.repeat(32)}`);
+      mkdirSync(dir, { mode: 0o700 });
+      writeFileSync(
+        join(dir, ".aiand-overlay"),
+        JSON.stringify({
+          pid: deadPid(),
+          createdAt: Date.now(),
+          holders: [{ pid: deadPid(), since: Date.now(), id: "dead", sweepTag: "ab".repeat(32) }],
+        }),
+        { mode: 0o600 },
+      );
+      writeFileSync(join(dir, "settings.json"), '{"env":{"ANTHROPIC_AUTH_TOKEN":"sk-dead"}}', {
+        mode: 0o600,
+      });
+      return dir;
+    };
+
+    const missingCfg = join(process.env.AIAND_HOME, "cfg-sweep-missing");
+    const foreignCfg = mkdtempSync(join(process.env.AIAND_HOME, "cfg-sweep-foreign-"));
+    writeFileSync(join(foreignCfg, "config.json"), '{"auths":{}}\n');
+    const roCfg = mkdtempSync(join(process.env.AIAND_HOME, "cfg-sweep-ro-"));
+    let deadMissing;
+    let deadForeign;
+    let deadRo;
+    try {
+      deadMissing = plantDead("3");
+      await withEnv({ AIAND_CONFIG_DIR: missingCfg }, async () => {
+        const swept = await sweepOverlays();
+        assert.ok(swept.removed.includes(deadMissing), JSON.stringify(swept));
+        assert.equal(existsSync(deadMissing), false);
+        assert.equal(existsSync(missingCfg), false, "missing config dir must not be created");
+      });
+
+      deadForeign = plantDead("4");
+      await withEnv({ AIAND_CONFIG_DIR: foreignCfg }, async () => {
+        const swept = await sweepOverlays();
+        assert.ok(swept.removed.includes(deadForeign), JSON.stringify(swept));
+        assert.equal(existsSync(deadForeign), false);
+        assert.equal(existsSync(join(foreignCfg, "locks")), false);
+        assert.equal(existsSync(join(foreignCfg, ".aiand-config")), false);
+      });
+
+      if (POSIX && process.getuid?.() !== 0) {
+        deadRo = plantDead("5");
+        chmodSync(roCfg, 0o500);
+        await withEnv({ AIAND_CONFIG_DIR: roCfg }, async () => {
+          const swept = await sweepOverlays();
+          assert.ok(swept.removed.includes(deadRo), JSON.stringify(swept));
+          assert.equal(existsSync(deadRo), false);
+          assert.deepEqual(swept.failed, []);
+        });
+      }
+    } finally {
+      chmodSync(roCfg, 0o700);
+      for (const d of [deadMissing, deadForeign, deadRo]) {
+        if (d) rmSync(d, { recursive: true, force: true });
+      }
+      rmSync(missingCfg, { recursive: true, force: true });
+      rmSync(foreignCfg, { recursive: true, force: true });
+      rmSync(roCfg, { recursive: true, force: true });
+    }
+  });
+
   test("sweep: a shared overlay is removed once every holder is gone, kept while one runs", async () => {
     const joined = await joinSharedOverlay("claude-sweeptest", SECRET, async (dir) => {
       writeFileSync(join(dir, "settings.json"), "{}", { mode: 0o600 });

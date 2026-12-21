@@ -1221,6 +1221,34 @@ describe("logout --all only wipes a directory that proves it is aiand's (serial)
     assert.equal(existsSync(join(cfg, ".aiand-config")), true);
   });
 
+  // #280
+  test("active overlay-key.lock survives and keeps locks/overlay-key; expired dead-pid overlay-key.lock goes", async () => {
+    await config.saveConfig({ profile: "default", profiles: { default: {} } });
+    const locks = join(cfg, "locks");
+    mkdirSync(locks, { recursive: true, mode: 0o700 });
+    writeFileSync(join(locks, "overlay-key"), randomBytes(32), { mode: 0o600 });
+    const keyLock = join(locks, "overlay-key.lock");
+    writeFileSync(keyLock, `${process.pid} 0123456789abcdef`);
+
+    const { wipeConfigDir } = await import("../dist/auth/config-wipe.js");
+    const held = await wipeConfigDir(cfg, { keep: new Set(), keepSnapshots: new Set() });
+    assert.deepEqual(held.left, ["locks/overlay-key.lock"]);
+    assert.deepEqual(held.kept, ["locks/overlay-key"]);
+    assert.equal(existsSync(keyLock), true);
+    assert.equal(existsSync(join(locks, "overlay-key")), true);
+    assert.equal(existsSync(join(cfg, ".aiand-config")), true);
+
+    const expiredAt = new Date(Date.now() - 60_000);
+    writeFileSync(keyLock, `${DEAD_PID} 0123456789abcdef ${lockHost()}`);
+    if (!lockHost().startsWith("m:")) utimesSync(keyLock, expiredAt, expiredAt);
+    const cleared = await wipeConfigDir(cfg, { keep: new Set(), keepSnapshots: new Set() });
+    assert.equal(cleared.removed, true);
+    assert.deepEqual(cleared.left, []);
+    assert.deepEqual(cleared.kept, []);
+    assert.equal(existsSync(keyLock), false);
+    assert.equal(existsSync(cfg), false);
+  });
+
   test("failed overlay sweep keeps locks/overlay-key and .aiand-config", async () => {
     await seedMachine();
     const locks = join(cfg, "locks");

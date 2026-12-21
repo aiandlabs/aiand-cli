@@ -30,8 +30,8 @@ import {
 
 /** withFileLock's files in `locks/`: one per profile's token refresh. */
 const LOCK_FILE = /^refresh-.+$/;
-/** withFileLock's files in `locks/` for shared Claude settings overlays. */
-const OVERLAY_LOCK_FILE = /^overlay-claude-[0-9a-f]{32}(\.steal)?$/;
+/** withFileLock's files in `locks/` for shared Claude settings overlays and `overlay-key`. */
+const OVERLAY_LOCK_FILE = /^overlay-(?:claude-[0-9a-f]{32}|key\.lock)(\.steal)?$/;
 const AGENT_LOCK_FILE = /^agent-([a-z0-9][a-z0-9-]*)(\.steal)?$/;
 /** The timestamped capture dirs captureFiles makes inside a snapshot dir. */
 const SNAPSHOT_STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.\d{3}Z$/;
