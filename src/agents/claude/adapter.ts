@@ -33,7 +33,13 @@ import type {
   ProbeResult,
   SessionLaunchInput,
 } from "../types.js";
-import { applyModelPicker, buildModelPicker, stripModelPicker } from "./picker.js";
+import {
+  applyModelPicker,
+  buildModelPicker,
+  inspectClaudePicker,
+  refreshClaudePicker,
+  stripModelPicker,
+} from "./picker.js";
 import { launchDefault, putBackUserDefault, type UserDefault } from "./put-back.js";
 import {
   CLAUDE_ID,
@@ -44,6 +50,7 @@ import {
   wiredSettingsPath,
 } from "./record.js";
 import {
+  assertProjectExecutionAllowed,
   BASE_URL_KEY,
   buildClaudeSettings,
   CONTEXT_KEY,
@@ -65,6 +72,7 @@ import {
   legacyChosen,
   MARKER_KEY,
   MODEL_SETTINGS,
+  NONESSENTIAL_TRAFFIC_KEY,
   nonEmpty,
   ownedValues,
   PROJECT_BASE_URL_HINT,
@@ -76,6 +84,7 @@ import {
   slotReport,
   startupModel,
   TOKEN_KEY,
+  WEBFETCH_PREFLIGHT_KEY,
 } from "./settings.js";
 
 const CLAUDE_BIN = "claude";
@@ -155,7 +164,7 @@ async function probe(): Promise<ProbeResult> {
 async function enableGuard({ force }: { force: boolean }): Promise<void> {
   if (force) return;
   const [override] = await projectBaseUrlOverrides(process.cwd());
-  if (override === undefined) return;
+  if (override === undefined) return assertProjectExecutionAllowed(process.cwd());
   throw new CliError(
     `${override} sets project env.ANTHROPIC_BASE_URL, which can redirect your ai& session key.`,
     { hint: PROJECT_BASE_URL_HINT },
@@ -212,6 +221,9 @@ async function enable(input: EnableInput): Promise<EnableResult> {
   const catalog = input.catalog;
 
   const desired: Env = gatewayEnv(input.apiKey, claudeBaseUrl(input.baseUrl));
+  // An empty value is the documented way to keep Claude Code's updater and
+  // error reports; ours is never empty, so an empty one is the user's.
+  if (env[NONESSENTIAL_TRAFFIC_KEY] === "") delete desired[NONESSENTIAL_TRAFFIC_KEY];
   const kept: Env = {};
   let chosen: string | undefined;
   let fastChosen: string | undefined;
@@ -435,6 +447,13 @@ async function disable(): Promise<DisableResult> {
     }
   }
 
+  if (created.has(WEBFETCH_PREFLIGHT_KEY)) {
+    const preflight = parseWritten(text)[WEBFETCH_PREFLIGHT_KEY];
+    if (preflight === true) text = jsoncDelete(text, [WEBFETCH_PREFLIGHT_KEY]);
+    else if (preflight !== undefined)
+      notes.push(`left ${WEBFETCH_PREFLIGHT_KEY} because you edited it`);
+  }
+
   const picker = stripModelPicker(text, parseWritten(text).modelPicker, added?.modelPicker);
   text = picker.text;
   if (picker.note) notes.push(picker.note);
@@ -505,6 +524,8 @@ export const claudeAdapter: AgentAdapter = {
   },
   probe,
   modelSlots,
+  inspectPicker: inspectClaudePicker,
+  refreshModels: refreshClaudePicker,
   fastModelFlag: true,
   launchModelFlags: ["--model"],
   // Claude Code's own aliases (opus, sonnet, haiku…) resolve through the slots.
@@ -529,6 +550,7 @@ export const claudeAdapter: AgentAdapter = {
     return true;
   },
   async sessionLaunch(input: SessionLaunchInput) {
+    await enableGuard({ force: false });
     // Works with no prior `on`: `--settings` layers a throwaway 0600 file over
     // the user's settings, and Claude Code loads the token from it. Without
     // subprocess environment scrubbing Claude Code exports that env block, key
@@ -549,6 +571,14 @@ export const claudeAdapter: AgentAdapter = {
       if (arg === "--model") startup = args[++i];
       else if (arg.startsWith("--model=")) startup = arg.slice("--model=".length);
     }
+    const userPath = claudeSettingsPath();
+    const userText = await readTextIfExists(userPath).catch(() => "");
+    let userEnv: Record<string, unknown> | undefined;
+    try {
+      userEnv = asObject(parseSettings(userPath, userText).env);
+    } catch {
+      userEnv = undefined;
+    }
     const dir = await makeOverlayDir("aiand-claude-");
     const file = join(dir, "settings.json");
     try {
@@ -560,13 +590,13 @@ export const claudeAdapter: AgentAdapter = {
         startup,
         catalog: input.catalog,
         settingsPath: file,
+        keepTraffic: userEnv?.[NONESSENTIAL_TRAFFIC_KEY] === "",
       });
       await writeFile(file, JSON.stringify(settings), { mode: PRIVATE_FILE_MODE, flag: "wx" });
     } catch (error) {
       await rm(dir, { recursive: true, force: true });
       throw error;
     }
-    const userPath = claudeSettingsPath();
     const user: UserDefault | null = await readTextIfExists(userPath)
       .then((raw) => launchDefault(parseSettings(userPath, raw), input.catalog))
       .catch(() => null);

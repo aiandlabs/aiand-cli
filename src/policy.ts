@@ -1,10 +1,14 @@
 import { lstatSync, readFileSync } from "node:fs";
+import { userInfo } from "node:os";
 import { CliError } from "./cli/errors.js";
+import { isLocale, type Locale } from "./cli/i18n.js";
+import { isVerbosity, type Verbosity } from "./cli/verbosity.js";
 import { windowsSystemTool } from "./cli/win-spawn.js";
 import { runTool } from "./fsutil.js";
 
 export const LINUX_POLICY_PATH = "/etc/aiand/policy.json";
 export const MACOS_POLICY_PATH = "/Library/Managed Preferences/com.aiand.cli.plist";
+export const MACOS_USER_POLICY_PATH = "/Library/Managed Preferences/<username>/com.aiand.cli.plist";
 export const WINDOWS_MACHINE_POLICY_KEY = "HKLM\\Software\\Policies\\aiand\\cli";
 export const WINDOWS_USER_POLICY_KEY = "HKCU\\Software\\Policies\\aiand\\cli";
 
@@ -25,18 +29,53 @@ export type ManagedPolicy = {
    */
   allowedModels?: string[];
   /**
-   * Allowlist of registered agent ids that may be set up. Later enforcement
-   * must still check membership against the agent registry.
+   * Canonical registered agent ids that permanent setup may wire, including
+   * through `init` and opening an agent. Aliases are invalid; an empty list
+   * denies all permanent setup. `off` and status remain available.
    */
   allowedAgents?: string[];
   /** Explicitly false disables telemetry. */
   telemetry?: boolean;
   /** Explicitly false disables self-update behaviour. */
   selfUpdate?: boolean;
+  /**
+   * An https mirror of the GitHub releases page that install.sh and
+   * install.ps1 download release files from when no --mirror is given. The
+   * installers read it from these same admin-owned locations themselves.
+   */
+  downloadMirror?: string;
+  /**
+   * The PAC file URL every request is routed by, or `auto` for WPAD. Ignored
+   * while HTTPS_PROXY or HTTP_PROXY is set.
+   */
+  proxyPac?: string;
+  /** Default compliance and config-drift verbosity: "quiet", "normal", or "verbose". */
+  verbosity?: Verbosity;
+  /** Default CLI display language: "en" or "ja". */
+  language?: Locale;
 };
 
 /** @public setting names that can be locked by managed policy */
 export type PolicySetting = keyof ManagedPolicy;
+
+/**
+ * Every setting the readers accept, with its shape: "text" is a string
+ * (REG_SZ), "list" a string array (REG_MULTI_SZ), "boolean" a boolean
+ * (REG_DWORD 0 or 1). The Group Policy, Intune and configuration-profile
+ * templates under packaging/policy are checked against this list in tests,
+ * and `satisfies` keeps it in step with ManagedPolicy.
+ */
+export const MANAGED_POLICY_SETTINGS = {
+  baseUrl: "text",
+  allowedModels: "list",
+  allowedAgents: "list",
+  telemetry: "boolean",
+  selfUpdate: "boolean",
+  downloadMirror: "text",
+  proxyPac: "text",
+  verbosity: "text",
+  language: "text",
+} as const satisfies Record<PolicySetting, "text" | "list" | "boolean">;
 
 export type LoadedPolicy = {
   settings: ManagedPolicy;
@@ -49,6 +88,25 @@ export type PolicyFileSystem = {
   readFile(path: string): string;
 };
 
+/** Read administrator-managed policy from the current platform's fixed location. */
+export async function readManagedPolicy(options?: {
+  platform?: NodeJS.Platform;
+  readLinux?: typeof readLinuxPolicy;
+  readMacOS?: typeof readMacOSPolicy;
+  readWindows?: typeof readWindowsPolicy;
+}): Promise<LoadedPolicy> {
+  switch (options?.platform ?? process.platform) {
+    case "linux":
+      return (options?.readLinux ?? readLinuxPolicy)();
+    case "darwin":
+      return (options?.readMacOS ?? readMacOSPolicy)();
+    case "win32":
+      return (options?.readWindows ?? readWindowsPolicy)();
+    default:
+      return { settings: {}, sources: {} };
+  }
+}
+
 function invalidSetting(path: string, key: string): CliError {
   return new CliError(`Managed policy "${path}" has an invalid "${key}" setting.`);
 }
@@ -59,6 +117,20 @@ function isPolicyText(value: unknown): value is string {
 
 function isAllowlist(value: unknown): value is string[] {
   return Array.isArray(value) && value.every(isPolicyText);
+}
+
+// Keep in sync with install.sh (allowedDownloadBase, allowed_download_base)
+// and install.ps1 (allowedDownloadBase, Test-DownloadBase).
+const DOWNLOAD_MIRROR_PATTERN =
+  /^https:\/\/(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\.?|\[[0-9A-Fa-f:]+\])(?::([1-9][0-9]{0,4}))?(?:\/.*)?$/;
+
+function isAllowedDownloadMirror(value: unknown): value is string {
+  if (!isPolicyText(value)) return false;
+  if (!/^[\x21-\x7e]+$/.test(value) || /[?#\\]/.test(value)) return false;
+  const match = DOWNLOAD_MIRROR_PATTERN.exec(value);
+  if (match === null) return false;
+  const port = match[1];
+  return port === undefined || Number(port) <= 65535;
 }
 
 function validatePolicySettings(source: string, entries: [string, unknown][]): LoadedPolicy {
@@ -85,6 +157,24 @@ function validatePolicySettings(source: string, entries: [string, unknown][]): L
       case "selfUpdate":
         if (typeof value !== "boolean") throw invalidSetting(source, key);
         settings.selfUpdate = value;
+        break;
+      case "downloadMirror":
+        if (!isAllowedDownloadMirror(value)) {
+          throw invalidSetting(source, key);
+        }
+        settings.downloadMirror = value;
+        break;
+      case "proxyPac":
+        if (!isPolicyText(value)) throw invalidSetting(source, key);
+        settings.proxyPac = value;
+        break;
+      case "verbosity":
+        if (!isVerbosity(value)) throw invalidSetting(source, key);
+        settings.verbosity = value;
+        break;
+      case "language":
+        if (!isLocale(value)) throw invalidSetting(source, key);
+        settings.language = value;
         break;
       default:
         throw new CliError(`Managed policy "${source}" has an unknown "${key}" setting.`);
@@ -140,20 +230,17 @@ export function readLinuxPolicy(options?: {
   return validatePolicySettings(path, Object.entries(parsed as Record<string, unknown>));
 }
 
-export async function readMacOSPolicy(options?: {
-  path?: string;
-  fileSystem?: Pick<PolicyFileSystem, "lstat">;
-  run?: (
-    command: string,
-    args: string[],
-    options: { timeoutMs: number },
-  ) => Promise<{ code: number | null; stdout: string }>;
-}): Promise<LoadedPolicy> {
-  const path = options?.path ?? MACOS_POLICY_PATH;
-  const fileSystem = options?.fileSystem ?? {
-    lstat: (filePath: string) => lstatSync(filePath),
-  };
+type MacOSPolicyRunner = (
+  command: string,
+  args: string[],
+  options: { timeoutMs: number },
+) => Promise<{ code: number | null; stdout: string }>;
 
+async function readMacOSPolicyFile(
+  path: string,
+  fileSystem: Pick<PolicyFileSystem, "lstat">,
+  run: MacOSPolicyRunner,
+): Promise<LoadedPolicy> {
   let stats: ReturnType<PolicyFileSystem["lstat"]>;
   try {
     stats = fileSystem.lstat(path);
@@ -169,7 +256,6 @@ export async function readMacOSPolicy(options?: {
     throw new CliError(`Managed policy "${path}" must be a regular file owned by root.`);
   }
 
-  const run = options?.run ?? runTool;
   let result: { code: number | null; stdout: string };
   try {
     result = await run("/usr/bin/plutil", ["-convert", "json", "-o", "-", path], {
@@ -195,6 +281,32 @@ export async function readMacOSPolicy(options?: {
   return validatePolicySettings(path, Object.entries(parsed as Record<string, unknown>));
 }
 
+export async function readMacOSPolicy(options?: {
+  path?: string;
+  /** Override only the user plist location, for hermetic tests. */
+  userPath?: string;
+  /** Defaults to node:os userInfo; used when userPath is absent. */
+  userInfo?: () => { username: string };
+  fileSystem?: Pick<PolicyFileSystem, "lstat">;
+  run?: MacOSPolicyRunner;
+}): Promise<LoadedPolicy> {
+  const path = options?.path ?? MACOS_POLICY_PATH;
+  const userPath =
+    options?.userPath ??
+    MACOS_USER_POLICY_PATH.replace("<username>", () => (options?.userInfo ?? userInfo)().username);
+  const fileSystem = options?.fileSystem ?? {
+    lstat: (filePath: string) => lstatSync(filePath),
+  };
+  const run = options?.run ?? runTool;
+
+  const user = await readMacOSPolicyFile(userPath, fileSystem, run);
+  const device = await readMacOSPolicyFile(path, fileSystem, run);
+  return {
+    settings: { ...user.settings, ...device.settings },
+    sources: { ...user.sources, ...device.sources },
+  };
+}
+
 const WINDOWS_POLICY_TIMEOUT_MS = 10_000;
 
 function invalidWindowsOutput(key: string): CliError {
@@ -216,6 +328,10 @@ function registryMultiString(data: string): string[] {
 function registrySetting(key: string, name: string, type: string, data: string): unknown {
   switch (name) {
     case "baseUrl":
+    case "downloadMirror":
+    case "proxyPac":
+    case "verbosity":
+    case "language":
       if (type !== "REG_SZ") throw invalidSetting(key, name);
       return data;
     case "allowedModels":

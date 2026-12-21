@@ -481,6 +481,124 @@ describe("copilot adapter", () => {
     assert.equal(readFileSync(copilotProvidersPath(), "utf8"), "{broken");
   });
 
+  test("Copilot picker drift prunes only aiand rows", async () => {
+    seedUserFiles();
+    const seeded = readJson(copilotProvidersPath());
+    seeded.providers.push({
+      name: "openrouter",
+      type: "openai",
+      baseUrl: "https://openrouter.ai/api/v1",
+      apiKey: "sk-test-foreign-provider",
+    });
+    seeded.models.push({
+      id: "foreign-after",
+      provider: "openrouter",
+      wireModel: "foreign-after-wire",
+      name: "Foreign after",
+    });
+    seeded.unrelated = { keep: true };
+    writeJson(copilotProvidersPath(), seeded);
+    await copilotAdapter.enable(enableInput());
+
+    const foreignProviders = readJson(copilotProvidersPath()).providers.filter(
+      (row) => row.name !== "aiand",
+    );
+    const foreignModels = readJson(copilotProvidersPath()).models.filter(
+      (row) => row.provider !== "aiand",
+    );
+    const settingsBefore = readFileSync(copilotSettingsPath());
+    assert.deepEqual(await copilotAdapter.inspectPicker(CATALOG), {
+      disallowedModels: [],
+      stale: false,
+    });
+
+    const drifted = readJson(copilotProvidersPath());
+    const allowedRow = buildCopilotModelEntries(CATALOG)[0];
+    const disallowedRow = buildCopilotModelEntries([catalogModel("retired/model")])[0];
+    drifted.models = [...foreignModels, allowedRow, disallowedRow];
+    writeJson(copilotProvidersPath(), drifted);
+
+    assert.deepEqual(await copilotAdapter.inspectPicker(CATALOG), {
+      disallowedModels: ["retired/model"],
+      stale: true,
+    });
+    assert.deepEqual(await copilotAdapter.refreshModels({ catalog: CATALOG }), []);
+
+    const refreshed = readJson(copilotProvidersPath());
+    assert.deepEqual(refreshed.providers.slice(0, foreignProviders.length), foreignProviders);
+    assert.deepEqual(refreshed.models, [...foreignModels, ...buildCopilotModelEntries(CATALOG)]);
+    assert.deepEqual(refreshed.unrelated, { keep: true });
+    assert.equal(refreshed.providers.find((row) => row.name === "aiand").apiKey, "sk-enable-1");
+    assert.equal(readFileSync(copilotSettingsPath()).equals(settingsBefore), true);
+    assert.equal(readJson(copilotSettingsPath()).model, "aiand/zai-org/glm-5.3");
+    if (process.platform !== "win32") {
+      assertMode(copilotProvidersPath(), 0o600);
+    }
+
+    assert.deepEqual(await copilotAdapter.inspectPicker(CATALOG), {
+      disallowedModels: [],
+      stale: false,
+    });
+    const stable = readFileSync(copilotProvidersPath());
+    assert.deepEqual(await copilotAdapter.refreshModels(), []);
+    assert.deepEqual(await copilotAdapter.refreshModels({ catalog: CATALOG }), []);
+    assert.equal(readFileSync(copilotProvidersPath()).equals(stable), true);
+    assert.deepEqual(await copilotAdapter.probe(), {
+      active: true,
+      model: "zai-org/glm-5.3",
+    });
+  });
+
+  test("Copilot picker refresh leaves unowned or malformed state untouched", async () => {
+    const path = copilotProvidersPath();
+    const assertUntouched = async (before) => {
+      assert.equal(await copilotAdapter.inspectPicker(CATALOG), undefined);
+      assert.deepEqual(await copilotAdapter.refreshModels({ catalog: CATALOG }), []);
+      assert.equal(readFileSync(path).equals(before), true);
+    };
+
+    writeFileSync(
+      path,
+      `{
+  // A foreign provider merely named aiand is not ours.
+  "providers": [{ "name": "aiand", "baseUrl": "ftp://elsewhere.invalid", "apiKey": "sk-user" }],
+  "models": [{ "id": "retired/model", "provider": "aiand" }],
+}\n`,
+    );
+    await assertUntouched(readFileSync(path));
+
+    rmSync(path, { force: true });
+    assert.equal(await copilotAdapter.inspectPicker(CATALOG), undefined);
+    assert.deepEqual(await copilotAdapter.refreshModels({ catalog: CATALOG }), []);
+    assert.equal(existsSync(path), false);
+
+    await copilotAdapter.enable(enableInput());
+    const owned = readJson(path);
+    const repointed = structuredClone(owned);
+    repointed.providers.find((row) => row.name === "aiand").baseUrl = "https://my-proxy.example/v1";
+    writeJson(path, repointed);
+    await assertUntouched(readFileSync(path));
+
+    for (const malformed of ["{ not json", '{"models": [/* unterminated']) {
+      writeFileSync(path, malformed);
+      await assertUntouched(readFileSync(path));
+    }
+
+    for (const models of [undefined, {}, [{ provider: "aiand", id: 42 }]]) {
+      const invalid = structuredClone(owned);
+      if (models === undefined) delete invalid.models;
+      else invalid.models = models;
+      writeJson(path, invalid);
+      await assertUntouched(readFileSync(path));
+    }
+
+    rmSync(path, { force: true });
+    mkdirSync(path);
+    assert.equal(await copilotAdapter.inspectPicker(CATALOG), undefined);
+    assert.deepEqual(await copilotAdapter.refreshModels({ catalog: CATALOG }), []);
+    assert.deepEqual(readdirSync(path), []);
+  });
+
   // Routability alone is not ownership. A
   // user-repointed routable `aiand` row —
   // no record names its baseUrl — is the user's: status
@@ -709,13 +827,32 @@ describe("copilot adapter", () => {
     baseUrl: "https://api.aiand.com",
   });
 
+  test("openExtras denies direct aiand key export shell commands", async () => {
+    assert.deepEqual(await copilotAdapter.openExtras({ args: [] }), {
+      args: ["--deny-tool=shell(aiand key export)"],
+    });
+  });
+
+  test("sessionLaunch denies direct aiand key export shell commands without exposing the key in argv", async () => {
+    const launch = await copilotAdapter.sessionLaunch(sessionInput());
+    try {
+      assert.deepEqual(launch.args, ["--no-auto-update", "--deny-tool=shell(aiand key export)"]);
+      assert.equal(
+        launch.args.some((arg) => arg.includes("sk-session-1")),
+        false,
+      );
+    } finally {
+      await launch.cleanup();
+    }
+  });
+
   test("sessionLaunch: overlay dirs + qualified model env, key only in the overlay file", async () => {
     const launch = await copilotAdapter.sessionLaunch(sessionInput());
     try {
       assert.match(launch.env.COPILOT_HOME, /aiand-copilot-/);
       assert.equal(launch.env.COPILOT_MODEL, "aiand/zai-org/glm-5.3");
       assert.equal(launch.env.COPILOT_OFFLINE, "true");
-      assert.deepEqual(launch.args, ["--no-auto-update"]);
+      assert.deepEqual(launch.args, ["--no-auto-update", "--deny-tool=shell(aiand key export)"]);
       assert.equal(
         launch.env.COPILOT_PROVIDERS_CONFIG,
         join(launch.env.COPILOT_HOME, "providers.json"),

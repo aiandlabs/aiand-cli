@@ -16,6 +16,7 @@ const baseOptions = {
   execArgv: [],
   argv: ["/usr/local/bin/node", "/opt/aiand/dist/index.js"],
   version: "v22.21.0",
+  platform: "darwin",
 };
 
 test("no proxy variable means no relaunch", () => {
@@ -50,6 +51,27 @@ test("a proxy variable relaunches with NODE_USE_ENV_PROXY, the marker, system CA
       [RELAUNCH_MARKER]: "1",
     },
   });
+});
+
+test("on Linux the proxy relaunch omits --use-system-ca so SSL_CERT_FILE is not read", () => {
+  const env = { HTTPS_PROXY: "http://proxy.example:8080" };
+  const plan = relaunchPlan({
+    ...baseOptions,
+    platform: "linux",
+    env,
+    execArgv: ["--no-warnings"],
+    argv: ["/usr/local/bin/node", "/opt/aiand/dist/index.js", "models"],
+  });
+  assert.deepEqual(plan, {
+    cmd: "/usr/local/bin/node",
+    args: ["--disable-warning=UNDICI-EHPA", "--no-warnings", "/opt/aiand/dist/index.js", "models"],
+    env: {
+      ...env,
+      NODE_USE_ENV_PROXY: "1",
+      [RELAUNCH_MARKER]: "1",
+    },
+  });
+  assert.equal(plan.args.includes("--use-system-ca"), false);
 });
 
 test("an already relaunched process does not relaunch again", () => {

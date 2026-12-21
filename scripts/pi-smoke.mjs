@@ -10,11 +10,11 @@
 //
 // Requires: dist/index.js built, `pi` on PATH. Exits non-zero on any failure.
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { startSmokeDouble } from "./smoke-double.mjs";
+import { auditRequestLog, startSmokeDouble } from "./smoke-double.mjs";
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const DIST = join(ROOT, "dist", "index.js");
@@ -75,6 +75,7 @@ try {
 
   // 3. Headless round-trip: a real request through the gateway dialect.
   try {
+    writeFileSync(requestLog, "");
     const printed = execFileSync(
       "pi",
       ["--print", "--provider", "aiand", "--model", CHOSEN_MODEL, "Say hi"],
@@ -88,27 +89,14 @@ try {
   }
 
   // 4. Audit every inference request, not just the final response's echo.
-  let rawLog;
   try {
-    rawLog = readFileSync(requestLog, "utf8");
-    const requests =
-      rawLog.trim() === ""
-        ? []
-        : rawLog
-            .trimEnd()
-            .split("\n")
-            .map((line) => JSON.parse(line));
-    if (requests.length > 0 && requests.every((request) => request.model === CHOSEN_MODEL)) {
-      process.stdout.write("PASS pi --print requests only the chosen model\n");
-    } else {
-      fail(
-        `pi --print request log must contain only ${CHOSEN_MODEL} requests:\n${rawLog || "(empty request log)"}`,
-      );
-    }
+    auditRequestLog(requestLog, {
+      expectedModel: CHOSEN_MODEL,
+      expectedPath: "/v1/chat/completions",
+    });
+    process.stdout.write("PASS pi --print requests only the chosen model\n");
   } catch (error) {
-    fail(
-      `pi --print request-log audit failed: ${error.message}${rawLog === undefined ? "" : `:\n${rawLog}`}`,
-    );
+    fail(`pi --print request-log audit failed: ${error.message}`);
   }
 } catch (error) {
   fail(String(error.stderr ?? error.message ?? error));

@@ -1,9 +1,11 @@
 import { type SpawnSyncOptionsWithStringEncoding, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
+import { chmod } from "node:fs/promises";
 import type { DatabaseSync } from "node:sqlite";
 import { systemToolEnv } from "../../cli/spawn-env.js";
 import { findWindowsExecutable, type PathLookup } from "../../cli/win-spawn.js";
+import { PRIVATE_FILE_MODE, restrictToOwner } from "../../fsutil.js";
 
 /**
  * SQLite access to the Copilot desktop app's provider store in data.db.
@@ -98,9 +100,16 @@ export function isCopilotDbAccessError(error: unknown): boolean {
   return /unable to open database file|EACCES|EPERM|permission denied/i.test(message);
 }
 
+/** Restrict only the provider database before a mutation exposes a key in it. */
+export async function hardenCopilotDbPermissions(dbPath: string): Promise<void> {
+  await chmod(dbPath, PRIVATE_FILE_MODE);
+  await restrictToOwner(dbPath, { dir: false });
+}
+
 /** Execute a batch of statements as one atomic unit; any failure rolls back all. */
 export async function execCopilotSql(dbPath: string, statements: string[]): Promise<void> {
   if (statements.length === 0) return;
+  await hardenCopilotDbPermissions(dbPath);
   const Database = await loadDatabaseSync();
   if (Database) {
     const db = new Database(dbPath);
@@ -146,6 +155,7 @@ export async function vacuumCopilotSql(dbPath: string): Promise<void> {
     } finally {
       db.close();
     }
+    await hardenCopilotDbPermissions(dbPath);
     return;
   }
   const result = runSqlite3(["-bail", dbPath], { input: "VACUUM;", encoding: "utf8" });
@@ -153,6 +163,7 @@ export async function vacuumCopilotSql(dbPath: string): Promise<void> {
   if (result.status !== 0) {
     throw new Error(`sqlite3 exited ${result.status}: ${(result.stderr ?? "").trim()}`);
   }
+  await hardenCopilotDbPermissions(dbPath);
 }
 
 /** Run one SELECT and return object rows; a missing table reads as empty. */

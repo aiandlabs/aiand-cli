@@ -31,6 +31,7 @@
  */
 
 import { spawn, spawnSync } from "node:child_process";
+import { scryptSync } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -182,6 +183,14 @@ function parseJson(text) {
   } catch {
     return null;
   }
+}
+
+// Frozen 1.0 list outputs (`models`, `logs`, `usage --metrics`) are `{ version: 1, <key>: [...] }`.
+// Returns the list only when the whole envelope matches, so this smoke also checks the contract.
+function listJson(text, key) {
+  const out = parseJson(text);
+  if (out === null || typeof out !== "object" || out.version !== 1) return null;
+  return Array.isArray(out[key]) ? out[key] : null;
 }
 
 const sleepSync = (ms) => {
@@ -344,7 +353,7 @@ process.exit(Number(process.env.STUB_EXIT ?? 0));
 // catalog request fails fast against the closed loopback endpoint.
 function seedSmokeCatalogCache() {
   const models = [
-    ["zai-org/glm-5.3", "GLM 5.3", "zai-org", ["text", "tool_calling"], "0.60", "2.40"],
+    ["meta/muse-spark-open", "Muse Spark Open", "meta", ["text", "tool_calling"], "0.60", "2.40"],
     ["google/gemma-4-31b-it", "Gemma 4 31B", "google", ["text", "vision"], "0.20", "0.50"],
   ].map(([id, name, provider, capabilities, input, output]) => ({
     id,
@@ -364,10 +373,29 @@ function seedSmokeCatalogCache() {
     output_per_1m: output,
     cached_input_per_1m: "0.10",
   }));
+  const fetchedAt = Date.now();
   writeFileSync(
     join(MAIN_CFG, "model-catalog.json"),
-    JSON.stringify({ fetchedAt: Date.now(), baseUrl: LAUNCH_BASE_URL, models }, null, 2),
+    JSON.stringify({ fetchedAt, baseUrl: LAUNCH_BASE_URL, models }, null, 2),
   );
+  if (KEY_EFFECTIVE) {
+    const scope = `key:${scryptSync(KEY_EFFECTIVE, "aiand-catalog-scope-v1", 8).toString("hex")}`;
+    writeFileSync(
+      join(MAIN_CFG, "model-catalog-scoped.json"),
+      JSON.stringify(
+        {
+          [`${scope}|${LAUNCH_BASE_URL}`]: {
+            fetchedAt,
+            baseUrl: LAUNCH_BASE_URL,
+            models,
+            policyRestricted: false,
+          },
+        },
+        null,
+        2,
+      ),
+    );
+  }
 }
 
 function cleanupSandbox() {
@@ -392,7 +420,7 @@ function loadCatalog() {
   if (catalog) return catalog;
   if (MODE === "smoke") return null;
   const r = cli(["models", "--json"], { env: mainEnv(), timeout: GATEWAY_TIMEOUT_MS });
-  catalog = parseJson(r.stdout);
+  catalog = listJson(r.stdout, "models");
   return catalog;
 }
 
@@ -406,17 +434,22 @@ function agentCatalogIds() {
 function modelId() {
   const models = loadCatalog();
   if (Array.isArray(models) && models.length > 0) {
+    const toolCapable = models.filter(
+      (m) => m.capabilities?.includes("tool_calling") || m.capabilities?.includes("tools"),
+    );
+    const pool = toolCapable.length > 0 ? toolCapable : models;
     for (const preferred of [
-      "zai-org/glm-5.3",
-      "moonshotai/kimi-k3",
-      "qwen/qwen3.8-27b",
+      "meta/muse-spark-open",
+      "amazon-fmr/ergo",
       "google/gemma-4-31b-it",
+      "openai/gpt-oss-120b",
+      "motif-technologies/motif-3",
     ]) {
-      if (models.some((m) => m.id === preferred)) return preferred;
+      if (pool.some((m) => m.id === preferred)) return preferred;
     }
-    return models[0].id;
+    return pool[0].id;
   }
-  return "zai-org/glm-5.3";
+  return "meta/muse-spark-open";
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1034,7 +1067,7 @@ define("auth", "auth-missing-key", (t) => {
 define("auth", "auth-public-models", (t) => {
   const r = cli(["models", "--json"], { env: noKeyEnv(), timeout: GATEWAY_TIMEOUT_MS });
   okStatus(t, r, "models --json without a key");
-  const models = parseJson(r.stdout) ?? [];
+  const models = listJson(r.stdout, "models") ?? [];
   t.ok(models.length > 0, "public catalog lists models", String(models.length));
   t.ok(
     models.every((m) => m.currency === "usd"),
@@ -1177,7 +1210,7 @@ define("run", "run-no-prompt", (t) => {
 define("models", "models-json", (t) => {
   const r = cli(["models", "--json"], { env: mainEnv(), timeout: GATEWAY_TIMEOUT_MS });
   okStatus(t, r, "models --json");
-  const models = parseJson(r.stdout) ?? [];
+  const models = listJson(r.stdout, "models") ?? [];
   t.ok(models.length > 0, "catalog non-empty", String(models.length));
   t.ok(
     models.every((m) => typeof m.id === "string" && Array.isArray(m.capabilities)),
@@ -1191,7 +1224,7 @@ define("models", "models-vision", (t) => {
     timeout: GATEWAY_TIMEOUT_MS,
   });
   okStatus(t, r, "models --capability vision --json");
-  const models = parseJson(r.stdout) ?? [];
+  const models = listJson(r.stdout, "models") ?? [];
   t.ok(models.length > 0, "vision-capable models exist", String(models.length));
   t.ok(
     models.every((m) => m.capabilities.includes("vision")),
@@ -1205,7 +1238,7 @@ define("models", "models-sort", (t) => {
     timeout: GATEWAY_TIMEOUT_MS,
   });
   okStatus(t, r, "models --sort input --json");
-  const models = parseJson(r.stdout) ?? [];
+  const models = listJson(r.stdout, "models") ?? [];
   t.ok(models.length > 0, "catalog non-empty");
   const sorted = models.every(
     (m, i, arr) => i === 0 || Number(arr[i - 1].input_per_1m) <= Number(m.input_per_1m),
@@ -1224,7 +1257,7 @@ define("models", "models-search", (t) => {
     timeout: GATEWAY_TIMEOUT_MS,
   });
   okStatus(t, r, `models --search ${query}`);
-  const results2 = parseJson(r.stdout) ?? [];
+  const results2 = listJson(r.stdout, "models") ?? [];
   t.ok(results2.length > 0, "search matched", String(results2.length));
   t.ok(
     results2.every((m) =>
@@ -1266,11 +1299,11 @@ define("logs", "logs-recent", (t) => {
       env: mainEnv(),
       timeout: GATEWAY_TIMEOUT_MS,
     });
-    const entries = parseJson(r.stdout);
+    const entries = listJson(r.stdout, "logs");
     if (r.status === 0 && Array.isArray(entries) && entries.length > 0) return { r, entries };
     return null;
   };
-  const firstEntries = parseJson(first.stdout);
+  const firstEntries = listJson(first.stdout, "logs");
   const found =
     first.status === 0 && Array.isArray(firstEntries) && firstEntries.length > 0
       ? { r: first, entries: firstEntries }
@@ -1303,10 +1336,10 @@ define("logs", "logs-errors", (t) => {
     return;
   }
   okStatus(t, r, "logs --errors --json");
-  const entries = parseJson(r.stdout) ?? [];
-  t.ok(Array.isArray(entries), "errors output is an array", String(entries.length));
+  const entries = listJson(r.stdout, "logs");
+  t.ok(Array.isArray(entries), "errors output is a version 1 list", String(entries?.length ?? 0));
   t.ok(
-    entries.every((e) => e.status_code >= 400),
+    Array.isArray(entries) && entries.every((e) => e.status_code >= 400),
     "every error entry has status_code >= 400",
   );
 });
@@ -1400,10 +1433,10 @@ define("usage", "usage-range", (t) => {
 define("usage", "usage-metrics", (t) => {
   const r = cli(["usage", "--metrics", "--json"], { env: mainEnv(), timeout: GATEWAY_TIMEOUT_MS });
   okStatus(t, r, "usage --metrics --json");
-  const metrics = parseJson(r.stdout) ?? [];
-  t.ok(Array.isArray(metrics), "metrics output is an array", String(metrics.length));
+  const metrics = listJson(r.stdout, "metrics");
+  t.ok(Array.isArray(metrics), "metrics output is a version 1 list", String(metrics?.length ?? 0));
   t.ok(
-    metrics.every((m) => typeof m.metric_name === "string"),
+    Array.isArray(metrics) && metrics.every((m) => typeof m.metric_name === "string"),
     "every metric has metric_name",
   );
 });

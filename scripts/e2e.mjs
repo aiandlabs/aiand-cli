@@ -558,6 +558,30 @@ try {
   );
   const piStatus2 = JSON.parse(cli("pi status --json"));
   check("pi status: off after teardown", piStatus2.state === "off", JSON.stringify(piStatus2));
+
+  cli("pi on --json");
+  const piModelsBeforeLockFailure = readFileSync(piModelsPath);
+  const piAuthBeforeLockFailure = readFileSync(piAuthPath);
+  const piSettingsBeforeLockFailure = readFileSync(piSettingsPath);
+  rmSync(join(cfg, "locks"), { recursive: true, force: true });
+  writeFileSync(join(cfg, "locks"), "occupied\n");
+  const piOffWithFileLockDir = cliOrNull("pi off --json");
+  check(
+    "pi off reports its lock path clearly when locks is a file",
+    !piOffWithFileLockDir.ok &&
+      /Cannot take the Pi config lock: .*locks is not a directory/.test(piOffWithFileLockDir.err) &&
+      !piOffWithFileLockDir.err.includes("EEXIST"),
+    piOffWithFileLockDir.err,
+  );
+  check(
+    "pi off leaves its config files alone when its lock directory cannot be created",
+    piModelsBeforeLockFailure.equals(readFileSync(piModelsPath)) &&
+      piAuthBeforeLockFailure.equals(readFileSync(piAuthPath)) &&
+      piSettingsBeforeLockFailure.equals(readFileSync(piSettingsPath)),
+  );
+  rmSync(join(cfg, "locks"), { force: true });
+  cli("pi off --json");
+
   // A foreign providers.aiand block (no managedBy marker in
   // auth.json) is never ours to overwrite: `on` refuses and leaves
   // the file untouched. Unlike codex there is no --force takeover;
@@ -2415,6 +2439,18 @@ INSERT INTO model_providers (id, name, type, settings_json) VALUES ('user-1', 'm
       "install.ps1 uninstall --purge through the real CLI removes the config directory, checkout and launcher",
       !existsSync(aiandConfigDir) && !existsSync(winCheckout) && !existsSync(winCmd),
       aiandConfigDir,
+    );
+  }
+
+  if (process.platform === "win32") {
+    execFileSync(
+      process.execPath,
+      ["--import", "./test/setup.mjs", "--test", "test/windows-policy-rollout.test.mjs"],
+      {
+        cwd: ROOT,
+        stdio: "inherit",
+        env: { ...process.env, AIAND_TEST_WINDOWS_POLICY_ROLLOUT: "1" },
+      },
     );
   }
 

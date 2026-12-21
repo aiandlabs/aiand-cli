@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Per-machine MSI for the ai& CLI, built with WiX 5 by scripts/build-packages.mjs:
+
+    wix build aiand.wxs -arch x64 -d Version=1.2.3 -d SourceDir=<staging> -o aiand.msi
+
+  The staging directory holds aiand.exe (the prebuilt single executable),
+  aiand-package.json (tells the CLI a package manages this copy) and
+  LICENSE.txt. Public properties for msiexec:
+
+    INSTALLFOLDER  where the files go (default: %ProgramFiles%\aiand)
+    ADDTOPATH      1 (default) appends INSTALLFOLDER to the machine PATH; 0 leaves PATH alone
+
+  The UpgradeCode is fixed per architecture for the life of the product: a new
+  version upgrades an older one in place, and a downgrade is refused.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <?if $(sys.BUILDARCH) = "arm64" ?>
+    <?define UpgradeCode = "B2E5A6D1-6E6B-4C7E-9F0C-3E5D2A8C41A2" ?>
+  <?else?>
+    <?define UpgradeCode = "6F1C3B8E-2D4A-4F59-8C77-0A9E5B3D2C10" ?>
+  <?endif?>
+
+  <Package
+    Name="ai&amp; CLI"
+    Manufacturer="ai&amp;"
+    Version="$(var.Version)"
+    UpgradeCode="$(var.UpgradeCode)"
+    Scope="perMachine"
+    InstallerVersion="500"
+    Compressed="yes"
+    Language="1033">
+    <SummaryInformation Description="ai&amp; command line interface" Manufacturer="ai&amp;" />
+
+    <MajorUpgrade
+      Schedule="afterInstallInitialize"
+      DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <!-- Keep ADDTOPATH across upgrades and repairs: an explicit command-line
+         value wins, then the saved registry value, otherwise default to 1. -->
+    <Property Id="ADDTOPATH" Secure="yes" />
+    <Property Id="SAVED_ADDTOPATH" Secure="yes">
+      <RegistrySearch Id="PreviousAddToPath" Root="HKLM" Key="Software\aiand\cli" Name="AddToPath" Type="raw" Bitness="always64" />
+    </Property>
+    <SetProperty
+      Action="RestoreAddToPath"
+      Id="ADDTOPATH"
+      Value="[SAVED_ADDTOPATH]"
+      After="AppSearch"
+      Sequence="both"
+      Condition="NOT ADDTOPATH AND SAVED_ADDTOPATH" />
+    <SetProperty
+      Action="DefaultAddToPath"
+      Id="ADDTOPATH"
+      Value="1"
+      After="RestoreAddToPath"
+      Sequence="both"
+      Condition="NOT ADDTOPATH" />
+    <Property Id="ARPURLINFOABOUT" Value="https://docs.aiand.com/cli/" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/aiandlabs/aiand-cli/issues" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <!-- Keep a custom INSTALLFOLDER across upgrades and repairs. -->
+    <Property Id="INSTALLFOLDER" Secure="yes">
+      <RegistrySearch Id="PreviousInstallFolder" Root="HKLM" Key="Software\aiand\cli" Name="InstallPath" Type="raw" Bitness="always64" />
+    </Property>
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="aiand" />
+    </StandardDirectory>
+
+    <ComponentGroup Id="Product" Directory="INSTALLFOLDER">
+      <Component Id="Executable" Bitness="always64">
+        <File Id="aiand.exe" Source="$(var.SourceDir)\aiand.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="PackageMarker" Bitness="always64">
+        <File Id="aiand_package.json" Source="$(var.SourceDir)\aiand-package.json" KeyPath="yes" />
+      </Component>
+      <Component Id="License" Bitness="always64">
+        <File Id="LICENSE.txt" Source="$(var.SourceDir)\LICENSE.txt" KeyPath="yes" />
+      </Component>
+      <!-- The detection rule for Intune, Configuration Manager and scripts:
+           HKLM\Software\aiand\cli, Version (REG_SZ) equals the package version. -->
+      <Component Id="Registration" Bitness="always64">
+        <RegistryKey Root="HKLM" Key="Software\aiand\cli">
+          <RegistryValue Name="Version" Type="string" Value="$(var.Version)" KeyPath="yes" />
+          <RegistryValue Name="InstallPath" Type="string" Value="[INSTALLFOLDER]" />
+          <RegistryValue Name="Package" Type="string" Value="msi" />
+          <RegistryValue Name="AddToPath" Type="string" Value="[ADDTOPATH]" />
+        </RegistryKey>
+      </Component>
+      <Component Id="MachinePath" Bitness="always64" Condition="ADDTOPATH = 1">
+        <Environment Id="PATH" Name="PATH" Value="[INSTALLFOLDER]" Part="last" Action="set" System="yes" Permanent="no" />
+        <RegistryValue Root="HKLM" Key="Software\aiand\cli" Name="AddedToPath" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="Main" Title="ai&amp; CLI" AllowAbsent="no">
+      <ComponentGroupRef Id="Product" />
+    </Feature>
+  </Package>
+</Wix>

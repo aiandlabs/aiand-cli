@@ -1,5 +1,7 @@
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import type { Model } from "../../api/models.js";
 import { CliError } from "../../cli/errors.js";
 import { agentHome, isRoutableBaseUrl, writeFileAtomic } from "../../config.js";
 import { DEFAULT_FILE_MODE, existingFileMode, PRIVATE_FILE_MODE } from "../../fsutil.js";
@@ -30,6 +32,7 @@ import type {
   EnableResult,
   ProbeDetail,
   ProbeResult,
+  RefreshModelsInput,
   SessionLaunchInput,
 } from "../types.js";
 import {
@@ -50,6 +53,7 @@ import {
 
 const COPILOT_ID = "copilot";
 const COPILOT_BIN = "copilot";
+const KEY_EXPORT_DENY_ARG = "--deny-tool=shell(aiand key export)";
 
 /** Recovery hint for a Copilot config file that cannot be parsed or edited. */
 const INVALID_CONFIG_HINT = "Fix it by hand, or delete it and run aiand copilot on again.";
@@ -84,8 +88,7 @@ async function probeDetail(): Promise<ProbeDetail> {
     // A file mid-edit must not wedge `copilot status`.
     return { active: false, model: null };
   }
-  // Ownership proof, not routability alone: a repointed or
-  // foreign `aiand` row reads inactive; so does a removed key.
+  // A repointed/foreign row or removed key reads inactive: routability alone is not ownership.
   const added = await getAddedState<CopilotRecord>(COPILOT_ID);
   const row = aiandRow(providers);
   if (!isOurRow(row, added) || typeof row?.apiKey !== "string") {
@@ -108,6 +111,42 @@ async function probe(): Promise<ProbeResult> {
   return { active, model };
 }
 
+async function pickerOperation(allowedCatalog: readonly Model[], refresh = false) {
+  try {
+    const path = copilotProvidersPath();
+    const raw = await readTextIfExists(path);
+    const providers = await readJsoncObject(path, INVALID_CONFIG_HINT);
+    const added = await getAddedState<CopilotRecord>(COPILOT_ID);
+    const row = aiandRow(providers);
+    const models = providers.models;
+    const rows = Array.isArray(models)
+      ? models.filter((entry) => asObject(entry)?.provider === COPILOT_PROVIDER_NAME)
+      : [];
+    if (
+      !isOurRow(row, added) ||
+      typeof row?.apiKey !== "string" ||
+      !Array.isArray(models) ||
+      rows.some((model) => typeof model.id !== "string" || !model.id.trim())
+    )
+      return;
+    const allowed = new Set(allowedCatalog.map((model) => model.id));
+    const desired = buildCopilotModelEntries([...allowedCatalog]);
+    const disallowedModels = rows.map((model) => String(model.id)).filter((id) => !allowed.has(id));
+    const stale = !isDeepStrictEqual(rows, desired);
+    if (refresh && stale) {
+      const foreign = models.filter((entry) => asObject(entry)?.provider !== COPILOT_PROVIDER_NAME);
+      const text = jsoncSet(raw, ["models"], [...foreign, ...desired]);
+      await writeKeyFile(path, text, { mode: PRIVATE_FILE_MODE, agentId: COPILOT_ID });
+    }
+    return { disallowedModels, stale };
+  } catch {}
+  return undefined;
+}
+const inspectPicker = (allowedCatalog: readonly Model[]) => pickerOperation(allowedCatalog);
+async function refreshModels(input?: RefreshModelsInput): Promise<string[]> {
+  return input?.catalog ? pickerOperation(input.catalog, true).then(() => []) : [];
+}
+
 async function enable(input: EnableInput): Promise<EnableResult> {
   const paths = { providers: copilotProvidersPath(), settings: copilotSettingsPath() };
   const raw = {
@@ -117,11 +156,7 @@ async function enable(input: EnableInput): Promise<EnableResult> {
   const providersFile = await readJsoncObject(paths.providers, INVALID_CONFIG_HINT);
   const settingsFile = await readJsoncObject(paths.settings, INVALID_CONFIG_HINT);
 
-  // A foreign provider merely named `aiand` is never ours to
-  // overwrite: an unroutable row, or a routable one no live
-  // record proves (wroteBaseUrl must still name the baseUrl this
-  // on writes). A baked-shaped no-record row is
-  // indistinguishable from our own prior write, so on re-claims it.
+  // Overwrite only a row proven ours; a baked-shaped no-record row may be reclaimed.
   const added = await getAddedState<CopilotRecord>(COPILOT_ID);
   const expectedBaseUrl = copilotBaseUrl(input.baseUrl);
   const row = aiandRow(providersFile);
@@ -132,19 +167,12 @@ async function enable(input: EnableInput): Promise<EnableResult> {
     });
   }
 
-  // The prior on's record is live only while our row is present and ours;
-  // after an `off` or a hand edit it is stale and must not be carried
-  // forward.
+  // The prior record is live only while our row is present.
   const prior = ours ? added : null;
   const warnings: string[] = [];
   const isNative = input.model === "native";
 
-  // providers.json: one `aiand` provider row, and one models[] row per
-  // catalog model, appended after the user's foreign rows and replacing
-  // every prior row of ours. Keys outside the two arrays are
-  // byte-preserved, but the `providers`/`models` arrays themselves are
-  // re-serialised, so in-array comments/formatting of foreign rows do
-  // NOT survive.
+  // Append our provider/models after foreign rows; unrelated keys keep their bytes.
   const foreignProviders = (
     Array.isArray(providersFile.providers) ? providersFile.providers : []
   ).filter((entry) => asObject(entry)?.name !== COPILOT_PROVIDER_NAME);
@@ -165,10 +193,7 @@ async function enable(input: EnableInput): Promise<EnableResult> {
     [...foreignModels, ...buildCopilotModelEntries(input.catalog)],
   );
 
-  // settings.json: the BYOK default selection. Copilot has no built-in
-  // BYOK default — a bare `copilot` launch without a routable `model`
-  // errors "No supported model available" — so on pins it, and off hands
-  // back what the user had.
+  // Pin a BYOK default; off restores the user's selection.
   const userSelection = typeof settingsFile.model === "string" ? settingsFile.model : undefined;
   const userOwnsSelection =
     userSelection !== undefined && !userSelection.startsWith(COPILOT_SELECTION_PREFIX);
@@ -180,8 +205,7 @@ async function enable(input: EnableInput): Promise<EnableResult> {
   let previousModelSelection =
     prior?.previousModelSelection ?? (userOwnsSelection ? userSelection : undefined);
   if (isNative) {
-    // Leave settings.json untouched: BYOK has no default, so `native`
-    // means "whatever its settings already name" — worth saying so.
+    // Native leaves settings untouched and uses whatever model they name.
     warnings.push(
       "Copilot CLI has no built-in BYOK default: it uses whatever model its settings already name.",
     );
@@ -207,10 +231,7 @@ async function enable(input: EnableInput): Promise<EnableResult> {
       warnings.push(`Set aside your model (${userSelection}); aiand copilot off puts it back.`);
     }
   }
-  // A re-`on` finds each file at its first-on recorded mode; the first
-  // capture stays authoritative. providers.json holds the plaintext
-  // session key: 0600 for as long as it lives there. A file on created
-  // stays private — a stray file must never open 0644.
+  // Preserve first-on modes; providers.json stays 0600, including when on creates it.
   const createdProviders = !existsSync(paths.providers);
   const createdSettings = !existsSync(paths.settings);
   const previousProvidersMode =
@@ -507,10 +528,15 @@ export const copilotAdapter: AgentAdapter = {
     return files;
   },
   probe,
+  inspectPicker,
   bakedBaseUrl: async () => (await probeDetail()).baseUrl,
   enableGuard,
   enable,
+  refreshModels,
   disable,
+  async openExtras(): Promise<{ args: string[] }> {
+    return { args: [KEY_EXPORT_DENY_ARG] };
+  },
   // Inherited env names that would repoint a launcher session off
   // ai&: the 1.0.89 payload's single-provider BYOK
   // surface `COPILOT_PROVIDER_*` — grepped from
@@ -612,10 +638,11 @@ export const copilotAdapter: AgentAdapter = {
         COPILOT_OFFLINE: "true",
       },
       // --no-auto-update: a mid-session upgrade must not churn the pinned
-      // release. --model is stripped because a CLI flag outranks the
-      // env pin (see the precedence above), so the injected routing would
-      // otherwise be overridable (run-agent's owned-flag filter).
-      args: ["--no-auto-update"],
+      // release. The deny rule blocks direct key-export shell commands.
+      // --model is stripped because a CLI flag outranks the env pin (see the
+      // precedence above), so the injected routing would otherwise be
+      // overridable (run-agent's owned-flag filter).
+      args: ["--no-auto-update", KEY_EXPORT_DENY_ARG],
       stripPassthroughFlags: ["--model"],
       cleanup: overlay.cleanup,
     };

@@ -1,17 +1,30 @@
 import assert from "node:assert/strict";
 import { execFile, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import test, { beforeEach, describe } from "node:test";
 import { promisify } from "node:util";
-import { enableInput as baseEnableInput, catalogModel, withTestEnv } from "./helpers.mjs";
+import {
+  enableInput as baseEnableInput,
+  catalogModel,
+  hermeticPath,
+  withTestEnv,
+} from "./helpers.mjs";
+
+const codexProbe = spawnSync("codex", ["--version"], { encoding: "utf8" });
+const installedCodexVersion = /codex-cli\s+(\S+)/.exec(
+  `${codexProbe.stdout ?? ""}\n${codexProbe.stderr ?? ""}`,
+)?.[1];
+const KEEP_HOST_PATH =
+  installedCodexVersion === "0.174.0-alpha.7" || installedCodexVersion === "0.174.0-alpha.9";
 
 withTestEnv("aiand-codex-test-", (dir) => {
   process.env.AIAND_HOME = join(dir, "home");
   process.env.AIAND_CONFIG_DIR = join(dir, "cfg");
   process.env.AIAND_API_KEY = "sk-test-123";
+  if (!KEEP_HOST_PATH) process.env.PATH = hermeticPath();
   mkdirSync(process.env.AIAND_HOME, { recursive: true });
   mkdirSync(process.env.AIAND_CONFIG_DIR, { recursive: true });
 });
@@ -26,10 +39,6 @@ const WIN = process.platform === "win32";
 const ENTRY = join(import.meta.dirname, "..", "dist", "index.js");
 const CODEX_SMOKE = join(import.meta.dirname, "..", "scripts", "codex-smoke.mjs");
 const execFileAsync = promisify(execFile);
-const codexProbe = spawnSync("codex", ["--version"], { encoding: "utf8" });
-const installedCodexVersion = /codex-cli\s+(\S+)/.exec(
-  `${codexProbe.stdout ?? ""}\n${codexProbe.stderr ?? ""}`,
-)?.[1];
 const authCommand = WIN ? JSON.stringify(process.execPath) : '"aiand"';
 const authArgs = (...rest) =>
   `[${[...(WIN ? [ENTRY] : []), "key", "export", ...rest].map((a) => JSON.stringify(a)).join(", ")}]`;
@@ -120,11 +129,37 @@ describe("codex on", () => {
     assert.match(text, /^image_generation = false$/m);
     assert.match(text, /^statsig_gates = false$/m);
     assert.match(text, /^\[otel\]\nmetrics_exporter = "none"$/m);
+    // Product analytics would reach chatgpt.com whenever an OpenAI sign-in is also present.
+    assert.match(text, /^\[analytics\]\nenabled = false$/m);
     assert.doesNotMatch(text, /sk-/, "no key in the file");
     assert.equal(result.model, GLM);
     assert.equal(result.catalogModel, GLM);
     assert.ok(result.warnings.some((w) => w.includes("codex --profile aiand")));
     assert.equal((await codexAdapter.probe()).active, true);
+  });
+
+  test("on and sessionLaunch exclude aiand credentials from Codex tool environments", async () => {
+    await codexAdapter.enable(enableInput());
+    assert.match(
+      readProfile(),
+      /^\[shell_environment_policy\.filters\]\nAIAND_API_KEY = "exclude"\nAIAND_SECRET_STORE_MASTER_KEY = "exclude"$/m,
+    );
+
+    const launch = await codexAdapter.sessionLaunch({
+      apiKey: "sk-test-launch",
+      model: KIMI,
+      catalog: CATALOG,
+      baseUrl: "https://api.aiand.com",
+      profileName: "work",
+    });
+    assert.ok(launch.args.includes('shell_environment_policy.filters.AIAND_API_KEY="exclude"'));
+    assert.ok(
+      launch.args.includes(
+        'shell_environment_policy.filters.AIAND_SECRET_STORE_MASTER_KEY="exclude"',
+      ),
+    );
+    assert.ok(!launch.args.some((arg) => arg.includes("sk-test-launch")));
+    assert.deepEqual(launch.env, { AIAND_API_KEY: "sk-test-launch" });
   });
 
   // #5041 Drive the real journey and refuse Statsig at a CONNECT allowlist, as
@@ -136,7 +171,7 @@ describe("codex on", () => {
         installedCodexVersion === version
           ? false
           : `requires codex-cli ${version}; found ${installedCodexVersion ?? "no Codex binary"}`,
-      timeout: 240_000,
+      timeout: 480_000,
     }, async () => {
       const connections = [];
       const sockets = new Set();
@@ -161,7 +196,7 @@ describe("codex on", () => {
       try {
         const { stdout } = await execFileAsync(process.execPath, [CODEX_SMOKE], {
           encoding: "utf8",
-          timeout: 180_000,
+          timeout: 420_000,
           maxBuffer: 4 * 1024 * 1024,
           env: {
             ...process.env,
@@ -177,6 +212,10 @@ describe("codex on", () => {
         });
         assert.match(stdout, /PASS codex exec routes the profile model/);
         assert.match(stdout, /PASS codex exec request model audit/);
+        assert.match(
+          stdout,
+          /^PASS Codex NOT CONFIRMED: trusted project model_providers overrides are ignored; the original gateway receives every Responses request$/m,
+        );
         assert.ok(
           !connections.some((line) => line.split(" ")[1] === "ab.chatgpt.com:443"),
           `Codex contacted Statsig: ${connections.join("\n")}`,
@@ -275,6 +314,39 @@ describe("codex on", () => {
     assert.match(text, /^my_flag = true$/m);
     assert.match(text, /^model = "moonshotai\/kimi-k3"$/m);
     assert.ok(!result.warnings.some((w) => w.includes("replaced")), "their keys are not ours");
+  });
+
+  test("on/off preserves user shell environment policy beside aiand credential filters", async () => {
+    const userConfig = `[shell_environment_policy]
+inherit = "all"
+
+[shell_environment_policy.filters]
+USER_ONLY = "exclude"
+
+[shell_environment_policy.set]
+USER_SETTING = "kept"
+
+[mcp_servers.docs]
+command = "docs-mcp"
+`;
+    const assertPolicy = (text) => {
+      assert.match(text, /^\[shell_environment_policy\]\ninherit = "all"$/m);
+      assert.match(text, /^USER_ONLY = "exclude"$/m);
+      assert.match(text, /^\[shell_environment_policy\.set\]\nUSER_SETTING = "kept"$/m);
+      assert.match(text, /^\[mcp_servers\.docs\]\ncommand = "docs-mcp"$/m);
+      assert.match(text, /^AIAND_API_KEY = "exclude"$/m);
+      assert.match(text, /^AIAND_SECRET_STORE_MASTER_KEY = "exclude"$/m);
+    };
+
+    seed(userConfig);
+    await codexAdapter.enable(enableInput());
+    assertPolicy(readProfile());
+    await codexAdapter.enable(enableInput());
+    assertPolicy(readProfile());
+
+    await codexAdapter.disable();
+    const tables = (text) => text.trim().split("\n\n").sort();
+    assert.deepEqual(tables(readProfile()), tables(userConfig));
   });
 
   test("CODEX_HOME moves the profile", async () => {
@@ -594,6 +666,7 @@ describe("codex sessionLaunch", () => {
     assert.ok(overrides.includes("features.image_generation=false"));
     assert.ok(overrides.includes("features.statsig_gates=false"));
     assert.ok(overrides.includes('otel.metrics_exporter="none"'));
+    assert.ok(overrides.includes("analytics.enabled=false"));
     assert.ok(!launch.args.join(" ").includes("sk-"), "the key never rides in argv");
     assert.equal(existsSync(profilePath()), false);
   });
@@ -611,6 +684,54 @@ describe("codex sessionLaunch", () => {
       assert.deepEqual(launch.env, {});
     } finally {
       process.env.AIAND_API_KEY = saved;
+    }
+  });
+
+  test("omits features.statsig_gates on Codex < 0.174 and keeps it on >= 0.174", async () => {
+    const savedPath = process.env.PATH;
+    const makeStub = (label, version) => {
+      const binDir = join(process.env.AIAND_HOME, `bin-${label}`);
+      mkdirSync(binDir, { recursive: true });
+      if (WIN) {
+        writeFileSync(join(binDir, "codex.cmd"), `@echo codex-cli ${version}\r\n`);
+      } else {
+        const bin = join(binDir, "codex");
+        writeFileSync(bin, `#!/bin/sh\necho "codex-cli ${version}"\n`);
+        chmodSync(bin, 0o755);
+      }
+      return binDir;
+    };
+    try {
+      const sysDirs = WIN ? [] : ["/usr/bin", "/bin"];
+      const oldDir = makeStub("old", "0.169.1");
+      process.env.PATH = hermeticPath(oldDir, ...sysDirs);
+      const oldLaunch = await codexAdapter.sessionLaunch({
+        apiKey: "sk-test-old",
+        model: KIMI,
+        catalog: CATALOG,
+        profileName: "default",
+      });
+      assert.equal(
+        oldLaunch.args.includes("features.statsig_gates=false"),
+        false,
+        "Codex 0.169.1 rejects unknown features.statsig_gates",
+      );
+
+      const newDir = makeStub("new", "0.177.0");
+      process.env.PATH = hermeticPath(newDir, ...sysDirs);
+      const newLaunch = await codexAdapter.sessionLaunch({
+        apiKey: "sk-test-new",
+        model: KIMI,
+        catalog: CATALOG,
+        profileName: "default",
+      });
+      assert.equal(
+        newLaunch.args.includes("features.statsig_gates=false"),
+        true,
+        "Codex 0.177.0 supports features.statsig_gates=false",
+      );
+    } finally {
+      process.env.PATH = savedPath;
     }
   });
 });

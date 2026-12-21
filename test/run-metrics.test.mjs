@@ -93,6 +93,8 @@ describe("run completion metrics (mock gateway)", () => {
       const nonStreamingJson = JSON.parse(nonStreaming.stdout);
 
       for (const document of [streamingJson, nonStreamingJson]) {
+        assert.ok(Object.hasOwn(document, "version"));
+        assert.equal(document.version, 1);
         assert.equal(document.id, "chatcmpl-run-metrics");
         assert.equal(document.created, 1700000000);
         assert.equal(document.model, "m/run-metrics");

@@ -9,6 +9,9 @@ const env = withTestEnv("aiand-key-test-", (dir) => {
   process.env.AIAND_CONFIG_DIR = dir;
   process.env.AIAND_KEY_STORAGE = "plaintext";
   delete process.env.AIAND_API_KEY;
+  delete process.env.AIAND_AGENT_SESSION;
+  delete process.env.CLAUDECODE;
+  delete process.env.OPENCODE;
   delete process.env.AIAND_BASE_URL;
   delete process.env.AIAND_AUTH_URL;
   delete process.env.AIAND_PROFILE;
@@ -58,6 +61,29 @@ describe("aiand key export", () => {
     assert.equal(stderr, "");
   });
 
+  test("agent-session markers refuse key export, including with leading --lang en", async () => {
+    const KEY = "sk-key-agent-session-222";
+    for (const marker of ["AIAND_AGENT_SESSION", "CLAUDECODE", "OPENCODE"]) {
+      for (const args of [
+        ["key", "export"],
+        ["--lang", "en", "key", "export"],
+      ]) {
+        const { code, stdout, stderr } = await cli(args, {
+          AIAND_API_KEY: KEY,
+          AIAND_AGENT_SESSION: marker === "AIAND_AGENT_SESSION" ? "1" : undefined,
+          CLAUDECODE: marker === "CLAUDECODE" ? "1" : undefined,
+          OPENCODE: marker === "OPENCODE" ? "1" : undefined,
+        });
+        const label = `${marker}: ${args.join(" ")}`;
+        assert.equal(code, 1, label);
+        assert.equal(stdout, "", label);
+        assert.match(stderr, /inside an agent session/, label);
+        assert.equal(stdout.includes(KEY), false, label);
+        assert.equal(stderr.includes(KEY), false, label);
+      }
+    }
+  });
+
   test("stored credential prints the seeded key", async () => {
     const KEY = "sk-key-stored-67890";
     seedCredential("default", KEY);
@@ -76,6 +102,17 @@ describe("aiand key export", () => {
 
   test("--help prints help", async () => {
     const { code, stdout } = await cli(["key", "export", "--help"]);
+    assert.equal(code, 0);
+    assert.match(stdout, /aiand key export/);
+    assert.match(stdout, /Usage/);
+  });
+
+  test("key export help remains available inside an agent session", async () => {
+    const { code, stdout } = await cli(["key", "export", "--help"], {
+      AIAND_AGENT_SESSION: "1",
+      CLAUDECODE: undefined,
+      OPENCODE: undefined,
+    });
     assert.equal(code, 0);
     assert.match(stdout, /aiand key export/);
     assert.match(stdout, /Usage/);

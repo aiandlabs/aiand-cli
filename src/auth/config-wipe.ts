@@ -1,4 +1,4 @@
-import { lstat, readdir, rm, rmdir, unlink } from "node:fs/promises";
+import { lstat, readdir, readFile, rm, rmdir, unlink } from "node:fs/promises";
 import { join } from "node:path";
 
 import {
@@ -10,7 +10,15 @@ import {
   readMarkerId,
   SIGN_IN_STORE_FILES,
   STRAY_TEMP,
+  UNPROVING_CACHE_FILES,
 } from "../config-files.js";
+import {
+  holderAlive,
+  LOCK_HUNG_MS,
+  LOCK_UNREADABLE_GRACE_MS,
+  pidIsLocal,
+  STEAL_GUARD_MS,
+} from "../filelock.js";
 
 /**
  * What `logout --all` deletes from a config dir, and the proof it needs
@@ -21,6 +29,7 @@ import {
 
 /** withFileLock's files in `locks/`: one per profile's token refresh. */
 const LOCK_FILE = /^refresh-.+$/;
+const AGENT_LOCK_FILE = /^agent-([a-z0-9][a-z0-9-]*)(\.steal)?$/;
 /** The timestamped capture dirs captureFiles makes inside a snapshot dir. */
 const SNAPSHOT_STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.\d{3}Z$/;
 const SNAPSHOT_STATE_FILES = ["latest.json", "added.json", "git-optin.json"];
@@ -102,6 +111,42 @@ async function wipeSnapshots(
   return { left, kept };
 }
 
+/** Whether an agent lock must stay: foreign content, a new empty lock, or a live beating holder. */
+async function shouldKeepAgentLock(path: string, stealGuard = false): Promise<boolean> {
+  const [text, info] = await Promise.all([
+    readFile(path, "utf8").catch(() => null),
+    lstat(path).catch(() => null),
+  ]);
+  if (info === null) return false;
+  if (text === null) return true;
+  const age = Date.now() - info.mtimeMs;
+  const maxAge = stealGuard ? STEAL_GUARD_MS : LOCK_HUNG_MS;
+  if (text === "") return age < (stealGuard ? STEAL_GUARD_MS : LOCK_UNREADABLE_GRACE_MS);
+  const pid = Number(text.split(" ")[0]);
+  if (!Number.isInteger(pid) || pid <= 0) return stealGuard ? age <= STEAL_GUARD_MS : true;
+  return age < maxAge && (!pidIsLocal(text) || holderAlive(pid));
+}
+
+/** Remove finished locks for known agents from `real/locks` before the shared wipe runs. */
+export async function wipeAgentLocks(
+  real: string,
+  knownAgentIds: ReadonlySet<string>,
+): Promise<void> {
+  const dir = join(real, "locks");
+  // Only a real directory: readdir would follow a symlinked `locks` into
+  // another directory and unlink its agent-* files.
+  if (!(await isDirectory(dir))) return;
+  for (const name of await readdir(dir)) {
+    const agentLock = AGENT_LOCK_FILE.exec(name);
+    if (!agentLock?.[1] || !knownAgentIds.has(agentLock[1])) continue;
+    const path = join(dir, name);
+    if (await shouldKeepAgentLock(path, agentLock[2] === ".steal")) continue;
+    await unlink(path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+  }
+}
+
 /** Empty `locks/` of aiand's lock files; anything else in it is not ours. */
 async function wipeLocks(root: string): Promise<string[]> {
   const left: string[] = [];
@@ -125,7 +170,7 @@ export async function wipeConfigDir(real: string, plan: WipePlan): Promise<WipeR
     if (name === CONFIG_MARKER_FILE) continue;
     if (STRAY_TEMP.test(name)) {
       await removeFile(path);
-    } else if (CONFIG_FILES.has(name)) {
+    } else if (CONFIG_FILES.has(name) || UNPROVING_CACHE_FILES.has(name)) {
       if (plan.keep.has(name)) kept.push(name);
       else if (!(await removeFile(path))) left.push(name);
     } else if ((name === "snapshots" || name === "locks") && !(await isDirectory(path))) {

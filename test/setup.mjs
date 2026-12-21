@@ -1,9 +1,17 @@
 // Preloaded by `npm test` (node --import) in the runner process before any
 // test file spawns, so every test file and every CLI subprocess inherits it.
 // Keeps a test run off the developer's machine:
+// - Every AIAND_* variable from the developer's shell cleared (AIAND_TEST_*
+//   kept, since this file sets them for the test processes it spawns): a
+//   developer's AIAND_PROFILE, AIAND_BASE_URL or AIAND_KEY_STORAGE would
+//   otherwise change what a test sees. Tests set the ones they need. An
+//   AIAND_API_KEY moves to AIAND_TEST_LIVE_API_KEY for test/e2e-live.test.mjs.
 // - AIAND_NO_BROWSER=1: device/browser sign-in never launches a real browser.
+// - AIAND_SYSTEM_PROXY=0: the machine's own proxy settings stay out of a run.
 // - AIAND_CLAUDE_RELOAD_MS=0: `aiand claude off` skips its wait for running sessions.
 // - SSH_* cleared: a run from an SSH shell still exercises browser sign-in.
+// - CLAUDECODE / OPENCODE cleared: an outer agent session must not make test CLI
+//   children refuse `key export` as if an agent had called them.
 // - Stub `security` / `secret-tool` first on PATH, exiting 1: the keychain
 //   probe and the logout sweep (deleteSecret clears every tier) never reach
 //   the real login keychain. Tests that exercise the keychain plant their own
@@ -84,8 +92,22 @@ if (!process.env.AIAND_TEST_STUB_BIN) {
   process.env.PATH = process.env.PATH ? `${bin}${delimiter}${process.env.PATH}` : bin;
   process.on("exit", () => rmSync(bin, { recursive: true, force: true }));
 }
+// The live e2e reads the key as AIAND_TEST_LIVE_API_KEY, which the CLI ignores.
+if (process.env.AIAND_API_KEY && !process.env.AIAND_TEST_LIVE_API_KEY) {
+  process.env.AIAND_TEST_LIVE_API_KEY = process.env.AIAND_API_KEY;
+}
+// Windows keeps a variable's original casing, and its lookups ignore case.
+for (const name of Object.keys(process.env)) {
+  const upper = name.toUpperCase();
+  if (upper.startsWith("AIAND_") && !upper.startsWith("AIAND_TEST_")) delete process.env[name];
+}
 process.env.AIAND_NO_BROWSER = "1";
+process.env.AIAND_LANG = "en";
+// The developer's own proxy settings (scutil, the registry, gsettings) must
+// not route a test's requests; the system-proxy tests turn this back on.
+process.env.AIAND_SYSTEM_PROXY = "0";
 process.env.AIAND_CLAUDE_RELOAD_MS = "0";
+delete process.env.CLAUDECODE;
 delete process.env.CLAUDE_CONFIG_DIR;
 delete process.env.CODEX_HOME;
 delete process.env.HERMES_HOME;
@@ -98,6 +120,7 @@ delete process.env.COPILOT_HOME;
 delete process.env.COPILOT_PROVIDERS_CONFIG;
 delete process.env.COPILOT_MODEL;
 delete process.env.COPILOT_OFFLINE;
+delete process.env.OPENCODE;
 delete process.env.FORCE_COLOR;
 for (const name of ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]) delete process.env[name];
 

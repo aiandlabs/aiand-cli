@@ -2,7 +2,7 @@
 // model, an optional OpenCode model map, and a chat-completions echo that
 // reports the model and reasoning level it got.
 import { spawn } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 // One catalog model the double serves; aiand pi on renders it into
@@ -178,6 +178,36 @@ const server = createServer((req, res) => {
 });
 server.listen(0, "127.0.0.1", () => console.log("READY " + server.address().port));
 `;
+
+export function auditRequestLog(logPath, { expectedModel, expectedPath }) {
+  let raw;
+  try {
+    raw = readFileSync(logPath, "utf8");
+  } catch (error) {
+    throw new Error(`could not read request log: ${error.message}`);
+  }
+  if (raw.trim() === "") {
+    throw new Error("request log is empty; no inference requests were recorded");
+  }
+
+  let rows;
+  try {
+    rows = raw.trim().split("\n").map(JSON.parse);
+  } catch {
+    throw new Error(`malformed request log:\n${raw}`);
+  }
+
+  for (const [index, row] of rows.entries()) {
+    if (row?.method !== "POST" || row.path !== expectedPath || row.model !== expectedModel) {
+      throw new Error(
+        `request log row ${index + 1} did not use POST ${expectedPath} with model ` +
+          `${JSON.stringify(expectedModel)}: method=${JSON.stringify(row?.method)}, ` +
+          `path=${JSON.stringify(row?.path)}, model=${JSON.stringify(row?.model)}`,
+      );
+    }
+  }
+  return rows;
+}
 
 /**
  * Start the double in its own process under `dir` (the CLI child blocks in

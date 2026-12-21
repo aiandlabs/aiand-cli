@@ -1,5 +1,4 @@
 import {
-  getCatalog,
   servedModelId,
   toolCallingCatalog,
   validateAllowedCatalogModel,
@@ -12,13 +11,21 @@ import {
 } from "../agents/launch.js";
 import { STALE_OVERLAY_MS, sweepOverlays } from "../agents/overlays.js";
 import { AGENTS, findAgent } from "../agents/registry.js";
-import { assertFastModelFlag, sessionCatalog } from "../agents/setup.js";
+import {
+  assertAgentAllowedByPolicy,
+  assertFastModelFlag,
+  assertModelAllowedByPolicy,
+  catalogAllowedByPolicy,
+  requireSignedInCatalog,
+} from "../agents/setup.js";
 import type { AgentAdapter } from "../agents/types.js";
 import type { Model } from "../api/models.js";
-import { requireSessionKey } from "../auth/session.js";
+import { applyManagedEndpoint, requireSessionKey } from "../auth/session.js";
 import { CliError } from "../cli/errors.js";
+import { msg, parseStrictLocale, setLocale } from "../cli/i18n.js";
 import { out, style } from "../cli/output.js";
 import { assertHttpsBaseUrl, assertNoV1Suffix, resolveProfile } from "../config.js";
+import { type LoadedPolicy, readManagedPolicy } from "../policy.js";
 
 // Aligns agent labels with the Options column below.
 const HELP_ID_WIDTH = 28;
@@ -111,6 +118,18 @@ function splitInvocation(argv: string[]): Invocation {
     } else if (token.startsWith("--base-url=")) {
       baseUrl = inlineValue(token, "--base-url");
       i += 1;
+    } else if (token === "--lang" || token.startsWith("--lang=")) {
+      const rawLang =
+        token === "--lang" ? takeValue(head, i, "--lang") : inlineValue(token, "--lang");
+      const parsedLang = parseStrictLocale(rawLang);
+      if (!parsedLang) {
+        throw new CliError(
+          msg(`Invalid --lang value "${rawLang}".`, `--lang の値 "${rawLang}" は無効です。`),
+          { hint: msg("Use one of: en, ja.", "en または ja を指定してください。") },
+        );
+      }
+      setLocale(parsedLang);
+      i += token === "--lang" ? 2 : 1;
     } else {
       // Anything unrecognized before the separator (flags we don't own, bare
       // positionals) is still the agent's, prepended ahead of the tail args.
@@ -177,7 +196,10 @@ function inlineValue(token: string, name: string): string {
   return value;
 }
 
-export async function run(argv: string[]): Promise<void> {
+export async function run(
+  argv: string[],
+  readPolicy: () => Promise<LoadedPolicy> = readManagedPolicy,
+): Promise<void> {
   const split = splitInvocation(argv);
   if (split.help) {
     out(help);
@@ -206,6 +228,14 @@ export async function run(argv: string[]): Promise<void> {
     });
   }
 
+  const policy = await readPolicy();
+  assertAgentAllowedByPolicy(adapter, policy);
+
+  if (split.fastModel !== undefined) assertFastModelFlag(adapter);
+
+  if (split.model !== undefined) assertModelAllowedByPolicy(policy, split.model);
+  if (split.fastModel !== undefined) assertModelAllowedByPolicy(policy, split.fastModel);
+
   // Detect before resolving a session: a missing binary exits 127 with an
   // Install hint, never a login ceremony for a binary that isn't there.
   if (!adapter.detect().installed) throw notInstalledError(adapter);
@@ -217,15 +247,16 @@ export async function run(argv: string[]): Promise<void> {
       hint: `Run \`aiand ${adapter.id} on\` for permanent wiring.`,
     });
   }
-  if (split.fastModel !== undefined) assertFastModelFlag(adapter);
 
+  applyManagedEndpoint(policy, split.profile);
   const session = await requireSessionKey(split.profile);
 
   const profile = resolveProfile(split.profile);
   const baseUrl = profile.apiUrl;
-  const signedInCatalog = await sessionCatalog(session.key, baseUrl);
-  const catalog = toolCallingCatalog(signedInCatalog ?? (await getCatalog(baseUrl)));
-  const models = launchModels(adapter, catalog, split);
+  const signedIn = await requireSignedInCatalog(session.key, baseUrl);
+  const servedCatalog = toolCallingCatalog(signedIn.models);
+  const catalog = catalogAllowedByPolicy(servedCatalog, policy);
+  const models = launchModels(adapter, servedCatalog, split);
 
   // --model is validated against the live catalog; without it the adapter
   // picks, with the profile default on hand for adapters that need one.
@@ -233,11 +264,21 @@ export async function run(argv: string[]): Promise<void> {
   // as "leave the model unpinned"; every other adapter keeps the ordinary
   // catalog-membership error for it.
   const unpinned = models.model === "native" && adapter.allowUnpinnedModel === true;
-  if (models.model !== undefined && !unpinned) {
-    validateAllowedCatalogModel(catalog, models.model);
+  if (models.model !== undefined) {
+    assertModelAllowedByPolicy(policy, models.model);
+    if (!unpinned) validateAllowedCatalogModel(servedCatalog, models.model);
+  } else if (
+    models.model === undefined &&
+    policy.settings.allowedModels !== undefined &&
+    catalog.length === 0
+  ) {
+    throw new CliError(
+      `Managed policy "${policy.sources.allowedModels}" does not allow any model in the signed-in catalog.`,
+    );
   }
   if (models.fastModel !== undefined) {
-    validateAllowedCatalogModel(catalog, models.fastModel, "--fast-model");
+    assertModelAllowedByPolicy(policy, models.fastModel);
+    validateAllowedCatalogModel(servedCatalog, models.fastModel, "--fast-model");
   }
 
   // A session killed before its cleanup leaves its key in tmp. Sweeping
@@ -254,6 +295,7 @@ export async function run(argv: string[]): Promise<void> {
     profileName: profile.name,
     catalog,
     baseUrl,
+    telemetry: policy.settings.telemetry,
     args: models.passthrough,
   });
 

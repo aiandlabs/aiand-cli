@@ -47,9 +47,12 @@ function stubServer() {
     logoutStatus: null,
     /** Runs when a /auth/device/logout request arrives, before it is answered: a slow revoke's window. */
     onLogout: null,
+    /** Awaited with each request's path before it is handled: a window for work elsewhere mid-sign-in. */
+    beforeRequest: null,
   };
-  const server = createServer((req, res) => {
+  const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://stub");
+    await state.beforeRequest?.(url.pathname);
     const reply = (status, body) => {
       res.writeHead(status, { "Content-Type": "application/json" });
       res.end(JSON.stringify(body));

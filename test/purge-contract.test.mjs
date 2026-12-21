@@ -18,6 +18,7 @@ import {
 } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test, { after, before, describe } from "node:test";
 import { BIN, cliEnv, runCli, withTestEnv } from "./helpers.mjs";
 
@@ -94,7 +95,7 @@ function seed(signIns) {
   return { home, cfg };
 }
 
-function cli(box, args) {
+function cli(box, args, environment = {}) {
   return runCli(args, {
     env: cliEnv({
       HOME: box.home,
@@ -102,8 +103,10 @@ function cli(box, args) {
       AIAND_HOME: box.home,
       AIAND_CONFIG_DIR: box.cfg,
       AIAND_API_KEY: undefined,
+      AIAND_KEY_STORAGE: "plaintext",
       AIAND_BASE_URL: "http://127.0.0.1:9",
       AIAND_AUTH_URL: undefined,
+      ...environment,
     }),
     stdin: "ignore",
   });
@@ -119,6 +122,8 @@ describe("logout --all --force --json, as install.sh reads it", () => {
     const { code, stdout } = await cli(box, ["logout", "--all", "--force", "--json"]);
     assert.equal(code, 0);
     const report = JSON.parse(stdout);
+    assert.equal(report.version, 1);
+    assert.equal(report.complete, true);
     assert.deepEqual(
       report.profiles.map((p) => [p.profile, p.source, p.revoked]),
       [
@@ -127,7 +132,93 @@ describe("logout --all --force --json, as install.sh reads it", () => {
         ["mine", "pasted-key", false],
       ],
     );
+    assert.equal(report.console_url, "https://console.aiand.com/api-keys");
     assert.deepEqual(installerVerdict(stdout), []);
+  });
+
+  test("logout --all reports a Copilot app key left in data.db through the real CLI", async () => {
+    const box = seed({ default: { origin: "device", refresh: "rt-ok-1" } });
+    const storedBearer = JSON.parse(
+      JSON.parse(readFileSync(join(box.cfg, "credentials-plaintext.json"), "utf8")).default,
+    ).access_token;
+    const copilotHome = mkdtempSync(join(env.dir, "copilot-home-"));
+    const dataDb = join(copilotHome, "data.db");
+    const db = new DatabaseSync(dataDb);
+    try {
+      db.exec(`
+        CREATE TABLE "accounts" (id TEXT PRIMARY KEY NOT NULL);
+        CREATE TABLE "model_providers" (
+          id TEXT PRIMARY KEY NOT NULL,
+          name TEXT NOT NULL,
+          created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+          updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+          type TEXT NOT NULL DEFAULT 'openai',
+          settings_json TEXT NOT NULL DEFAULT '{}',
+          account_id TEXT REFERENCES accounts(id) ON DELETE CASCADE
+        );
+        CREATE TABLE "provider_models" (
+          id TEXT PRIMARY KEY NOT NULL,
+          provider_id TEXT NOT NULL REFERENCES "model_providers"(id) ON DELETE CASCADE,
+          model_id TEXT NOT NULL,
+          wire_model TEXT,
+          display_name TEXT NOT NULL,
+          max_prompt_tokens INTEGER,
+          max_output_tokens INTEGER,
+          wire_api_override TEXT CHECK (wire_api_override IS NULL OR wire_api_override IN ('completions','responses')),
+          created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+          updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+          supported_reasoning_efforts TEXT,
+          UNIQUE (provider_id, model_id)
+        );
+        CREATE INDEX idx_provider_models_provider ON provider_models(provider_id);
+      `);
+      const insertProvider = db.prepare(
+        "INSERT INTO model_providers (id, name, type, settings_json) VALUES (?, 'ai&', 'openai', ?)",
+      );
+      const insertModel = db.prepare(
+        "INSERT INTO provider_models (id, provider_id, model_id, wire_model, display_name) VALUES (?, ?, ?, ?, ?)",
+      );
+      for (const id of ["aiand-purge-one", "aiand-purge-two"]) {
+        const settings = JSON.stringify({
+          authKind: "none",
+          baseUrl: `${baseUrl}/v1`,
+          headersJson: JSON.stringify({ Authorization: `Bearer ${storedBearer}` }),
+          wireApi: "completions",
+        });
+        insertProvider.run(id, settings);
+        insertModel.run(`pm-${id}`, id, `model-${id}`, `model-${id}`, `Model ${id}`);
+      }
+    } finally {
+      db.close();
+    }
+
+    const { code, stdout, stderr } = await cli(box, ["logout", "--all", "--force", "--json"], {
+      COPILOT_HOME: copilotHome,
+    });
+    assert.equal(code, 1, stderr || stdout);
+    const report = JSON.parse(stdout);
+    assert.equal(report.complete, false);
+    assert.deepEqual(report.keys_left_on_disk, [dataDb]);
+    assert.equal(readFileSync(dataDb).includes(storedBearer), true);
+    assert.equal(stdout.includes(storedBearer), false);
+    assert.equal(stderr.includes(storedBearer), false);
+  });
+
+  test("logout --all removes the key-scoped catalog cache and lets the purge proceed", async () => {
+    const box = seed({ default: { origin: "device", refresh: "rt-ok-1" } });
+    const scopedCache = join(box.cfg, "model-catalog-scoped.json");
+    writeFileSync(scopedCache, "{}\n");
+
+    const { code, stdout, stderr } = await cli(box, ["logout", "--all", "--force", "--json"]);
+    assert.equal(code, 0, stderr || stdout);
+    const report = JSON.parse(stdout);
+    assert.equal(report.complete, true, stdout);
+    assert.equal(report.config_dir.removed, true);
+    assert.deepEqual(report.config_dir.left, []);
+    assert.deepEqual(report.config_dir.kept, []);
+    assert.deepEqual(installerVerdict(stdout), []);
+    assert.equal(existsSync(scopedCache), false);
+    assert.equal(existsSync(box.cfg), false);
   });
 
   test("a revoke the gateway refuses is named, and the exit code agrees", async () => {
@@ -137,6 +228,16 @@ describe("logout --all --force --json, as install.sh reads it", () => {
     });
     const { code, stdout } = await cli(box, ["logout", "--all", "--force", "--json"]);
     assert.equal(code, 1);
+    const report = JSON.parse(stdout);
+    assert.equal(report.version, 1);
+    assert.equal(report.complete, false);
+    assert.equal(Object.hasOwn(report, "console_url"), false);
+    const work = report.profiles.find((profile) => profile.profile === "work");
+    assert.ok(work, "the report names the work profile");
+    assert.equal(work.revoked, false);
+    assert.equal(work.kept, true);
+    assert.equal(work.http_status, 500);
+    assert.match(work.error, /HTTP 500/);
     assert.deepEqual(installerVerdict(stdout), ["work"]);
   });
 
@@ -294,19 +395,50 @@ describe("logout --profile <name> --json, as install.sh reads it", () => {
     });
     const revoked = await cli(box, ["logout", "--profile", "default", "--json"]);
     assert.equal(revoked.code, 0);
+    const revokedReport = JSON.parse(revoked.stdout);
+    assert.equal(revokedReport.version, 1);
+    assert.equal(revokedReport.profile, "default");
+    assert.equal(revokedReport.revoked, true);
+    assert.equal(revokedReport.source, "device-login");
     assert.deepEqual(installerVerdict(revoked.stdout), []);
 
     const pasted = await cli(box, ["logout", "--profile", "mine", "--json"]);
     assert.equal(pasted.code, 0);
+    const pastedReport = JSON.parse(pasted.stdout);
+    assert.equal(pastedReport.version, 1);
+    assert.equal(pastedReport.profile, "mine");
+    assert.equal(pastedReport.revoked, false);
+    assert.equal(pastedReport.source, "pasted-key");
     assert.deepEqual(installerVerdict(pasted.stdout), []);
 
     const gone = await cli(box, ["logout", "--profile", "default", "--json"]);
-    assert.deepEqual(JSON.parse(gone.stdout).signed_in, false);
+    assert.equal(gone.code, 0);
+    const goneReport = JSON.parse(gone.stdout);
+    assert.equal(goneReport.version, 1);
+    assert.equal(goneReport.profile, "default");
+    assert.equal(goneReport.revoked, false);
+    assert.equal(goneReport.signed_in, false);
+    assert.equal(Object.hasOwn(goneReport, "note"), false);
     assert.deepEqual(installerVerdict(gone.stdout), []);
 
     const refused = await cli(box, ["logout", "--profile", "work", "--json"]);
     assert.notEqual(refused.code, 0);
+    assert.equal(refused.stdout, "");
     assert.equal(installerVerdict(refused.stdout), "unreadable");
+  });
+
+  test("signed-out JSON includes the Env-key note through dist/index.js", async () => {
+    const box = seed({});
+    const result = await cli(box, ["logout", "--json"], {
+      AIAND_API_KEY: "sk-test-env-contract-key",
+    });
+    assert.equal(result.code, 0, result.stderr);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.version, 1);
+    assert.equal(report.profile, "default");
+    assert.equal(report.revoked, false);
+    assert.equal(report.signed_in, false);
+    assert.equal(report.note, "AIAND_API_KEY still applies until unset");
   });
 });
 

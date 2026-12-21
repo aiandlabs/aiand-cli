@@ -130,12 +130,63 @@ describe("logs footer and paging", () => {
     });
     const { code, stdout } = await cli(["logs", "--limit", "2", "--json"]);
     assert.equal(code, 0);
-    assert.equal(JSON.parse(stdout).length, 2);
+    const document = JSON.parse(stdout);
+    assert.deepEqual(document, { version: 1, logs: ROWS.slice(0, 2) });
+    assert.equal(document.logs.length, 2);
 
     const table = await cli(["logs", "--limit", "2"]);
     assert.equal(table.code, 0);
     assert.match(table.stdout, /showing 2 requests in the last 24h/);
     assert.equal(table.stdout.split("test/model").length - 1, 2);
+  });
+
+  test("logs --json returns versioned empty and populated documents", async () => {
+    const populated = [
+      entry("log-json-1", {
+        model: "contract/model-a",
+        api_key: "sk-contract-a",
+        status_code: 201,
+        ttft_ms: 12,
+        latency_ms: 345,
+        input_tokens: 11,
+        output_tokens: 22,
+        cached_tokens: 3,
+        cost: "0.0042",
+        currency: "usd",
+        created_at: "2026-09-19T12:00:01.000Z",
+      }),
+      entry("log-json-2", {
+        model: "contract/model-b",
+        api_key: "sk-contract-b",
+        status_code: 503,
+        ttft_ms: null,
+        latency_ms: null,
+        input_tokens: null,
+        output_tokens: null,
+        cached_tokens: null,
+        cost: null,
+        currency: null,
+        created_at: "2026-09-19T12:00:02.000Z",
+      }),
+    ];
+    let calls = 0;
+    handler = () => {
+      calls += 1;
+      return {
+        data: calls === 1 ? [] : populated,
+        has_more: false,
+        next_after: null,
+        next_after_id: null,
+      };
+    };
+
+    const empty = await cli(["logs", "--json"]);
+    assert.equal(empty.code, 0, empty.stderr);
+    assert.deepEqual(JSON.parse(empty.stdout), { version: 1, logs: [] });
+
+    const result = await cli(["logs", "--json"]);
+    assert.equal(result.code, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), { version: 1, logs: populated });
   });
 });
 
@@ -202,6 +253,62 @@ describe("logs with hostile or malformed fields", () => {
 });
 
 describe("logs --follow", () => {
+  test("--follow --json prints versioned NDJSON without replaying the seed", {
+    skip:
+      process.platform === "win32" &&
+      "Windows has no SIGINT to send a child: kill() ends it outright",
+  }, async () => {
+    const fresh = entry("log-fresh", {
+      model: "contract/follow-model",
+      api_key: "sk-contract-follow",
+      status_code: 202,
+      ttft_ms: 8,
+      latency_ms: 91,
+      input_tokens: 13,
+      output_tokens: 21,
+      cached_tokens: null,
+      cost: null,
+      currency: null,
+      created_at: "2026-09-19T12:00:03.000Z",
+    });
+    let calls = 0;
+    handler = () => {
+      calls += 1;
+      return {
+        data: calls === 1 ? [] : [fresh],
+        has_more: false,
+        next_after: null,
+        next_after_id: null,
+      };
+    };
+    const child = spawn(process.execPath, [BIN, "logs", "--follow", "--json", "--interval", "1"], {
+      env: childEnv(),
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    const closed = new Promise((resolve) => child.once("close", resolve));
+    let code;
+    try {
+      await waitFor(() => stdout.includes("\n"));
+      child.kill("SIGINT");
+      code = await closed;
+    } finally {
+      child.kill("SIGKILL");
+    }
+    assert.equal(code, 0);
+    assert.equal(stderr, "");
+    const lines = stdout.trimEnd().split(/\r?\n/);
+    assert.equal(lines.length, 1, "the empty seed produces no NDJSON record");
+    assert.deepEqual(JSON.parse(lines[0]), { ...fresh, version: 1 });
+  });
+
   test("exits promptly on SIGINT instead of waiting out --interval", {
     skip:
       process.platform === "win32" &&

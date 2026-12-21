@@ -104,9 +104,33 @@ describe("dispatch subprocess", () => {
   // Adapter-dependent dispatch: routes to the opencode adapter shipped in
   // AGENTS. `status --json` needs no session; it returns agent status JSON.
   test("opencode noun dispatches to the opencode adapter, not unknown-command", async () => {
-    const r = await cli(["opencode", "status", "--json"]);
-    assert.notEqual(r.code, 127);
-    assert.ok(JSON.parse(r.stdout).agent);
+    const r = await cli(["opencode", "status", "--json"], {
+      PATH: hermeticPath(dirname(process.execPath)),
+    });
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual(JSON.parse(r.stdout), {
+      version: 1,
+      agent: "opencode",
+      installed: false,
+      binary: null,
+      state: "off",
+      model: null,
+    });
+  });
+
+  test("code alias status --json returns the shared versioned opencode result", async () => {
+    const r = await cli(["code", "status", "--json"], {
+      PATH: hermeticPath(dirname(process.execPath)),
+    });
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual(JSON.parse(r.stdout), {
+      version: 1,
+      agent: "opencode",
+      installed: false,
+      binary: null,
+      state: "off",
+      model: null,
+    });
   });
 
   test("aiand init --all with no detectable agents is friendly and exits 0", async () => {
@@ -125,8 +149,11 @@ describe("dispatch subprocess", () => {
     // Signed-out is a script gate: exit 1, body still parses.
     assert.equal(code, 1);
     const parsed = JSON.parse(stdout);
+    assert.equal(parsed.version, 1);
     assert.ok(parsed.auth && typeof parsed.auth === "object");
     assert.ok(Array.isArray(parsed.agents));
+    assert.ok(parsed.locks !== null && typeof parsed.locks === "object");
+    assert.ok(!Array.isArray(parsed.locks));
   });
 
   test("no-positional commands reject stray arguments before any gateway request", async () => {
@@ -215,6 +242,7 @@ describe("engine: fixture adapter", () => {
     await eng.agentOn(makeFixture(home));
     assert.notEqual(readFileSync(fixtureFile(home), "utf8"), original);
     const off = await eng.agentOff(makeFixture(home));
+    assert.equal(off.version, 1);
     assert.equal(off.state, "off");
     const after = JSON.parse(readFileSync(fixtureFile(home), "utf8"));
     assert.equal(after.aiand, undefined);
@@ -233,9 +261,12 @@ describe("engine: fixture adapter", () => {
           "stripped the aiand config from /x/agent/models.json because the pi config dir moved",
           "left defaultModel because you edited it",
         ],
+        warnings: ["left providerOptions because you edited it"],
       }),
     };
     const off = await eng.agentOff(twoNotes);
+    assert.equal(off.version, 1);
+    assert.deepEqual(off.warnings, ["left providerOptions because you edited it"]);
     assert.equal(
       off.note,
       "stripped the aiand config from /x/agent/models.json because the pi config dir moved; left defaultModel because you edited it",
@@ -256,6 +287,7 @@ describe("engine: fixture adapter", () => {
   test("off without a snapshot reports nothing to turn off", async () => {
     cleanFixture();
     const off = await eng.agentOff(makeFixture(home));
+    assert.equal(off.version, 1);
     assert.equal(off.state, "off");
     assert.equal(off.note, "Already your own config — nothing to turn off.");
   });
@@ -263,17 +295,21 @@ describe("engine: fixture adapter", () => {
   test("status reports on/off states", async () => {
     cleanFixture();
     // off (no file)
-    assert.equal((await eng.agentStatus(makeFixture(home))).state, "off");
+    let status = await eng.agentStatus(makeFixture(home));
+    assert.equal(status.version, 1);
+    assert.equal(status.state, "off");
 
     // inactive existing config still reports off
     plant(JSON.stringify({ permissions: { allow: ["Bash*"] } }));
-    let status = await eng.agentStatus(makeFixture(home));
+    status = await eng.agentStatus(makeFixture(home));
+    assert.equal(status.version, 1);
     assert.equal(status.state, "off");
     assert.equal(status.model, null);
 
     // on
     await eng.agentOn(makeFixture(home));
     status = await eng.agentStatus(makeFixture(home));
+    assert.equal(status.version, 1);
     assert.equal(status.state, "on");
     assert.equal(status.installed, true);
   });
@@ -334,6 +370,7 @@ describe("status exit codes", () => {
     const { code, stdout } = await cliSignedOut(["status", "--json"]);
     assert.equal(code, 1);
     const parsed = JSON.parse(stdout);
+    assert.equal(parsed.version, 1);
     assert.equal(parsed.auth.signed_in, false);
     assert.equal(parsed.auth.reachable, true);
   });
@@ -349,6 +386,7 @@ describe("status exit codes", () => {
       });
       assert.equal(code, 0);
       const parsed = JSON.parse(stdout);
+      assert.equal(parsed.version, 1);
       assert.equal(parsed.auth.signed_in, false);
       assert.equal(parsed.auth.reachable, false);
     });
@@ -405,9 +443,16 @@ describe("agent extra positionals", () => {
   });
 
   test("bare status still works", async () => {
-    const status = await cliSignedOut(["opencode", "status"]);
-    assert.equal(status.code, 0);
-    assert.match(status.stdout, /agent/);
+    const status = await cliSignedOut(["opencode", "status"], {
+      NO_COLOR: "1",
+      PATH: hermeticPath(dirname(process.execPath)),
+    });
+    assert.equal(status.code, 0, status.stderr);
+    assert.equal(
+      status.stdout,
+      "agent      opencode\ninstalled  no\nstate      off\nmodel      —\n",
+    );
+    assert.doesNotMatch(status.stdout, /\bversion\b|"version"\s*:/);
     assert.doesNotMatch(status.stderr, /at most one verb/);
   });
 });

@@ -1,7 +1,8 @@
+import { randomBytes } from "node:crypto";
 import { hostname } from "node:os";
 import { printRebakeNotes, rebakeForBinding } from "../agents/rebake.js";
 import { getUser, listOrgs, validateKey } from "../api/account.js";
-import { assertValidKey, openSession, type Session } from "../api/client.js";
+import { assertValidKey, openSession, type Session, withRefreshLock } from "../api/client.js";
 import {
   type DeviceCodeResponse,
   pollForToken,
@@ -15,6 +16,7 @@ import { link } from "../cli/links.js";
 import {
   err,
   fields,
+  json,
   out,
   safeLine,
   sanitizeForTerminal,
@@ -30,8 +32,10 @@ import {
   bindingFor,
   CREDENTIAL_ORIGIN,
   type CredentialBinding,
+  type LoadedCredential,
   legacyBinding,
   loadConfig,
+  loadCredential,
   maskKey,
   type ResolvedProfile,
   resolveProfile,
@@ -71,7 +75,40 @@ async function rebakeAfterSignIn(
   printRebakeNotes(await rebakeForBinding(key, profile.name, binding));
 }
 
-export type DeviceLoginOptions = {
+/**
+ * Told, under the refresh lock and right after the new sign-in is saved, what
+ * it overwrote: null for nothing, undefined when that could not be read. A
+ * rotation elsewhere can replace the session between the caller's own read and
+ * this save, and only the credential overwritten here still has a live key.
+ */
+export type OnReplace = (overwritten: LoadedCredential | null | undefined) => Promise<void>;
+
+type ReplaceHook = { onReplace?: OnReplace };
+
+/** Save a sign-in under the refresh lock, so a rotation in flight elsewhere
+ * saves first and its older result can never land on top of this one. */
+function storeSignIn(
+  profileName: string,
+  credential: LoadedCredential,
+  onReplace: OnReplace | undefined,
+): ReturnType<typeof saveCredential> {
+  return withRefreshLock(profileName, async () => {
+    let overwritten: LoadedCredential | null | undefined;
+    try {
+      overwritten = await loadCredential(profileName);
+    } catch {
+      overwritten = undefined;
+    }
+    const storage = await saveCredential(profileName, {
+      ...credential,
+      sign_in_id: randomBytes(16).toString("hex"),
+    });
+    await onReplace?.(overwritten);
+    return storage;
+  });
+}
+
+export type DeviceLoginOptions = ReplaceHook & {
   profile?: string;
   json?: boolean;
   /** Internal test seam: prompt streams for the paste fallback confirm. */
@@ -227,7 +264,7 @@ export async function browserLogin(opts: DeviceLoginOptions = {}): Promise<void>
 async function completeSignIn(
   profile: ResolvedProfile,
   tokens: TokenResponse,
-  opts: { json?: boolean },
+  opts: ReplaceHook & { json?: boolean },
 ): Promise<void> {
   // A minted key belongs to exactly one org: the token response names it, and
   // when it does not, /api/orgs lists the authenticating key's org first. No
@@ -245,15 +282,19 @@ async function completeSignIn(
   const [user, orgs] = await Promise.all([getUser(pending), listOrgs(pending)]);
   const org = tokens.org ?? orgs[0] ?? null;
 
-  await saveCredential(profile.name, {
-    access_token: tokens.access_token,
-    refresh_token: tokens.refresh_token,
-    expires_at: nowSeconds() + tokens.expires_in,
-    origin: CREDENTIAL_ORIGIN.DEVICE,
-    bound_to,
-    user,
-    ...(org ? { org } : {}),
-  });
+  await storeSignIn(
+    profile.name,
+    {
+      access_token: tokens.access_token,
+      refresh_token: tokens.refresh_token,
+      expires_at: nowSeconds() + tokens.expires_in,
+      origin: CREDENTIAL_ORIGIN.DEVICE,
+      bound_to,
+      user,
+      ...(org ? { org } : {}),
+    },
+    opts.onReplace,
+  );
 
   await activateProfile(profile.name, bound_to);
 
@@ -262,18 +303,12 @@ async function completeSignIn(
   await rebakeAfterSignIn(profile, session.token, bound_to);
 
   if (opts.json) {
-    return out(
-      JSON.stringify(
-        {
-          profile: profile.name,
-          user,
-          org: org ?? null,
-          key: maskKey(session.token),
-        },
-        null,
-        2,
-      ),
-    );
+    return json({
+      profile: profile.name,
+      user,
+      org: org ?? null,
+      key: maskKey(session.token),
+    });
   }
 
   out(style.green("Signed in."));
@@ -286,7 +321,7 @@ async function completeSignIn(
   ]);
 }
 
-export type PasteLoginOptions = {
+export type PasteLoginOptions = ReplaceHook & {
   profile?: string;
   /** Key supplied programmatically (tests, internal callers). */
   key?: string;
@@ -382,21 +417,23 @@ export async function pasteLogin(opts: PasteLoginOptions = {}): Promise<void> {
     credential: { access_token: key, origin: CREDENTIAL_ORIGIN.PASTE, bound_to },
   };
   const [org = null] = await listOrgs(pending);
-  const storage = await saveCredential(profile.name, {
-    access_token: key,
-    origin: CREDENTIAL_ORIGIN.PASTE,
-    bound_to,
-    user,
-    ...(org ? { org } : {}),
-  });
+  const storage = await storeSignIn(
+    profile.name,
+    {
+      access_token: key,
+      origin: CREDENTIAL_ORIGIN.PASTE,
+      bound_to,
+      user,
+      ...(org ? { org } : {}),
+    },
+    opts.onReplace,
+  );
 
   await activateProfile(profile.name, bound_to);
   await rebakeAfterSignIn(profile, key, bound_to);
 
   if (opts.json) {
-    return out(
-      JSON.stringify({ profile: profile.name, source: CREDENTIAL_SOURCE.PASTED, storage }, null, 2),
-    );
+    return json({ profile: profile.name, source: CREDENTIAL_SOURCE.PASTED, storage });
   }
 
   out(style.green("Signed in with a pasted key."));

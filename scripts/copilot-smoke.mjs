@@ -11,7 +11,9 @@
 // coverage drives through the mock gateway.
 //
 // Requires: dist/index.js built, `copilot` on PATH. Exits non-zero on any
-// failure.
+// failure. No arguments selects the pinned stable release; the explicit
+// `<stable|latest|next> <version>` form checks that caller-selected release
+// without another registry request, before any inference.
 //
 // Observed against copilot 1.0.89 (this script is the record):
 //   - providers.json IS read for BYOK, with no extra env: the bare
@@ -37,15 +39,48 @@
 //   - A real prompt run writes config.json/logs/session-store* into
 //     COPILOT_HOME; `off` still deletes exactly the two files `on` created
 //     from a fresh sandbox (phase 3 asserts that).
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { startSmokeDouble } from "./smoke-double.mjs";
+import { resolveWindowsCommand } from "../dist/cli/win-spawn.js";
+import { resolveAgentRelease } from "./agent-release-channels.mjs";
+import { auditRequestLog, startSmokeDouble } from "./smoke-double.mjs";
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const DIST = join(ROOT, "dist", "index.js");
+const USAGE = `Usage: node scripts/copilot-smoke.mjs
+       node scripts/copilot-smoke.mjs <stable|latest|next> <version>`;
+
+function selectedRelease(args) {
+  if (args.length !== 0 && args.length !== 2) throw new Error("missing or extra arguments");
+  const channel = args[0] ?? "stable";
+  if (!["stable", "latest", "next"].includes(channel)) {
+    throw new Error(`unknown channel: ${channel}`);
+  }
+  const suppliedVersion = args[1];
+  const release = resolveAgentRelease("copilot", channel, () => suppliedVersion);
+  if (!release) throw new Error(`Copilot CLI ${channel} release is unavailable`);
+  if (
+    channel === "stable" &&
+    suppliedVersion !== undefined &&
+    suppliedVersion !== release.version
+  ) {
+    throw new Error(`stable is pinned to ${release.version}, not ${suppliedVersion}`);
+  }
+  return release;
+}
+
+let release;
+try {
+  release = selectedRelease(process.argv.slice(2));
+} catch (error) {
+  process.stderr.write(
+    `FAIL ${error instanceof Error ? error.message : String(error)}\n${USAGE}\n`,
+  );
+  process.exit(1);
+}
 
 // Two catalog models the double serves: the default pins the slashed id in
 // providers.json/settings.json, the second proves --model selection moves.
@@ -78,27 +113,10 @@ function fail(message) {
 }
 
 function auditRequests(expectedModel, label) {
-  let raw;
   try {
-    raw = readFileSync(requestLog, "utf8");
+    auditRequestLog(requestLog, { expectedModel, expectedPath: "/v1/chat/completions" });
   } catch (error) {
-    fail(`${label}: could not read request log: ${error.message}`);
-    return;
-  }
-  if (raw.trim() === "") {
-    fail(`${label}: request log is empty; no completion requests were recorded`);
-    return;
-  }
-
-  let rows;
-  try {
-    rows = raw.trim().split("\n").map(JSON.parse);
-  } catch {
-    fail(`${label}: malformed request log:\n${raw}`);
-    return;
-  }
-  if (!rows.every((row) => row?.model === expectedModel)) {
-    fail(`${label}: a completion request did not use ${expectedModel}:\n${raw}`);
+    fail(`${label}: ${error.message}`);
     return;
   }
   process.stdout.write(`PASS ${label}\n`);
@@ -118,6 +136,7 @@ try {
   const env = {
     ...process.env,
     HOME: home,
+    USERPROFILE: home,
     AIAND_HOME: home,
     AIAND_CONFIG_DIR: cfg,
     AIAND_API_KEY: "sk-e2e-copilot-smoke-key-00000000",
@@ -147,6 +166,52 @@ try {
     delete env[name];
   }
 
+  mkdirSync(home, { recursive: true });
+  const releaseArgs = ["--no-auto-update", "--version"];
+  const releaseEnv = { ...env, NO_COLOR: "1", COPILOT_OFFLINE: "true", CI: "1" };
+  let releaseProbe;
+  if (process.platform === "win32") {
+    const resolved = resolveWindowsCommand("copilot", releaseArgs, releaseEnv);
+    releaseProbe = resolved
+      ? spawnSync(resolved.command, resolved.args, {
+          env: resolved.env ?? releaseEnv,
+          encoding: "utf8",
+          timeout: 180_000,
+          cwd: home,
+          windowsVerbatimArguments: resolved.verbatim,
+        })
+      : {
+          error: Object.assign(new Error("spawn copilot ENOENT"), { code: "ENOENT" }),
+        };
+  } else {
+    releaseProbe = spawnSync("copilot", releaseArgs, {
+      env: releaseEnv,
+      encoding: "utf8",
+      timeout: 180_000,
+      cwd: home,
+    });
+  }
+  if (releaseProbe.error) {
+    throw new Error(`Copilot CLI release check could not execute: ${releaseProbe.error.message}`);
+  }
+  if (releaseProbe.status !== 0) {
+    const detail = releaseProbe.stderr || releaseProbe.stdout || `exit ${releaseProbe.status}`;
+    throw new Error(`Copilot CLI release check failed: ${detail}`);
+  }
+  const releaseOutput = `${releaseProbe.stdout ?? ""}\n${releaseProbe.stderr ?? ""}`;
+  const escapedVersion = release.version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const versionToken = new RegExp(
+    `(?<![0-9A-Za-z.+-])${escapedVersion}(?![0-9A-Za-z+-])(?!\\.[0-9A-Za-z])`,
+  );
+  if (!versionToken.test(releaseOutput)) {
+    throw new Error(
+      `Copilot CLI release check expected version ${release.version}, got ${JSON.stringify(releaseOutput.trim())}`,
+    );
+  }
+  process.stdout.write(
+    `Copilot CLI release: channel=${release.channel} version=${release.version}\n`,
+  );
+
   // 1. Wire with the real CLI against the double (loopback http is a legal
   //    routable base URL; a refusal to load that config surfaces here).
   const on = JSON.parse(
@@ -162,13 +227,27 @@ try {
   //    needed for providers.json (observed) but cuts the run from ~11s to
   //    ~1.4s by skipping network attempts; CI=1 implies
   //    --no-auto-update's default.
-  const run = (args) =>
-    execFileSync("copilot", ["-p", "hi", "-s", "--no-auto-update", ...args], {
-      env: { ...env, NO_COLOR: "1", COPILOT_OFFLINE: "true", CI: "1" },
+  const run = (args) => {
+    const commandArgs = ["-p", "hi", "-s", "--no-auto-update", ...args];
+    const runEnv = { ...env, NO_COLOR: "1", COPILOT_OFFLINE: "true", CI: "1" };
+    if (process.platform === "win32") {
+      const resolved = resolveWindowsCommand("copilot", commandArgs, runEnv);
+      if (!resolved) throw Object.assign(new Error("spawn copilot ENOENT"), { code: "ENOENT" });
+      return execFileSync(resolved.command, resolved.args, {
+        env: resolved.env ?? runEnv,
+        encoding: "utf8",
+        timeout: 180_000,
+        cwd: home,
+        windowsVerbatimArguments: resolved.verbatim,
+      });
+    }
+    return execFileSync("copilot", commandArgs, {
+      env: runEnv,
       encoding: "utf8",
       timeout: 180_000,
       cwd: home,
     });
+  };
   try {
     writeFileSync(requestLog, "");
     const printed = run([]);

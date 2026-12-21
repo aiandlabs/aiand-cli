@@ -1,17 +1,25 @@
-import { listModelsWithKey, type Model } from "../api/models.js";
-import { requireSessionKey } from "../auth/session.js";
-import { ApiError, CliError, SYNTHETIC_STATUS } from "../cli/errors.js";
+import { listModelsWithKeyDetailed, type Model } from "../api/models.js";
+import { applyManagedEndpoint, requireSessionKey } from "../auth/session.js";
+import { ApiError, CliError, EXIT, SYNTHETIC_STATUS } from "../cli/errors.js";
+import { msg } from "../cli/i18n.js";
 import { normalizeBaseUrl, redactUrl, resolveProfile } from "../config.js";
+import { type LoadedPolicy, readManagedPolicy } from "../policy.js";
+import { storeTrustNotes } from "./ca-trust.js";
 import {
-  getCatalog,
+  readScopedCatalogCache,
   resolveDefault,
+  type ScopedCatalog,
+  sanitizeCatalogModels,
   servedModelId,
   toolCallingCatalog,
   validateAllowedCatalogModel,
   visionLabel,
+  writeScopedCatalogCache,
 } from "./catalog.js";
+import type { AgentCompliance } from "./compliance.js";
 import { knownKeys } from "./known-keys.js";
 import { notInstalledError } from "./launch.js";
+import { AGENTS } from "./registry.js";
 import { discardSnapshot, extendSnapshot } from "./snapshot.js";
 import type { AgentAdapter, ModelSlots } from "./types.js";
 import { forgetWired, recordWired } from "./wired.js";
@@ -33,6 +41,7 @@ export type AgentOnOptions = {
 };
 
 export type AgentOnResult = {
+  version: 1;
   agent: string;
   state: "on";
   model: string;
@@ -42,6 +51,7 @@ export type AgentOnResult = {
 };
 
 export type AgentOffResult = {
+  version: 1;
   agent: string;
   state: "off";
   note?: string;
@@ -49,6 +59,7 @@ export type AgentOffResult = {
 };
 
 export type AgentStatusResult = {
+  version: 1;
   agent: string;
   installed: boolean;
   binary: string | null;
@@ -62,6 +73,10 @@ export type AgentStatusResult = {
   slots?: ModelSlots["slots"];
   /** A slot holding a model the user did not choose. */
   warnings?: string[];
+  /** The probe's own notes: a known reason the wired agent still cannot work. */
+  notes?: string[];
+  /** Online compliance verification against the org's allowed catalog and managed policy. */
+  compliance?: AgentCompliance;
 };
 
 /**
@@ -81,18 +96,56 @@ function rejectedKeyError(): CliError {
 }
 
 /**
- * Fetch the signed-in catalog before any write. A gateway that cannot be
- * reached returns null so the public cache can keep offline runs working;
- * every answered request either supplies the catalog to wire from or fails.
+ * Fetch the signed-in catalog for this exact API key, writing it to the
+ * key-scoped cache on success. When the gateway cannot be reached, falls back
+ * ONLY to that exact key's scoped cache (never to the unauthenticated public
+ * cache), returning null when no scoped cache exists.
  */
-export async function sessionCatalog(key: string, apiUrl: string): Promise<Model[] | null> {
+export async function resolveSignedInCatalog(
+  key: string,
+  apiUrl: string,
+  options: { timeoutMs?: number } = {},
+): Promise<ScopedCatalog | null> {
   try {
-    return await listModelsWithKey(key, apiUrl);
+    const detailed = await listModelsWithKeyDetailed(key, apiUrl, options);
+    const models = sanitizeCatalogModels(detailed.models);
+    await writeScopedCatalogCache(key, apiUrl, models, detailed.policyRestricted).catch(
+      () => undefined,
+    );
+    return { models, policyRestricted: detailed.policyRestricted, fromCache: false };
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) throw rejectedKeyError();
-    if (error instanceof ApiError && error.status === SYNTHETIC_STATUS.UNREACHABLE) return null;
+    if (error instanceof ApiError && error.status === SYNTHETIC_STATUS.UNREACHABLE) {
+      return readScopedCatalogCache(key, apiUrl);
+    }
     throw error;
   }
+}
+
+/**
+ * Fetch the signed-in catalog or throw fail-closed when offline with no
+ * prior key-scoped cache. Never falls back to the unauthenticated public catalog.
+ */
+export async function requireSignedInCatalog(
+  key: string,
+  apiUrl: string,
+  options: { timeoutMs?: number } = {},
+): Promise<ScopedCatalog> {
+  const catalog = await resolveSignedInCatalog(key, apiUrl, options);
+  if (catalog !== null) return catalog;
+  throw new CliError(
+    msg(
+      "Could not reach the gateway to verify your organization's allowed models.",
+      "組織の許可モデルを確認するためにゲートウェイへ接続できませんでした。",
+    ),
+    {
+      hint: msg(
+        "Check your network and retry when online.",
+        "ネットワーク接続を確認し、オンライン状態で再試行してください。",
+      ),
+      exitCode: EXIT.ERROR,
+    },
+  );
 }
 
 /** `--fast-model` is for adapters with a separate fast model; elsewhere --model sets every model. */
@@ -103,16 +156,53 @@ export function assertFastModelFlag(adapter: AgentAdapter): void {
   });
 }
 
+export function assertAgentAllowedByPolicy(adapter: AgentAdapter, policy: LoadedPolicy): void {
+  const allowedAgents = policy.settings.allowedAgents;
+  if (allowedAgents === undefined) return;
+
+  const source = policy.sources.allowedAgents;
+  for (const id of allowedAgents) {
+    if (!AGENTS.some((agent) => agent.id === id)) {
+      throw new CliError(
+        `Managed policy "${source}" has an unknown agent "${id}" in "allowedAgents".`,
+      );
+    }
+  }
+  if (!allowedAgents.includes(adapter.id)) {
+    throw new CliError(
+      `Managed policy "${source}" does not allow agent "${adapter.id}" to be set up.`,
+    );
+  }
+}
+
+export function assertModelAllowedByPolicy(policy: LoadedPolicy, model: string): void {
+  const allowedModels = policy.settings.allowedModels;
+  if (allowedModels === undefined || (model !== "native" && allowedModels.includes(model))) return;
+  throw new CliError(
+    `Managed policy "${policy.sources.allowedModels}" does not allow model "${model}" to be written.`,
+  );
+}
+
+export function catalogAllowedByPolicy(catalog: Model[], policy: LoadedPolicy): Model[] {
+  const allowedModels = policy.settings.allowedModels;
+  if (allowedModels === undefined) return catalog;
+  return catalog.filter((model) => allowedModels.includes(model.id));
+}
+
 /**
- * Turn an agent on: detect the binary, resolve a session key, resolve the
- * model from the live catalog, snapshot when inactive, then let the
- * adapter write its config. An already-active probe skips the snapshot so
- * a re-`on` keeps the first pre-aiand capture.
+ * Turn an agent on: enforce managed policy, detect the binary, resolve a
+ * session key, resolve the model from the live catalog, snapshot when
+ * inactive, then let the adapter write its config. An already-active probe
+ * skips the snapshot so a re-`on` keeps the first pre-aiand capture.
  */
 export async function agentOn(
   adapter: AgentAdapter,
   opts: AgentOnOptions = {},
+  readPolicy: () => Promise<LoadedPolicy> = readManagedPolicy,
 ): Promise<AgentOnResult> {
+  const policy = await readPolicy();
+  assertAgentAllowedByPolicy(adapter, policy);
+
   // Launcher-only adapters have no persistent wiring to turn on.
   if (adapter.launcherOnly) {
     throw new CliError(`${adapter.label} runs on ai& per session only.`, {
@@ -122,9 +212,13 @@ export async function agentOn(
 
   if (opts.fastModel !== undefined) assertFastModelFlag(adapter);
 
+  if (opts.model !== undefined) assertModelAllowedByPolicy(policy, opts.model);
+  if (opts.fastModel !== undefined) assertModelAllowedByPolicy(policy, opts.fastModel);
+
   // Detect before resolving a session: a missing binary exits 127 with an
   // Install hint, never a login ceremony for a binary that isn't there.
   if (!adapter.detect().installed) throw notInstalledError(adapter);
+  applyManagedEndpoint(policy, opts.profile);
   const session = await requireSessionKey(opts.profile);
 
   const probe = await adapter.probe();
@@ -136,10 +230,11 @@ export async function agentOn(
   }
 
   const profile = resolveProfile(opts.profile);
-  // Wire only from the catalog returned with this exact key. Only an
-  // unreachable gateway falls back to the public cache for offline runs.
-  const signedInCatalog = await sessionCatalog(session.key, profile.apiUrl);
-  const catalog = toolCallingCatalog(signedInCatalog ?? (await getCatalog(profile.apiUrl)));
+  // Wire only from the catalog returned with this exact key (or its own
+  // key-scoped cache when offline). Never fall back to the public catalog.
+  const signedIn = await requireSignedInCatalog(session.key, profile.apiUrl);
+  const servedCatalog = toolCallingCatalog(signedIn.models);
+  const catalog = catalogAllowedByPolicy(servedCatalog, policy);
 
   let model: string;
   // Explicit means explicit: only undefined falls back to the catalog
@@ -147,23 +242,29 @@ export async function agentOn(
   // of silently resolving.
   const launchModel =
     opts.model === undefined && opts.launchModel !== undefined
-      ? servedModelId(catalog, opts.launchModel)
+      ? servedModelId(servedCatalog, opts.launchModel)
       : undefined;
   const requested =
-    launchModel !== undefined && catalog.some((entry) => entry.id === launchModel)
+    launchModel !== undefined && servedCatalog.some((entry) => entry.id === launchModel)
       ? launchModel
       : opts.model;
   if (requested !== undefined) {
     // The literal "native" leaves the model unpinned so the agent's own
     // default wins; it is not a catalog id, so it skips the membership check
     // and the adapter writes nothing for it.
-    if (requested !== "native") validateAllowedCatalogModel(catalog, requested);
+    if (requested !== "native") validateAllowedCatalogModel(servedCatalog, requested);
     model = requested;
   } else {
+    if (policy.settings.allowedModels !== undefined && catalog.length === 0) {
+      throw new CliError(
+        `Managed policy "${policy.sources.allowedModels}" does not allow any model in the signed-in catalog.`,
+      );
+    }
     model = resolveDefault(catalog, profile.model);
   }
+  assertModelAllowedByPolicy(policy, model);
   if (opts.fastModel !== undefined) {
-    validateAllowedCatalogModel(catalog, opts.fastModel, "--fast-model");
+    validateAllowedCatalogModel(servedCatalog, opts.fastModel, "--fast-model");
   }
 
   // A re-`on` while routed skips the snapshot, and an inactive `on` only
@@ -190,11 +291,15 @@ export async function agentOn(
       profileName: profile.name,
       catalog,
       baseUrl: profile.apiUrl,
+      telemetry: policy.settings.telemetry,
     });
     await recordWired(adapter.id, profile.name, normalizeBaseUrl(profile.apiUrl));
     // The wired model warns when it is text-only and can't take images. A
     // model that is not ours (the literal "native", a foreign ref) never warns.
-    const warnings: string[] = [...(written.warnings ?? [])];
+    const warnings: string[] = [
+      ...(written.warnings ?? []),
+      ...(await storeTrustNotes(adapter, { url: profile.apiUrl })),
+    ];
     const entry = written.catalogModel
       ? catalog.find((model) => model.id === written.catalogModel)
       : undefined;
@@ -203,6 +308,7 @@ export async function agentOn(
     }
 
     return {
+      version: 1,
       agent: adapter.id,
       state: "on",
       model: written.model,
@@ -249,6 +355,7 @@ export async function agentOff(
   const notes = result.notes?.filter(Boolean) ?? [];
   if (!result.stripped && notes.length === 0) {
     return {
+      version: 1,
       agent: adapter.id,
       state: "off",
       note: "Already your own config — nothing to turn off.",
@@ -259,9 +366,9 @@ export async function agentOff(
     // `note` is one string by contract (agent.ts prints a single dim line, init
     // embeds it as `agent — note`, JSON carries it scalar), so a moved-dir strip
     // per file plus an edited-value note must stay readable: "; " separated.
-    return { agent: adapter.id, state: "off", note: notes.join("; "), ...warnings };
+    return { version: 1, agent: adapter.id, state: "off", note: notes.join("; "), ...warnings };
   }
-  return { agent: adapter.id, state: "off", ...warnings };
+  return { version: 1, agent: adapter.id, state: "off", ...warnings };
 }
 
 /**
@@ -273,6 +380,7 @@ export async function agentStatus(adapter: AgentAdapter): Promise<AgentStatusRes
   const probe = await adapter.probe();
   if (probe.statusError) {
     return {
+      version: 1,
       agent: adapter.id,
       installed: detected.installed,
       binary: detected.path,
@@ -284,6 +392,7 @@ export async function agentStatus(adapter: AgentAdapter): Promise<AgentStatusRes
   }
   const slots = probe.active ? await adapter.modelSlots?.() : undefined;
   return {
+    version: 1,
     agent: adapter.id,
     installed: detected.installed,
     binary: detected.path,
@@ -291,5 +400,6 @@ export async function agentStatus(adapter: AgentAdapter): Promise<AgentStatusRes
     model: probe.model,
     ...(probe.changedOutsideAiand ? { baseUrl: redactUrl(probe.changedOutsideAiand.baseUrl) } : {}),
     ...(slots ? { slots: slots.slots, warnings: slots.warnings } : {}),
+    ...(probe.warnings?.length ? { notes: probe.warnings } : {}),
   };
 }

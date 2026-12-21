@@ -4,7 +4,9 @@ import { listModels, type Model } from "../api/models.js";
 import { bool, oneOf, parse, str } from "../cli/args.js";
 import { CliError, NotBoundError } from "../cli/errors.js";
 import { currencySymbol, err, json, num, out, style, styled, table } from "../cli/output.js";
-import { loadCredential, type ResolvedProfile, resolveProfile } from "../config.js";
+import { loadCredential, type ResolvedProfile } from "../config.js";
+import { resolveProfileWithPolicy } from "../endpoint-policy.js";
+import { type LoadedPolicy, readManagedPolicy } from "../policy.js";
 
 export const help = `${style.bold("aiand models")} -- list the model catalog
 
@@ -25,7 +27,10 @@ sign-in was not issued for (--base-url).`;
 const MODEL_SORTS = ["id", "input", "output", "context"] as const;
 type ModelSort = (typeof MODEL_SORTS)[number];
 
-export async function run(argv: string[]): Promise<void> {
+export async function run(
+  argv: string[],
+  readPolicy: () => Promise<LoadedPolicy> = readManagedPolicy,
+): Promise<void> {
   const parsed = parse(argv, {
     search: { type: "string" },
     capability: { type: "string", multiple: true },
@@ -39,7 +44,7 @@ export async function run(argv: string[]): Promise<void> {
     });
   }
 
-  const profile = resolveProfile(str(parsed, "profile"));
+  const profile = await resolveProfileWithPolicy(str(parsed, "profile"), readPolicy);
 
   const session = await catalogSession(profile);
 
@@ -59,7 +64,7 @@ export async function run(argv: string[]): Promise<void> {
 
   models = sortModels(models, oneOf(parsed, "sort", MODEL_SORTS, "id"));
 
-  if (bool(parsed, "json")) return json(models);
+  if (bool(parsed, "json")) return json({ version: 1, models });
 
   if (models.length === 0) {
     out(style.dim("No models matched."));

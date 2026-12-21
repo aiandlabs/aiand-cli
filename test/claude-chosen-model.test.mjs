@@ -27,12 +27,13 @@ import {
   withTestEnv,
 } from "./helpers.mjs";
 
-const CHOSEN = "meta/muse-spark-open";
-const MAIN_DEFAULT = "moonshotai/kimi-k3";
-const FAST_DEFAULT = "deepseek-ai/deepseek-v4.1-flash-1017";
-// The catalog holds Claude's preferred defaults, so a slot that falls back to
-// one shows up in the log.
-const MODELS = [CHOSEN, MAIN_DEFAULT, FAST_DEFAULT, "zai-org/glm-5.3"].map((id) =>
+const CHOSEN = "amazon-fmr/ergo";
+const DEFAULT = "meta/muse-spark-open";
+const KIMI = "moonshotai/kimi-k3";
+const DEEPSEEK = "deepseek-ai/deepseek-v4.1-flash-1017";
+// The catalog holds both US defaults and Chinese models, so any silent fall-back
+// to a Chinese model or secondary fast slot shows up in the request log.
+const MODELS = [KIMI, DEEPSEEK, CHOSEN, DEFAULT, "zai-org/glm-5.3"].map((id) =>
   catalogModel(id, { context_window: 262144 }),
 );
 
@@ -228,7 +229,7 @@ describe("only the chosen model is requested", () => {
 
   test("a safety-check model exported in the shell cannot win", async () => {
     await aiand("claude", "on", "--model", CHOSEN);
-    await runFakeClaude([], { CLAUDE_CODE_AUTO_MODE_MODEL: MAIN_DEFAULT });
+    await runFakeClaude([], { CLAUDE_CODE_AUTO_MODE_MODEL: KIMI });
     assert.deepEqual(requested(), only(CHOSEN));
   });
 
@@ -238,13 +239,28 @@ describe("only the chosen model is requested", () => {
     assert.deepEqual(requested(), only(CHOSEN));
   });
 
-  test("with no model chosen, status names every model Claude Code sends to", async () => {
+  test("with no model chosen, every slot gets the single non-Chinese default (no silent split)", async () => {
     await aiand("claude", "on");
     await runFakeClaude();
-    assert.deepEqual(new Set(Object.values(requested())), new Set([MAIN_DEFAULT, FAST_DEFAULT]));
+    assert.deepEqual(requested(), only(DEFAULT));
     const status = await aiand("claude", "status");
-    assert.match(status.stdout, new RegExp(`fast \\(haiku\\)\\s+${FAST_DEFAULT}`));
-    assert.match(status.stderr, /fast \(haiku\) model .* sends requests there too/);
+    assert.match(status.stdout, new RegExp(`fast \\(haiku\\)\\s+${DEFAULT}`));
+    assert.doesNotMatch(status.stderr, /sends requests there too/);
+  });
+
+  test("re-running on heals a 0.8.0 config with Kimi/DeepSeek slots onto one non-Chinese model", async () => {
+    await aiand("claude", "on", "--model", CHOSEN);
+    assert.equal(dropRecordedChoice(cfg), true, "found the record's choice");
+    const settingsPath = join(claudeDir, "settings.json");
+    const settings = JSON.parse(readFileSync(settingsPath, "utf8"));
+    settings.env.CLAUDE_CODE_SUBAGENT_MODEL = KIMI;
+    settings.env.ANTHROPIC_DEFAULT_HAIKU_MODEL = DEEPSEEK;
+    settings.env.CLAUDE_CODE_AUTO_MODE_MODEL = DEEPSEEK;
+    writeFileSync(settingsPath, JSON.stringify(settings, null, 2));
+    // Re-running `on --model` overwrites every slot, including auto-mode checks.
+    await aiand("claude", "on", "--model", CHOSEN);
+    await runFakeClaude();
+    assert.deepEqual(requested(), only(CHOSEN));
   });
 });
 
