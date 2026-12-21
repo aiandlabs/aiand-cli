@@ -297,15 +297,12 @@ async function enable(input: EnableInput): Promise<EnableResult> {
 
   let text = raw;
   const warnings: string[] = [];
-  if ((await terminalMajor(OPENCODE_BIN, { spawn: false })) === 1) {
+  if ((await terminalMajor(OPENCODE_BIN, { spawn: false })) === 1)
     warnings.push(OPENCODE_V1_WARNING);
-  }
-  if (!isDeepStrictEqual(existingAiand, providerBlock)) {
+  if (!isDeepStrictEqual(existingAiand, providerBlock))
     text = jsoncSet(text, ["provider", OPENCODE_PROVIDER_ID], providerBlock);
-  }
-  if (!isDeepStrictEqual(existingPermission, nextPermission)) {
+  if (!isDeepStrictEqual(existingPermission, nextPermission))
     text = jsoncSet(text, ["permission"], nextPermission);
-  }
 
   const existingModel = typeof current.model === "string" ? current.model : "";
   // The prior model record is live only while the file at `path` holds what it wrote; off, a hand edit, or a different XDG path makes it stale.
@@ -385,7 +382,7 @@ async function enable(input: EnableInput): Promise<EnableResult> {
   const legacy = await stripLegacyConfig(OPENCODE_PROVIDER_ID, hasOwnershipMarker, "on");
   if (legacy.note) warnings.push(legacy.note);
 
-  const reportedModel = modelWritten ? modelWritten : existingModel ? existingModel : input.model; // Report written, existing, or requested default model.
+  const reportedModel = modelWritten || existingModel || input.model; // Report written, existing, or requested default model.
   const ourPrefix = `${OPENCODE_PROVIDER_ID}/`;
   return {
     model: reportedModel,
@@ -397,7 +394,10 @@ async function enable(input: EnableInput): Promise<EnableResult> {
   };
 }
 
-/** The OpenCode release CI and install hint pin (read from dist/ by scripts/check-dist.mjs). @public */
+/**
+ * The OpenCode release CI and install hint pin (read from dist/ by scripts/check-dist.mjs).
+ * No --ignore-scripts: postinstall.mjs links the platform binary over bin/opencode.exe. @public
+ */
 export const OPENCODE_VERSION = "2.3.2";
 
 const OPENCODE_INSTALL = {
@@ -414,9 +414,7 @@ export const opencodeAdapter: AgentAdapter = {
   aliases: ["code"],
   ...opencodeSurfaces(OPENCODE_BIN),
   carriesWiring: (text) => text.includes(`"${OPENCODE_MARKER_KEY}"`),
-  managedFiles(): string[] {
-    return [opencodeConfigPath()];
-  },
+  managedFiles: () => [opencodeConfigPath()],
   probe,
   modelSlots: opencodeModelSlots,
   inspectPicker: inspectOpencodePicker,

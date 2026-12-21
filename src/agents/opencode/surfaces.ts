@@ -1,10 +1,21 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import {
+  closeSync,
+  existsSync,
+  constants as fsConstants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
+import { lstat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { agentPathEnv, scrubAgentEnv } from "../../cli/spawn-env.js";
 import { resolveWindowsCommand } from "../../cli/win-spawn.js";
 import { agentHome, configDir, writeFileAtomic } from "../../config.js";
+import { PRIVATE_FILE_MODE } from "../../fsutil.js";
 import { detectBinary } from "../detect.js";
 import type { AgentAdapter, DetectResult } from "../types.js";
 
@@ -49,20 +60,111 @@ function desktopAppPath(): string | null {
 
 /** The two npm packages that ship `opencode`, and the line each carries. */
 const OPENCODE_PACKAGES = new Set(["opencode-ai", "@opencode/cli"]);
+const MAX_PACKAGE_JSON_BYTES = 64 * 1024;
+const MAX_VERSION_CACHE_BYTES = 4096;
+const NPM_SHIM_PKG_RE = /node_modules[/\\](opencode-ai|@opencode[/\\]cli)[/\\]/i;
+
+/**
+ * Read a small regular file safely from a single fd without blocking on FIFOs
+ * or OOMing on oversized files. When `noFollow` is true, symlinks are refused.
+ */
+function readBoundedRegularFileSync(
+  filePath: string,
+  maxBytes: number,
+  noFollow = false,
+): string | null {
+  let fd: number | undefined;
+  try {
+    if (noFollow && lstatSync(filePath).isSymbolicLink()) return null;
+    const flags =
+      fsConstants.O_RDONLY |
+      (fsConstants.O_NONBLOCK ?? 0) |
+      (noFollow ? (fsConstants.O_NOFOLLOW ?? 0) : 0);
+    fd = openSync(filePath, flags);
+    const stats = fstatSync(fd);
+    if (!stats.isFile() || stats.size > maxBytes) return null;
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const buf = Buffer.allocUnsafe(Math.min(maxBytes + 1, 8192));
+    for (;;) {
+      const n = readSync(fd, buf, 0, buf.length, null);
+      if (n === 0) break;
+      total += n;
+      if (total > maxBytes) return null;
+      chunks.push(Buffer.from(buf.subarray(0, n)));
+    }
+    return Buffer.concat(chunks, total).toString("utf8");
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore close failure
+      }
+    }
+  }
+}
+
+/** True when `pkgDir` ends with `node_modules/<pkgName>` (e.g. `node_modules/@opencode/cli`). */
+function matchesNodeModulesPackage(pkgDir: string, pkgName: string): boolean {
+  const expected = ["node_modules", ...pkgName.split("/")];
+  const parts = resolve(pkgDir)
+    .split(/[/\\]+/)
+    .filter(Boolean);
+  if (parts.length < expected.length) return false;
+  const tail = parts.slice(-expected.length);
+  const fold = process.platform === "win32";
+  return expected.every((seg, i) =>
+    fold ? tail[i]!.toLowerCase() === seg.toLowerCase() : tail[i] === seg,
+  );
+}
+
+function readPackageMajorFromDir(pkgDir: string, expectedPkg?: string): number | null {
+  const raw = readBoundedRegularFileSync(join(pkgDir, "package.json"), MAX_PACKAGE_JSON_BYTES);
+  if (raw === null) return null;
+  try {
+    const pkg = JSON.parse(raw) as unknown;
+    if (!pkg || typeof pkg !== "object" || Array.isArray(pkg)) return null;
+    const { name, version } = pkg as { name?: unknown; version?: unknown };
+    if (typeof name !== "string" || !OPENCODE_PACKAGES.has(name)) return null;
+    if (expectedPkg !== undefined && name !== expectedPkg) return null;
+    if (!matchesNodeModulesPackage(pkgDir, name)) return null;
+    const match = typeof version === "string" ? /^([1-9]\d*)\./.exec(version) : null;
+    return match ? Number(match[1]) : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * The npm package version behind a resolved `opencode`, read from its
- * package.json without running it: `<pkg>/bin/opencode[.exe]` for both
- * `opencode-ai` (1.x) and `@opencode/cli` (2.x).
+ * package.json without running it: `<node_modules>/<pkg>/bin/opencode[.exe]`
+ * on POSIX, or an npm shim next to `node_modules/<pkg>` (e.g. Windows `.cmd`)
+ * for both `opencode-ai` (1.x) and `@opencode/cli` (2.x).
  */
 function packageMajor(resolved: string): number | null {
   try {
-    const pkg = JSON.parse(
-      readFileSync(join(dirname(dirname(realpathSync(resolved))), "package.json"), "utf8"),
-    ) as { name?: unknown; version?: unknown };
-    if (typeof pkg.name !== "string" || !OPENCODE_PACKAGES.has(pkg.name)) return null;
-    const match = typeof pkg.version === "string" ? /^(\d+)\./.exec(pkg.version) : null;
-    return match ? Number(match[1]) : null;
+    const real = realpathSync(resolved);
+    if (basename(dirname(real)).toLowerCase() === "bin") {
+      const direct = readPackageMajorFromDir(dirname(dirname(real)));
+      if (direct !== null) return direct;
+    }
+    const shimText = readBoundedRegularFileSync(real, MAX_SHIM_SCRIPT_BYTES);
+    if (shimText !== null) {
+      const match = NPM_SHIM_PKG_RE.exec(shimText);
+      if (match) {
+        const pkgName = match[1]!.replace("\\", "/").toLowerCase();
+        if (OPENCODE_PACKAGES.has(pkgName)) {
+          return readPackageMajorFromDir(
+            join(dirname(real), "node_modules", ...pkgName.split("/")),
+            pkgName,
+          );
+        }
+      }
+    }
+    return null;
   } catch {
     return null;
   }
@@ -118,31 +220,52 @@ function isShimBinary(bin: string, resolved: string, real: string, size: number)
     .replace(/\.(?:exe|cmd|bat|ps1)$/, "");
   if (!realBase.includes(bin.toLowerCase())) return true;
   if (size > 0 && size <= MAX_SHIM_SCRIPT_BYTES) {
-    try {
-      const text = readFileSync(real, "utf8");
-      if ((text.startsWith("#!") || /^@(?:echo|")/i.test(text)) && SHIM_SCRIPT_RE.test(text)) {
-        return true;
-      }
-    } catch {
-      // Unreadable script: fall through to asking --version without assuming.
+    const text = readBoundedRegularFileSync(real, MAX_SHIM_SCRIPT_BYTES);
+    if (
+      text !== null &&
+      (text.startsWith("#!") || /^@(?:echo|")/i.test(text)) &&
+      SHIM_SCRIPT_RE.test(text)
+    ) {
+      return true;
     }
   }
   return false;
 }
 
 /** The answer cached for exactly this file, unchanged since; else undefined. */
-async function cachedMajor(stamp: Omit<VersionCache, "major">): Promise<number | undefined> {
+function cachedMajor(stamp: Omit<VersionCache, "major">): number | undefined {
+  const raw = readBoundedRegularFileSync(versionCachePath(), MAX_VERSION_CACHE_BYTES, true);
+  if (raw === null) return undefined;
   try {
-    const cached = JSON.parse(await readFile(versionCachePath(), "utf8")) as VersionCache;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+    const cached = parsed as Partial<VersionCache>;
     const same =
       cached.path === stamp.path &&
       cached.mtimeMs === stamp.mtimeMs &&
       cached.size === stamp.size &&
       cached.ino === stamp.ino;
-    return same && Number.isInteger(cached.major) ? cached.major : undefined;
+    return same &&
+      typeof cached.major === "number" &&
+      Number.isInteger(cached.major) &&
+      cached.major >= 1
+      ? cached.major
+      : undefined;
   } catch {
     return undefined;
   }
+}
+
+/** Write the version cache only when the path is absent or an ordinary file, never through a symlink. */
+async function writeVersionCache(entry: VersionCache): Promise<void> {
+  const cachePath = versionCachePath();
+  try {
+    const existing = await lstat(cachePath);
+    if (!existing.isFile()) return;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return;
+  }
+  await writeFileAtomic(cachePath, JSON.stringify(entry), { mode: PRIVATE_FILE_MODE });
 }
 
 /**
@@ -171,7 +294,7 @@ function askVersion(bin: string, resolved: string): number | null {
     windowsVerbatimArguments: verbatim,
   });
   if (run.error || run.status !== 0) return null;
-  const match = /(?:^|\s|v)(\d+)\.\d+\.\d+/.exec(run.stdout ?? "");
+  const match = /(?:^|\s|v)([1-9]\d*)\.\d+\.\d+/.exec(run.stdout ?? "");
   return match ? Number(match[1]) : null;
 }
 
@@ -189,9 +312,9 @@ export const OPENCODE_V1_WARNING =
  */
 export async function terminalMajor(
   bin: string,
-  options: { spawn?: boolean } = {},
+  options?: { spawn?: boolean },
 ): Promise<number | null> {
-  const { spawn = true } = options;
+  const spawn = options?.spawn ?? true;
   const resolved = detectBinary(bin).path;
   if (resolved === null) return null;
   const fromPackage = packageMajor(resolved);
@@ -199,7 +322,9 @@ export async function terminalMajor(
   let stamp: Omit<VersionCache, "major">;
   try {
     const path = realpathSync(resolved);
-    const { mtimeMs, size, ino } = statSync(path);
+    const stats = statSync(path);
+    if (!stats.isFile()) return null;
+    const { mtimeMs, size, ino } = stats;
     stamp = { path, mtimeMs, size, ino };
   } catch {
     return null;
@@ -207,12 +332,12 @@ export async function terminalMajor(
   if (isShimBinary(bin, resolved, stamp.path, stamp.size)) {
     return spawn ? askVersion(bin, resolved) : null;
   }
-  const cached = await cachedMajor(stamp);
+  const cached = cachedMajor(stamp);
   if (cached !== undefined) return cached;
   if (!spawn) return null;
   const major = askVersion(bin, resolved);
   if (major !== null) {
-    await writeFileAtomic(versionCachePath(), JSON.stringify({ ...stamp, major })).catch(() => {});
+    await writeVersionCache({ ...stamp, major }).catch(() => {});
   }
   return major;
 }

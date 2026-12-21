@@ -1,10 +1,12 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { constants } from "node:os";
+import { statSync } from "node:fs";
+import { constants, tmpdir } from "node:os";
 import { CliError, EXIT } from "../cli/errors.js";
 import { safeLine } from "../cli/output.js";
 import { confirm, isInteractive } from "../cli/prompt.js";
 import { agentPathEnv, childEnv, MASTER_KEY_VAR, scrubAgentEnv } from "../cli/spawn-env.js";
 import { resolveWindowsCommand } from "../cli/win-spawn.js";
+import { agentHome } from "../config.js";
 import { withStoreTrust } from "./ca-trust.js";
 import { findOnPath } from "./detect.js";
 import type { AgentAdapter } from "./types.js";
@@ -115,9 +117,10 @@ export async function installIfMissing(adapter: AgentAdapter): Promise<void> {
       exitCode: EXIT.NOT_FOUND,
       hint: [`Install it yourself with: ${command}`, ...npmInstallHelp(), `See: ${url}`].join("\n"),
     });
-  // Install scripts run third-party code: never hand them the session key.
+  // Install scripts run third-party code: never hand them the session key or an untrusted repo cwd.
   const env = await withStoreTrust(scrubAgentEnv(process.env));
-  const npm = await spawnChild(bin, args, { stdio: "inherit", env }).catch((error: Error) => ({
+  const cwd = safeInstallCwd();
+  const npm = await spawnChild(bin, args, { stdio: "inherit", env, cwd }).catch((error: Error) => ({
     error,
   }));
   if ("error" in npm) throw failed(npm.error.message);
@@ -190,6 +193,16 @@ export async function runAgentBinary(
       if (lateSignal) process.exitCode = 128 + (constants.signals[lateSignal] ?? 0);
     }
   }
+}
+
+function safeInstallCwd(): string {
+  const home = agentHome();
+  try {
+    if (statSync(home).isDirectory()) return home;
+  } catch {
+    // fall back to tmpdir when the scoped home does not exist yet
+  }
+  return tmpdir();
 }
 
 function spawnChild(

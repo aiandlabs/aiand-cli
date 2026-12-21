@@ -1389,6 +1389,23 @@ describe("installIfMissing", () => {
     );
     assert.doesNotMatch(readFileSync(captured, "utf8"), /AIAND_SECRET_STORE_MASTER_KEY/);
   });
+
+  // #37
+  test("npm install does not run with an untrusted repository as cwd", async () => {
+    const { adapter, agent, dir } = installable();
+    const capturedCwd = join(dir, "npm-cwd");
+    const repoDir = mkdtempSync(join(box.dir, "untrusted-install-cwd-"));
+    const prevCwd = process.cwd();
+    process.chdir(repoDir);
+    try {
+      await withNpm(dir, `pwd > "${capturedCwd}"\ntouch "${agent}"`, () =>
+        onTty("", () => installIfMissing(adapter)),
+      );
+    } finally {
+      process.chdir(prevCwd);
+    }
+    assert.notEqual(readFileSync(capturedCwd, "utf8").trim(), repoDir);
+  });
 });
 
 describe("runAgentBinary", () => {
