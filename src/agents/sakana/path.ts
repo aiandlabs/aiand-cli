@@ -14,6 +14,7 @@ import { CliError } from "../../cli/errors.js";
 import { msg } from "../../cli/i18n.js";
 import { absolutePathOnly } from "../../cli/spawn-env.js";
 import { pathIsInside } from "../../fsutil.js";
+import { dotfilesRepoFor } from "../git-tree.js";
 import { takeFlagValues } from "../launch.js";
 import { fsCliError, gitWorkTreeFor } from "../managed-file.js";
 
@@ -150,8 +151,10 @@ export async function withLaunchPath(args: string[], launch: () => Promise<void>
     if (/^-C[^=]/.test(arg)) values.push(arg.slice(2));
   }
   const home = canonical(homedir());
-  const personalHome = home && !existsSync(join(home, ".git")) ? home : undefined;
+  const homeDotfiles = home ? await dotfilesRepoFor(home, home) : null;
+  const personalHome = home && !existsSync(join(home, ".git")) && !homeDotfiles ? home : undefined;
   const roots = new Set<string>();
+  if (homeDotfiles) roots.add(canonical(homeDotfiles) ?? homeDotfiles);
   for (const path of [process.cwd(), ...values]) {
     const dir = canonical(path);
     if (!dir || dir === sep) continue;
@@ -159,6 +162,7 @@ export async function withLaunchPath(args: string[], launch: () => Promise<void>
     // A project can provide tools anywhere in its work tree.
     const checkout = checkoutRoot(dir);
     if (checkout) roots.add(checkout);
+    else if (home && homeDotfiles && pathIsInside(home, dir)) roots.add(home);
   }
   function allowedLocation(path: string, checkoutDir = path): boolean {
     if (isPackageBin(path) || isPackageBin(checkoutDir)) return false;

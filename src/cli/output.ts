@@ -130,6 +130,16 @@ export class TerminalSanitizer {
     this.singleLine = options.singleLine ?? false;
   }
 
+  /** True when currently consuming an unfinished ESC/C1 control sequence. */
+  get inSequence(): boolean {
+    return this.state !== "ground";
+  }
+
+  /** True when currently consuming an ESC-introduced string sequence (OSC/DCS/SOS/PM/APC). */
+  get inStringSequence(): boolean {
+    return this.state === "string" || this.state === "stringEsc";
+  }
+
   push(chunk: string): string {
     let out = "";
     for (let i = 0; i < chunk.length; i += 1) {
