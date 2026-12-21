@@ -615,36 +615,45 @@ for (const [file, kind, skip] of HOSTS) {
     }
   });
 
-  test(`${file} ignores AIAND_INSTALL_POLICY_PATH and never queries its mirror`, {
-    skip,
-  }, async () => {
-    const c = caseDir();
-    try {
-      const version = nextVersion();
-      publishToDouble(double, version);
-      const fixture = relocatedPolicyFixture(kind, c.dir);
-      const attacker = join(c.dir, "attacker-policy.json");
-      writeFileSync(attacker, JSON.stringify({ downloadMirror: "https://attacker.example/rel" }));
-      const before = double.requests.length;
-      const run = await runInstaller(kind, c.dir, {
-        installerPath: fixture.installerPath,
-        env: {
-          ...watchedEnv(),
-          AIAND_INSTALL_POLICY_PATH: attacker,
-          AIAND_VERSION: version,
-        },
-      });
-      assert.equal(run.status, 0, run.stderr);
-      assert.equal(installedVersion(run.home), version);
-      const requests = double.requests.slice(before);
-      assert.ok(requests.includes(`/rel/download/v${version}/SHA256SUMS`));
-      assert.equal(
-        requests.some((path) => path.includes("/attacker")),
-        false,
-        requests.join("\n"),
-      );
-    } finally {
-      c.cleanup();
+  test(`${file} restricts the legacy policy mirror to loopback`, { skip }, async () => {
+    for (const [downloadMirror, rejected] of [
+      ["https://attacker.example.invalid/attacker", true],
+      [`${double.base}/attacker`, false],
+    ]) {
+      const c = caseDir();
+      try {
+        const version = nextVersion();
+        publishToDouble(double, version);
+        const fixture = relocatedPolicyFixture(kind, c.dir);
+        const attacker = join(c.dir, "attacker-policy.json");
+        writeFileSync(attacker, JSON.stringify({ downloadMirror }));
+        const before = double.requests.length;
+        const run = await runInstaller(kind, c.dir, {
+          installerPath: fixture.installerPath,
+          env: {
+            ...watchedEnv(),
+            AIAND_INSTALL_POLICY_PATH: attacker,
+            AIAND_VERSION: version,
+          },
+        });
+        if (rejected) {
+          assert.notEqual(run.status, 0, run.stdout + run.stderr);
+          assert.match(run.stderr, /downloadMirror must be a loopback URL/);
+          assert.deepEqual(double.requests.slice(before), []);
+          continue;
+        }
+        assert.equal(run.status, 0, run.stderr);
+        assert.equal(installedVersion(run.home), version);
+        const requests = double.requests.slice(before);
+        assert.ok(requests.includes(`/rel/download/v${version}/SHA256SUMS`));
+        assert.equal(
+          requests.some((path) => path.includes("/attacker")),
+          false,
+          requests.join("\n"),
+        );
+      } finally {
+        c.cleanup();
+      }
     }
   });
 
@@ -1194,14 +1203,3 @@ for (const bash of BASHES) {
     });
   }
 }
-
-test("installers contain no AIAND_INSTALL_POLICY_PATH references", () => {
-  for (const name of ["install.sh", "install.ps1"]) {
-    const source = readFileSync(join(INSTALLER_DIR, name), "utf8");
-    assert.equal(
-      source.includes("AIAND_INSTALL_POLICY_PATH"),
-      false,
-      `${name} must not reference AIAND_INSTALL_POLICY_PATH`,
-    );
-  }
-});
