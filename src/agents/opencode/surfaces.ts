@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { agentPathEnv, scrubAgentEnv } from "../../cli/spawn-env.js";
 import { resolveWindowsCommand } from "../../cli/win-spawn.js";
 import { agentHome, configDir, writeFileAtomic } from "../../config.js";
@@ -69,16 +69,76 @@ function packageMajor(resolved: string): number | null {
 }
 
 /** What the last `--version` answered, for the binary file it asked. */
-type VersionCache = { path: string; mtimeMs: number; size: number; major: number };
+type VersionCache = { path: string; mtimeMs: number; size: number; ino: number; major: number };
 
 const versionCachePath = (): string => join(configDir(), "opencode-version.json");
+
+const SHIM_DIR_SEGMENTS = new Set(["shims", ".volta", "volta"]);
+const SHIM_SCRIPT_RE =
+  /(?:\b(?:mise|volta|asdf|rtx|proto|fnm|nvm|nodenv|anyenv|vfox|corepack)\b|^\s*exec\s)/im;
+const MAX_SHIM_SCRIPT_BYTES = 4096;
+
+function hasPathSegment(filePath: string, segments: ReadonlySet<string>): boolean {
+  return dirname(filePath)
+    .split(/[/\\]+/)
+    .some((part) => segments.has(part.toLowerCase()));
+}
+
+function isInsideDir(filePath: string, dir: string | undefined): boolean {
+  const trimmed = dir?.trim();
+  if (!trimmed) return false;
+  const base = resolve(trimmed);
+  const target = resolve(filePath);
+  return target === base || target.startsWith(`${base}/`) || target.startsWith(`${base}\\`);
+}
+
+/**
+ * True when `resolved` looks like a version-manager shim (mise, volta, asdf,
+ * proto, scoop, etc.) or a tiny wrapper script that dispatches to another
+ * binary. A shim's own realpath, size and mtime never change when the target
+ * `opencode` is upgraded, downgraded, or switched per directory, so caching
+ * its `--version` answer on disk would go stale.
+ */
+function isShimBinary(bin: string, resolved: string, real: string, size: number): boolean {
+  if (hasPathSegment(resolved, SHIM_DIR_SEGMENTS) || hasPathSegment(real, SHIM_DIR_SEGMENTS)) {
+    return true;
+  }
+  if (
+    isInsideDir(resolved, process.env.VOLTA_HOME) ||
+    isInsideDir(real, process.env.VOLTA_HOME) ||
+    isInsideDir(resolved, process.env.MISE_SHIMS_DIR) ||
+    isInsideDir(real, process.env.MISE_SHIMS_DIR)
+  ) {
+    return true;
+  }
+  // Multi-tool shim dispatchers (e.g. a symlink to `mise` or `volta-shim`)
+  // resolve to a binary whose name does not name `opencode`.
+  const realBase = basename(real)
+    .toLowerCase()
+    .replace(/\.(?:exe|cmd|bat|ps1)$/, "");
+  if (!realBase.includes(bin.toLowerCase())) return true;
+  if (size > 0 && size <= MAX_SHIM_SCRIPT_BYTES) {
+    try {
+      const text = readFileSync(real, "utf8");
+      if ((text.startsWith("#!") || /^@(?:echo|")/i.test(text)) && SHIM_SCRIPT_RE.test(text)) {
+        return true;
+      }
+    } catch {
+      // Unreadable script: fall through to asking --version without assuming.
+    }
+  }
+  return false;
+}
 
 /** The answer cached for exactly this file, unchanged since; else undefined. */
 async function cachedMajor(stamp: Omit<VersionCache, "major">): Promise<number | undefined> {
   try {
     const cached = JSON.parse(await readFile(versionCachePath(), "utf8")) as VersionCache;
     const same =
-      cached.path === stamp.path && cached.mtimeMs === stamp.mtimeMs && cached.size === stamp.size;
+      cached.path === stamp.path &&
+      cached.mtimeMs === stamp.mtimeMs &&
+      cached.size === stamp.size &&
+      cached.ino === stamp.ino;
     return same && Number.isInteger(cached.major) ? cached.major : undefined;
   } catch {
     return undefined;
@@ -120,7 +180,9 @@ function askVersion(bin: string, resolved: string): number | null {
  * `@opencode/cli`; null when it cannot tell. npm installs are read from
  * their package.json; anything else (a standalone binary) is asked with
  * `--version`, once per binary file: the answer is kept until the file's
- * path, size or mtime changes. A failed ask is not kept.
+ * path, size, inode or mtime changes. Version-manager shims (mise, volta,
+ * asdf, etc.) bypass the cache because the shim file does not change on an
+ * upgrade or downgrade. A failed ask is not kept.
  */
 export async function terminalMajor(bin: string): Promise<number | null> {
   const resolved = detectBinary(bin).path;
@@ -130,10 +192,13 @@ export async function terminalMajor(bin: string): Promise<number | null> {
   let stamp: Omit<VersionCache, "major">;
   try {
     const path = realpathSync(resolved);
-    const { mtimeMs, size } = statSync(path);
-    stamp = { path, mtimeMs, size };
+    const { mtimeMs, size, ino } = statSync(path);
+    stamp = { path, mtimeMs, size, ino };
   } catch {
     return null;
+  }
+  if (isShimBinary(bin, resolved, stamp.path, stamp.size)) {
+    return askVersion(bin, resolved);
   }
   const cached = await cachedMajor(stamp);
   if (cached !== undefined) return cached;

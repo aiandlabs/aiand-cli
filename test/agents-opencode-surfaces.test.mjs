@@ -180,6 +180,64 @@ describe("the --version probe", { skip: !posix }, () => {
     assert.ok(entries.length > 0);
     for (const entry of entries) assert.ok(isAbsolute(entry), `relative entry: "${entry}"`);
   });
+
+  // #61
+  test("does not cache behind a mise or volta shim when the target version changes", async () => {
+    const versionFile = join(box.dir, "shim-target-version");
+    writeFileSync(versionFile, "opencode v2.3.0\n");
+
+    // mise-style shims directory: shim file stays untouched while the target upgrades/downgrades.
+    const miseShims = join(box.dir, "mise", "shims");
+    plantStub(miseShims, "opencode", `cat "${versionFile}"`);
+    await withEnv({ PATH: hermeticPath(miseShims, "/usr/bin", "/bin") }, async () => {
+      assert.equal(await surfaces.terminalMajor("opencode"), 2);
+      writeFileSync(versionFile, "1.18.32\n");
+      assert.equal(await surfaces.terminalMajor("opencode"), 1, "downgrade behind mise shim");
+      writeFileSync(versionFile, "opencode v2.4.0\n");
+      assert.equal(await surfaces.terminalMajor("opencode"), 2, "upgrade behind mise shim");
+    });
+
+    // volta-style symlink to a shared dispatcher whose basename is not `opencode`.
+    const voltaBin = join(box.dir, "custom-home", "bin");
+    plantStub(voltaBin, "volta-shim", `cat "${versionFile}"`);
+    symlinkSync(join(voltaBin, "volta-shim"), join(voltaBin, "opencode"));
+    await withEnv({ PATH: hermeticPath(voltaBin, "/usr/bin", "/bin") }, async () => {
+      assert.equal(await surfaces.terminalMajor("opencode"), 2);
+      writeFileSync(versionFile, "1.18.32\n");
+      assert.equal(await surfaces.terminalMajor("opencode"), 1, "downgrade behind volta-shim");
+    });
+  });
+
+  // #61
+  test("opencode-version.json written by terminalMajor is cleaned up by logout --all", async () => {
+    const { CONFIG_FILES } = await import("../dist/config-files.js");
+    assert.equal(CONFIG_FILES.has("opencode-version.json"), true);
+
+    const root = join(box.dir, "version-cache-logout");
+    const home = join(root, "home");
+    const cfg = join(root, "cfg");
+    const bin = join(root, "bin");
+    mkdirSync(home, { recursive: true });
+    plantStub(bin, "opencode", 'echo "opencode v2.3.0"');
+
+    const env = cliEnv({
+      AIAND_HOME: home,
+      AIAND_CONFIG_DIR: cfg,
+      AIAND_API_KEY: undefined,
+      PATH: hermeticPath(bin, "/usr/bin", "/bin"),
+    });
+    await withEnv({ AIAND_HOME: home, AIAND_CONFIG_DIR: cfg, PATH: env.PATH }, async () => {
+      assert.equal(await surfaces.terminalMajor("opencode"), 2);
+    });
+    assert.equal(existsSync(join(cfg, "opencode-version.json")), true);
+
+    const logout = await runCli(["logout", "--all", "--force", "--json"], { env });
+    assert.equal(logout.code, 0, logout.stderr);
+    const report = JSON.parse(logout.stdout);
+    assert.deepEqual(report.config_dir.left, []);
+    assert.equal(report.complete, true, JSON.stringify(report));
+    assert.equal(existsSync(cfg), false);
+  });
 });
 
 describe("--standalone for a 2.x launch", () => {
