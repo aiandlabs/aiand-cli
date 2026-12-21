@@ -25,7 +25,7 @@ Disabled or Not configured: any model in the account's catalog.
 
 Registry value: allowedModels (REG_MULTI_SZ) under Software\Policies\aiand\cli.</string>
       <string id="allowedAgents">Coding agents that may be set up</string>
-      <string id="allowedAgents_Explain">The coding agents that &quot;aiand &lt;agent&gt; on&quot;, &quot;aiand init&quot; and opening an agent may set up. Enter one agent id per line, with no blank lines: opencode, claude, codex, pi, omp, copilot, copilot-app, hermes, jouzu, sakana.
+      <string id="allowedAgents_Explain">The coding agents that &quot;aiand &lt;agent&gt; on&quot;, &quot;aiand init&quot; and opening an agent may set up. Enter one agent id per line, with no blank lines: opencode, claude, codex, pi, omp, copilot, copilot-app, hermes, jouzu, openwebui, sakana.
 
 Upgrade all target devices before adding a new id. Older clients block all agent setup if any id is unknown.
 
