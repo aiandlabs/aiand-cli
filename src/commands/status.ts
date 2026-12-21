@@ -12,7 +12,17 @@ import { requireSessionKey } from "../auth/session.js";
 import { bool, parse, str } from "../cli/args.js";
 import { CliError, EXIT } from "../cli/errors.js";
 import { isJa, msg } from "../cli/i18n.js";
-import { err, fields, json, out, safeLine, style, styled, table } from "../cli/output.js";
+import {
+  err,
+  fields,
+  json,
+  out,
+  printNotes,
+  safeLine,
+  style,
+  styled,
+  table,
+} from "../cli/output.js";
 import { resolveVerbosity, type Verbosity } from "../cli/verbosity.js";
 import { resolveProfile } from "../config.js";
 import { applyManagedBaseUrl } from "../endpoint-policy.js";
@@ -237,6 +247,9 @@ function printAgents(agents: AgentStatusResult[], verbosity: Verbosity): void {
     },
   ]);
 
+  // A probe's own notes (the Copilot app's access) belong under the table;
+  // slot warnings stay in `aiand <agent> status`.
+  for (const a of agents) printNotes(a.notes ?? [], `${a.agent}: `);
   const drifted = agents.filter((a) => a.compliance?.state === "drifted");
   if (drifted.length > 0) {
     for (const row of drifted) {

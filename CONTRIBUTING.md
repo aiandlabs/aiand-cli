@@ -56,8 +56,9 @@ npm run test:coverage               # same suite, fails below the coverage floor
 npm run check:dist                  # asserts on the built binary
 npm run check:public                # repository hygiene checks
 node scripts/e2e.mjs                # agent-adapter and uninstall changes
+node scripts/sakana-smoke.mjs       # with Sakana Code on PATH, test both shell modes against a local gateway
 node scripts/install-behavior.mjs   # install.sh / install.ps1 changes
-node scripts/policy-metaharness/run.mjs  # 4-phase policy metaharness across all 8 launchable agents
+node scripts/policy-metaharness/run.mjs  # 4-phase policy metaharness across the 8 agents with persistent CLI setup
 ```
 
 ### Writing Japanese strings (`msg(en, ja)`)
@@ -133,7 +134,7 @@ when coverage goes up; never lower it to land a change.
   applied.
 - Policy verification metaharness (`scripts/policy-metaharness/run.mjs`):
   verifies clean launch, config drift, managed policy, and offline fail-closed
-  behavior across all 8 launchable coding agents against a strict egress double
+  behavior across the 8 coding agents with persistent CLI setup against a strict egress double
   (also supports `--live-binaries` against real agent binaries).
 - Nightly real-binary compatibility audits (`claude-contract.yml`,
   `opencode-codex-nightly.yml`, `copilot-nightly.yml`, `omp-nightly.yml`,
@@ -235,10 +236,17 @@ for CI to pass on that commit, then sets the version to
 `<next patch>-next.<commit time>.g<short sha>` in the copy it packs
 (`node scripts/release.mjs next-version`; nothing is committed). The
 `publish-next` job checks the tarball the same way, publishes it with
-`--tag next` and provenance, waits until npm serves it, and then points the
-rolling `next` prerelease on GitHub at it: one `SHA256SUMS` naming that
-tarball, which `install.sh --channel next` checks against npm. A re-run of an
+`--tag next` and provenance, and waits until npm serves it (holding only
+`contents: read` + `id-token: write`, never `contents: write`). Once npm
+serves those bytes, a separate `publish-next-manifest` job (with no OIDC
+token and no `npm install`) points the rolling `next` prerelease on GitHub
+at it: one `SHA256SUMS` naming that tarball, which `install.sh --channel next`
+checks against npm. A re-run of an
 older commit never moves `next` backwards.
+
+Builds of main publish only while the repository variable `PUBLISH_NEXT` is
+`true` (see Settings outside the repository); otherwise a push to main skips
+the Publish workflow's jobs.
 
 `publish-next` runs in the GitHub environment `next`, which has no required
 reviewers. Main already takes a reviewed pull request, so a second approval on
@@ -289,9 +297,15 @@ with admin rights sets them once:
       Allow direct publishing with `npm publish` on it: an entry made now
       allows only `npm stage publish` unless that is chosen, and
       `publish-next` runs `npm publish --tag next`.
+- [ ] GitHub, Settings, Secrets and variables, Actions, Variables: set
+      `PUBLISH_NEXT` to `true` once the `next` environment, the `main` branch
+      rule, and npm's `next` trusted publisher above are all in place. Until
+      then a push to `main` skips the whole Publish workflow rather than
+      failing at `npm publish` with `ENEEDAUTH`; tags publish as before.
 - [ ] GitHub, Settings, Rules: `release/1.x` protected like `main` (add
-      `refs/heads/release/1.x` to the `main` ruleset's branches). Leave the
-      `next` tag out of every tag ruleset: `publish.yml` moves it.
+      `refs/heads/release/*.x` to the `main` ruleset's branches or create a
+      dedicated ruleset for `release/*.x`). Leave the `next` tag out of every
+      tag ruleset: `publish-next-manifest` moves it.
 - [ ] GitHub, Issues, Labels: a `backport-1.x` label.
 - [ ] GitHub, Settings, Rules, Rulesets: a tag ruleset on `v*` that restricts
       creation, update, and deletion to the release maintainers and blocks

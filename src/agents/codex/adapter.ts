@@ -489,12 +489,22 @@ async function disable(input: DisableInput = {}): Promise<DisableResult> {
   const { sections } = await readProfile(path);
   const keys = readKeys(sections);
   if (!markedByUs(keys)) {
-    await clearAddedState(CODEX_ID);
+    if (!input.loggingOut || input.loggingOut === loadConfig().profile)
+      await clearAddedState(CODEX_ID);
     return { stripped: false };
   }
-  const pinned = pinnedProfile(keys);
-  if (input.loggingOut && (pinned ?? loadConfig().profile) !== input.loggingOut) {
-    return { stripped: false };
+  const pin = authPin(keys);
+  if (input.loggingOut) {
+    if ((pin?.profile ?? loadConfig().profile) !== input.loggingOut) return { stripped: false };
+    const base = keys[PROVIDER_TABLE]?.base_url;
+    const codexOrigin =
+      pin?.origin ?? (isRoutableBaseUrl(base) ? String(base).replace(/\/v1\/*$/, "") : null);
+    if (
+      input.loggingOutOrigin !== undefined &&
+      codexOrigin !== null &&
+      normalizeBaseUrl(codexOrigin) !== normalizeBaseUrl(input.loggingOutOrigin)
+    )
+      return { stripped: false };
   }
   const notes: string[] = [];
   const recorded = added?.codexOwned === undefined ? null : new Set(added.codexOwned.split("\n"));

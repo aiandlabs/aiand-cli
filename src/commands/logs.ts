@@ -16,7 +16,7 @@ import {
   styled,
   table,
 } from "../cli/output.js";
-import { resolveProfile } from "../config.js";
+import { resolveProfileWithPolicy } from "../endpoint-policy.js";
 import { SECOND_MS } from "../time.js";
 
 const DEFAULT_LIMIT = 20;
@@ -52,7 +52,8 @@ export async function run(argv: string[]): Promise<void> {
     });
   }
 
-  const session = await openSession(resolveProfile(str(parsed, "profile")));
+  const profile = await resolveProfileWithPolicy(str(parsed, "profile"));
+  const session = await openSession(profile);
   const range = oneOf(parsed, "range", LOG_RANGES, "24h");
   const errorsOnly = bool(parsed, "errors");
 

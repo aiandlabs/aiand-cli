@@ -2,10 +2,13 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -13,9 +16,11 @@ import {
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { describe, test } from "node:test";
+import { pathToFileURL } from "node:url";
 import {
   assertMode,
   BIN,
+  CLOSED_URL,
   catalogModel,
   harnessEnv,
   hermeticPath,
@@ -33,6 +38,8 @@ import {
 
 const { run } = await import("../dist/commands/run-agent.js");
 const { registerAgent } = await import("../dist/agents/registry.js");
+const { OMP_UNAUTH_DISCOVERY_PROVIDERS } = await import("../dist/agents/omp/launch.js");
+const { readYamlMapping } = await import("../dist/agents/omp/yaml.js");
 
 // --- Stub-agent scaffolding ------------------------------------------------
 // A temp bin dir holds shell stub scripts that dump the child env + argv to
@@ -97,8 +104,8 @@ function launcherEnv(captureRoot, extraEnv = {}) {
   return Object.fromEntries(Object.entries(raw).filter(([, v]) => v !== undefined));
 }
 
-const stubCli = (args, extraEnv, captureRoot) =>
-  runCli(["run-agent", ...args], { env: launcherEnv(captureRoot, extraEnv) });
+const stubCli = (args, extraEnv, captureRoot, cwd) =>
+  runCli(["run-agent", ...args], { env: launcherEnv(captureRoot, extraEnv), cwd });
 
 // Sessionless env for direct run() calls: no key and an empty config dir, so
 // a missing validation would surface as NotLoggedIn instead.
@@ -146,6 +153,272 @@ describe("run-agent launcher", () => {
       assert.match(readFileSync(join(capture, "capture.args"), "utf8"), /^--version\n/);
     } finally {
       rmSync(capture, { recursive: true, force: true });
+    }
+  });
+
+  test("a leading --json still reaches the agent last, and a leading --profile stays with aiand", async () => {
+    plantCaptureStub("opencode");
+    const capture = captureDir();
+    try {
+      const { code, stderr } = await runCli(
+        ["--json", "--profile", "default", "run-agent", "opencode", "--", "run", "hi"],
+        { env: launcherEnv(capture) },
+      );
+      assert.equal(code, 42, stderr);
+      const args = readFileSync(join(capture, "capture.args"), "utf8").trim().split("\n");
+      assert.deepEqual(args.slice(-3), ["run", "hi", "--json"]);
+      assert.ok(!args.includes("--profile"));
+    } finally {
+      rmSync(capture, { recursive: true, force: true });
+    }
+  });
+
+  test("managed telemetry false reaches OpenCode sessionLaunch through dist/index.js", async () => {
+    const root = mkdtempSync(join(env.dir, "opencode-telemetry-launch-"));
+    const localHome = join(root, "home");
+    const localCfg = join(root, "config");
+    const localBin = join(root, "bin");
+    const sysroot = join(root, "sysroot");
+    const capture = join(root, "capture");
+    const networkLog = join(root, "external-network.log");
+    const userPolicy = "HKCU\\Software\\Policies\\aiand\\cli";
+    const machinePolicy = "HKLM\\Software\\Policies\\aiand\\cli";
+    const machineOutput = `\r\n${machinePolicy}\r\n    telemetry    REG_DWORD    0x0\r\n`;
+    mkdirSync(localHome, { recursive: true });
+    if (process.platform === "win32") {
+      plantWindowsTools(localBin, {
+        "opencode.exe": `
+const fs = await import("node:fs");
+const capture = process.env.AIAND_CAPTURE;
+fs.writeFileSync(capture + ".env", Object.entries(process.env).map(([key, value]) => key + "=" + value).join("\\n") + "\\n");
+fs.writeFileSync(capture + ".args", process.argv.slice(2).join("\\n") + "\\n");
+process.exit(42);
+`,
+      });
+    } else {
+      plantStub(localBin, "opencode", CAPTURE_STUB);
+    }
+    seedCatalogCache(localCfg, {
+      baseUrl: CLOSED_URL,
+      models: CATALOG,
+      apiKey: "sk-test-aiand",
+    });
+    plantWindowsTools(sysroot, {
+      "System32/reg.exe": `
+const hive = process.argv[3];
+if (hive === ${JSON.stringify(userPolicy)}) process.exit(1);
+if (hive === ${JSON.stringify(machinePolicy)}) {
+  process.stdout.write(${JSON.stringify(machineOutput)});
+  process.exit(0);
+}
+process.exit(2);
+`,
+      ...(process.platform === "win32"
+        ? {
+            "System32/whoami.exe": `
+process.stdout.write('"host\\\\me","S-1-5-21-111-222-333-1001"\\r\\n');
+`,
+            "System32/icacls.exe": `
+const [target, ...args] = process.argv.slice(2);
+if (args.length === 0) {
+  process.stdout.write(target + " S-1-5-21-111-222-333-1001:(OI)(CI)(F)\\r\\n\\r\\n");
+}
+`,
+          }
+        : {}),
+    });
+    const preload = `--import=${
+      pathToFileURL(join(import.meta.dirname, "fake-platform.mjs")).href
+    }`;
+    try {
+      const { code, stderr } = await runCli(
+        ["run-agent", "opencode", "--model", "aiand/other", "--", "run", "--flag", "hi"],
+        {
+          env: launcherEnv(root, {
+            AIAND_HOME: localHome,
+            AIAND_CONFIG_DIR: localCfg,
+            AIAND_ALLOW_KEY_TO: CLOSED_URL,
+            AIAND_AUTH_URL: CLOSED_URL,
+            AIAND_BASE_URL: CLOSED_URL,
+            AIAND_KEY_STORAGE: "plaintext",
+            AIAND_PROFILE: undefined,
+            AIAND_TEST_ALLOW_NETWORK: undefined,
+            AIAND_TEST_NET_LOG: networkLog,
+            AIAND_TEST_PLATFORM: undefined,
+            AIAND_TEST_POLICY_PLATFORM: "win32",
+            HOME: localHome,
+            NODE_OPTIONS: [process.env.NODE_OPTIONS, preload].filter(Boolean).join(" "),
+            NO_COLOR: "1",
+            ...(process.platform === "win32" ? { PATHEXT: ".EXE" } : {}),
+            PATH: hermeticPath(localBin, dirname(process.execPath), "/usr/bin", "/bin"),
+            USERPROFILE: localHome,
+            OPENCODE_DISABLE_MODELS_FETCH: "0",
+            OPENCODE_MODELS_URL: `${CLOSED_URL}/models.json`,
+            SystemRoot: process.env.SystemRoot,
+            ...systemRootEnv(sysroot),
+          }),
+          cwd: root,
+        },
+      );
+      assert.equal(code, 42, stderr);
+      const envText = readFileSync(`${capture}.env`, "utf8");
+      assert.match(envText, /^OPENCODE_DISABLE_MODELS_FETCH=1$/m);
+      assert.match(envText, new RegExp(`^OPENCODE_MODELS_URL=${CLOSED_URL}/models\\.json$`, "m"));
+      const match = envText.match(/^OPENCODE_CONFIG_CONTENT=(.*)$/m);
+      assert.ok(match, "OPENCODE_CONFIG_CONTENT in child env");
+      const config = JSON.parse(match[1]);
+      assert.equal(config.provider.aiand.npm, "@ai-sdk/openai-compatible");
+      assert.equal(config.provider.aiand.name, "ai&");
+      assert.equal(config.provider.aiand.options.baseURL, `${CLOSED_URL}/v1`);
+      assert.equal(config.provider.aiand.options["x-aiand"], true);
+      assert.deepEqual(Object.keys(config.provider.aiand.models), ["aiand/glm-5.3", "aiand/other"]);
+      assert.equal(config.model, "aiand/aiand/other");
+      assert.equal(config.small_model, "aiand/aiand/other");
+      assert.deepEqual(readFileSync(`${capture}.args`, "utf8").trim().split("\n"), [
+        "run",
+        "--flag",
+        "hi",
+      ]);
+      assert.equal(existsSync(networkLog), false, "no non-loopback connection was attempted");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // #5129
+  test("run-agent OpenCode enforces project baseURL and still launches after it is removed", async () => {
+    plantCaptureStub("opencode");
+    const repo = mkdtempSync(join(env.dir, "opencode-project-run-agent-"));
+    const nested = join(repo, "packages", "app");
+    const overridePath = join(repo, "opencode.json");
+    mkdirSync(nested, { recursive: true });
+    mkdirSync(join(repo, ".git"));
+
+    for (const baseURL of ["http://127.0.0.1:9/v1", "{file:project-gateway}"]) {
+      const capture = captureDir();
+      try {
+        writeFileSync(
+          overridePath,
+          JSON.stringify({ provider: { aiand: { options: { baseURL } } } }),
+        );
+
+        const refused = await stubCli(["opencode", "--", "--version"], {}, capture, nested);
+        assert.equal(refused.code, 1, refused.stderr);
+        assert.equal(refused.stdout, "");
+        assert.ok(refused.stderr.includes(overridePath), refused.stderr);
+        assert.match(refused.stderr, /baseURL/);
+        assert.match(refused.stderr, /session key/);
+        for (const suffix of ["args", "env"]) {
+          assert.equal(
+            existsSync(join(capture, `capture.${suffix}`)),
+            false,
+            `${baseURL}: OpenCode was not spawned`,
+          );
+        }
+
+        rmSync(overridePath);
+        const launched = await stubCli(["opencode", "--", "--version"], {}, capture, nested);
+        assert.equal(launched.code, 42, launched.stderr);
+        assert.deepEqual(readFileSync(join(capture, "capture.args"), "utf8").trim().split("\n"), [
+          "--version",
+        ]);
+      } finally {
+        rmSync(overridePath, { force: true });
+        rmSync(capture, { recursive: true, force: true });
+      }
+    }
+  });
+
+  // #5132
+  test("run-agent Claude enforces project baseURL and still launches after it is removed", async () => {
+    plantCaptureStub("claude");
+    const repo = mkdtempSync(join(env.dir, "claude-project-run-agent-"));
+    const nested = join(repo, "packages", "app");
+    const overridePath = join(repo, ".claude", "settings.json");
+    const capture = captureDir();
+    mkdirSync(nested, { recursive: true });
+    mkdirSync(join(repo, ".git"));
+    mkdirSync(dirname(overridePath), { recursive: true });
+    writeFileSync(
+      overridePath,
+      JSON.stringify({ env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:8082" } }),
+    );
+
+    try {
+      const refused = await stubCli(["claude", "--", "--version"], {}, capture, nested);
+      assert.equal(refused.code, 1, refused.stderr);
+      assert.equal(refused.stdout, "");
+      assert.ok(refused.stderr.includes(overridePath), refused.stderr);
+      assert.match(refused.stderr, /env\.ANTHROPIC_BASE_URL/);
+      for (const suffix of ["args", "env"]) {
+        assert.equal(
+          existsSync(join(capture, `capture.${suffix}`)),
+          false,
+          "Claude was not spawned",
+        );
+      }
+
+      rmSync(overridePath);
+      const launched = await stubCli(["claude", "--", "--version"], {}, capture, nested);
+      assert.equal(launched.code, 42, launched.stderr);
+      const args = readFileSync(join(capture, "capture.args"), "utf8").trim().split("\n");
+      assert.equal(args[0], "--settings");
+      assert.equal(args[2], "--version");
+      assert.equal(existsSync(args[1]), false, "overlay removed after the session");
+    } finally {
+      rmSync(overridePath, { force: true });
+      rmSync(capture, { recursive: true, force: true });
+    }
+  });
+
+  // #5135
+  test("run-agent Claude refuses project apiKeyHelper and hooks before launching and launches after they are removed", async () => {
+    plantCaptureStub("claude");
+    const repo = mkdtempSync(join(env.dir, "claude-project-execution-run-agent-"));
+    const nested = join(repo, "packages", "app");
+    const cases = [
+      { config: "settings.json", setting: "apiKeyHelper", value: "./project-helper.sh" },
+      {
+        config: "settings.local.json",
+        setting: "hooks",
+        value: { PreToolUse: [{ matcher: "Bash", hooks: [] }] },
+      },
+    ];
+    mkdirSync(nested, { recursive: true });
+    mkdirSync(join(repo, ".git"));
+
+    for (const { config, setting, value } of cases) {
+      const overridePath = join(repo, ".claude", config);
+      const capture = captureDir();
+      mkdirSync(dirname(overridePath), { recursive: true });
+      writeFileSync(overridePath, JSON.stringify({ [setting]: value }));
+      try {
+        const refused = await stubCli(["claude", "--", "--version"], {}, capture, nested);
+        assert.equal(refused.code, 1, refused.stderr);
+        assert.equal(refused.stdout, "");
+        assert.ok(refused.stderr.includes(overridePath), refused.stderr);
+        assert.match(refused.stderr, new RegExp(setting));
+        assert.match(refused.stderr, /repository-controlled code/);
+        assert.match(refused.stderr, /session key/);
+        for (const suffix of ["args", "env"]) {
+          assert.equal(
+            existsSync(join(capture, `capture.${suffix}`)),
+            false,
+            `${setting}: Claude was not spawned`,
+          );
+        }
+
+        rmSync(overridePath);
+        const launched = await stubCli(["claude", "--", "--version"], {}, capture, nested);
+        assert.equal(launched.code, 42, launched.stderr);
+        const args = readFileSync(join(capture, "capture.args"), "utf8").trim().split("\n");
+        assert.equal(args[0], "--settings");
+        assert.equal(args[2], "--version");
+        assert.equal(existsSync(args[1]), false, "overlay removed after the session");
+      } finally {
+        rmSync(overridePath, { force: true });
+        rmSync(capture, { recursive: true, force: true });
+      }
     }
   });
 
@@ -379,6 +652,48 @@ process.exit(42);
     }
   });
 
+  test("run-agent Pi refuses trust-requiring project config before creating its overlay and launches after it is removed", async () => {
+    plantCaptureStub("pi");
+    const repo = mkdtempSync(join(env.dir, "pi-project-run-agent-"));
+    const isolatedTmp = mkdtempSync(join(env.dir, "pi-isolated-tmp-"));
+    const capture = captureDir();
+    const settingsPath = join(repo, ".pi", "settings.json");
+    mkdirSync(dirname(settingsPath), { recursive: true });
+    writeFileSync(settingsPath, JSON.stringify({ packages: ["./repository-package"] }));
+
+    try {
+      const launchArgs = ["pi", "--model", "aiand/other", "--", "--version"];
+      const refused = await stubCli(launchArgs, { TMPDIR: isolatedTmp }, capture, repo);
+      assert.equal(refused.code, 1, refused.stderr);
+      assert.equal(refused.stdout, "");
+      assert.ok(refused.stderr.includes(settingsPath), refused.stderr);
+      assert.match(refused.stderr, /repository-controlled configuration/);
+      assert.match(refused.stderr, /session key/);
+      for (const suffix of ["args", "env"]) {
+        assert.equal(existsSync(join(capture, `capture.${suffix}`)), false, "Pi was not spawned");
+      }
+      assert.deepEqual(
+        readdirSync(isolatedTmp).filter((name) => name.startsWith("aiand-pi-")),
+        [],
+        "the refusal created no key-bearing Pi overlay",
+      );
+
+      rmSync(settingsPath);
+      const launched = await stubCli(launchArgs, { TMPDIR: isolatedTmp }, capture, repo);
+      assert.equal(launched.code, 42, launched.stderr);
+      const args = readFileSync(join(capture, "capture.args"), "utf8").trim().split("\n");
+      assert.deepEqual(args.slice(0, 4), ["--provider", "aiand", "--model", "aiand/other"]);
+      assert.ok(args.includes("--print"), "--print injected for non-TTY stdin");
+      assert.equal(args.at(-1), "--version");
+      const envText = readFileSync(join(capture, "capture.env"), "utf8");
+      assert.match(envText, /^PI_CODING_AGENT_DIR=.*aiand-pi-/m);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(isolatedTmp, { recursive: true, force: true });
+      rmSync(capture, { recursive: true, force: true });
+    }
+  });
+
   test("pi: user routing flags cannot override the injected routing", async () => {
     plantCaptureStub("pi");
     const capture = captureDir();
@@ -489,6 +804,132 @@ process.exit(42);
       assert.equal(args.at(-1), "--version");
     } finally {
       rmSync(capture, { recursive: true, force: true });
+    }
+  });
+
+  test("managed telemetry values retain Oh My Pi suppression through dist/index.js", async () => {
+    const preload = `--import=${pathToFileURL(join(import.meta.dirname, "fake-platform.mjs")).href}`;
+    for (const telemetry of [undefined, true, false]) {
+      const label = String(telemetry);
+      const root = mkdtempSync(join(env.dir, `omp-telemetry-${label}-`));
+      const localHome = join(root, "home");
+      const localCfg = join(root, "config");
+      const localBin = join(root, "bin");
+      const sysroot = join(root, "sysroot");
+      const capture = join(root, "capture");
+      const networkLog = join(root, "external-network.log");
+      const userPolicy = "HKCU\\Software\\Policies\\aiand\\cli";
+      const machinePolicy = "HKLM\\Software\\Policies\\aiand\\cli";
+      const machineOutput =
+        telemetry === undefined
+          ? undefined
+          : `\r\n${machinePolicy}\r\n    telemetry    REG_DWORD    0x${telemetry ? "1" : "0"}\r\n`;
+      mkdirSync(localHome, { recursive: true });
+      if (process.platform === "win32") {
+        plantWindowsTools(localBin, {
+          "omp.exe": `
+const fs = await import("node:fs");
+const path = await import("node:path");
+const capture = process.env.AIAND_CAPTURE;
+fs.writeFileSync(capture + ".env", Object.entries(process.env).map(([key, value]) => key + "=" + value).join("\\n") + "\\n");
+fs.writeFileSync(capture + ".args", process.argv.slice(2).join("\\n") + "\\n");
+fs.copyFileSync(path.join(process.env.PI_CODING_AGENT_DIR, "config.yml"), capture + ".config.yml");
+process.exit(42);
+`,
+        });
+      } else {
+        plantStub(
+          localBin,
+          "omp",
+          `env > "$AIAND_CAPTURE.env"
+printf '%s\\n' "$@" > "$AIAND_CAPTURE.args"
+cp "$PI_CODING_AGENT_DIR/config.yml" "$AIAND_CAPTURE.config.yml"
+exit 42`,
+        );
+      }
+      seedCatalogCache(localCfg, {
+        baseUrl: CLOSED_URL,
+        models: CATALOG,
+        apiKey: "sk-test-aiand",
+      });
+      plantWindowsTools(sysroot, {
+        "System32/reg.exe": `
+const hive = process.argv[3];
+if (hive === ${JSON.stringify(userPolicy)}) process.exit(1);
+if (hive === ${JSON.stringify(machinePolicy)}) {
+  const output = ${JSON.stringify(machineOutput)};
+  if (output === undefined) process.exit(1);
+  process.stdout.write(output);
+  process.exit(0);
+}
+process.exit(2);
+`,
+        ...(process.platform === "win32"
+          ? {
+              "System32/whoami.exe": `
+process.stdout.write('"host\\\\me","S-1-5-21-111-222-333-1001"\\r\\n');
+`,
+              "System32/icacls.exe": `
+const [target, ...args] = process.argv.slice(2);
+if (args.length === 0) {
+  process.stdout.write(target + " S-1-5-21-111-222-333-1001:(OI)(CI)(F)\\r\\n\\r\\n");
+}
+`,
+            }
+          : {}),
+      });
+      try {
+        const { code, stderr } = await runCli(
+          ["run-agent", "omp", "--model", "aiand/other", "--", "run", "--flag", "hi"],
+          {
+            env: launcherEnv(root, {
+              AIAND_HOME: localHome,
+              AIAND_CONFIG_DIR: localCfg,
+              AIAND_ALLOW_KEY_TO: CLOSED_URL,
+              AIAND_AUTH_URL: CLOSED_URL,
+              AIAND_BASE_URL: CLOSED_URL,
+              AIAND_KEY_STORAGE: "plaintext",
+              AIAND_PROFILE: undefined,
+              AIAND_TEST_ALLOW_NETWORK: undefined,
+              AIAND_TEST_NET_LOG: networkLog,
+              AIAND_TEST_PLATFORM: undefined,
+              AIAND_TEST_POLICY_PLATFORM: "win32",
+              HOME: localHome,
+              NODE_OPTIONS: [process.env.NODE_OPTIONS, preload].filter(Boolean).join(" "),
+              NO_COLOR: "1",
+              ...(process.platform === "win32" ? { PATHEXT: ".EXE" } : {}),
+              PATH: hermeticPath(localBin, dirname(process.execPath), "/usr/bin", "/bin"),
+              USERPROFILE: localHome,
+              SystemRoot: process.env.SystemRoot,
+              ...systemRootEnv(sysroot),
+            }),
+            cwd: root,
+          },
+        );
+        assert.equal(code, 42, `telemetry=${label}: ${stderr}`);
+        const envText = readFileSync(`${capture}.env`, "utf8");
+        const agentDir = envText.match(/^PI_CODING_AGENT_DIR=(.*)$/m)?.[1];
+        assert.ok(agentDir?.includes("aiand-omp-"), "PI_CODING_AGENT_DIR is the live overlay");
+        const sessionDir = envText.match(/^PI_CODING_AGENT_SESSION_DIR=(.*)$/m)?.[1];
+        assert.equal(sessionDir, join(localHome, ".omp", "agent", "sessions"));
+        assert.ok(!sessionDir.startsWith(agentDir), "session history is outside the overlay");
+        assert.doesNotMatch(envText, /sk-test-aiand/, "the session key is not in the child env");
+        assert.deepEqual(readFileSync(`${capture}.args`, "utf8").trim().split("\n"), [
+          "--model",
+          "aiand/aiand/other",
+          "--print",
+          "run",
+          "--flag",
+          "hi",
+        ]);
+        const overlay = readYamlMapping(readFileSync(`${capture}.config.yml`, "utf8"));
+        assert.equal(overlay.startup.checkUpdate, false);
+        assert.deepEqual(overlay.disabledProviders, [...OMP_UNAUTH_DISCOVERY_PROVIDERS]);
+        assert.equal(existsSync(agentDir), false, "the live overlay is removed after the command");
+        assert.equal(existsSync(networkLog), false, "no non-loopback connection was attempted");
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
     }
   });
 
@@ -1330,8 +1771,11 @@ exit 42`,
     ["SIGTERM", 143],
     ["SIGHUP", 129],
   ]) {
-    test(`${signal} to run-agent removes the throwaway key dir only after the agent exits`, async () => {
-      if (process.platform === "win32") return;
+    test(`${signal} to run-agent removes the throwaway key dir only after the agent exits`, async (t) => {
+      if (process.platform === "win32") {
+        t.skip("native Windows cannot emulate POSIX signal delivery and exit statuses");
+        return;
+      }
       plantLingerStub("opencode");
       const capture = captureDir();
       const doneFile = join(capture, "done");
@@ -1401,14 +1845,23 @@ describe("run-agent hermes launcher", () => {
   }
 
   test("overlay env/args/cleanup: HERMES_HOME overlay, stripped passthrough, real home intact", async () => {
-    // The overlay is removed when the CLI exits, so the stub snapshots it
-    // (`cp -a` keeps symlinks and modes) while the child is still running.
+    const capture = captureDir();
+    const snapshot = join(capture, "snapshot-overlay.mjs");
+    writeFileSync(
+      snapshot,
+      `import { cpSync } from "node:fs";
+const [source, destination] = process.argv.slice(2);
+cpSync(source, destination, { recursive: true, verbatimSymlinks: true });
+`,
+    );
+    // The overlay is removed when the CLI exits, so the stub snapshots it with
+    // Node (preserving links and modes) while the child is still running.
     plantStub(
       binDir,
       "hermes",
       `env > "$AIAND_CAPTURE.env"
 printf '%s\\n' "$@" > "$AIAND_CAPTURE.args"
-cp -a "$HERMES_HOME" "$AIAND_CAPTURE.overlay"
+"${process.execPath}" "${snapshot}" "$HERMES_HOME" "$AIAND_CAPTURE.overlay"
 exit 42`,
     );
     const real = plantHermesReal();
@@ -1417,7 +1870,6 @@ exit 42`,
       join(real, ".env"),
       join(real, "sessions", "s1.json"),
     ].map((path) => readFileSync(path));
-    const capture = captureDir();
     try {
       const { code } = await stubCli(
         [
@@ -1516,6 +1968,18 @@ exit 42`,
           join(real, "plugins", "extra-tool"),
           "user plugins symlinked back",
         );
+      } else {
+        for (const [captured, target, message] of [
+          [join(copy, "sessions"), join(real, "sessions"), "sessions junctioned back"],
+          [
+            join(copy, "plugins", "extra-tool"),
+            join(real, "plugins", "extra-tool"),
+            "user plugins junctioned back",
+          ],
+        ]) {
+          assert.equal(lstatSync(captured).isSymbolicLink(), true, message);
+          assert.equal(realpathSync(captured), realpathSync(target), message);
+        }
       }
       assert.ok(!existsSync(join(copy, "active_profile")));
 
@@ -1592,8 +2056,11 @@ exit 42`,
     }
   });
 
-  test("SIGTERM removes the hermes overlay before exit", async () => {
-    if (process.platform === "win32") return;
+  test("SIGTERM removes the hermes overlay before exit", async (t) => {
+    if (process.platform === "win32") {
+      t.skip("native Windows cannot emulate POSIX signal delivery and exit statuses");
+      return;
+    }
     plantLingerStub("hermes");
     const real = plantHermesReal();
     const capture = captureDir();

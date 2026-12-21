@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { describe, test } from "node:test";
 import { claudeAdapter } from "../dist/agents/claude/adapter.js";
 import { buildComplianceContext, inspectAgentCompliance } from "../dist/agents/compliance.js";
@@ -53,7 +53,7 @@ withTestEnv("aiand-i18n-", (dir) => {
   process.env.NO_COLOR = "1";
   const bin = join(dir, "bin");
   plantStub(bin, "claude");
-  process.env.PATH = `${bin}:${process.env.PATH ?? ""}`;
+  process.env.PATH = `${bin}${delimiter}${process.env.PATH ?? ""}`;
 });
 
 describe("cli localization (en + ja)", () => {

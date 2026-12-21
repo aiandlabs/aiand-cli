@@ -4,6 +4,8 @@ import { NotLoggedInError } from "../cli/errors.js";
 import { msg } from "../cli/i18n.js";
 import { fields, json, out, style, styled } from "../cli/output.js";
 import { CREDENTIAL_ORIGIN, maskKey } from "../config.js";
+import { applyManagedBaseUrl } from "../endpoint-policy.js";
+import { readManagedPolicy } from "../policy.js";
 import { SECOND_MS } from "../time.js";
 
 export const help = `${style.bold("aiand whoami")} -- show the signed-in identity
@@ -20,6 +22,7 @@ export async function run(argv: string[]): Promise<void> {
   const parsed = parse(argv, { local: { type: "boolean", default: false } });
   if (bool(parsed, "help")) return out(help);
 
+  applyManagedBaseUrl(await readManagedPolicy());
   const { profile, session, user, org, orgs, cached, reachable, probeError } = await probeIdentity(
     str(parsed, "profile"),
     bool(parsed, "local"),

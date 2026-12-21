@@ -14,8 +14,8 @@ Please include:
   (`aiand status`)
 - any mitigation you know of
 
-Fixes ship on the latest release and supported major release lines; see
-[SUPPORT.md](SUPPORT.md) for the support window.
+Fixes ship in a later release on `latest`; see [SUPPORT.md](SUPPORT.md) for
+how fixes and backports reach each channel.
 
 ## Trust boundary
 

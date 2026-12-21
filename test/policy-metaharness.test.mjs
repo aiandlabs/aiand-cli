@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { connect as netConnect } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -258,17 +258,162 @@ test("auditAgentFiles catches disallowed model IDs left in config or picker file
   }
 });
 
-for (const agentId of SUPPORTED_AGENTS) {
-  test(`policy metaharness 4-phase verification passes for ${agentId}`, async () => {
-    const report = await runPolicyMatrix({ agents: [agentId], liveBinaries: false });
-    assert.equal(report.results.length, 1);
-    const [entry] = report.results;
-    assert.equal(entry.agent, agentId);
-    assert.equal(entry.phases.length, 4);
-    for (const phase of entry.phases) {
-      assert.equal(phase.pass, true, `${agentId} failed ${phase.name}: ${phase.errors.join("; ")}`);
+const STUB_POLICY_ARG = "policy-check &|<>^%PATH%!PATH!()[];,*?\"'`$ C:\\literal\\";
+const STUB_ARGS = {
+  claude: ["-p", STUB_POLICY_ARG],
+  opencode: ["run", STUB_POLICY_ARG],
+  codex: ["exec", STUB_POLICY_ARG],
+  pi: ["--print", STUB_POLICY_ARG],
+  omp: ["-p", STUB_POLICY_ARG],
+  copilot: ["-p", STUB_POLICY_ARG, "-s"],
+  hermes: ["-z", STUB_POLICY_ARG],
+  jouzu: ["--print", STUB_POLICY_ARG],
+};
+const CODEX_DISABLED_FEATURES = [
+  "features.unified_exec",
+  "features.apps",
+  "features.browser_use",
+  "features.browser_use_external",
+  "features.computer_use",
+  "features.image_generation",
+  "features.multi_agent",
+  "features.in_app_browser",
+  "features.view_image",
+  "features.statsig_gates",
+];
+
+function expectedLauncherArgs(agentId, passthrough) {
+  switch (agentId) {
+    case "claude":
+      return ["--settings", "<claude-settings>", ...passthrough];
+    case "opencode":
+      return passthrough;
+    case "codex": {
+      const authArgs = [
+        join(ROOT, "dist", "index.js"),
+        "key",
+        "export",
+        "--profile",
+        "default",
+        "--for",
+        "<gateway>",
+      ]
+        .map((arg) => JSON.stringify(arg))
+        .join(", ");
+      return [
+        "-c",
+        `model="${DEFAULT_ALLOWED_MODEL}"`,
+        "-c",
+        'model_reasoning_effort="high"',
+        "-c",
+        'plan_mode_reasoning_effort="high"',
+        "-c",
+        'model_provider="aiand"',
+        "-c",
+        'web_search="disabled"',
+        "-c",
+        `model_providers.aiand={name = "ai&", base_url = "<gateway>/v1", wire_api = "responses", auth = {command = ${JSON.stringify(process.execPath)}, args = [${authArgs}]}}`,
+        "-c",
+        'shell_environment_policy.filters.AIAND_API_KEY="exclude"',
+        "-c",
+        'shell_environment_policy.filters.AIAND_SECRET_STORE_MASTER_KEY="exclude"',
+        ...CODEX_DISABLED_FEATURES.flatMap((name) => ["-c", `${name}=false`]),
+        "-c",
+        'otel.metrics_exporter="none"',
+        "-c",
+        "analytics.enabled=false",
+        ...passthrough,
+      ];
     }
-    assert.equal(report.ok, true);
+    case "pi":
+      return ["--provider", "aiand", "--model", DEFAULT_ALLOWED_MODEL, "--print", ...passthrough];
+    case "omp":
+      return ["--model", `aiand/${DEFAULT_ALLOWED_MODEL}`, "--print", ...passthrough];
+    case "copilot":
+      return ["--no-auto-update", "--deny-tool=shell(aiand key export)", ...passthrough];
+    case "hermes":
+      return ["--provider", "aiand", "--model", DEFAULT_ALLOWED_MODEL, ...passthrough];
+    default:
+      throw new Error(`${agentId} has no Launcher route`);
+  }
+}
+
+function capturedLauncherArgs(agentId, invocation) {
+  const args = [...invocation.args];
+  if (agentId === "claude") {
+    assert.match(args[1], /[\\/]aiand-claude-[^\\/]+[\\/]settings\.json$/);
+    args[1] = "<claude-settings>";
+  }
+  if (agentId === "codex") {
+    assert.match(invocation.baseUrl, /^http:\/\/127\.0\.0\.1:\d+$/);
+    return args.map((arg) => arg.replaceAll(invocation.baseUrl, "<gateway>"));
+  }
+  return args;
+}
+
+function jsonLines(path) {
+  if (!existsSync(path)) return [];
+  const raw = readFileSync(path, "utf8").trim();
+  return raw === "" ? [] : raw.split("\n").map(JSON.parse);
+}
+
+for (const agentId of SUPPORTED_AGENTS) {
+  test(`policy metaharness 4-phase verification passes for ${agentId}`, async (t) => {
+    const root = mkdtempSync(join(tmpdir(), `aiand-mh-test-${agentId}-`));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const capture = join(root, "agent-argv.jsonl");
+    const previousCapture = process.env.AIAND_TEST_METAHARNESS_CAPTURE;
+    process.env.AIAND_TEST_METAHARNESS_CAPTURE = capture;
+    try {
+      const report = await runPolicyMatrix({ agents: [agentId], liveBinaries: false });
+      assert.equal(report.results.length, 1);
+      const [entry] = report.results;
+      assert.equal(entry.agent, agentId);
+      assert.equal(entry.phases.length, 4);
+      for (const phase of entry.phases) {
+        assert.equal(
+          phase.pass,
+          true,
+          `${agentId} failed ${phase.name}: ${phase.errors.join("; ")}`,
+        );
+      }
+      assert.equal(report.ok, true);
+
+      const invocations = jsonLines(capture).filter(
+        (invocation) =>
+          (invocation.route === "wired" || invocation.route === "launcher") &&
+          !(
+            invocation.agentId === "codex" &&
+            invocation.route === "launcher" &&
+            invocation.args.length === 1 &&
+            invocation.args[0] === "--version"
+          ),
+      );
+      const expectedRoutes =
+        agentId === "jouzu" ? ["wired", "wired"] : ["wired", "launcher", "wired", "launcher"];
+      assert.deepEqual(
+        invocations.map((invocation) => invocation.route),
+        expectedRoutes,
+      );
+      for (const invocation of invocations) {
+        assert.equal(invocation.agentId, agentId);
+        assert.ok(invocation.home);
+        assert.equal(invocation.userProfile, invocation.home);
+        assert.notEqual(invocation.userProfile, process.env.USERPROFILE);
+        const args =
+          invocation.route === "wired"
+            ? invocation.args
+            : capturedLauncherArgs(agentId, invocation);
+        const expected =
+          invocation.route === "wired"
+            ? STUB_ARGS[agentId]
+            : expectedLauncherArgs(agentId, STUB_ARGS[agentId]);
+        assert.deepEqual(args, expected, `${agentId} ${invocation.route} argv was not literal`);
+      }
+    } finally {
+      if (previousCapture === undefined) delete process.env.AIAND_TEST_METAHARNESS_CAPTURE;
+      else process.env.AIAND_TEST_METAHARNESS_CAPTURE = previousCapture;
+    }
   });
 }
 

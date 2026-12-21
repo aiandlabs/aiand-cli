@@ -288,6 +288,112 @@ describe("logout strips only the logged-out profile's baked key", () => {
       const r = await runCli(["logout", "--profile", "other"], { env: box.env });
 
       assert.equal(r.code, 0, r.stderr);
+      assert.match(r.stderr, /not the active profile.*left in place/);
+      assert.equal(readFileSync(box.opencode, "utf8"), configBefore);
+      assert.equal(readFileSync(box.cfg("wired.json"), "utf8"), wiredBefore);
+      assert.equal(box.credentials().other, undefined);
+      assert.equal(box.credentials().default.origin, "paste");
+    } finally {
+      rmSync(box.dir, { recursive: true, force: true });
+    }
+  });
+
+  test("logout --profile keeps wiring that could belong to another non-active profile", async () => {
+    const box = sandbox("aiand-wired-logout-shared-other-");
+    try {
+      box.writeConfig({ default: {}, other: {}, work: {} });
+      box.writeCredential("default", "sk-default", PROD);
+      box.writeCredential("other", "sk-shared", PROD);
+      box.writeCredential("work", "sk-shared", PROD);
+      box.wireOpencode("sk-shared");
+      box.recordWired(PROD, "other");
+      const configBefore = readFileSync(box.opencode, "utf8");
+      const wiredBefore = readFileSync(box.cfg("wired.json"), "utf8");
+
+      const r = await runCli(["logout", "--profile", "other"], { env: box.env });
+
+      assert.equal(r.code, 0, r.stderr);
+      assert.match(r.stderr, /not the active profile.*left in place/);
+      assert.equal(readFileSync(box.opencode, "utf8"), configBefore);
+      assert.equal(readFileSync(box.cfg("wired.json"), "utf8"), wiredBefore);
+      assert.equal(box.credentials().other, undefined);
+      assert.equal(box.credentials().work.origin, "paste");
+      assert.equal(box.credentials().default.origin, "paste");
+    } finally {
+      rmSync(box.dir, { recursive: true, force: true });
+    }
+  });
+
+  test("logout --profile keeps wiring when another profile's secret cannot be read", async () => {
+    const box = sandbox("aiand-wired-logout-unreadable-other-");
+    try {
+      box.writeConfig({ default: {}, other: {} });
+      box.writeCredential("default", "sk-default", PROD);
+      box.writeCredential("other", "sk-other", PROD);
+      // Remove default's secret while leaving its credentials.json entry.
+      writeFileSync(
+        box.cfg("credentials-plaintext.json"),
+        `${JSON.stringify({ other: JSON.stringify({ access_token: "sk-other" }) })}\n`,
+      );
+      box.wireOpencode("sk-other");
+      box.recordWired(PROD, "other");
+      const configBefore = readFileSync(box.opencode, "utf8");
+      const wiredBefore = readFileSync(box.cfg("wired.json"), "utf8");
+
+      const r = await runCli(["logout", "--profile", "other"], { env: box.env });
+
+      assert.equal(r.code, 0, r.stderr);
+      assert.match(r.stderr, /not the active profile.*left in place/);
+      assert.equal(readFileSync(box.opencode, "utf8"), configBefore);
+      assert.equal(readFileSync(box.cfg("wired.json"), "utf8"), wiredBefore);
+      assert.equal(box.credentials().other, undefined);
+      assert.equal(box.credentials().default.origin, "paste");
+    } finally {
+      rmSync(box.dir, { recursive: true, force: true });
+    }
+  });
+
+  test("logout --profile keeps wiring when wired origin disagrees with credential binding", async () => {
+    const box = sandbox("aiand-wired-logout-origin-mismatch-");
+    try {
+      box.writeConfig({ default: {}, other: {} });
+      box.writeCredential("default", "sk-default", PROD);
+      box.writeCredential("other", "sk-other", STAGING);
+      box.wireOpencode("sk-other");
+      box.recordWired(PROD, "other");
+      const configBefore = readFileSync(box.opencode, "utf8");
+      const wiredBefore = readFileSync(box.cfg("wired.json"), "utf8");
+
+      const r = await runCli(["logout", "--profile", "other"], { env: box.env });
+
+      assert.equal(r.code, 0, r.stderr);
+      assert.match(r.stderr, /not the active profile.*left in place/);
+      assert.equal(readFileSync(box.opencode, "utf8"), configBefore);
+      assert.equal(readFileSync(box.cfg("wired.json"), "utf8"), wiredBefore);
+      assert.equal(box.credentials().other, undefined);
+      assert.equal(box.credentials().default.origin, "paste");
+    } finally {
+      rmSync(box.dir, { recursive: true, force: true });
+    }
+  });
+
+  test("logout --profile keeps wiring when AIAND_API_KEY matches the logged-out key", async () => {
+    const box = sandbox("aiand-wired-logout-env-match-");
+    try {
+      box.writeConfig({ default: {}, other: {} });
+      box.writeCredential("default", "sk-default", PROD);
+      box.writeCredential("other", "sk-other", PROD);
+      box.wireOpencode("sk-other");
+      box.recordWired(PROD, "other");
+      const configBefore = readFileSync(box.opencode, "utf8");
+      const wiredBefore = readFileSync(box.cfg("wired.json"), "utf8");
+
+      const r = await runCli(["logout", "--profile", "other"], {
+        env: { ...box.env, AIAND_API_KEY: "sk-other" },
+      });
+
+      assert.equal(r.code, 0, r.stderr);
+      assert.match(r.stderr, /not the active profile.*left in place/);
       assert.equal(readFileSync(box.opencode, "utf8"), configBefore);
       assert.equal(readFileSync(box.cfg("wired.json"), "utf8"), wiredBefore);
       assert.equal(box.credentials().other, undefined);

@@ -1,7 +1,7 @@
 """Fail a PR that changes a path listed in CODEOWNERS unless, for every such path,
-a code owner of that path wrote the PR (a person, not a bot) or approved its
-latest commit. CODEOWNERS is read from the PR's base commit, so a PR cannot edit
-the list to pass itself."""
+an independent human code owner of that path approved its latest commit (no
+single-owner self-approval or self-merge). CODEOWNERS is read from the PR's base
+commit, so a PR cannot edit the list to pass itself."""
 
 import base64
 import json
@@ -9,9 +9,6 @@ import os
 import re
 import subprocess
 import sys
-
-REPO = os.environ["REPO"]
-PR = os.environ["PR"]
 
 
 def gh(path):
@@ -89,14 +86,14 @@ def safe(text):
     return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A").replace(":", "%3A")
 
 
-def complete_file_list(files, pr):
+def complete_file_list(files, pr, repo, pr_number):
     """Whether `files` is every file the PR changes at the head being judged.
     GitHub stops the PR files list at 3000 entries and pagination cannot get
     past that, so a longer PR could hide a protected path. The PR is read
     again afterwards, because a push between the two reads would leave the
     list describing another head than the approvals are checked against."""
     expected = pr.get("changed_files")
-    again = gh(f"repos/{REPO}/pulls/{PR}")
+    again = gh(f"repos/{repo}/pulls/{pr_number}")
     reason = None
     if not isinstance(expected, int) or isinstance(expected, bool):
         reason = "GitHub did not report how many files the PR changes"
@@ -112,18 +109,85 @@ def complete_file_list(files, pr):
     return False
 
 
+def complete_commit_list(commits, pr, repo, pr_number):
+    """Whether `commits` is every commit in the PR at the head being judged.
+    GitHub stops the PR commits list at 250 entries, so a longer PR could hide
+    commit authors or the head committer. The PR is read again afterwards to
+    ensure the head did not move while listing commits."""
+    expected = pr.get("commits")
+    head_sha = pr["head"]["sha"]
+    again = gh(f"repos/{repo}/pulls/{pr_number}")
+    reason = None
+    if not isinstance(expected, int) or isinstance(expected, bool):
+        reason = "GitHub did not report how many commits are in the PR"
+    elif len(commits) != expected:
+        reason = f"GitHub listed {len(commits)} of the {expected} commits in the PR"
+    elif not any(c.get("sha") == head_sha for c in commits):
+        reason = f"head commit {head_sha[:12]} was not present in the PR commits list"
+    elif again["head"]["sha"] != head_sha or again.get("commits") != expected:
+        reason = "the PR changed while its commits were being listed"
+    if reason is None:
+        return True
+    print(f"::error::Could not list every PR commit: {safe(reason)}. "
+          "Cannot verify independent approval for protected paths.")
+    print("Split a PR of more than 250 commits into smaller ones; otherwise re-run this job.")
+    return False
+
+
+def collect_pr_actors(pr, commits):
+    """Return lowercase logins of every actor who opened, authored, or committed
+    to the PR (including the head commit's author and committer).
+    Fails closed (raises Unresolvable) if the PR opener or any commit's author
+    or committer is unlinked, so an owner cannot bypass self-approval with an
+    unlinked git email."""
+    actors = set()
+    opener = pr.get("user")
+    if not (isinstance(opener, dict) and opener.get("login")):
+        raise Unresolvable("PR opener has no linked GitHub account")
+    actors.add(opener["login"].lower())
+    for commit in commits:
+        sha = str(commit.get("sha") or "unknown")[:12]
+        for role in ("author", "committer"):
+            actor = commit.get(role)
+            if not (isinstance(actor, dict) and actor.get("login")):
+                raise Unresolvable(
+                    f"commit {sha} has an unlinked {role} identity (no GitHub login)"
+                )
+            actors.add(actor["login"].lower())
+    return actors
+
+
+def independent_approvers(reviews, head_sha, pr_actors):
+    """Return lowercase logins of human reviewers whose latest review state is
+    APPROVED on `head_sha` and who did not open, author, or commit to the PR."""
+    latest = {}
+    for r in reviews:
+        if r.get("state") in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
+            user = r.get("user")
+            if isinstance(user, dict) and user.get("login"):
+                latest[user["login"].lower()] = r
+    return {
+        u for u, r in latest.items()
+        if r["state"] == "APPROVED"
+        and r.get("commit_id") == head_sha
+        and r["user"].get("type") == "User"
+        and u not in pr_actors
+    }
+
+
 def main():
-    pr = gh(f"repos/{REPO}/pulls/{PR}")
+    repo = os.environ["REPO"]
+    pr_number = os.environ["PR"]
+
+    pr = gh(f"repos/{repo}/pulls/{pr_number}")
     base_sha = pr["base"]["sha"]
     head_sha = pr["head"]["sha"]
-    author = pr["user"]["login"].lower()
-    author_is_person = pr["user"]["type"] == "User"
 
-    blob = gh(f"repos/{REPO}/contents/.github/CODEOWNERS?ref={base_sha}")
+    blob = gh(f"repos/{repo}/contents/.github/CODEOWNERS?ref={base_sha}")
     rules = parse_codeowners(base64.b64decode(blob["content"]).decode())
 
-    files = gh(f"repos/{REPO}/pulls/{PR}/files?per_page=100")
-    if not complete_file_list(files, pr):
+    files = gh(f"repos/{repo}/pulls/{pr_number}/files?per_page=100")
+    if not complete_file_list(files, pr, repo, pr_number):
         return 1
     paths = set()
     for f in files:
@@ -136,20 +200,24 @@ def main():
         print("No protected path changed.")
         return 0
 
-    latest = {}
-    for r in gh(f"repos/{REPO}/pulls/{PR}/reviews?per_page=100"):
-        if r["state"] in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
-            latest[r["user"]["login"].lower()] = r
-    approvers = {
-        u for u, r in latest.items()
-        if r["state"] == "APPROVED" and r["commit_id"] == head_sha and u != author
-    }
+    commits = gh(f"repos/{repo}/pulls/{pr_number}/commits?per_page=100")
+    if not complete_commit_list(commits, pr, repo, pr_number):
+        return 1
+    try:
+        pr_actors = collect_pr_actors(pr, commits)
+    except Unresolvable as exc:
+        print(
+            f"::error::Cannot verify independent approval for protected paths: "
+            f"{safe(str(exc))}."
+        )
+        return 1
+
+    reviews = gh(f"repos/{repo}/pulls/{pr_number}/reviews?per_page=100")
+    approvers = independent_approvers(reviews, head_sha, pr_actors)
 
     missing = []
     for path, owners in owned.items():
-        if author_is_person and author in owners:
-            print(f"{safe(path)}: written by owner {author}")
-        elif owners & approvers:
+        if owners & approvers:
             print(f"{safe(path)}: approved by {', '.join(sorted(owners & approvers))}")
         else:
             missing.append((path, owners))
@@ -157,7 +225,18 @@ def main():
     if not missing:
         return 0
     for path, owners in missing:
-        print(f"::error::{safe(path)} needs approval of {head_sha[:12]} from one of: {safe(', '.join(sorted(owners)))}")
+        eligible = sorted(owners - pr_actors)
+        if eligible:
+            print(
+                f"::error::{safe(path)} needs approval of {head_sha[:12]} "
+                f"from an independent owner: {safe(', '.join(eligible))}"
+            )
+        else:
+            print(
+                f"::error::{safe(path)} needs approval of {head_sha[:12]} "
+                f"from an owner who did not author or commit to this PR "
+                f"(owners: {safe(', '.join(sorted(owners)))})"
+            )
     print("After an approval, re-run this job from the PR's checks.")
     return 1
 

@@ -17,8 +17,10 @@ import {
   loadAllCredentials,
   loadConfig,
   loadCredential,
+  normalizeBaseUrl,
   redactUrl,
   resolveProfile,
+  storedBinding,
   unprovenIssuer,
 } from "../config.js";
 import { SecretLeftError } from "../secrets.js";
@@ -210,7 +212,8 @@ export async function logout(opts: LogoutOptions = {}): Promise<void> {
   // config with a bad baseURL still holds our key). Codex follows the stored
   // active profile when unpinned; AIAND_PROFILE only targets commands. A strip
   // failure is a stderr hint, never fatal.
-  if (profile.name === loadConfig().profile) {
+  const activeProfile = loadConfig().profile;
+  if (profile.name === activeProfile) {
     for (const adapter of AGENTS) {
       if (adapter.launcherOnly) continue;
       try {
@@ -229,32 +232,66 @@ export async function logout(opts: LogoutOptions = {}): Promise<void> {
     // that it still holds this exact credential before stripping it; the
     // profile in wired.json does not establish ownership. Codex holds no key,
     // so its disable() checks the profile stored in its auth command instead.
-    const candidates = new Set((await wiredFor(profile.name)).map(({ agent }) => agent));
-    if (candidates.size === 0) {
-      err(
-        style.dim(
-          `Profile "${profile.name}" is not the active profile ("${loadConfig().profile}"); baked keys were left in place in agent configs. Switch to it and log out again to strip them.`,
-        ),
-      );
+    const candidates = new Map(
+      (await wiredFor(profile.name)).map(({ agent, apiUrl }) => [agent, apiUrl]),
+    );
+    const credOrigin = storedBinding(credential)?.api_url;
+    let leftInPlace = candidates.size === 0;
+    const envKey = process.env.AIAND_API_KEY?.trim();
+    let keyUnique =
+      candidates.size > 0 && Boolean(credential.access_token) && envKey !== credential.access_token;
+    if (keyUnique) {
+      try {
+        const all = await loadAllCredentials();
+        for (const name of Object.keys(all)) {
+          if (name === profile.name) continue;
+          const other = await loadCredential(name);
+          // Fail closed if another profile shares this token or cannot be read.
+          if (!other || other.access_token === credential.access_token) {
+            keyUnique = false;
+            break;
+          }
+        }
+      } catch {
+        keyUnique = false;
+      }
     }
-    const activeCredential =
-      candidates.size > 0 ? await loadCredential(loadConfig().profile) : undefined;
     for (const adapter of AGENTS) {
-      if (adapter.launcherOnly || !candidates.has(adapter.id)) continue;
+      if (adapter.launcherOnly) continue;
+      const wiredOrigin = candidates.get(adapter.id);
+      if (wiredOrigin === undefined) continue;
+      if (
+        credOrigin !== undefined &&
+        normalizeBaseUrl(wiredOrigin) !== normalizeBaseUrl(credOrigin)
+      ) {
+        leftInPlace = true;
+        continue;
+      }
       try {
         if (adapter.id === "codex") {
-          const result = await adapter.disable({ loggingOut: profile.name });
+          const result = await adapter.disable({
+            loggingOut: profile.name,
+            loggingOutOrigin: wiredOrigin,
+          });
           if (result?.stripped) await forgetWired(adapter.id);
+          else leftInPlace = true;
           continue;
         }
-        // The same key cannot distinguish a non-active wiring from one now
-        // serving the active profile.
-        if (activeCredential?.access_token === credential.access_token) continue;
+        // A key shared with another profile or AIAND_API_KEY (or when another
+        // profile's secret cannot be read) cannot prove this wiring belongs to
+        // the profile being logged out.
+        if (!keyUnique) {
+          leftInPlace = true;
+          continue;
+        }
         const ownsKey = await adapter.refreshKey?.({
           apiKey: credential.access_token,
           previousKey: credential.access_token,
         });
-        if (!ownsKey) continue;
+        if (!ownsKey) {
+          leftInPlace = true;
+          continue;
+        }
         await adapter.disable({ loggingOut: profile.name });
         await forgetWired(adapter.id);
       } catch (error) {
@@ -264,6 +301,13 @@ export async function logout(opts: LogoutOptions = {}): Promise<void> {
           ),
         );
       }
+    }
+    if (leftInPlace) {
+      err(
+        style.dim(
+          `Profile "${profile.name}" is not the active profile ("${activeProfile}"); baked keys were left in place in agent configs. Switch to it and log out again to strip them.`,
+        ),
+      );
     }
   }
 

@@ -17,6 +17,8 @@ import {
   agentOff,
   agentOn,
   agentStatus,
+  assertAgentAllowedByPolicy,
+  assertModelAllowedByPolicy,
   requireSignedInCatalog,
   resolveSignedInCatalog,
 } from "../agents/setup.js";
@@ -37,6 +39,33 @@ const OPEN_CATALOG_TIMEOUT_MS = 3_000;
 const VERBS: Verb[] = ["on", "off", "status"];
 
 export function agentHelp(adapter: AgentAdapter): string {
+  if (adapter.launcherOnly) {
+    return `${style.bold(`aiand ${adapter.id}`)} -- ${msg(
+      `Open one ${adapter.label} session on ai&`,
+      `${adapter.label} を ai& で 1 セッション起動`,
+    )}
+
+${msg("Usage", "使い方")}
+  aiand [--profile <name>] [--base-url <url>] ${adapter.id} [--model <id>] [args…]
+  aiand ${adapter.id} status [--json]
+
+${msg(
+  "Choose a model with /model. Your usual connection settings stay unchanged.",
+  "/model でモデルを選択できます。既存の接続設定は変更しません。",
+)}
+
+${msg("Options", "オプション")}
+      --model <id>       ${msg("start with this ai& model", "指定した ai& モデルで起動")}
+      --profile <name>   ${msg("use a stored profile", "使用するプロファイルを指定")}
+      --base-url <url>   ${msg("use a different API endpoint", "API エンドポイントを指定")}
+      --json             ${msg("show status as JSON", "状態を JSON で表示")}
+  -h, --help             ${msg("show this help", "ヘルプを表示")}
+
+${msg("Install", "インストール")}
+  ${adapter.install.command}
+  ${adapter.install.url}`;
+  }
+
   const files = adapter
     .managedFiles()
     .map((file) => `  ${file.replace(agentHome(), "~")}`)
@@ -97,7 +126,7 @@ ${files === "" ? "" : `設定ファイル\n${files}\n\n`}インストール
   const openPara = adapter.openLaunchesSession
     ? `  When you run \`aiand ${adapter.id}\` on its own, it starts one ${adapter.label} session on ai&. Your other ${adapter.label} windows stay as they are. If ${adapter.label} is not installed, aiand shows the install command (and runs npm installs if you say yes). Your args go straight to ${adapter.bin}. Put aiand's own flags before "${adapter.id}", and put \`--\` before an arg that is also an aiand command (on, off, status). To send every ${adapter.bin} through ai&, use \`aiand ${adapter.id} on\`.`
     : adapter.configOnly
-      ? `  When you run \`aiand ${adapter.id}\` on its own, it sets up ${adapter.label} to use ai&. If ${adapter.label} is not installed, aiand shows the install command (and runs npm installs if you say yes). Then open the GitHub Copilot app yourself and pick the ai& model in its model menu.`
+      ? `  When you run \`aiand ${adapter.id}\` on its own, it sets up ${adapter.label} to use ai&. If ${adapter.label} is not installed, aiand shows the install command (and runs npm installs if you say yes). Then open the GitHub Copilot app yourself: new sessions start on the ai& model. The app needs Copilot access on its GitHub account, even on ai&; Copilot Free is enough.`
       : `  When you run \`aiand ${adapter.id}\` on its own, it opens ${adapter.label} on ai&. If ${adapter.label} is not installed, aiand shows the install command (and runs npm installs if you say yes). If it is not set up for ai& yet, aiand runs \`aiand ${adapter.id} on\` first. Your args go straight to ${adapter.bin}. Put aiand's own flags before "${adapter.id}", and put \`--\` before an arg that is also an aiand command (on, off, status).`;
   return `${style.bold(`aiand ${adapter.id}`)} -- ${adapter.label} on ai&
 
@@ -172,6 +201,28 @@ async function runOpen(
   const profile = str(target, "profile");
   const retarget = profile !== undefined || str(target, "base-url") !== undefined;
   const policy = await readManagedPolicy();
+  assertAgentAllowedByPolicy(adapter, policy);
+  const [namedModel] = takeFlagValues(
+    passthrough,
+    adapter.launchModelFlags ?? ["--model"],
+  ).values.slice(-1);
+  if (namedModel !== undefined) {
+    const model = namedModel.startsWith("aiand/") ? namedModel.slice("aiand/".length) : namedModel;
+    const modelPolicy =
+      model === "native" && policy.settings.allowedModels !== undefined
+        ? {
+            ...policy,
+            settings: {
+              ...policy.settings,
+              // Native never proves that the agent's own default is allowlisted.
+              allowedModels: policy.settings.allowedModels.filter(
+                (allowed) => allowed !== "native",
+              ),
+            },
+          }
+        : policy;
+    assertModelAllowedByPolicy(modelPolicy, model);
+  }
   const verbosity = resolveVerbosity({
     flagQuiet: bool(target, "quiet"),
     flagVerbose: bool(target, "verbose"),
@@ -179,7 +230,8 @@ async function runOpen(
     profileVerbosity: resolveProfile(profile).verbosity,
   });
   if (adapter.openLaunchesSession) {
-    await installIfMissing(adapter);
+    // Session-only agents are detected in runSession under their restricted PATH.
+    if (!adapter.launcherOnly) await installIfMissing(adapter);
     // If a persistent config is also wired and has blocked slots, reconcile it
     // cleanly before starting the session so plain launches stay compliant too.
     const wiredProbe = await adapter.probe().catch(() => undefined);
@@ -247,7 +299,8 @@ async function runOpen(
       }
     }
   }
-  if (retarget || !probe?.active || restoreManagedRoute) {
+  const wired = !retarget && probe?.active === true && !restoreManagedRoute;
+  if (!wired) {
     // A model in the agent's own args is the one to wire, not our default:
     // otherwise later plain launches stay on a model the user never picked.
     const [launchModel] = takeFlagValues(
@@ -320,13 +373,27 @@ async function runOpen(
         },
       );
     }
-    out("Open the GitHub Copilot app and pick the ai& model in its model menu.");
+    const after = await adapter.probe();
+    // `on` already said why the app may not work; an app wired before says it here.
+    if (wired) printNotes(after.warnings ?? []);
+    out(
+      after.model
+        ? msg(
+            `Open the GitHub Copilot app. New sessions start on ${safeLine(after.model)}.`,
+            `GitHub Copilot アプリを開いてください。新しいセッションは ${safeLine(after.model)} で始まります。`,
+          )
+        : msg(
+            "Open the GitHub Copilot app and pick the ai& model in its model menu.",
+            "GitHub Copilot アプリを開き、モデルメニューで ai& のモデルを選んでください。",
+          ),
+    );
     return;
   }
   const extras =
     (await adapter.openExtras?.({
       args: passthrough,
       profileModel: resolveProfile(profile).model,
+      telemetry: policy.settings.telemetry,
     })) ?? {};
   // Same precedent as run-agent.ts: the adapter injection carries the key, so the spawn env starts scrubbed.
   const env = agentBaseEnv(adapter);
@@ -486,8 +553,17 @@ async function runStatus(adapter: AgentAdapter, parsed: Parsed, jsonOut: boolean
   printNotes([
     ...(result.error ? [result.error] : []),
     ...(result.hint ? [result.hint] : []),
+    ...(result.notes ?? []),
     ...(result.warnings ?? []),
   ]);
+  if (adapter.launcherOnly && result.installed) {
+    printNotes([
+      msg(
+        `Start a session with \`aiand ${adapter.id}\`. No permanent setup is needed.`,
+        `\`aiand ${adapter.id}\` でセッションを開始できます。常設の設定は不要です。`,
+      ),
+    ]);
+  }
   if (result.state === "changed") {
     printNotes([
       msg(

@@ -24,6 +24,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -166,7 +167,9 @@ export async function startMockGateway({ args = [] } = {}) {
       });
     });
     const scheme = args.includes("--cert") ? "https" : "http";
-    const url = `${scheme}://127.0.0.1:${port}`;
+    const hostIndex = args.indexOf("--host");
+    const host = hostIndex === -1 ? "127.0.0.1" : args[hostIndex + 1];
+    const url = `${scheme}://${host}:${port}`;
     process.env.AIAND_ALLOW_KEY_TO = url;
     return { port, url, kill, stop };
   } catch (error) {
@@ -260,6 +263,7 @@ export function harnessEnv() {
     "TMPDIR",
     "TMP",
     "TEMP",
+    "SystemRoot",
   ];
   return Object.fromEntries(
     keys.filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]]),
@@ -285,6 +289,20 @@ export function assertMode(path, expected, message) {
   assert.equal(statSync(path).mode & 0o777, expected, message);
 }
 
+/** Create a symlink fixture, skipping only when native Windows denies the privilege. */
+export function symlinkOrSkip(t, target, path, type) {
+  try {
+    symlinkSync(target, path, type);
+    return true;
+  } catch (error) {
+    if (process.platform === "win32" && (error.code === "EPERM" || error.code === "EACCES")) {
+      t.skip("creating a symlink requires a privilege on Windows");
+      return false;
+    }
+    throw error;
+  }
+}
+
 /** The CLI ends its lines with os.EOL, CRLF on Windows; tests compare against LF. */
 export const lf = (text) => text.replaceAll("\r\n", "\n");
 
@@ -293,9 +311,10 @@ export const lf = (text) => text.replaceAll("\r\n", "\n");
  * a nonzero exit. `env` is the child's whole environment (build it with
  * cliEnv). stdin is an async pipe, the shape a Node parent hands over: it is
  * written with `input` (if any) and then closed. `stdin: "ignore"` or a file
- * descriptor replaces the pipe.
+ * descriptor replaces the pipe. With `timeoutMs`, expiry kills the child and
+ * rejects only after its stdio has closed.
  */
-export function runCli(args, { env = process.env, cwd, input, stdin = "pipe" } = {}) {
+export function runCli(args, { env = process.env, cwd, input, stdin = "pipe", timeoutMs } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [BIN, ...args], {
       env,
@@ -304,12 +323,33 @@ export function runCli(args, { env = process.env, cwd, input, stdin = "pipe" } =
     });
     let stdout = "";
     let stderr = "";
+    let timer;
+    let timedOut = false;
+    let settled = false;
+    const settle = (callback, value) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      callback(value);
+    };
     child.stdout.on("data", (chunk) => (stdout += chunk));
     child.stderr.on("data", (chunk) => (stderr += chunk));
-    child.on("error", reject);
-    child.on("close", (code) =>
-      resolve({ code: code ?? 1, stdout: lf(stdout), stderr: lf(stderr) }),
-    );
+    child.on("error", (error) => {
+      if (!timedOut) settle(reject, error);
+    });
+    child.on("close", (code) => {
+      if (timedOut) {
+        settle(reject, new Error(`CLI timed out after ${timeoutMs} ms; child process terminated`));
+        return;
+      }
+      settle(resolve, { code: code ?? 1, stdout: lf(stdout), stderr: lf(stderr) });
+    });
+    if (timeoutMs !== undefined) {
+      timer = setTimeout(() => {
+        timedOut = true;
+        child.kill();
+      }, timeoutMs);
+    }
     if (stdin === "pipe") child.stdin.end(input);
   });
 }

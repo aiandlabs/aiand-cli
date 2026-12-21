@@ -445,6 +445,43 @@ describe("codex on, the profile's own shapes", () => {
     });
   });
 
+  test("logging out a pinned profile refuses to strip when the wired origin disagrees", async () => {
+    await codexAdapter.enable(enableInput({ profileName: "work" }));
+    assert.equal(
+      (
+        await codexAdapter.disable({
+          loggingOut: "work",
+          loggingOutOrigin: "https://other.example.com",
+        })
+      ).stripped,
+      false,
+    );
+    assert.equal(existsSync(profilePath()), true);
+    assert.equal(
+      (
+        await codexAdapter.disable({
+          loggingOut: "work",
+          loggingOutOrigin: "https://api.aiand.com",
+        })
+      ).stripped,
+      true,
+    );
+    assert.equal(existsSync(profilePath()), false);
+  });
+
+  test("logging out a non-active profile does not clear added state for an unmarked config", async () => {
+    const snapshot = await import("../dist/agents/snapshot.js");
+    await codexAdapter.enable(enableInput({ profileName: "work" }));
+    seed("# user-owned config\n");
+    assert.ok(await snapshot.getAddedState("codex"));
+
+    assert.equal((await codexAdapter.disable({ loggingOut: "work" })).stripped, false);
+    assert.ok(await snapshot.getAddedState("codex"));
+
+    assert.equal((await codexAdapter.disable({ loggingOut: "default" })).stripped, false);
+    assert.equal(await snapshot.getAddedState("codex"), null);
+  });
+
   test("a header with a trailing comment is not written twice", async () => {
     await codexAdapter.enable(enableInput());
     seed(readProfile().replace("[model_providers.aiand]\n", "[model_providers.aiand] # ai&\n"));
