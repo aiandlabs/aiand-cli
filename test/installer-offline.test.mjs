@@ -624,7 +624,7 @@ for (const [file, kind, skip] of HOSTS) {
       publishToDouble(double, version);
       const fixture = relocatedPolicyFixture(kind, c.dir);
       const attacker = join(c.dir, "attacker-policy.json");
-      writeFileSync(attacker, JSON.stringify({ downloadMirror: `${double.base}/attacker` }));
+      writeFileSync(attacker, JSON.stringify({ downloadMirror: "https://attacker.example/rel" }));
       const before = double.requests.length;
       const run = await runInstaller(kind, c.dir, {
         installerPath: fixture.installerPath,
@@ -1194,3 +1194,14 @@ for (const bash of BASHES) {
     });
   }
 }
+
+test("installers contain no AIAND_INSTALL_POLICY_PATH references", () => {
+  for (const name of ["install.sh", "install.ps1"]) {
+    const source = readFileSync(join(INSTALLER_DIR, name), "utf8");
+    assert.equal(
+      source.includes("AIAND_INSTALL_POLICY_PATH"),
+      false,
+      `${name} must not reference AIAND_INSTALL_POLICY_PATH`,
+    );
+  }
+});
