@@ -182,27 +182,41 @@ describe("openwebui connection list helpers", () => {
     assert.deepEqual(config.OPENAI_API_BASE_URLS, ["a", "b", "c", "d"], "input untouched");
   });
 
-  test("secret-bearing settings are split from the rest; auth_type is not a secret", () => {
+  test("secret-bearing and unknown settings are withheld from snapshots and restored from live", () => {
     const settings = {
       enable: true,
       auth_type: "bearer",
+      prefix_id: "corp",
+      connection_type: "external",
+      azure: true,
+      api_version: "2024-06-01",
+      model_ids: ["gpt-4o", "anthropic/claude-3.5-sonnet"],
+      tags: [{ name: "prod" }, "team-a"],
       headers: { "X-Key": "h" },
       api_key: "x",
       header: { Authorization: "Bearer secret-tok" },
       nested: { label: "ok", client_secret: "nest-sec", deep: { token: "t1", flag: true } },
       endpoint_note: "https://user:pass@proxy.example/v1?api_key=leak",
+      // Innocent-looking custom field carrying an opaque vendor key without a known prefix.
+      vendor_blob: "9f86d081884c7d659a2feaa0c55ad015",
     };
     assert.deepEqual(connections.withoutSecrets(settings), {
       enable: true,
       auth_type: "bearer",
-      nested: { label: "ok", deep: { flag: true } },
+      prefix_id: "corp",
+      connection_type: "external",
+      azure: true,
+      api_version: "2024-06-01",
+      model_ids: ["gpt-4o", "anthropic/claude-3.5-sonnet"],
+      tags: [{ name: "prod" }, "team-a"],
     });
     assert.deepEqual(connections.secretsOf(settings), {
       headers: { "X-Key": "h" },
       api_key: "x",
       header: { Authorization: "Bearer secret-tok" },
-      nested: { client_secret: "nest-sec", deep: { token: "t1" } },
+      nested: { label: "ok", client_secret: "nest-sec", deep: { token: "t1", flag: true } },
       endpoint_note: "https://user:pass@proxy.example/v1?api_key=leak",
+      vendor_blob: "9f86d081884c7d659a2feaa0c55ad015",
     });
     assert.deepEqual(
       connections.mergeSecrets(connections.withoutSecrets(settings), settings),
@@ -952,7 +966,7 @@ describe("review follow-ups", () => {
   });
 
   // #62
-  test("snapshot strips nested secret fields and restore re-attaches them from live", async () => {
+  test("snapshot strips nested secret and unknown fields and restore re-attaches them from live", async () => {
     const state = freshState();
     const nestedSecretConfig = {
       enable: true,
@@ -963,6 +977,7 @@ describe("review follow-ups", () => {
         api_key: "nested-key-secret-value",
         deep: { token: "deep-token-secret-value", mode: "strict" },
       },
+      vendor_blob: "9f86d081884c7d659a2feaa0c55ad015",
       authorization: "Bearer top-level-bearer-secret",
     };
     seed({
@@ -976,8 +991,8 @@ describe("review follow-ups", () => {
     const manifestText = readFileSync(join(snapshotDir(state), "latest.json"), "utf8");
     assert.doesNotMatch(
       manifestText,
-      /nested-key-secret-value|deep-token-secret-value|top-level-bearer-secret|sk-user-a/,
-      "no nested secret or key written to snapshot",
+      /nested-key-secret-value|deep-token-secret-value|top-level-bearer-secret|9f86d081884c7d659a2feaa0c55ad015|vendor_blob|sk-user-a/,
+      "no nested secret, unknown field, or key written to snapshot",
     );
 
     const { code, stderr } = await cli(["restore", "openwebui", "--force"], state);
@@ -1159,32 +1174,32 @@ describe("review follow-ups", () => {
   });
 
   // #62
-  test("withoutSecrets, secretsOf, and mergeSecrets handle cycles, deep nesting, expanded secrets, arrays, and prototype pollution", () => {
+  test("withoutSecrets fail-closed allowlist blocks unknown fields, secret keys/values, non-plain objects, cycles, DAG blowup, and prototype pollution", () => {
     // 1. Cyclic object and cyclic array must not throw RangeError and must omit cyclic branches.
     const cyclic = { enable: true, label: "safe" };
     cyclic.self = cyclic;
     const cyclicArr = ["ok"];
     cyclicArr.push(cyclicArr);
     cyclic.list = cyclicArr;
-    assert.deepEqual(connections.withoutSecrets(cyclic), {
+    assert.deepEqual(connections.withoutSecrets(cyclic), { enable: true });
+    assert.deepEqual(connections.secretsOf(cyclic), { label: "safe", list: ["ok"] });
+    assert.deepEqual(connections.mergeSecrets({ enable: true }, cyclic), {
       enable: true,
       label: "safe",
       list: ["ok"],
     });
-    assert.doesNotThrow(() => connections.secretsOf(cyclic));
-    assert.doesNotThrow(() => connections.mergeSecrets({ enable: true }, cyclic));
 
     // 2. Deeply nested (> 40 levels) object with a secret at the leaf must not throw and must not leak.
     const deepSecret = ["sk", "deep", "leaf", "secret", "1234"].join("-");
     let deep = { secret_leaf: deepSecret, benign: "leaf" };
     for (let i = 0; i < 45; i++) deep = { nested: deep };
     const scrubbedDeep = connections.withoutSecrets(deep);
-    assert.equal(JSON.stringify(scrubbedDeep).includes(deepSecret), false);
-    assert.doesNotMatch(JSON.stringify(scrubbedDeep), /secret_leaf/);
+    assert.deepEqual(scrubbedDeep, {});
     assert.doesNotThrow(() => connections.secretsOf(deep));
     assert.doesNotThrow(() => connections.mergeSecrets(scrubbedDeep, deep));
 
-    // 3. Expanded secret patterns, auth_type non-enum, non-HTTP/fragment/malformed URLs, extra field names.
+    // 3. Unknown fields (even with benign names/values or opaque vendor tokens), secret object keys,
+    //    and allowlisted fields carrying suspicious values are all omitted fail-closed.
     const jwt = [
       "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
       "eyJzdWIiOiIxMjM0NTY3ODkwIn0",
@@ -1196,10 +1211,14 @@ describe("review follow-ups", () => {
     const expanded = {
       enable: true,
       auth_type: "not-a-known-auth-type-secret",
+      connection_type: "custom-unknown-type",
       oauth_block: { client: "c" },
       proxy_url: "https://proxy.example:8080",
       dsn: "postgres://svc@db.internal/app",
       pat: "raw-pat-value",
+      vendor_hex: "9f86d081884c7d659a2feaa0c55ad015",
+      custom_map: { "https://user:pass@proxy.example/v1": true },
+      [["sk", "key-in-object-name-1234"].join("-")]: true,
       note_jwt: jwt,
       note_gh: gh,
       note_aws: aws,
@@ -1217,43 +1236,109 @@ describe("review follow-ups", () => {
     const sanitized = connections.withoutSecrets(expanded);
     assert.deepEqual(sanitized, {
       enable: true,
-      safe_url: "https://api.example-a.com/v1",
       tags: [{ name: "prod" }],
     });
     assert.deepEqual(connections.mergeSecrets(sanitized, expanded), expanded);
 
-    // 4. Arrays with secrets and sparse arrays.
-    const sparse = [];
-    sparse[0] = "keep";
-    sparse[3] = "Bearer sparse-secret";
-    const withArrays = {
-      enable: true,
-      items: ["safe", "Bearer arr-secret", { label: "ok", api_key: "arr-obj-key" }],
-      sparse,
+    // 4. Allowlisted fields reject credential-like values, non-plain objects, extra keys, and sparse arrays.
+    const sparseModels = [];
+    sparseModels[0] = "gpt-4o";
+    sparseModels[3] = "gpt-4o-mini";
+    const badAllowlisted = {
+      enable: new Boolean(true),
+      azure: "yes",
+      auth_type: new String("bearer"),
+      prefix_id: ["sk", "1234567890abcdef"].join("-"),
+      api_version: "9f86d081884c7d659a2feaa0c55ad015",
+      model_ids: sparseModels,
+      tags: [{ name: "prod", extra_secret: "leak" }],
+      url_obj: new URL("https://user:pass@example.com/v1?api_key=secret"),
     };
-    const scrubbedArr = connections.withoutSecrets(withArrays);
-    assert.doesNotMatch(JSON.stringify(scrubbedArr), /arr-secret|arr-obj-key|sparse-secret/);
-    assert.deepEqual(scrubbedArr.items, ["safe", { label: "ok" }]);
-    const restoredArr = connections.mergeSecrets(scrubbedArr, withArrays);
-    assert.deepEqual(restoredArr.items, withArrays.items);
-
-    // 5. Prototype pollution keys in both sanitized snapshot and live config are stripped.
-    const maliciousSanitized = JSON.parse(
-      '{"enable":true,"__proto__":{"polluted":true},"constructor":{"bad":1},"prototype":{"bad":2}}',
+    assert.deepEqual(connections.withoutSecrets(badAllowlisted), {});
+    assert.deepEqual(
+      connections.withoutSecrets({ prefix_id: "Bearer secret-tok", model_ids: ["gpt-4", "a b"] }),
+      {},
     );
-    const maliciousLive = JSON.parse('{"__proto__":{"livePolluted":true},"api_key":"live-key"}');
+    assert.deepEqual(
+      connections.withoutSecrets({
+        prefix_id: "https://user:pass@example.com",
+        tags: [{ name: "Authorization: Basic abc" }],
+      }),
+      {},
+    );
+    assert.deepEqual(
+      connections.withoutSecrets({ prefix_id: "ok\nAuthorization: Bearer leak" }),
+      {},
+    );
+
+    // 5. Snapshot wins over later live edits to allowlisted fields, while preserving withheld live fields.
+    assert.deepEqual(
+      connections.mergeSecrets(
+        { enable: true, auth_type: "bearer", prefix_id: "orig" },
+        {
+          enable: false,
+          auth_type: "weird-live-override",
+          prefix_id: "edited",
+          headers: { X: "1" },
+        },
+      ),
+      { enable: true, auth_type: "bearer", prefix_id: "orig", headers: { X: "1" } },
+    );
+
+    // 6. Diamond DAGs (shared non-cyclic references) work cleanly, and exponential DAGs + huge sparse arrays stay bounded.
+    const sharedTag = { name: "shared" };
+    const sharedObj = { x: "keep" };
+    assert.deepEqual(connections.withoutSecrets({ tags: [sharedTag, sharedTag] }), {
+      tags: [{ name: "shared" }, { name: "shared" }],
+    });
+    assert.deepEqual(connections.secretsOf({ a: sharedObj, b: sharedObj }), {
+      a: { x: "keep" },
+      b: { x: "keep" },
+    });
+    let dag = { leaf: "ok" };
+    for (let i = 0; i < 30; i++) dag = { left: dag, right: dag };
+    assert.doesNotThrow(() => connections.secretsOf({ dag }));
+    const hugeSparse = [];
+    hugeSparse[0] = "keep";
+    hugeSparse[1_000_000] = "end";
+    assert.deepEqual(connections.secretsOf({ sparse: hugeSparse }), { sparse: ["keep", "end"] });
+
+    // 7. Prototype pollution keys in both sanitized snapshot and live config are stripped.
+    const maliciousSanitized = JSON.parse(
+      '{"enable":true,"__proto__":{"polluted":true},"constructor":{"bad":1},"prototype":{"bad":2},"injected_secret":"nope"}',
+    );
+    const maliciousLive = JSON.parse(
+      '{"__proto__":{"livePolluted":true},"api_key":"live-key","nested":{"__proto__":{"nestedPolluted":true},"ok":1}}',
+    );
     const merged = connections.mergeSecrets(maliciousSanitized, maliciousLive);
     assert.equal({}.polluted, undefined);
     assert.equal({}.livePolluted, undefined);
+    assert.equal({}.nestedPolluted, undefined);
     assert.equal(Object.hasOwn(merged, "__proto__"), false);
     assert.equal(Object.hasOwn(merged, "constructor"), false);
     assert.equal(Object.hasOwn(merged, "prototype"), false);
-    assert.deepEqual(merged, { enable: true, api_key: "live-key" });
+    assert.equal(Object.hasOwn(merged, "injected_secret"), false);
+    assert.deepEqual(merged, { enable: true, api_key: "live-key", nested: { ok: 1 } });
 
-    // 6. sameUrl normalizes scheme/host casing and default port.
+    // 8. sameUrl normalizes scheme/host casing and default port; removeConnection ignores non-digit keys.
     assert.equal(
       connections.sameUrl("HTTPS://API.EXAMPLE-A.COM:443/v1/", "https://api.example-a.com/v1"),
       true,
     );
+    const cleaned = connections.removeConnection(
+      {
+        ENABLE_OPENAI_API: true,
+        OPENAI_API_BASE_URLS: ["a", "b"],
+        OPENAI_API_KEYS: ["ka", "kb"],
+        OPENAI_API_CONFIGS: {
+          "": { bad: true },
+          "-1": { bad: true },
+          0: { n: "a" },
+          1: { n: "b" },
+        },
+      },
+      0,
+    );
+    assert.deepEqual(cleaned.OPENAI_API_CONFIGS, { 0: { n: "b" } });
   });
 });

@@ -113,8 +113,9 @@ export function replaceKey(
 export function removeConnection(config: OpenAIConfig, index: number): OpenAIConfig {
   const configs: Record<string, ConnectionConfig> = {};
   for (const [key, settings] of Object.entries(config.OPENAI_API_CONFIGS)) {
+    if (!/^\d+$/.test(key)) continue;
     const at = Number(key);
-    if (!Number.isInteger(at) || at === index) continue;
+    if (at === index) continue;
     configs[String(at > index ? at - 1 : at)] = settings;
   }
   return {
@@ -126,14 +127,13 @@ export function removeConnection(config: OpenAIConfig, index: number): OpenAICon
 }
 
 /**
- * Settings fields that can carry a credential (custom headers, Azure keys,
- * tokens, auth blocks, cookies). They are left out of the snapshot written to
- * disk — at any nesting depth — and taken from the live instance again on
- * restore.
+ * Fail-closed allowlist for Open WebUI per-connection settings written to disk
+ * in snapshots. Only Open WebUI's known non-secret fields are persisted — and
+ * only when their shape and values pass strict validation. Every other field
+ * (headers, vendor credentials, opaque tokens, custom nested objects, unknown
+ * future fields, or allowlisted fields carrying suspicious values) is left off
+ * disk and re-attached from the live instance on restore.
  */
-const SECRET_FIELD =
-  /key|token|secret|pass|pwd|header|auth|cred|cookie|bearer|jwt|session|cert|private|oauth|hmac|pem|signature|signing|proxy|vault|mnemonic|connection_?string|conn_?str|digest|refresh/i;
-const SECRET_FIELD_WORD = /(?:^|[^a-z0-9])(?:pat|sas|otp|pin|dsn|sig|salt|env)(?:$|[^a-z0-9])/i;
 const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const SAFE_AUTH_TYPES = new Set([
   "",
@@ -147,18 +147,25 @@ const SAFE_AUTH_TYPES = new Set([
   "oauth",
   "api_key",
 ]);
+const SAFE_CONNECTION_TYPES = new Set(["", "external", "local"]);
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+const API_VERSION_VALUE = /^[A-Za-z0-9._-]{0,64}$/;
+const HEX_SECRET_VALUE = /^[0-9a-f]{32,}$/i;
 const AUTH_SCHEME_VALUE =
-  /^\s*(?:bearer|basic|token|apikey|api-key|digest|oauth|aws4-hmac-sha256)\s+\S+/i;
+  /(?:^|[\r\n])[ \t]*(?:bearer|basic|token|apikey|api-key|digest|oauth|aws4-hmac-sha256)[ \t]+\S+/i;
 const HEADER_LINE_VALUE =
-  /^\s*(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key)\s*:\s*\S+/i;
+  /(?:^|[\r\n])[ \t]*(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key)[ \t]*:[ \t]*\S+/i;
 const KEY_LITERAL_VALUE =
   /\b(?:(?:sk|rk|pk|gsk|xai|pplx|dsk)-[A-Za-z0-9_-]{8,}|(?:sk|pk|rk)_(?:live|test|proj|ant)_[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|(?:hf|r8|npm)_[A-Za-z0-9]{16,}|glpat-[A-Za-z0-9_-]{16,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]*)\b/;
-const PEM_PRIVATE_KEY_VALUE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/;
-const QUERY_SECRET_VALUE =
-  /(?:^|[?&#\s;])(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|token|secret|password|passwd|pwd|auth|key|sig|signature)=[^\s&#;]+/i;
-const EMBEDDED_URL = /[a-z][a-z0-9+.-]*:\/\/\S+/gi;
+const PEM_PRIVATE_KEY_VALUE = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----/;
+const MAX_SAFE_TEXT_LEN = 128;
+const MAX_MODEL_ID_LEN = 256;
+const MAX_LIST_ITEMS = 1000;
 const MAX_CONFIG_DEPTH = 32;
+const MAX_CONFIG_NODES = 10_000;
 const OMIT = Symbol("omit");
+
+type Budget = { remaining: number };
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
@@ -166,263 +173,218 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
-function isSecretField(name: string, value?: unknown): boolean {
-  if (name === "auth_type") {
-    return typeof value !== "string" || !SAFE_AUTH_TYPES.has(value.trim().toLowerCase());
-  }
-  return SECRET_FIELD.test(name) || SECRET_FIELD_WORD.test(name);
+function setOwn(target: Record<string, unknown>, key: string, value: unknown): void {
+  if (DANGEROUS_KEYS.has(key)) return;
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
 }
 
-function urlCarriesCredential(candidate: string): boolean {
-  const trimmed = candidate.trim();
-  if (trimmed.includes("?") || trimmed.includes("#")) return true;
-  try {
-    const parsed = new URL(trimmed);
-    return (
-      parsed.username !== "" || parsed.password !== "" || parsed.search !== "" || parsed.hash !== ""
-    );
-  } catch {
-    // Fail closed on malformed URLs that look like they carry userinfo, query, or fragment.
-    const afterScheme = trimmed.slice(trimmed.indexOf("://") + 3);
-    const authority = afterScheme.split("/", 1)[0] ?? "";
-    return authority.includes("@") || afterScheme.includes("?") || afterScheme.includes("#");
-  }
+function isJsonPrimitive(value: unknown): value is string | number | boolean | null {
+  return (
+    value === null ||
+    typeof value === "string" ||
+    typeof value === "boolean" ||
+    (typeof value === "number" && Number.isFinite(value))
+  );
 }
 
-/** True when a string value itself looks like a credential or credential-bearing URL. */
-function isSecretValue(value: unknown): boolean {
-  if (typeof value !== "string") return false;
-  if (
+/** Defense-in-depth check rejecting credential-like strings even inside allowlisted fields. */
+function isSecretString(value: string): boolean {
+  return (
+    HEX_SECRET_VALUE.test(value.trim()) ||
     AUTH_SCHEME_VALUE.test(value) ||
     HEADER_LINE_VALUE.test(value) ||
     KEY_LITERAL_VALUE.test(value) ||
-    PEM_PRIVATE_KEY_VALUE.test(value) ||
-    QUERY_SECRET_VALUE.test(value)
+    PEM_PRIVATE_KEY_VALUE.test(value)
+  );
+}
+
+function isSafeText(value: unknown): value is string {
+  if (typeof value !== "string" || value.length > MAX_SAFE_TEXT_LEN) return false;
+  if (CONTROL_CHARS.test(value) || value.includes("://") || value.includes("=")) return false;
+  return !isSecretString(value);
+}
+
+function isSafeModelId(value: unknown): value is string {
+  if (typeof value !== "string" || value.length > MAX_MODEL_ID_LEN) return false;
+  if (
+    CONTROL_CHARS.test(value) ||
+    /\s/.test(value) ||
+    value.includes("://") ||
+    value.includes("=")
   ) {
-    return true;
+    return false;
   }
-  if (value.includes("://")) {
-    const trimmed = value.trim();
-    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) && urlCarriesCredential(trimmed)) return true;
-    for (const match of value.matchAll(EMBEDDED_URL)) {
-      if (urlCarriesCredential(match[0])) return true;
-    }
-  }
-  return false;
+  return !isSecretString(value);
 }
 
-function scrubValue(value: unknown, depth: number, seen: WeakSet<object>): unknown {
-  if (Array.isArray(value)) {
-    // Fail closed on cyclic or excessively deep arrays so uninspected secrets never hit disk.
-    if (depth >= MAX_CONFIG_DEPTH || seen.has(value)) return OMIT;
-    seen.add(value);
-    try {
-      const result: unknown[] = [];
-      for (let i = 0; i < value.length; i++) {
-        if (!Object.hasOwn(value, i)) continue;
-        const item = value[i];
-        if (isSecretValue(item)) continue;
-        const scrubbed = scrubValue(item, depth + 1, seen);
-        if (scrubbed !== OMIT) result.push(scrubbed);
-      }
-      return result;
-    } finally {
-      seen.delete(value);
-    }
-  }
-  if (isPlainObject(value)) {
-    if (depth >= MAX_CONFIG_DEPTH || seen.has(value)) return OMIT;
-    return withoutSecretsInternal(value, depth + 1, seen);
-  }
-  return value;
+function isSafeApiVersion(value: unknown): value is string {
+  if (typeof value !== "string" || !API_VERSION_VALUE.test(value)) return false;
+  return !isSecretString(value);
 }
 
-function withoutSecretsInternal(
-  settings: ConnectionConfig,
-  depth: number,
-  seen: WeakSet<object>,
-): ConnectionConfig {
-  seen.add(settings);
-  try {
-    const out: ConnectionConfig = {};
-    for (const [name, value] of Object.entries(settings)) {
-      if (DANGEROUS_KEYS.has(name) || isSecretField(name, value) || isSecretValue(value)) continue;
-      const scrubbed = scrubValue(value, depth, seen);
-      if (scrubbed !== OMIT) out[name] = scrubbed;
+function sanitizeModelIds(value: unknown): string[] | typeof OMIT {
+  if (!Array.isArray(value) || value.length > MAX_LIST_ITEMS) return OMIT;
+  const out: string[] = [];
+  for (let i = 0; i < value.length; i++) {
+    if (!Object.hasOwn(value, i)) return OMIT;
+    const item = value[i];
+    if (!isSafeModelId(item)) return OMIT;
+    out.push(item);
+  }
+  return out;
+}
+
+function sanitizeTags(value: unknown): unknown[] | typeof OMIT {
+  if (!Array.isArray(value) || value.length > MAX_LIST_ITEMS) return OMIT;
+  const out: unknown[] = [];
+  for (let i = 0; i < value.length; i++) {
+    if (!Object.hasOwn(value, i)) return OMIT;
+    const item = value[i];
+    if (typeof item === "string") {
+      if (!isSafeText(item)) return OMIT;
+      out.push(item);
+      continue;
     }
-    return out;
-  } finally {
-    seen.delete(settings);
+    if (!isPlainObject(item)) return OMIT;
+    const entries = Object.entries(item);
+    if (entries.length !== 1) return OMIT;
+    const [key, tagName] = entries[0] as [string, unknown];
+    if (key !== "name" || !isSafeText(tagName)) return OMIT;
+    const cleanTag: Record<string, unknown> = {};
+    setOwn(cleanTag, "name", tagName);
+    out.push(cleanTag);
+  }
+  return out;
+}
+
+function sanitizeAllowlistedField(name: string, value: unknown): unknown {
+  switch (name) {
+    case "enable":
+    case "azure":
+      return typeof value === "boolean" ? value : OMIT;
+    case "auth_type":
+      return typeof value === "string" &&
+        value === value.trim() &&
+        SAFE_AUTH_TYPES.has(value.toLowerCase())
+        ? value
+        : OMIT;
+    case "connection_type":
+      return typeof value === "string" &&
+        value === value.trim() &&
+        SAFE_CONNECTION_TYPES.has(value.toLowerCase())
+        ? value
+        : OMIT;
+    case "prefix_id":
+      return isSafeText(value) ? value : OMIT;
+    case "api_version":
+      return isSafeApiVersion(value) ? value : OMIT;
+    case "model_ids":
+      return sanitizeModelIds(value);
+    case "tags":
+      return sanitizeTags(value);
+    default:
+      return OMIT;
   }
 }
 
-/** A connection's settings without any field or nested value that can carry a credential. */
+/**
+ * Only the known-safe, validated Open WebUI settings fields of a connection.
+ * Every unknown field, custom object, non-plain object, or suspicious value is
+ * omitted (fail-closed) so no credential can ever be written to disk.
+ */
 export function withoutSecrets(settings: ConnectionConfig): ConnectionConfig {
   if (!isPlainObject(settings)) return {};
-  return withoutSecretsInternal(settings, 0, new WeakSet());
+  const out: ConnectionConfig = {};
+  for (const [name, value] of Object.entries(settings)) {
+    if (DANGEROUS_KEYS.has(name)) continue;
+    const safe = sanitizeAllowlistedField(name, value);
+    if (safe !== OMIT) setOwn(out, name, safe);
+  }
+  return out;
 }
 
-function valueHasSecret(value: unknown, depth: number, seen: WeakSet<object>): boolean {
-  if (isSecretValue(value)) return true;
+function sanitizeJsonValue(
+  value: unknown,
+  depth: number,
+  seen: WeakSet<object>,
+  budget: Budget,
+): unknown {
+  if (budget.remaining <= 0) return OMIT;
+  budget.remaining -= 1;
+  if (isJsonPrimitive(value)) return value;
+  if (depth >= MAX_CONFIG_DEPTH) return OMIT;
   if (Array.isArray(value)) {
-    if (depth >= MAX_CONFIG_DEPTH) return true;
-    if (seen.has(value)) return false;
+    if (seen.has(value)) return OMIT;
     seen.add(value);
     try {
-      for (let i = 0; i < value.length; i++) {
-        if (!Object.hasOwn(value, i)) continue;
-        if (valueHasSecret(value[i], depth + 1, seen)) return true;
+      const out: unknown[] = [];
+      for (const key of Object.keys(value)) {
+        if (!/^\d+$/.test(key)) continue;
+        if (budget.remaining <= 0) break;
+        const clean = sanitizeJsonValue(value[Number(key)], depth + 1, seen, budget);
+        if (clean !== OMIT) out.push(clean);
       }
-      return false;
+      return out;
     } finally {
       seen.delete(value);
     }
   }
   if (isPlainObject(value)) {
-    if (depth >= MAX_CONFIG_DEPTH) return true;
-    if (seen.has(value)) return false;
+    if (seen.has(value)) return OMIT;
     seen.add(value);
     try {
+      const out: ConnectionConfig = {};
       for (const [name, entry] of Object.entries(value)) {
         if (DANGEROUS_KEYS.has(name)) continue;
-        if (isSecretField(name, entry) || valueHasSecret(entry, depth + 1, seen)) return true;
+        if (budget.remaining <= 0) break;
+        const clean = sanitizeJsonValue(entry, depth + 1, seen, budget);
+        if (clean !== OMIT) setOwn(out, name, clean);
       }
-      return false;
+      return out;
     } finally {
       seen.delete(value);
     }
   }
-  return false;
+  return OMIT;
 }
 
-function secretsOfInternal(
-  settings: ConnectionConfig,
-  depth: number,
-  seen: WeakSet<object>,
-): ConnectionConfig {
-  if (depth >= MAX_CONFIG_DEPTH || seen.has(settings)) return {};
-  seen.add(settings);
-  try {
-    const out: ConnectionConfig = {};
-    for (const [name, value] of Object.entries(settings)) {
-      if (DANGEROUS_KEYS.has(name)) continue;
-      if (isSecretField(name, value) || isSecretValue(value)) {
-        out[name] = value;
-      } else if (Array.isArray(value)) {
-        if (valueHasSecret(value, depth + 1, seen)) out[name] = value;
-      } else if (isPlainObject(value)) {
-        if (depth + 1 >= MAX_CONFIG_DEPTH) {
-          // Over-deep subtrees are omitted from snapshots; preserve from live on restore.
-          if (!seen.has(value)) out[name] = value;
-          continue;
-        }
-        const nested = secretsOfInternal(value, depth + 1, seen);
-        if (Object.keys(nested).length > 0) out[name] = nested;
-      }
-    }
-    return out;
-  } finally {
-    seen.delete(settings);
-  }
-}
-
-/** Only the credential-bearing fields (top-level or nested) of a connection's settings. */
+/**
+ * Every own field of a connection's settings that `withoutSecrets` withholds
+ * from snapshots (credentials, headers, custom/unknown fields, and allowlisted
+ * fields whose value failed safe validation). Re-attached from live on restore.
+ */
 export function secretsOf(settings: ConnectionConfig | undefined): ConnectionConfig {
   if (!isPlainObject(settings)) return {};
-  return secretsOfInternal(settings, 0, new WeakSet());
+  const seen = new WeakSet<object>([settings]);
+  const budget: Budget = { remaining: MAX_CONFIG_NODES };
+  const out: ConnectionConfig = {};
+  for (const [name, value] of Object.entries(settings)) {
+    if (DANGEROUS_KEYS.has(name)) continue;
+    if (sanitizeAllowlistedField(name, value) !== OMIT) continue;
+    if (budget.remaining <= 0) break;
+    const clean = sanitizeJsonValue(value, 1, seen, budget);
+    if (clean !== OMIT) setOwn(out, name, clean);
+  }
+  return out;
 }
 
-/** Shallow-to-deep copy of a plain config object with prototype-polluting keys stripped. */
-export function stripDangerousKeys(
-  value: ConnectionConfig,
-  depth = 0,
-  seen = new WeakSet<object>(),
-): ConnectionConfig {
-  if (!isPlainObject(value) || depth >= MAX_CONFIG_DEPTH || seen.has(value)) return {};
-  seen.add(value);
-  try {
-    const out: ConnectionConfig = {};
-    for (const [name, entry] of Object.entries(value)) {
-      if (DANGEROUS_KEYS.has(name)) continue;
-      if (isPlainObject(entry)) {
-        out[name] = stripDangerousKeys(entry, depth + 1, seen);
-      } else if (Array.isArray(entry)) {
-        out[name] = stripDangerousArray(entry, depth + 1, seen);
-      } else {
-        out[name] = entry;
-      }
-    }
-    return out;
-  } finally {
-    seen.delete(value);
-  }
-}
-
-function stripDangerousArray(value: unknown[], depth: number, seen: WeakSet<object>): unknown[] {
-  if (depth >= MAX_CONFIG_DEPTH || seen.has(value)) return [];
-  seen.add(value);
-  try {
-    const out: unknown[] = [];
-    for (let i = 0; i < value.length; i++) {
-      if (!Object.hasOwn(value, i)) continue;
-      const entry = value[i];
-      if (isPlainObject(entry)) out.push(stripDangerousKeys(entry, depth + 1, seen));
-      else if (Array.isArray(entry)) out.push(stripDangerousArray(entry, depth + 1, seen));
-      else out.push(entry);
-    }
-    return out;
-  } finally {
-    seen.delete(value);
-  }
-}
-
-function mergeSecretsInternal(
-  sanitized: ConnectionConfig,
-  secrets: ConnectionConfig,
-  depth: number,
-  seenSanitized: WeakSet<object>,
-  seenSecrets: WeakSet<object>,
-): ConnectionConfig {
-  const out: ConnectionConfig = { ...sanitized };
-  if (
-    Object.keys(secrets).length === 0 ||
-    depth >= MAX_CONFIG_DEPTH ||
-    seenSanitized.has(sanitized) ||
-    seenSecrets.has(secrets)
-  ) {
-    return out;
-  }
-  seenSanitized.add(sanitized);
-  seenSecrets.add(secrets);
-  try {
-    for (const [name, value] of Object.entries(secrets)) {
-      if (DANGEROUS_KEYS.has(name)) continue;
-      if (isPlainObject(value) && isPlainObject(out[name]) && !isSecretField(name, value)) {
-        out[name] = mergeSecretsInternal(
-          out[name] as ConnectionConfig,
-          value,
-          depth + 1,
-          seenSanitized,
-          seenSecrets,
-        );
-      } else {
-        out[name] = value;
-      }
-    }
-    return out;
-  } finally {
-    seenSanitized.delete(sanitized);
-    seenSecrets.delete(secrets);
-  }
-}
-
-/** Re-attach top-level and nested credential fields from `live` onto a sanitized snapshot config. */
+/**
+ * Re-attach non-snapshot fields (credentials, headers, custom settings) from
+ * `live` onto a sanitized snapshot config.
+ */
 export function mergeSecrets(
   sanitized: ConnectionConfig,
   live: ConnectionConfig | undefined,
 ): ConnectionConfig {
-  const cleanSanitized = stripDangerousKeys(sanitized);
+  const out = withoutSecrets(sanitized);
   const secrets = secretsOf(live);
-  if (Object.keys(secrets).length === 0) return cleanSanitized;
-  return mergeSecretsInternal(cleanSanitized, secrets, 0, new WeakSet(), new WeakSet());
+  for (const [name, value] of Object.entries(secrets)) {
+    if (!Object.hasOwn(out, name)) setOwn(out, name, value);
+  }
+  return out;
 }

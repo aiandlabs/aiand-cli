@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { CliError } from "../../cli/errors.js";
-import { trimSlash } from "../../config.js";
+import { normalizeBaseUrl } from "../../config.js";
 import {
   type ConnectionConfig,
   displayUrl,
@@ -15,7 +15,6 @@ import {
   matchesAnyKeyHash,
   mergeSecrets,
   sameUrl,
-  stripDangerousKeys,
   withoutSecrets,
 } from "./connections.js";
 
@@ -36,6 +35,7 @@ export async function captureRemoteSnapshot(instance: string): Promise<OpenWebUI
   const config = await readOpenAIConfig(instance, key);
   const configs: Record<string, ConnectionConfig> = {};
   for (const [index, settings] of Object.entries(config.OPENAI_API_CONFIGS)) {
+    if (!/^\d+$/.test(index)) continue;
     configs[index] = withoutSecrets(settings);
   }
   return {
@@ -69,7 +69,7 @@ function asSnapshot(value: object): OpenWebUISnapshot {
     if (!/^\d+$/.test(index) || !entry || typeof entry !== "object" || Array.isArray(entry)) {
       continue;
     }
-    sanitizedConfigs[index] = stripDangerousKeys(entry as ConnectionConfig);
+    sanitizedConfigs[index] = withoutSecrets(entry as ConnectionConfig);
   }
   return {
     instanceUrl: normalizeInstanceUrl(raw.instanceUrl),
@@ -142,13 +142,13 @@ export async function restoreRemoteSnapshot(
   // warn if a duplicate URL had to fall back to ambiguous list-order matching.
   const snapshotUrlCounts = new Map<string, number>();
   for (const url of snapshot.urls) {
-    const norm = trimSlash(url);
+    const norm = normalizeBaseUrl(url);
     snapshotUrlCounts.set(norm, (snapshotUrlCounts.get(norm) ?? 0) + 1);
   }
   const liveUrlCounts = new Map<string, number>();
   live.OPENAI_API_BASE_URLS.forEach((liveUrl, at) => {
     if (at === ours) return;
-    const norm = trimSlash(displayUrl(liveUrl));
+    const norm = normalizeBaseUrl(displayUrl(liveUrl));
     liveUrlCounts.set(norm, (liveUrlCounts.get(norm) ?? 0) + 1);
   });
 
@@ -159,7 +159,7 @@ export async function restoreRemoteSnapshot(
     if (found !== -1) {
       matched[index] = found;
       used.add(found);
-      const norm = trimSlash(url);
+      const norm = normalizeBaseUrl(url);
       if ((snapshotUrlCounts.get(norm) ?? 0) > 1 || (liveUrlCounts.get(norm) ?? 0) > 1) {
         ambiguousDuplicateMatch = true;
       }
