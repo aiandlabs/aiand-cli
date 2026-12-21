@@ -39,7 +39,14 @@ const connections = await import("../dist/agents/openwebui/connections.js");
 const { rebakeForBinding } = await import("../dist/agents/rebake.js");
 
 /** The double's state; tests seed and inspect it directly. */
-const owui = { config: null, requests: [], dropNextUpdateResponse: false, failNextUpdate: false };
+const owui = {
+  config: null,
+  requests: [],
+  dropNextUpdateResponse: false,
+  failNextUpdate: false,
+  failNextUpdateStatus: null,
+  discardNextUpdate: false,
+};
 let owuiUrl;
 let server;
 
@@ -87,9 +94,18 @@ before(async () => {
       }
       if (req.method === "GET" && req.url === "/openai/config") return send(200, owui.config);
       if (req.method === "POST" && req.url === "/openai/config/update") {
+        if (owui.failNextUpdateStatus !== null) {
+          const status = owui.failNextUpdateStatus;
+          owui.failNextUpdateStatus = null;
+          return send(status, { detail: `status-${status}` });
+        }
         if (owui.failNextUpdate) {
           owui.failNextUpdate = false;
           return send(500, { detail: "boom" });
+        }
+        if (owui.discardNextUpdate) {
+          owui.discardNextUpdate = false;
+          return send(200, owui.config);
         }
         const applied = applyUpdate(JSON.parse(body));
         if (owui.dropNextUpdateResponse) {
@@ -1005,6 +1021,239 @@ describe("review follow-ups", () => {
       stderr,
       /matched in list order/,
       "disambiguated duplicate URLs do not warn about list-order matching",
+    );
+  });
+
+  // #62
+  test("failed profile-switch re-on keeps previous baseUrl so off still removes the live key", async () => {
+    const state = freshState();
+    seedTwoUserConnections();
+    const otherBase = "https://other-gateway.example";
+    seedCatalogCache(state.cfg, { apiKey: K2, baseUrl: otherBase });
+    assert.equal((await cli(["openwebui", "on"], state)).code, 0);
+
+    // Re-on switches both base URL and key, but the update fails with 500 before applying.
+    owui.failNextUpdate = true;
+    const failed = await cli(["openwebui", "on"], state, {
+      AIAND_API_KEY: K2,
+      AIAND_BASE_URL: otherBase,
+      AIAND_ALLOW_KEY_TO: otherBase,
+    });
+    assert.notEqual(failed.code, 0);
+    assert.deepEqual(owui.config.OPENAI_API_BASE_URLS, [USER_A, USER_B, OURS_URL]);
+    assert.deepEqual(owui.config.OPENAI_API_KEYS, ["sk-user-a", "", K1]);
+
+    // `off` must still recognize the old baseUrl + old key and remove it.
+    const off = await cli(["openwebui", "off"], state);
+    assert.equal(off.code, 0, off.stderr);
+    assert.deepEqual(owui.config.OPENAI_API_BASE_URLS, [USER_A, USER_B]);
+    assert.deepEqual(owui.config.OPENAI_API_KEYS, ["sk-user-a", ""]);
+    assert.equal(existsSync(addedPath(state)), false);
+  });
+
+  // #62
+  test("definite 403 rejection on update rolls back pre-flight added.json on first on and re-on", async () => {
+    const state = freshState();
+    seedTwoUserConnections();
+    // Create an earlier snapshot, then turn off so the snapshot persists (snapshottedThisCall = false).
+    assert.equal((await cli(["openwebui", "on"], state)).code, 0);
+    assert.equal((await cli(["openwebui", "off"], state)).code, 0);
+    assert.equal(existsSync(addedPath(state)), false);
+
+    // First `on` with a read-only admin key (GET 200, POST 403): added.json must not linger.
+    owui.failNextUpdateStatus = 403;
+    const rejectedFirst = await cli(["openwebui", "on"], state);
+    assert.equal(rejectedFirst.code, 1);
+    assert.equal(existsSync(addedPath(state)), false, "403 must not leave a phantom added.json");
+
+    // Wire cleanly, then attempt re-on with new key + URL that gets 403: prior record is restored.
+    assert.equal((await cli(["openwebui", "on"], state)).code, 0);
+    const beforeRecord = added(state);
+    const otherBase = "https://other-gateway.example";
+    seedCatalogCache(state.cfg, { apiKey: K2, baseUrl: otherBase });
+    owui.failNextUpdateStatus = 403;
+    const rejectedReOn = await cli(["openwebui", "on"], state, {
+      AIAND_API_KEY: K2,
+      AIAND_BASE_URL: otherBase,
+      AIAND_ALLOW_KEY_TO: otherBase,
+    });
+    assert.equal(rejectedReOn.code, 1);
+    assert.deepEqual(added(state), beforeRecord, "403 restores the pre-flight record");
+  });
+
+  // #62
+  test("server discarding update reconciles added.json on re-on, off, and refreshKey", async () => {
+    const state = freshState();
+    seedTwoUserConnections();
+    assert.equal((await cli(["openwebui", "on"], state)).code, 0);
+    const initialRecord = added(state);
+
+    // Re-on where server returns 200 without applying K2: record reverts to K1 only.
+    owui.discardNextUpdate = true;
+    const reOn = await cli(["openwebui", "on"], state, { AIAND_API_KEY: K2 });
+    assert.equal(reOn.code, 1);
+    assert.match(reOn.stderr, /did not keep the ai& connection/);
+    assert.deepEqual(added(state), initialRecord);
+
+    // refreshKey where server returns 200 without applying K2: fails and keeps K1 record.
+    owui.discardNextUpdate = true;
+    const notes = await withEnv(
+      {
+        AIAND_HOME: state.home,
+        AIAND_CONFIG_DIR: state.cfg,
+        AIAND_API_KEY: undefined,
+        OPENWEBUI_URL: undefined,
+        OPENWEBUI_API_KEY: ADMIN,
+      },
+      async () => {
+        const muted = captureStdio({ mute: true });
+        try {
+          return await rebakeAgentKeys(K2);
+        } finally {
+          muted.restore();
+        }
+      },
+    );
+    assert.equal(notes.find((n) => n.agent === "openwebui")?.state, "failed");
+    assert.deepEqual(added(state), initialRecord);
+
+    // off where server returns 200 without removing our connection: fails and keeps added.json!
+    owui.discardNextUpdate = true;
+    const badOff = await cli(["openwebui", "off"], state);
+    assert.equal(badOff.code, 1);
+    assert.match(badOff.stderr, /did not remove the ai& connection/);
+    assert.equal(existsSync(addedPath(state)), true, "record kept while key is still live");
+
+    // Normal off afterwards removes the live connection cleanly.
+    const goodOff = await cli(["openwebui", "off"], state);
+    assert.equal(goodOff.code, 0, goodOff.stderr);
+    assert.deepEqual(owui.config.OPENAI_API_BASE_URLS, [USER_A, USER_B]);
+  });
+
+  // #62
+  test("control chars in OPENWEBUI_URL are rejected and tampered added.json URLs are redacted", async () => {
+    const state = freshState();
+    seed();
+    const ctrl = await cli(["openwebui", "on"], state, {
+      OPENWEBUI_URL: "https://chat.example.com/\r\nInjected: 1",
+    });
+    assert.equal(ctrl.code, 1);
+    assert.match(ctrl.stderr, /control characters/);
+
+    const bareQuery = await cli(["openwebui", "on"], state, {
+      OPENWEBUI_URL: "https://chat.example.com/?",
+    });
+    assert.equal(bareQuery.code, 1);
+    assert.match(bareQuery.stderr, /query or fragment/);
+
+    // Tampered added.json with credentials in instanceUrl must never print them in status.
+    assert.equal((await cli(["openwebui", "on"], state)).code, 0);
+    const tampered = added(state);
+    tampered.instanceUrl = "https://admin:supersecret@chat.example.com/?token=leaked-tok";
+    writeFileSync(addedPath(state), JSON.stringify(tampered));
+    const status = await cli(["status", "--json"], state, {
+      OPENWEBUI_URL: undefined,
+      OPENWEBUI_API_KEY: undefined,
+    });
+    assert.doesNotMatch(status.stdout + status.stderr, /supersecret|leaked-tok|admin:/);
+  });
+
+  // #62
+  test("withoutSecrets, secretsOf, and mergeSecrets handle cycles, deep nesting, expanded secrets, arrays, and prototype pollution", () => {
+    // 1. Cyclic object and cyclic array must not throw RangeError and must omit cyclic branches.
+    const cyclic = { enable: true, label: "safe" };
+    cyclic.self = cyclic;
+    const cyclicArr = ["ok"];
+    cyclicArr.push(cyclicArr);
+    cyclic.list = cyclicArr;
+    assert.deepEqual(connections.withoutSecrets(cyclic), {
+      enable: true,
+      label: "safe",
+      list: ["ok"],
+    });
+    assert.doesNotThrow(() => connections.secretsOf(cyclic));
+    assert.doesNotThrow(() => connections.mergeSecrets({ enable: true }, cyclic));
+
+    // 2. Deeply nested (> 40 levels) object with a secret at the leaf must not throw and must not leak.
+    const deepSecret = ["sk", "deep", "leaf", "secret", "1234"].join("-");
+    let deep = { secret_leaf: deepSecret, benign: "leaf" };
+    for (let i = 0; i < 45; i++) deep = { nested: deep };
+    const scrubbedDeep = connections.withoutSecrets(deep);
+    assert.equal(JSON.stringify(scrubbedDeep).includes(deepSecret), false);
+    assert.doesNotMatch(JSON.stringify(scrubbedDeep), /secret_leaf/);
+    assert.doesNotThrow(() => connections.secretsOf(deep));
+    assert.doesNotThrow(() => connections.mergeSecrets(scrubbedDeep, deep));
+
+    // 3. Expanded secret patterns, auth_type non-enum, non-HTTP/fragment/malformed URLs, extra field names.
+    const jwt = [
+      "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+      "eyJzdWIiOiIxMjM0NTY3ODkwIn0",
+      "abc123signature",
+    ].join(".");
+    const gh = ["ghp", "1234567890abcdef1234567890abcdef"].join("_");
+    const aws = ["AKIA", "IOSFODNN7EXAMPLE"].join("");
+    const pem = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADAN\n-----END PRIVATE KEY-----";
+    const expanded = {
+      enable: true,
+      auth_type: "not-a-known-auth-type-secret",
+      oauth_block: { client: "c" },
+      proxy_url: "https://proxy.example:8080",
+      dsn: "postgres://svc@db.internal/app",
+      pat: "raw-pat-value",
+      note_jwt: jwt,
+      note_gh: gh,
+      note_aws: aws,
+      note_pem: pem,
+      note_token_scheme: "Token opaque-secret",
+      note_header_line: "Authorization: Custom secret",
+      note_wss: "wss://user:pass@stream.example/ws",
+      note_fragment: "https://app.example/cb#access_token=frag-secret",
+      note_malformed: "https://user:pass@bad host:99999/v1",
+      note_embedded: "connect via https://api.example/v1?sig=inline-sig",
+      note_query_pair: "api_key=bare-query-secret",
+      safe_url: "https://api.example-a.com/v1",
+      tags: [{ name: "prod" }],
+    };
+    const sanitized = connections.withoutSecrets(expanded);
+    assert.deepEqual(sanitized, {
+      enable: true,
+      safe_url: "https://api.example-a.com/v1",
+      tags: [{ name: "prod" }],
+    });
+    assert.deepEqual(connections.mergeSecrets(sanitized, expanded), expanded);
+
+    // 4. Arrays with secrets and sparse arrays.
+    const sparse = [];
+    sparse[0] = "keep";
+    sparse[3] = "Bearer sparse-secret";
+    const withArrays = {
+      enable: true,
+      items: ["safe", "Bearer arr-secret", { label: "ok", api_key: "arr-obj-key" }],
+      sparse,
+    };
+    const scrubbedArr = connections.withoutSecrets(withArrays);
+    assert.doesNotMatch(JSON.stringify(scrubbedArr), /arr-secret|arr-obj-key|sparse-secret/);
+    assert.deepEqual(scrubbedArr.items, ["safe", { label: "ok" }]);
+    const restoredArr = connections.mergeSecrets(scrubbedArr, withArrays);
+    assert.deepEqual(restoredArr.items, withArrays.items);
+
+    // 5. Prototype pollution keys in both sanitized snapshot and live config are stripped.
+    const maliciousSanitized = JSON.parse(
+      '{"enable":true,"__proto__":{"polluted":true},"constructor":{"bad":1},"prototype":{"bad":2}}',
+    );
+    const maliciousLive = JSON.parse('{"__proto__":{"livePolluted":true},"api_key":"live-key"}');
+    const merged = connections.mergeSecrets(maliciousSanitized, maliciousLive);
+    assert.equal({}.polluted, undefined);
+    assert.equal({}.livePolluted, undefined);
+    assert.equal(Object.hasOwn(merged, "__proto__"), false);
+    assert.equal(Object.hasOwn(merged, "constructor"), false);
+    assert.equal(Object.hasOwn(merged, "prototype"), false);
+    assert.deepEqual(merged, { enable: true, api_key: "live-key" });
+
+    // 6. sameUrl normalizes scheme/host casing and default port.
+    assert.equal(
+      connections.sameUrl("HTTPS://API.EXAMPLE-A.COM:443/v1/", "https://api.example-a.com/v1"),
+      true,
     );
   });
 });

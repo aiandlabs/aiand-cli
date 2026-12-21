@@ -265,7 +265,12 @@ function printAgents(agents: AgentStatusResult[], verbosity: Verbosity): void {
       header: msg("binary", "バイナリ"),
       value: (a) =>
         a.installed
-          ? (a.binary ?? msg("yes", "あり"))
+          ? a.surfaces
+            ? a.surfaces
+                .filter((surface) => surface.path !== null)
+                .map((surface) => `${surface.name}: ${surface.path}`)
+                .join(", ")
+            : (a.binary ?? msg("yes", "あり"))
           : styled(style.dim, msg(`install: ${installCmd(a)}`, `導入: ${installCmd(a)}`)),
     },
   ]);

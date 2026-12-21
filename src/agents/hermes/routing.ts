@@ -579,13 +579,10 @@ export function restoreHermesModelLine(
   const { lines, trailingNewline, eol } = splitYamlLines(text);
   throwOnInlineSection(lines, "model");
   const section = modelSection(lines);
-  // A raw line is the legacy string form: it keeps the old positional
-  // heuristics, so callers that never captured a spot still restore.
+  // Legacy string spots keep their old positional restore heuristics.
   const recorded = typeof spot === "string" ? undefined : spot;
   const line = typeof spot === "string" ? spot : recorded?.line;
-  // No section left to restore into: a base_url-only body is emptied by the
-  // default and provider restores first, so the header is gone by the time
-  // the last line comes back (bug #1) — recreate it rather than lose the line.
+  // Recreate a section emptied before base_url restoration (bug #1) rather than lose its line.
   if (!section) {
     if (line === undefined) return text;
     return joinYamlLines(["model:", line, ...lines], trailingNewline, eol);
@@ -618,8 +615,7 @@ export function restoreHermesModelLine(
     // line takes that slot, never a second key beside it.
     body.splice(at, 1);
   }
-  // The drop and the pins shifted the body, so the recorded index is a
-  // position to clamp, never an identity to trust.
+  // The pins shifted the body: clamp the recorded index, never trust it as an identity.
   const anchor =
     recorded === undefined ? undefined : Math.min(Math.max(recorded.at, 0), body.length);
   if (recorded !== undefined && anchor !== undefined) {

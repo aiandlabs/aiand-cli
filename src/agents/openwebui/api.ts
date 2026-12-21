@@ -16,6 +16,29 @@ export const DEFAULT_OPENWEBUI_URL = "http://localhost:3000";
 export const ADMIN_KEY_ENV = "OPENWEBUI_API_KEY";
 
 const REQUEST_TIMEOUT_MS = 15 * SECOND_MS;
+const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+/** An HTTP error from Open WebUI that tells callers whether the server definitely rejected the request. */
+class OpenWebUIHttpError extends CliError {
+  readonly status: number;
+  readonly definiteRejection: boolean;
+
+  constructor(
+    message: string,
+    opts: { hint?: string; status: number; definiteRejection: boolean },
+  ) {
+    super(message, { hint: opts.hint });
+    this.status = opts.status;
+    this.definiteRejection = opts.definiteRejection;
+  }
+}
+
+/** True when an error proves Open WebUI rejected the request before applying it (3xx or 4xx). */
+export function isDefiniteRejection(error: unknown): boolean {
+  return error instanceof OpenWebUIHttpError && error.definiteRejection;
+}
 
 /** One connection's settings, keyed in the config by its list index as a string. */
 export type ConnectionConfig = Record<string, unknown>;
@@ -55,6 +78,11 @@ export function displayUrl(raw: string): string {
  */
 export function normalizeInstanceUrl(raw: string): string {
   const value = raw.trim();
+  if (CONTROL_CHARS.test(value)) {
+    throw new CliError("OPENWEBUI_URL must not contain control characters.", {
+      hint: `For example ${DEFAULT_OPENWEBUI_URL} or https://chat.example.`,
+    });
+  }
   let parsed: URL;
   try {
     parsed = new URL(value);
@@ -68,7 +96,7 @@ export function normalizeInstanceUrl(raw: string): string {
       hint: `Pass the admin key in ${ADMIN_KEY_ENV} instead.`,
     });
   }
-  if (parsed.search !== "" || parsed.hash !== "") {
+  if (parsed.search !== "" || parsed.hash !== "" || value.includes("?") || value.includes("#")) {
     throw new CliError(
       `OPENWEBUI_URL must not have a query or fragment (got ${displayUrl(value)}?…).`,
       {
@@ -86,7 +114,14 @@ export function normalizeInstanceUrl(raw: string): string {
 
 /** The admin credential from the environment, or undefined when unset. */
 export function adminKey(): string | undefined {
-  return process.env[ADMIN_KEY_ENV]?.trim() || undefined;
+  const value = process.env[ADMIN_KEY_ENV]?.trim();
+  if (!value) return undefined;
+  if (CONTROL_CHARS.test(value)) {
+    throw new CliError(`${ADMIN_KEY_ENV} must not contain control characters.`, {
+      hint: ADMIN_KEY_HINT,
+    });
+  }
+  return value;
 }
 
 /** Refuse, naming what the user was trying to do, when no admin key is set. */
@@ -120,6 +155,7 @@ function parseConfig(body: unknown, instance: string): OpenAIConfig {
   const rawConfigs = raw.OPENAI_API_CONFIGS;
   if (rawConfigs && typeof rawConfigs === "object" && !Array.isArray(rawConfigs)) {
     for (const [index, config] of Object.entries(rawConfigs)) {
+      if (DANGEROUS_KEYS.has(index)) continue;
       if (config && typeof config === "object" && !Array.isArray(config)) {
         configs[index] = config as ConnectionConfig;
       }
@@ -131,6 +167,41 @@ function parseConfig(body: unknown, instance: string): OpenAIConfig {
     OPENAI_API_KEYS: keys,
     OPENAI_API_CONFIGS: configs,
   };
+}
+
+async function readBoundedText(
+  response: Response,
+  instance: string,
+  path: string,
+): Promise<string> {
+  const declared = Number(response.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > MAX_RESPONSE_BYTES) {
+    await response.body?.cancel().catch(() => {});
+    throw new CliError(`Open WebUI at ${instance} sent an oversized response for ${path}.`, {
+      hint: "Check that OPENWEBUI_URL is the address you open Open WebUI at.",
+    });
+  }
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_RESPONSE_BYTES) {
+        await reader.cancel().catch(() => {});
+        throw new CliError(`Open WebUI at ${instance} sent an oversized response for ${path}.`, {
+          hint: "Check that OPENWEBUI_URL is the address you open Open WebUI at.",
+        });
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total).toString("utf8");
 }
 
 async function call(
@@ -161,25 +232,34 @@ async function call(
   }
   if (response.status === 401 || response.status === 403) {
     await response.arrayBuffer().catch(() => {});
-    throw new CliError(
+    throw new OpenWebUIHttpError(
       `Open WebUI at ${instance} refused ${ADMIN_KEY_ENV} (HTTP ${response.status}).`,
-      { hint: ADMIN_KEY_HINT },
+      { hint: ADMIN_KEY_HINT, status: response.status, definiteRejection: true },
     );
   }
   if (response.status >= 300 && response.status < 400) {
-    throw new CliError(`Open WebUI at ${instance} redirected ${path}.`, {
+    await response.arrayBuffer().catch(() => {});
+    throw new OpenWebUIHttpError(`Open WebUI at ${instance} redirected ${path}.`, {
       hint: "Set OPENWEBUI_URL to the address Open WebUI is actually served at.",
+      status: response.status,
+      definiteRejection: true,
     });
   }
   if (!response.ok) {
     await response.arrayBuffer().catch(() => {});
-    throw new CliError(`Open WebUI at ${instance} answered HTTP ${response.status} for ${path}.`, {
-      hint: "Check the instance's logs, then run the command again.",
-    });
+    throw new OpenWebUIHttpError(
+      `Open WebUI at ${instance} answered HTTP ${response.status} for ${path}.`,
+      {
+        hint: "Check the instance's logs, then run the command again.",
+        status: response.status,
+        definiteRejection: response.status >= 400 && response.status < 500,
+      },
+    );
   }
+  const text = await readBoundedText(response, instance, path);
   let parsed: unknown;
   try {
-    parsed = await response.json();
+    parsed = JSON.parse(text);
   } catch {
     parsed = null;
   }

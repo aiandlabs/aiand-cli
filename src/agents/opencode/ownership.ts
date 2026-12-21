@@ -1,7 +1,8 @@
-import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { agentHome, isRoutableBaseUrl } from "../../config.js";
+import { isRoutableBaseUrl } from "../../config.js";
 import { notValidJsonError, parseJsonc, readTextIfExists } from "../managed-file.js";
+import { getAddedState } from "../snapshot.js";
+import { legacyConfigPath, opencodeConfigPath, sameConfigPath } from "./config-path.js";
 
 // What marks OpenCode's config as wired by aiand, and the reads that on, off,
 // probe and open's model refresh share.
@@ -22,7 +23,20 @@ export type OpencodeRecord = {
   permission?: Record<string, unknown>; // The complete permission object written and replaced.
   previousPermission?: Record<string, unknown>;
   created?: boolean;
+  /**
+   * The opencode.json this record describes. A record of another path
+   * (XDG_CONFIG_HOME changed since) says nothing about this file; one from
+   * before this field described the pre-XDG ~/.config path.
+   */
+  configPath?: string;
 };
+
+/** The record, when it describes the config file at `path`. */
+export async function recordFor(path: string): Promise<OpencodeRecord | null> {
+  const record = await getAddedState<OpencodeRecord>(OPENCODE_ID);
+  if (!record) return null;
+  return (await sameConfigPath(record.configPath ?? legacyConfigPath(), path)) ? record : null;
+}
 
 export const OPENCODE_ID = "opencode"; // Adapter id and snapshot-state key.
 export const OPENCODE_PROVIDER_ID = "aiand"; // Config provider id and model-ref prefix.
@@ -37,9 +51,7 @@ export const OPENCODE_MARKER_PATH = [
 export const OPENCODE_KEY_PATH = ["provider", OPENCODE_PROVIDER_ID, "options", "apiKey"];
 export const INVALID_CONFIG_HINT = "Fix it by hand, or delete it and run aiand opencode on again."; // Recovery hint.
 
-export function opencodeConfigPath(): string {
-  return join(agentHome(), ".config", "opencode", "opencode.json");
-}
+export { opencodeConfigPath };
 
 export function aiandProviderField(
   parsed: Record<string, unknown>,

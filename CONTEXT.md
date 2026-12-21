@@ -44,8 +44,13 @@ over the same adapters.
 `claude`, `codex`, `pi`, `omp`, `copilot`, `hermes`, `jouzu`, `sakana`), the
 config-only desktop app (`copilot-app`), and Open WebUI (`openwebui`), a chat
 web app wired through a running instance's admin API rather than a local file
-(docs/adr/0001-open-webui-support.md).
+(docs/adr/0005-open-webui-support.md).
 One adapter per agent. _Avoid:_ harness, integration, connector.
+
+**Surface** - one program that reads an adapter's wiring, when an agent
+ships as more than one: OpenCode's terminal `opencode` and OpenCode
+Desktop both read `opencode.json`. `status` lists each surface; open and
+the Launcher run the terminal surface only. _Avoid:_ flavour, variant.
 
 **Adapter** - the module that knows one agent: how to detect its binary,
 which config files it owns, and how to enable, disable, and probe it. It lives
@@ -186,7 +191,7 @@ on the `providers.aiand` block, with the key in the dedicated
 `AIAND_HERMES_API_KEY` var: Hermes ignores the unknown stamp key, and probe
 and `off` stay tolerant when a Hermes rewrite drops the stamp (the AddedState
 record backstops it). For Open WebUI it is the connection with the recorded
-base URL whose key matches the SHA-256 fingerprint `on` recorded in its
+base URL whose key matches the salted scrypt hash `on` recorded in its
 added-state: the connection editor rebuilds each connection's settings on
 save, so an in-band marker would not survive, and the key itself is never
 recorded. A connection to that URL with another key is the user's. The generated plugin also declares each model's published

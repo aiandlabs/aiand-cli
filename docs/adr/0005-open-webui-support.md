@@ -61,7 +61,7 @@ the admin API.
   refuses to add a duplicate, and the hint explains that this connection
   already routes to ai&.
 - **Ownership:** the connection with the recorded base URL whose key matches
-  the SHA-256 fingerprint of the key aiand baked, which is kept in the
+  the salted scrypt hash of the key aiand baked, which is kept in the
   added-state. The key itself is never recorded. Open WebUI's connection
   editor rebuilds `config` from scratch on save, so an in-band marker field
   would not survive an edit. This is the same approach as the Copilot app's

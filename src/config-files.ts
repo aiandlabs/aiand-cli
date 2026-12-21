@@ -81,6 +81,7 @@ export const CONFIG_FILES: ReadonlySet<string> = new Set([
   "model-catalog.json",
   "model-catalog-scoped.json",
   "opencode-api.json",
+  "opencode-version.json",
   "system-ca.pem",
 ]);
 

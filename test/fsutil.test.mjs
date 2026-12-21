@@ -19,10 +19,11 @@ import { hostname, tmpdir } from "node:os";
 import { dirname, join, relative, win32 } from "node:path";
 import test, { after, before, describe } from "node:test";
 import { fileURLToPath } from "node:url";
-
+import { settingsOverlay } from "../dist/agents/claude/settings-overlay.js";
 import { createSessionOverlay } from "../dist/agents/managed-file.js";
-import { makeOverlayDir } from "../dist/agents/overlays.js";
+import { ensureOverlayKey, makeOverlayDir } from "../dist/agents/overlays.js";
 import {
+  FILE_LOCK_TIMEOUT,
   lockHost,
   machineIdentity,
   pidIsLocal,
@@ -726,6 +727,41 @@ describe("withFileLock", () => {
       assert.equal(existsSync(`${lock}.steal`), false);
     });
 
+    test("a stale lock it cannot remove is not stolen", async () => {
+      // As with another user's lock in a shared tmp (EPERM on unlink): a
+      // steal reported as done would send the waiter straight back round,
+      // spinning past its deadline instead of timing out.
+      const lock = join(dir, "locks", "recheck-unremovable");
+      writeFileSync(lock, staleText);
+      const stole = await stealLock(lock, staleText, () => {
+        // Swapped, after the re-read, for something unlink refuses.
+        rmSync(lock);
+        mkdirSync(join(lock, "inside"), { recursive: true });
+        return true;
+      });
+      assert.equal(stole, false);
+      assert.equal(existsSync(`${lock}.steal`), false, "left its guard behind");
+      rmSync(lock, { recursive: true, force: true });
+    });
+
+    test("withFileLock times out on an unremovable stale lock instead of spinning", {
+      skip: process.platform === "win32" || process.getuid?.() === 0,
+    }, async () => {
+      const lockDir = mkdtempSync(join(dir, "locked-stale-"));
+      const lock = join(lockDir, "stale");
+      writeFileSync(lock, staleText);
+      chmodSync(lockDir, 0o555);
+      try {
+        await assert.rejects(
+          withFileLock(lock, async () => "unreachable", { acquireTimeoutMs: 150, hungMs: 1000 }),
+          (error) => error.code === FILE_LOCK_TIMEOUT,
+        );
+      } finally {
+        chmodSync(lockDir, 0o700);
+        rmSync(lockDir, { recursive: true, force: true });
+      }
+    });
+
     test("writes this process's pid and machine identity into the steal guard", async () => {
       const lock = join(dir, "locks", "recheck-guard-content");
       writeFileSync(lock, staleText);
@@ -1113,6 +1149,87 @@ ${emit("433a5c55736572735c9363928691be98595c6169616e642d94e996a72d834c815b20484f
       assert.equal(icacls.length, 2);
     } finally {
       rmSync(overlayDir, { recursive: true, force: true });
+    }
+  });
+
+  test("ensureOverlayKey and reused settingsOverlay restrict locks, empty key/temp files, and recreated dirs", async () => {
+    writeFileSync(log, "");
+    const cfg = mkdtempSync(join(dir, "acl-overlay-cfg-"));
+    const makeText = (p) => JSON.stringify({ env: { ANTHROPIC_AUTH_TOKEN: "sk-win-test" }, p });
+    try {
+      await withEnv({ AIAND_CONFIG_DIR: cfg }, () =>
+        onWindows(async () => {
+          await ensureOverlayKey();
+          const keyCalls = calls().filter(
+            (c) => c.tool === "icacls" && c.argv.includes("/inheritance:r"),
+          );
+          const locksDir = join(cfg, "locks");
+          const keyFile = join(locksDir, "overlay-key");
+          assert.equal(keyCalls[0]?.argv[0], locksDir);
+          assert.equal(keyCalls[0]?.size, "dir");
+          assert.ok(
+            keyCalls[1]?.argv[0].startsWith(`${keyFile}.`),
+            `expected temp key file under ${keyFile}, got ${keyCalls[1]?.argv[0]}`,
+          );
+          assert.equal(
+            keyCalls[1]?.size,
+            0,
+            "overlay-key temp file restricted before bytes are written",
+          );
+          assert.equal(existsSync(keyFile), true, "overlay-key atomically renamed into place");
+
+          // Launch 1 creates shared dir, launch 2 recreates it after cleanup — icacls MUST re-run.
+          const first = await settingsOverlay(makeText);
+          const sharedDir = dirname(first.file);
+          const firstTemp = calls().find(
+            (c) =>
+              c.tool === "icacls" &&
+              c.argv.includes("/inheritance:r") &&
+              c.argv[0].startsWith(`${first.file}.`),
+          );
+          assert.equal(
+            firstTemp?.size,
+            0,
+            "settings temp file restricted before bytes are written",
+          );
+          await first.leave();
+          assert.equal(existsSync(sharedDir), false);
+
+          const beforeSecond = calls().length;
+          const second = await settingsOverlay(makeText);
+          assert.equal(dirname(second.file), sharedDir);
+          const secondDirGrants = calls()
+            .slice(beforeSecond)
+            .filter(
+              (c) =>
+                c.tool === "icacls" && c.argv.includes("/inheritance:r") && c.argv[0] === sharedDir,
+            );
+          assert.equal(
+            secondDirGrants.length,
+            1,
+            "recreating a cached deterministic dir must re-apply icacls",
+          );
+          await second.leave();
+
+          // Deleting and recreating cfg/locks in the same process must re-apply icacls too.
+          rmSync(locksDir, { recursive: true, force: true });
+          const beforeRecreateLocks = calls().length;
+          await ensureOverlayKey();
+          const recreatedLocksGrants = calls()
+            .slice(beforeRecreateLocks)
+            .filter(
+              (c) =>
+                c.tool === "icacls" && c.argv.includes("/inheritance:r") && c.argv[0] === locksDir,
+            );
+          assert.equal(
+            recreatedLocksGrants.length,
+            1,
+            "recreating a cached locks dir must re-apply icacls",
+          );
+        }),
+      );
+    } finally {
+      rmSync(cfg, { recursive: true, force: true });
     }
   });
 
