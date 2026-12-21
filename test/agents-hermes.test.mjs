@@ -1432,8 +1432,8 @@ describe("hermes adapter: persistent on/off", () => {
     );
     const unrelated = [
       'KEEP="before',
-      "AIAND_HERMES_API_KEY_DECOY=decoy-inside-keep",
-      "ANTHROPIC_API_KEY_DECOY=decoy-inside-keep",
+      "AIAND_HERMES_API_KEY=decoy-inside-keep",
+      "ANTHROPIC_API_KEY=decoy-inside-keep",
       'after"',
     ].join("\r\n");
     const shadowed = [
