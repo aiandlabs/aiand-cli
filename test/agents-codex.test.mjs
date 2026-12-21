@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
@@ -544,6 +545,124 @@ describe("codex on, the profile's own shapes", () => {
 
     assert.equal((await codexAdapter.disable({ loggingOut: "default" })).stripped, false);
     assert.equal(await snapshot.getAddedState("codex"), null);
+  });
+
+  // #255
+  test("codex off still works when config.json is corrupt", async () => {
+    const isolatedConfig = join(process.env.AIAND_CONFIG_DIR, "corrupt-config-off");
+    await withEnv({ AIAND_CONFIG_DIR: isolatedConfig }, async () => {
+      await codexAdapter.enable(enableInput());
+      writeFileSync(join(isolatedConfig, "config.json"), "{ not json");
+      assert.equal((await codexAdapter.disable()).stripped, true);
+      assert.equal(existsSync(profilePath()), false);
+    });
+  });
+
+  // #255
+  test("logging out a non-active profile refuses to strip dotted, inline, duplicate, or non-routable origins", async () => {
+    const cases = [
+      [
+        "[model_providers]",
+        'aiand.base_url = "https://other.example.com/v1"',
+        "",
+        "[model_providers.aiand.auth]",
+        'command = "aiand"',
+        'args = ["key", "export", "--profile", "work", "--for", "https://api.aiand.com"]',
+        "",
+      ].join("\n"),
+      [
+        'model_providers.aiand."base_url" = "https://other.example.com/v1"',
+        "",
+        "[model_providers.aiand.auth]",
+        'command = "aiand"',
+        'args = ["key", "export", "--profile", "work", "--for", "https://api.aiand.com"]',
+        "",
+      ].join("\n"),
+      [
+        "[model_providers]",
+        'aiand = { base_url = "https://other.example.com/v1" }',
+        "",
+        "[model_providers.aiand.auth]",
+        'command = "aiand"',
+        'args = ["key", "export", "--profile", "work", "--for", "https://api.aiand.com"]',
+        "",
+      ].join("\n"),
+      [
+        "[model_providers.aiand]",
+        'base_url = "https://other.example.com/v1"',
+        "",
+        "[model_providers.aiand]",
+        'base_url = "https://api.aiand.com/v1"',
+        "",
+        "[model_providers.aiand.auth]",
+        'command = "aiand"',
+        'args = ["key", "export", "--profile", "work", "--for", "https://api.aiand.com"]',
+        "",
+      ].join("\n"),
+    ];
+    for (const fixture of cases) {
+      seed(fixture);
+      assert.equal(
+        (
+          await codexAdapter.disable({
+            loggingOut: "work",
+            loggingOutOrigin: "https://api.aiand.com",
+          })
+        ).stripped,
+        false,
+      );
+      assert.equal(existsSync(profilePath()), true);
+    }
+    seed(
+      [
+        "[model_providers.aiand.auth]",
+        'command = "aiand"',
+        'args = ["key", "export", "--profile", "work", "--for", "http://other.example.com"]',
+        "",
+      ].join("\n"),
+    );
+    assert.equal(
+      (
+        await codexAdapter.disable({
+          loggingOut: "work",
+          loggingOutOrigin: "http://other.example.com",
+        })
+      ).stripped,
+      false,
+    );
+    assert.equal(existsSync(profilePath()), true);
+  });
+
+  // #255
+  test("logging out a non-active profile refuses to strip a symlinked profile file", {
+    skip: WIN,
+  }, async () => {
+    const target = join(process.env.AIAND_HOME, "elsewhere-codex.toml");
+    writeFileSync(
+      target,
+      [
+        "[model_providers.aiand]",
+        'base_url = "https://api.aiand.com/v1"',
+        "",
+        "[model_providers.aiand.auth]",
+        'command = "aiand"',
+        'args = ["key", "export", "--profile", "work", "--for", "https://api.aiand.com"]',
+        "",
+      ].join("\n"),
+    );
+    mkdirSync(dirname(profilePath()), { recursive: true });
+    symlinkSync(target, profilePath());
+    assert.equal(
+      (
+        await codexAdapter.disable({
+          loggingOut: "work",
+          loggingOutOrigin: "https://api.aiand.com",
+        })
+      ).stripped,
+      false,
+    );
+    assert.equal(existsSync(profilePath()), true);
+    assert.equal(existsSync(target), true);
   });
 
   test("a header with a trailing comment is not written twice", async () => {

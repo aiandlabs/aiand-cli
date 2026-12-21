@@ -20,7 +20,6 @@ import {
   normalizeBaseUrl,
   redactUrl,
   resolveProfile,
-  storedBinding,
   unprovenIssuer,
 } from "../config.js";
 import { SecretLeftError } from "../secrets.js";
@@ -193,6 +192,7 @@ export async function logout(opts: LogoutOptions = {}): Promise<void> {
         );
       }
     }
+    const credOrigin = (await issuerBinding(profile.name, credential))?.api_url;
     // A secret a tier would not give up keeps the sign-in, but the agents
     // below are still stripped of the key before logout reports it.
     let secretLeft: SecretLeftError | null = null;
@@ -202,10 +202,10 @@ export async function logout(opts: LogoutOptions = {}): Promise<void> {
       if (!(error instanceof SecretLeftError)) throw error;
       secretLeft = error;
     }
-    return { credential, revoked, keepRemote, pasted, secretLeft };
+    return { credential, credOrigin, revoked, keepRemote, pasted, secretLeft };
   });
   if (!signedOut) return noCredential();
-  const { credential, revoked, keepRemote, pasted, secretLeft } = signedOut;
+  const { credential, credOrigin, revoked, keepRemote, pasted, secretLeft } = signedOut;
 
   // Strip aiand's writes without holding the refresh lock. disable() checks
   // the marker itself, so it runs even when probe() reads inactive (a marked
@@ -217,8 +217,8 @@ export async function logout(opts: LogoutOptions = {}): Promise<void> {
     for (const adapter of AGENTS) {
       if (adapter.launcherOnly) continue;
       try {
-        await adapter.disable({ loggingOut: profile.name });
-        await forgetWired(adapter.id);
+        const result = await adapter.disable({ loggingOut: profile.name });
+        if (result?.stripped || !(await adapter.probe()).active) await forgetWired(adapter.id);
       } catch (error) {
         err(
           style.dim(
@@ -235,7 +235,6 @@ export async function logout(opts: LogoutOptions = {}): Promise<void> {
     const candidates = new Map(
       (await wiredFor(profile.name)).map(({ agent, apiUrl }) => [agent, apiUrl]),
     );
-    const credOrigin = storedBinding(credential)?.api_url;
     let leftInPlace = candidates.size === 0;
     const envKey = process.env.AIAND_API_KEY?.trim();
     let keyUnique =
@@ -261,7 +260,7 @@ export async function logout(opts: LogoutOptions = {}): Promise<void> {
       const wiredOrigin = candidates.get(adapter.id);
       if (wiredOrigin === undefined) continue;
       if (
-        credOrigin !== undefined &&
+        credOrigin === undefined ||
         normalizeBaseUrl(wiredOrigin) !== normalizeBaseUrl(credOrigin)
       ) {
         leftInPlace = true;

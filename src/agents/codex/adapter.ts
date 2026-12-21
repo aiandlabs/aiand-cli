@@ -1,4 +1,4 @@
-import { unlink } from "node:fs/promises";
+import { lstat, unlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Model } from "../../api/models.js";
@@ -42,6 +42,7 @@ import {
   foldDottedKeys,
   logicalLines,
   originalHeader,
+  providerBaseUrls,
   readKeys,
   renderInline,
   renderTable,
@@ -466,41 +467,54 @@ async function enable(input: EnableInput): Promise<EnableResult> {
   };
 }
 
-function matchesLoggingOutOrigin(pin: AuthPin, base: unknown, expected: string): boolean {
+function matchesLoggingOutOrigin(
+  pin: AuthPin,
+  sections: TomlSection[],
+  keys: Record<string, Record<string, unknown>>,
+  expected: string,
+): boolean {
+  if (!isRoutableBaseUrl(expected)) return false;
   const want = normalizeBaseUrl(expected);
+  if (pin.origin !== null && !isRoutableBaseUrl(pin.origin)) return false;
   const pinOrigin = pin.origin !== null ? normalizeBaseUrl(pin.origin) : null;
-  const baseOrigin = isRoutableBaseUrl(base)
-    ? normalizeBaseUrl(String(base).replace(/\/v1\/*$/, ""))
-    : null;
-  if (base !== undefined && baseOrigin === null) return false;
-  if (pinOrigin === null && baseOrigin === null) return false;
-  return (pinOrigin === null || pinOrigin === want) && (baseOrigin === null || baseOrigin === want);
+  const bases = providerBaseUrls(sections, keys, PROVIDER_ID);
+  if (bases === null) return false;
+  for (const base of bases) {
+    if (!isRoutableBaseUrl(base)) return false;
+    if (normalizeBaseUrl(String(base).replace(/\/v1\/*$/, "")) !== want) return false;
+  }
+  if (pinOrigin === null && bases.length === 0) return false;
+  return pinOrigin === null || pinOrigin === want;
 }
 
 async function disable(input: DisableInput = {}): Promise<DisableResult> {
   const added = await getAddedState<CodexRecord>(CODEX_ID);
   const currentPath = currentProfilePath();
-  const path = added?.path ?? currentPath;
-  const activeProfile = loadConfig().profile;
-  if (
-    input.loggingOut &&
-    input.loggingOut !== activeProfile &&
-    resolve(path) !== resolve(currentPath)
-  ) {
-    return { stripped: false };
+  const recordedPath = typeof added?.path === "string" && added.path ? added.path : undefined;
+  const path = recordedPath ?? currentPath;
+  const activeProfile = input.loggingOut ? loadConfig().profile : undefined;
+  const nonActiveLogout = input.loggingOut !== undefined && input.loggingOut !== activeProfile;
+  if (nonActiveLogout) {
+    if (added?.path !== undefined && recordedPath === undefined) return { stripped: false };
+    if (resolve(path) !== resolve(currentPath)) return { stripped: false };
+    const link = await lstat(path).then(
+      (s) => s.isSymbolicLink(),
+      () => false,
+    );
+    if (link) return { stripped: false };
   }
   const { sections } = await readProfile(path);
   const keys = readKeys(sections);
   const pin = authPin(keys);
   if (!pin) {
-    if (!input.loggingOut || input.loggingOut === activeProfile) await clearAddedState(CODEX_ID);
+    if (!nonActiveLogout) await clearAddedState(CODEX_ID);
     return { stripped: false };
   }
   if (input.loggingOut) {
     if ((pin.profile ?? activeProfile) !== input.loggingOut) return { stripped: false };
     if (
       input.loggingOutOrigin !== undefined &&
-      !matchesLoggingOutOrigin(pin, keys[PROVIDER_TABLE]?.base_url, input.loggingOutOrigin)
+      !matchesLoggingOutOrigin(pin, sections, keys, input.loggingOutOrigin)
     )
       return { stripped: false };
   }

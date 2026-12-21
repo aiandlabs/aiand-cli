@@ -304,6 +304,55 @@ describe("logout strips only the logged-out profile's baked key", () => {
     }
   });
 
+  // #255
+  test("logout --profile keeps Codex wiring when an unbound non-active credential has an unproven issuer", async () => {
+    const box = sandbox("aiand-wired-logout-unbound-");
+    try {
+      // Untrusted config_id (no matching marker) with an unbound credential.
+      writeFileSync(
+        box.cfg("config.json"),
+        `${JSON.stringify({ profile: "default", profiles: { default: {}, other: {} }, config_id: "0".repeat(32) })}\n`,
+      );
+      box.writeCredential("default", "sk-default", PROD);
+      box.writeCredential("other", "sk-other");
+      box.wireCodex("other");
+      box.recordWired(PROD, "other", "codex");
+
+      const r = await runCli(["logout", "--profile", "other"], { env: box.env });
+
+      assert.equal(r.code, 0, r.stderr);
+      assert.match(r.stderr, /not the active profile.*left in place/);
+      assert.equal(existsSync(box.codex), true);
+      assert.equal(box.wired().codex.profile, "other");
+    } finally {
+      rmSync(box.dir, { recursive: true, force: true });
+    }
+  });
+
+  // #255
+  test("logging out the active profile keeps wired.json for a Codex profile pinned to another profile", async () => {
+    const box = sandbox("aiand-wired-logout-active-pinned-");
+    try {
+      box.writeConfig({ default: {}, other: {} });
+      box.writeCredential("default", "sk-default", PROD);
+      box.writeCredential("other", "sk-other", PROD);
+      box.wireCodex("other");
+      box.recordWired(PROD, "other", "codex");
+
+      const first = await runCli(["logout"], { env: box.env });
+      assert.equal(first.code, 0, first.stderr);
+      assert.equal(existsSync(box.codex), true);
+      assert.equal(box.wired().codex?.profile, "other");
+
+      const second = await runCli(["logout", "--profile", "other"], { env: box.env });
+      assert.equal(second.code, 0, second.stderr);
+      assert.equal(existsSync(box.codex), false);
+      assert.equal(box.wired().codex, undefined);
+    } finally {
+      rmSync(box.dir, { recursive: true, force: true });
+    }
+  });
+
   test("logout --profile keeps wiring that could belong to the active profile", async () => {
     const box = sandbox("aiand-wired-logout-shared-");
     try {

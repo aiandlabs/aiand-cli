@@ -196,3 +196,37 @@ export function readKeys(sections: TomlSection[]): Record<string, Record<string,
   }
   return keys;
 }
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** Collect every `base_url` defined for `provider` across table and dotted forms; null on ambiguous/inline definitions. */
+export function providerBaseUrls(
+  sections: TomlSection[],
+  keys: Record<string, Record<string, unknown>>,
+  provider: string,
+): unknown[] | null {
+  const providerTable = `model_providers.${provider}`;
+  const authTable = `${providerTable}.auth`;
+  if (sections.filter((s) => s.name === providerTable).length > 1) return null;
+  if (sections.filter((s) => s.name === authTable).length > 1) return null;
+  if (sections.filter((s) => s.name === "model_providers").length > 1) return null;
+  const bases: unknown[] = [];
+  const direct = keys[providerTable];
+  if (direct) {
+    if ("auth" in direct) return null;
+    if ("base_url" in direct) bases.push(direct.base_url);
+  }
+  const inspectContainer = (container: unknown): boolean => {
+    if (container === undefined) return true;
+    if (!isRecord(container)) return false;
+    if (!(provider in container)) return true;
+    const entry = container[provider];
+    if (!isRecord(entry) || "auth" in entry) return false;
+    if ("base_url" in entry) bases.push(entry.base_url);
+    return true;
+  };
+  if (!inspectContainer(keys.model_providers)) return null;
+  if (!inspectContainer(keys[""]?.model_providers)) return null;
+  return bases;
+}
