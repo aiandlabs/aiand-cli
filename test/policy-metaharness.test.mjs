@@ -287,7 +287,7 @@ function expectedLauncherArgs(agentId, passthrough) {
     case "claude":
       return ["--settings", "<claude-settings>", ...passthrough];
     case "opencode":
-      return passthrough;
+      return ["--standalone", ...passthrough];
     case "codex": {
       const authArgs = [
         join(ROOT, "dist", "index.js"),
@@ -383,7 +383,7 @@ for (const agentId of SUPPORTED_AGENTS) {
         (invocation) =>
           (invocation.route === "wired" || invocation.route === "launcher") &&
           !(
-            invocation.agentId === "codex" &&
+            (invocation.agentId === "codex" || invocation.agentId === "opencode") &&
             invocation.route === "launcher" &&
             invocation.args.length === 1 &&
             invocation.args[0] === "--version"

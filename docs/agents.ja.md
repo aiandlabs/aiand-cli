@@ -30,7 +30,7 @@
 - 接続済みエージェントの起動前に、aiand は設定内の全モデルスロットとピッカー一覧を組織の許可カタログおよび管理ポリシーと照合します。ピッカーのみのドリフトは自動で整理され、ブロック中のスロットがある場合は確認メニューで一時停止するため、アクティブモデルが暗黙に切り替わることはありません。全エージェントの一括同期は `aiand sync` を使用します。詳細は [モデル・ポリシー・設定ドリフト](models-and-policy.ja.md) を参照してください。
 - API キーがローテーションされると、aiand が接続済みのエージェントを更新します。そのため、もう一度 `on` を実行しなくても使い続けられます。更新するのは、キーと同じ API エンドポイントに接続されているエージェントのうち、置き換えられたキーをまだ保持しているものだけです。別のエンドポイントに接続されているエージェント(接続先を aiand が判断できないものを含む)は元のキーのままで、aiand はそのエージェントを移すための `aiand --profile <name> <agent> on` コマンドを表示します。
 
-エージェントの CLI は、各ベンダーのものです。インストールコマンドとドキュメントは次のとおりです。[OpenCode](https://opencode.ai)、[Claude Code](https://code.claude.com/docs)、[Codex](https://developers.openai.com/codex/cli)、[Pi](https://pi.dev)、[Oh My Pi](https://omp.sh)、[GitHub Copilot CLI](https://docs.github.com/en/copilot/get-started/cli-quickstart)、[GitHub Copilot アプリ](https://github.com/features/ai/github-app)、[Hermes Agent](https://hermes-agent.nousresearch.com/docs/)(Nous Research)、[Jouzu](https://github.com/shisa-ai/jouzu)(Shisa AI)、[Sakana Code](https://sakana.ai/code/)。
+エージェントの CLI は、各ベンダーのものです。インストールコマンドとドキュメントは次のとおりです。[OpenCode](https://opencode.ai)(ターミナル版の `opencode` と OpenCode Desktop)、[Claude Code](https://code.claude.com/docs)、[Codex](https://developers.openai.com/codex/cli)、[Pi](https://pi.dev)、[Oh My Pi](https://omp.sh)、[GitHub Copilot CLI](https://docs.github.com/en/copilot/get-started/cli-quickstart)、[GitHub Copilot アプリ](https://github.com/features/ai/github-app)、[Hermes Agent](https://hermes-agent.nousresearch.com/docs/)(Nous Research)、[Jouzu](https://github.com/shisa-ai/jouzu)(Shisa AI)、[Sakana Code](https://sakana.ai/code/)。
 
 ## OpenCode
 
@@ -42,7 +42,7 @@ aiand opencode off       # aiand が追加した内容だけを削除する
 aiand run-agent opencode # または: 1 回のセッションだけ ai& を使い、何も変更しない
 ```
 
-`on` は、ライブのカタログにあるモデルとともに、`aiand` プロバイダーを `~/.config/opencode/opencode.json` に追加します。以降は、通常の `opencode` でも ai& が使われます。ほかのプロバイダーやご自身の編集はそのまま残ります。すでにモデルを選んでいる場合は、そのモデルが維持されます。切り替えるには `--model <id>` を指定し、OpenCode 自身の既定のモデルを使い続けるには `--model native` を指定します。OpenCode がタイトルや要約に使う `small_model` にも同じ ai& のモデルが設定されるため、OpenCode がほかのモデルを選ぶことはありません。ご自身の `small_model` は `off` で元に戻ります。`aiand opencode` は、その実行に限って、引き続き ai& のモデルで開きます。
+`on` は、ライブのカタログにあるモデルとともに、`aiand` プロバイダーを `~/.config/opencode/opencode.json`(`XDG_CONFIG_HOME` に絶対パスが設定されている場合は `$XDG_CONFIG_HOME/opencode/opencode.json`。相対パスは無視されます)に追加します。以降は、通常の `opencode` でも ai& が使われます。ほかのプロバイダーやご自身の編集はそのまま残ります。すでにモデルを選んでいる場合は、そのモデルが維持されます。切り替えるには `--model <id>` を指定し、OpenCode 自身の既定のモデルを使い続けるには `--model native` を指定します。OpenCode がタイトルや要約に使う `small_model` にも同じ ai& のモデルが設定されるため、OpenCode がほかのモデルを選ぶことはありません。ご自身の `small_model` は `off` で元に戻ります。`aiand opencode` は、その実行に限って、引き続き ai& のモデルで開きます。
 
 リポジトリのプロジェクト設定は、プロバイダーの接続先を上書きできます。これには、恒久的な接続設定が書き込んだ ai& セッションキーを OpenCode が送信するエンドポイントも含まれます。そのため `on` は、現在のリポジトリのプロジェクト設定に `provider.aiand.options.baseURL` がある場合、処理を拒否します。対象は `opencode.json`、`opencode.jsonc`、`.opencode/opencode.json`、`.opencode/opencode.jsonc` の 4 か所で、カレントディレクトリから最も近い Git ルートまで確認します。スナップショットの作成やユーザー設定の変更を行う前に拒否します。恒久的な接続設定の前に上書きを削除するか、そのプロジェクトのエンドポイントにセッションキーを送ってもよいと信頼できる場合に限り、`aiand opencode on --force` を指定してください。
 
@@ -59,6 +59,19 @@ aiand run-agent opencode # または: 1 回のセッションだけ ai& を使�
 `status` は、設定ファイルの `provider.aiand.options.baseURL` と、`on` が記録した URL を比較します。別の URL に編集されている場合、人間向けの出力には状態として `changed outside aiand` と実際の接続先が表示されます。安全に表示するため、接続先の URL から資格情報、クエリ文字列、フラグメントは取り除かれます。`aiand opencode on` を実行すると、aiand が書き込んだ接続先を復元できます。`--json` では、`state: "changed"` と、同じく秘匿化した接続先を示す `baseUrl` が返ります。
 
 `off` は、aiand が書き込んだ内容だけを削除します。設定が望ましくない状態になった場合は、`aiand restore opencode --force` で、aiand が最初に変更する前のファイルにそのまま戻せます。
+
+aiand は以前、`XDG_CONFIG_HOME` に関係なく `~/.config/opencode/opencode.json` に書き込んでいました。`XDG_CONFIG_HOME` が別の場所を指している場合、`on` と `off` は、その古いファイルに aiand が残した `aiand` プロバイダー(キーを含む)を削除します。ファイルのほかの内容とパーミッションはそのまま残ります。
+
+OpenCode には、ターミナル版の `opencode` と OpenCode Desktop があり、どちらも同じ `opencode.json` を読みます。各コマンドが影響する範囲は次のとおりです。
+
+| コマンド | ターミナル版 `opencode` | OpenCode Desktop |
+| --- | --- | --- |
+| `aiand opencode on` / `off` | 反映される | 反映される。開いているウィンドウにも数秒以内に反映 |
+| `aiand opencode status` | 共有の設定と、それぞれのインストール場所を表示 | 同左 |
+| `aiand opencode`、`aiand code` | 起動する | アプリは起動しない。アプリだけがインストールされている場合は、設定を書き込み、アプリを開くよう案内する |
+| `aiand run-agent opencode` | 1 回のセッション | 影響なし |
+
+OpenCode 2.x(`@opencode/cli`)と Desktop は、1 つのバックグラウンドサービスを共有します。`aiand run-agent opencode` と、1 回の実行のためにモデルを渡すときの `aiand opencode` は、その実行だけに設定を渡します。共有サービスはこの設定を読まないため、aiand は `--standalone` を付けて、その実行専用のサーバーを使わせます。このフラグを受け付けない OpenCode 1.x(`opencode-ai`)の場合だけフラグを付けません。どちらがインストールされているかは、`opencode` の実行ファイルごとに 1 回だけ確認します。OpenCode の環境にある `AIAND_API_KEY`(Desktop が読み込むシェルのプロファイルを含む)は、`on` が書き込んだキーより優先して使われます。
 
 `aiand run-agent opencode` は、各モデルが公開している推論レベルをセッションに書き込みます。`meta/muse-spark-open` では low、medium、high、xhigh が使えます。`aiand opencode on` は、同じレベルをすでにゲートウェイからコピーしています。
 
