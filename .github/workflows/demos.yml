@@ -45,8 +45,23 @@ jobs:
       - name: Render
         env:
           SCENES: ${{ inputs.scenes }}
-        # SCENES is split into scene ids on purpose; render.mjs rejects unknown ones.
-        run: node scripts/demo/render.mjs $SCENES --jobs 3
+        run: |
+          set -euo pipefail
+          args=()
+          if [ -n "${SCENES:-}" ]; then
+            if [[ "$SCENES" =~ [^a-z0-9\ ] ]]; then
+              echo "::error::Invalid scenes input: expected space-separated scene ids"
+              exit 1
+            fi
+            IFS=' ' read -r -a args <<< "$SCENES"
+            for id in "${args[@]}"; do
+              if [[ ! "$id" =~ ^s[0-9]+$ ]]; then
+                echo "::error::Invalid scene id"
+                exit 1
+              fi
+            done
+          fi
+          node scripts/demo/render.mjs --jobs 3 -- ${args[@]+"${args[@]}"}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: demo-media

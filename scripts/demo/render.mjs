@@ -72,7 +72,11 @@ function renderInContainer(jobs) {
   mkdirSync(join(ROOT, OUT_DIR), { recursive: true });
   const failed = [];
   for (const job of jobs) {
-    const [sceneId, lang] = job.split(".");
+    const match = /^(s[0-9]+)\.([a-z]+)$/.exec(job);
+    if (!match || !SCENES[match[1]] || !LANGS.includes(match[2])) {
+      throw new Error(`Invalid container job "${job}"`);
+    }
+    const [, sceneId, lang] = match;
     // Each scene starts from a clean /home/demo and no managed policy.
     rmSync("/etc/aiand/policy.json", { force: true });
     process.stderr.write(`\n== ${job}\n`);
@@ -123,8 +127,17 @@ function renderBatch(image, batch) {
     pack.stdout.pipe(container.stdin);
     container.stdout.pipe(unpack.stdin);
     let failed = null;
+    const recordFailure = (error) => {
+      if (!failed) failed = error;
+    };
+    pack.on("error", recordFailure);
+    container.on("error", recordFailure);
+    unpack.on("error", recordFailure);
+    pack.on("close", (code) => {
+      if (code !== 0) recordFailure(new Error(`packing inputs exited ${code}`));
+    });
     container.on("close", (code) => {
-      if (code !== 0) failed = new Error(`render of ${batch.join(", ")} exited ${code}`);
+      if (code !== 0) recordFailure(new Error(`render of ${batch.join(", ")} exited ${code}`));
     });
     unpack.on("close", (code) => {
       if (failed) reject(failed);
@@ -169,6 +182,9 @@ async function main() {
   }
   const scenes = positionals.length > 0 ? positionals : Object.keys(SCENES);
   for (const id of scenes) if (!SCENES[id]) throw new Error(`Unknown scene "${id}"`);
+  if (values.lang !== "all" && !LANGS.includes(values.lang)) {
+    throw new Error(`Unknown language "${values.lang}" (expected all, ${LANGS.join(", ")})`);
+  }
   const langs = values.lang === "all" ? LANGS : [values.lang];
   const jobs = scenes.flatMap((id) => langs.map((lang) => `${id}.${lang}`));
 
@@ -178,7 +194,11 @@ async function main() {
     image = IMAGE;
   }
   rmSync(join(ROOT, OUT_DIR), { recursive: true, force: true });
-  const width = Math.max(1, Math.min(Number(values.jobs) || 1, jobs.length));
+  const parsedJobs = Number(values.jobs);
+  if (!Number.isInteger(parsedJobs) || parsedJobs < 1 || parsedJobs > 8) {
+    throw new Error(`Invalid --jobs value "${values.jobs}" (expected 1..8)`);
+  }
+  const width = Math.max(1, Math.min(parsedJobs, jobs.length));
   const batches = Array.from({ length: width }, (_, i) => jobs.filter((_, j) => j % width === i));
   const results = await Promise.allSettled(batches.map((batch) => renderBatch(image, batch)));
   const errors = results.filter((r) => r.status === "rejected").map((r) => r.reason.message);

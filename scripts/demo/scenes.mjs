@@ -250,6 +250,6 @@ export function writeManagedPolicy({ container, sandboxDir, contents }) {
     return {};
   }
   const file = join(sandboxDir, "policy.json");
-  writeFileSync(file, contents, { mode: 0o644 });
+  writeFileSync(file, contents, { mode: 0o600 });
   return { AIAND_DEMO_POLICY_FILE: file };
 }
