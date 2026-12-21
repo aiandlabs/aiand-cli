@@ -3,7 +3,15 @@
 // matcher. The schema is undocumented and reverse-engineered upstream, so
 // every assertion here pins the exact columns ai& writes.
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { delimiter, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { beforeEach, describe } from "node:test";
@@ -38,7 +46,19 @@ withTestEnv("aiand-copilot-app-test-", (dir) => {
 const { copilotAppAdapter, copilotDataDbPath, copilotAppProcessSpec, copilotAppProcessMatches } =
   await import("../dist/agents/copilot-app/adapter.js");
 const { resetOwnerRestriction } = await import("../dist/fsutil.js");
-const { hardenCopilotDbPermissions } = await import("../dist/agents/copilot-app/sqlite.js");
+const {
+  cleanPickerText,
+  copilotAppModels,
+  copilotModelInsert,
+  execCopilotSql,
+  hardenCopilotDbPermissions,
+  isCopilotProviderId,
+  newCopilotProviderId,
+  queryCopilotSql,
+  readCopilotAppModels,
+  replaceCopilotAppModels,
+  sqlString,
+} = await import("../dist/agents/copilot-app/sqlite.js");
 const { buildComplianceContext, inspectAgentCompliance } = await import(
   "../dist/agents/compliance.js"
 );
@@ -944,6 +964,186 @@ describe("copilot-app adapter", () => {
     assert.equal(off.stripped, true);
     assert.equal(rows(`SELECT * FROM model_providers WHERE id = '${providerId}'`).length, 0);
     assert.equal(readFileSync(dbPath()).includes("sk-enable-1"), false);
+  });
+
+  test("isCopilotProviderId enforces strict aiand-<uuid> format and gates picker operations", async () => {
+    const valid = newCopilotProviderId();
+    assert.equal(isCopilotProviderId(valid), true);
+    assert.equal(isCopilotProviderId(valid.toUpperCase().replace("AIAND-", "aiand-")), true);
+    for (const bad of [
+      null,
+      undefined,
+      123,
+      "",
+      "aiand-",
+      "aiand-custom",
+      "aiand-one",
+      `${valid}\0`,
+      `${valid}\n.shell echo pwned`,
+      `${valid}' OR 1=1 --`,
+      `${valid}/model`,
+      `aiand-\x1b[31m${valid.slice(6)}`,
+    ]) {
+      assert.equal(isCopilotProviderId(bad), false, `must reject ${JSON.stringify(bad)}`);
+    }
+
+    createAppDb();
+    seedUserCreatedPrefixProvider();
+    mkdirSync(join(process.env.AIAND_CONFIG_DIR, "snapshots", "copilot-app"), { recursive: true });
+    for (const tampered of ["aiand-", "aiand-custom", "aiand-x'\n.shell echo pwned"]) {
+      writeFileSync(addedStatePath(), JSON.stringify({ providerId: tampered }));
+      const before = readFileSync(dbPath());
+      assert.equal(await copilotAppAdapter.inspectPicker(CATALOG), undefined, tampered);
+      assert.deepEqual(await copilotAppAdapter.refreshModels({ catalog: CATALOG }), [], tampered);
+      assert.equal(readFileSync(dbPath()).equals(before), true, tampered);
+    }
+
+    await assert.rejects(
+      readCopilotAppModels(dbPath(), "aiand-"),
+      /Invalid Copilot app provider id/,
+    );
+    await assert.rejects(
+      replaceCopilotAppModels(dbPath(), "aiand-custom", copilotAppModels(CATALOG)),
+      /Invalid Copilot app provider id/,
+    );
+  });
+
+  test("cleanPickerText strips smuggled invisible chars inside escapes, non-chars, and bounds length", async () => {
+    assert.equal(cleanPickerText("bad\x1b\u200b[31m/model"), "bad/model");
+    assert.equal(cleanPickerText("bad\x1b[\u200b31m/model"), "bad/model");
+    assert.equal(cleanPickerText("bad\x1b\0[31m/model"), "bad/model");
+    assert.equal(cleanPickerText("bad\x1b\u{E0000}[31m/model"), "bad/model");
+    assert.equal(cleanPickerText("\x1b\u200b]0;sudo me\x07"), "");
+    assert.equal(cleanPickerText("  a\u00a0\u3000b\ufdd0\ufffe\uffff  "), "a b");
+    const capped = cleanPickerText("🚀".repeat(600));
+    assert.equal(Array.from(capped).length, 512);
+    assert.equal(capped.endsWith("…"), true);
+    assert.equal(/\p{Cs}/u.test(capped), false, "truncation must not split surrogate pairs");
+
+    createAppDb();
+    await copilotAppAdapter.enable(enableInput());
+    const providerId = ownedProviderId();
+    const db = new DatabaseSync(dbPath());
+    db.prepare(
+      "INSERT INTO provider_models (id, provider_id, model_id, wire_model, display_name) VALUES (?, ?, ?, ?, ?)",
+    ).run("pm-invisible", providerId, "\x1b[31m\u202e\u200b", "x", "Invisible");
+    db.prepare(
+      "INSERT INTO provider_models (id, provider_id, model_id, wire_model, display_name) VALUES (?, ?, ?, ?, ?)",
+    ).run("pm-smuggled", providerId, "bad\x1b\u200b[31m/model", "x", "Smuggled");
+    db.close();
+
+    const inspection = await copilotAppAdapter.inspectPicker(CATALOG);
+    assert.equal(inspection?.stale, true);
+    assert.deepEqual(inspection?.disallowedModels, ["bad/model"]);
+  });
+
+  test("copilotModelInsert, copilotAppModels, and sqlString reject NUL/injection and sanitize catalog", async () => {
+    const providerId = newCopilotProviderId();
+    assert.throws(() => sqlString("a\0b"), /NUL/);
+    const multiline = "line1\n.shell echo NO\r\n'quoted'";
+    const encoded = sqlString(multiline);
+    assert.equal(/[\r\n]/.test(encoded), false, "multiline SQL literal must stay single-line");
+    assert.match(encoded, /^CAST\(X'[0-9a-f]+' AS TEXT\)$/);
+
+    createAppDb();
+    await copilotAppAdapter.enable(enableInput());
+    const ownedId = ownedProviderId();
+    await assert.rejects(execCopilotSql(dbPath(), ["SELECT 'a\0b';"]), /NUL/);
+    await assert.rejects(
+      execCopilotSql(dbPath(), [
+        { sql: "DELETE FROM provider_models WHERE provider_id = ?;", params: ["a\0b"] },
+      ]),
+      /NUL/,
+    );
+    await assert.rejects(queryCopilotSql(dbPath(), { sql: "SELECT ?;", params: ["a\0b"] }), /NUL/);
+    const roundTrip = await queryCopilotSql(dbPath(), `SELECT ${encoded} AS value;`);
+    assert.equal(roundTrip[0]?.value, multiline);
+
+    assert.throws(
+      () =>
+        copilotModelInsert("aiand-", {
+          id: "ok/model",
+          name: "Ok",
+          maxPromptTokens: 1000,
+          maxOutputTokens: 100,
+          reasoningEfforts: "[]",
+        }),
+      /Invalid Copilot app provider id/,
+    );
+    assert.throws(
+      () =>
+        copilotModelInsert(providerId, {
+          id: "bad\0/model",
+          name: "Bad",
+          maxPromptTokens: 1000,
+          maxOutputTokens: 100,
+          reasoningEfforts: "[]",
+        }),
+      /Invalid Copilot app model id/,
+    );
+    assert.throws(
+      () =>
+        copilotModelInsert(providerId, {
+          id: "ok/model",
+          name: "Bad\0Name",
+          maxPromptTokens: 1000,
+          maxOutputTokens: 100,
+          reasoningEfforts: "[]",
+        }),
+      /NUL/,
+    );
+
+    const insert = copilotModelInsert(ownedId, {
+      id: "ok/model",
+      name: "Clean\x1b[31m\u202e Name",
+      maxPromptTokens: 1000,
+      maxOutputTokens: 100,
+      reasoningEfforts: '["low"]',
+    });
+    assert.equal(typeof insert, "object");
+    assert.equal(insert.params[4], "Clean Name");
+
+    const filtered = copilotAppModels([
+      catalogModel("bad\0/model"),
+      catalogModel("bad\u{E0000}/model"),
+      catalogModel("ok/model", {
+        name: "Display\x1b[31m\u200b Name",
+        reasoning_efforts: ["low", "bad\x1b[31m", "high"],
+        context_window: Number.NaN,
+        max_output_tokens: Number.POSITIVE_INFINITY,
+      }),
+      catalogModel("ok/model", { name: "Duplicate" }),
+    ]);
+    assert.deepEqual(filtered, [
+      {
+        id: "ok/model",
+        name: "Display Name",
+        maxPromptTokens: 0,
+        maxOutputTokens: null,
+        reasoningEfforts: '["low","high"]',
+      },
+    ]);
+  });
+
+  test("replaceCopilotAppModels rejects symlinked SQLite WAL sidecar without touching target", {
+    skip:
+      process.platform === "win32" && "symlink creation requires elevated privileges on Windows",
+  }, async () => {
+    createAppDb();
+    await copilotAppAdapter.enable(enableInput());
+    const providerId = ownedProviderId();
+    const target = join(process.env.AIAND_HOME, "wal-target.txt");
+    writeFileSync(target, "untouched-secret");
+    symlinkSync(target, `${dbPath()}-wal`);
+    try {
+      await assert.rejects(
+        replaceCopilotAppModels(dbPath(), providerId, copilotAppModels(CATALOG)),
+        /sidecar is not a regular file/,
+      );
+      assert.equal(readFileSync(target, "utf8"), "untouched-secret");
+    } finally {
+      rmSync(`${dbPath()}-wal`, { force: true });
+    }
   });
 });
 

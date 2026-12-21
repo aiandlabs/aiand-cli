@@ -259,7 +259,8 @@ function rowLooksOurs(
   recordedId: string | undefined,
 ): boolean {
   if (String(row.id) === recordedId) return true;
-  if (recordedId !== undefined || row.name !== COPILOT_APP_PROVIDER_NAME) return false;
+  const unclaimed = recordedId === undefined && isCopilotProviderId(row.id);
+  if (!unclaimed || row.name !== COPILOT_APP_PROVIDER_NAME) return false;
   try {
     return rowShapeMatchesOurs(row);
   } catch {
@@ -365,10 +366,10 @@ async function inspectPicker(
     // still require every stored value to pass validation.
     const inspection = await ownedPickerInspection(allowedCatalog, false);
     if (!inspection) return undefined;
-    return {
-      disallowedModels: inspection.disallowedModels.map(cleanPickerText),
-      stale: inspection.stale,
-    };
+    const disallowedModels = [
+      ...new Set(inspection.disallowedModels.map(cleanPickerText).filter(Boolean)),
+    ];
+    return { disallowedModels, stale: inspection.stale };
   } catch {
     // Unreadable or malformed owned state is unknown, never a safe picker prune.
     return undefined;
