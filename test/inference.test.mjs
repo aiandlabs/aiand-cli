@@ -219,6 +219,13 @@ describe("SSE reading", () => {
     }
   });
 
+  test("cuts off an unfinished line over 1 MiB ending in CR when the stream ends without LF", async () => {
+    await assert.rejects(collect([`${"x".repeat(cap)}\r`]), {
+      status: 502,
+      message: /over 1 MiB/,
+    });
+  });
+
   test("keeps a completed answer when a line over the cap follows [DONE]", async () => {
     const metrics = 'data: {"cost":0.25,"currency":"usd","inference_ms":42}';
     for (const line of [metrics, frame("ignored"), ": keep-alive", "event: metrics"]) {

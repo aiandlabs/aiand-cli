@@ -302,6 +302,9 @@ async function* parseSse(response: Response, meta: ChatMeta): AsyncGenerator<Str
       }
       // A local read deadline is gateway failure, not a caller's Ctrl-C.
       if (result === null) {
+        // A trailing CR held at cap+1 only waits for an immediate LF; if no
+        // byte arrives before the deadline, it was content past the cap.
+        if (buffer.length > SSE_LINE_MAX_CHARS && stopAfterOverLongLine(doneAt, response)) return;
         if (doneAt !== undefined) return;
         throw gatewayNotJsonError(
           response,
@@ -309,6 +312,8 @@ async function* parseSse(response: Response, meta: ChatMeta): AsyncGenerator<Str
         );
       }
       if (result.done) {
+        buffer += decoder.decode();
+        if (buffer.length > SSE_LINE_MAX_CHARS && stopAfterOverLongLine(doneAt, response)) return;
         if (doneAt !== undefined) return;
         throw gatewayNotJsonError(response, "server-sent event stream ended before [DONE]");
       }
