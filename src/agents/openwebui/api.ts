@@ -60,7 +60,7 @@ export function normalizeInstanceUrl(raw: string): string {
     parsed = new URL(value);
   } catch {
     throw new CliError("OPENWEBUI_URL must be an absolute URL.", {
-      hint: `For example ${DEFAULT_OPENWEBUI_URL} or https://chat.example.com.`,
+      hint: `For example ${DEFAULT_OPENWEBUI_URL} or https://chat.example.`,
     });
   }
   if (parsed.username !== "" || parsed.password !== "") {
@@ -72,7 +72,7 @@ export function normalizeInstanceUrl(raw: string): string {
     throw new CliError(
       `OPENWEBUI_URL must not have a query or fragment (got ${displayUrl(value)}?…).`,
       {
-        hint: "Use the address you open Open WebUI at, e.g. https://chat.example.com.",
+        hint: "Use the address you open Open WebUI at, e.g. https://chat.example.",
       },
     );
   }

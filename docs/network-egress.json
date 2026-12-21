@@ -174,6 +174,19 @@
         "en": "Sakana Code connects to aiand on a temporary port on 127.0.0.1. Only aiand sends the ai& key to the gateway. The port closes on exit. Background updates are off during the session.",
         "ja": "Sakana Code は 127.0.0.1 の一時ポートで aiand に接続します。ai& のキーをゲートウェイに送るのは aiand だけです。ポートは終了時に閉じます。セッション中はバックグラウンド更新が無効です。"
       }
+    },
+    {
+      "id": "openwebui",
+      "name": {
+        "en": "Open WebUI",
+        "ja": "Open WebUI"
+      },
+      "agent": true,
+      "version": null,
+      "note": {
+        "en": "aiand wires an Open WebUI instance you already run through its admin API (`OPENWEBUI_URL`, default `http://localhost:3000`). That instance dials the ai& gateway (`api.aiand.com`) directly for models and chats; Open WebUI's own server-side traffic depends on how you host and configure it.",
+        "ja": "aiand は、すでに稼働している Open WebUI インスタンスを管理 API（`OPENWEBUI_URL`、既定は `http://localhost:3000`）経由で接続設定します。モデル一覧の取得やチャットでは、そのインスタンスが ai& gateway（`api.aiand.com`）へ直接接続します。Open WebUI 自身のサーバー側通信は運用環境と設定に依存します。"
+      }
     }
   ],
   "hosts": [
@@ -1734,6 +1747,30 @@
       "disable": {
         "en": "Only needed to install or update Sakana Code.",
         "ja": "Sakana Code のインストールまたは更新時のみ必要です。"
+      }
+    },
+    {
+      "host": "docs.openwebui.com",
+      "component": "links",
+      "required": false,
+      "contact": "code",
+      "purpose": {
+        "en": "Open WebUI's quick-start documentation, named in its install hint.",
+        "ja": "インストールの案内に記載する Open WebUI のクイックスタートドキュメント。"
+      },
+      "disable": {
+        "en": "Not needed by the CLI; block it if people should not open the page.",
+        "ja": "CLI には不要です。利用者にページを開かせない場合はブロックしてください。"
+      }
+    },
+    {
+      "host": "api.aiand.com",
+      "component": "openwebui",
+      "required": true,
+      "contact": "code",
+      "purpose": {
+        "en": "The ai& gateway, which `aiand openwebui on` writes as an OpenAI connection on the Open WebUI instance.",
+        "ja": "ai& の gateway。`aiand openwebui on` が Open WebUI インスタンスの OpenAI 接続として登録します。"
       }
     }
   ]

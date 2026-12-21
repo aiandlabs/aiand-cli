@@ -935,8 +935,11 @@ test("opencode on --model native does not import a public map when the signed-in
 });
 
 test("persistent agent on writes only org-allowed models and trusted routing fields from a hostile catalog", async () => {
+  // Open WebUI configures a remote instance via its admin API (no local
+  // managedFiles and no catalog model IDs written to disk).
   const persistentAgents = AGENTS.filter(
-    (adapter) => adapter.launcherOnly !== true && adapter.id !== "opencode",
+    (adapter) =>
+      adapter.launcherOnly !== true && adapter.id !== "opencode" && adapter.id !== "openwebui",
   );
   assert.deepEqual(
     persistentAgents.map((adapter) => adapter.id),

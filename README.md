@@ -59,7 +59,7 @@ Open a new terminal if `aiand` is not found after installing.
 
 ## Supported agents
 
-The ai& CLI works with 9 coding agents plus the GitHub Copilot desktop app:
+The ai& CLI works with 9 coding agents, the GitHub Copilot desktop app, and Open WebUI:
 
 | Agent | Command | What the `on` command changes |
 | --- | --- | --- |
@@ -73,6 +73,7 @@ The ai& CLI works with 9 coding agents plus the GitHub Copilot desktop app:
 | [Hermes Agent](https://hermes-agent.nousresearch.com/docs/) | `aiand hermes` | Adds a provider plugin under `~/.hermes/plugins/`, plus `config.yaml` and `.env` |
 | [Jouzu](https://github.com/shisa-ai/jouzu) | `aiand jouzu` or `aiand jz` | Pi's three files, in Jouzu's own config dir: a provider in `agent/models.json`, the key in `auth.json`, the default in `settings.json` |
 | [Sakana Code](https://sakana.ai/code/) | `aiand sakana` | One session on macOS or Linux. Choose an ai& model with `/model` |
+| [Open WebUI](https://docs.openwebui.com/getting-started/quick-start/) | `aiand openwebui` | Adds an ai& OpenAI connection through the instance's admin API (`OPENWEBUI_URL`, `OPENWEBUI_API_KEY`) |
 
 `aiand <agent>` opens the agent on ai&, signing you in and wiring it first if
 needed. `aiand claude` and `aiand sakana` open one session without changing
@@ -550,6 +551,7 @@ agent and is not part of this contract.
 | agent | `hermes` | `hermes-agent` | Hermes coding agent |
 | agent | `jouzu` | `jz` | Jouzu coding agent |
 | agent | `sakana` | - | Open one Sakana Code session |
+| agent | `openwebui` | - | Open WebUI self-hosted chat web app |
 
 ### Flag contract
 
@@ -730,6 +732,14 @@ and are not yet covered by the 1.0 stability promise.
 | agent:hermes | `--quiet` | `-q` | no | Minimal notices |
 | agent:jouzu | `--verbose` | - | no | Show full compliance and slot details |
 | agent:jouzu | `--quiet` | `-q` | no | Minimal notices |
+| agent:openwebui | `--model` | - | yes | Select the model |
+| agent:openwebui | `--force` | - | no | Proceed despite the applicable guard |
+| agent:openwebui | `--verbose` | - | no | Show full compliance and slot details |
+| agent:openwebui | `--quiet` | `-q` | no | Minimal notices |
+| agent:openwebui | `--json` | - | no | Produce machine-readable output |
+| agent:openwebui | `--profile` | - | yes | Use a stored profile |
+| agent:openwebui | `--base-url` | - | yes | Use a different API endpoint |
+| agent:openwebui | `--help` | `-h` | no | Show help |
 
 ### Running prompts
 

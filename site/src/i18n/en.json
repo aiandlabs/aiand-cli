@@ -141,6 +141,13 @@
       "quickstartTitle": "Start Sakana Code",
       "writes": "Connects through aiand on this computer for one session. Choose an ai& model with /model.",
       "docSlug": "sakana-code"
+    },
+    "openwebui": {
+      "badge": "Self-hosted web app",
+      "command": "aiand openwebui",
+      "quickstartTitle": "Wire Open WebUI",
+      "writes": "Adds an ai& OpenAI connection to your Open WebUI instance through its admin API (OPENWEBUI_URL and OPENWEBUI_API_KEY).",
+      "docSlug": "open-webui"
     }
   },
   "install": {

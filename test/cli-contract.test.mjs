@@ -294,6 +294,7 @@ const stableDispatchManifest = [
   { kind: "agent", name: "jouzu", aliases: ["jz"] },
   { kind: "agent", name: "sakana", aliases: [] },
   { kind: "command", name: "sync", aliases: [] },
+  { kind: "agent", name: "openwebui", aliases: [] },
 ];
 
 for (const { kind, name, aliases } of englishDispatch) {
@@ -670,6 +671,14 @@ const stableFlagManifest = [
   { owner: "agent:hermes", long: "--quiet", short: "-q", takesValue: false },
   { owner: "agent:jouzu", long: "--verbose", short: null, takesValue: false },
   { owner: "agent:jouzu", long: "--quiet", short: "-q", takesValue: false },
+  { owner: "agent:openwebui", long: "--model", short: null, takesValue: true },
+  { owner: "agent:openwebui", long: "--force", short: null, takesValue: false },
+  { owner: "agent:openwebui", long: "--verbose", short: null, takesValue: false },
+  { owner: "agent:openwebui", long: "--quiet", short: "-q", takesValue: false },
+  { owner: "agent:openwebui", long: "--json", short: null, takesValue: false },
+  { owner: "agent:openwebui", long: "--profile", short: null, takesValue: true },
+  { owner: "agent:openwebui", long: "--base-url", short: null, takesValue: true },
+  { owner: "agent:openwebui", long: "--help", short: "-h", takesValue: false },
 ];
 
 test("stable flag manifest matches runtime and both READMEs", async () => {

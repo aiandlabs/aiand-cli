@@ -72,6 +72,7 @@ Help text, install hints and error messages name these pages. The CLI never fetc
 | `docs.github.com` | The GitHub Copilot CLI's documentation. | Optional | Not needed by the CLI; block it if people should not open the page. |
 | `hermes-agent.nousresearch.com` | Hermes Agent's documentation. | Optional | Not needed by the CLI; block it if people should not open the page. |
 | `sakana.ai` | Sakana Code installation instructions. | Optional | Only needed to open the guide. |
+| `docs.openwebui.com` | Open WebUI's quick-start documentation, named in its install hint. | Optional | Not needed by the CLI; block it if people should not open the page. |
 
 ### OpenCode
 
@@ -248,6 +249,14 @@ Sakana Code connects to aiand on a temporary port on 127.0.0.1. Only aiand sends
 | `api.aiand.com` | The ai& model picker and model requests. | Required | Cannot be turned off |
 | `dl.code.sakana.ai` | The Sakana Code installer and CLI download. | Optional | Only needed to install or update Sakana Code. |
 
+### Open WebUI
+
+aiand wires an Open WebUI instance you already run through its admin API (`OPENWEBUI_URL`, default `http://localhost:3000`). That instance dials the ai& gateway (`api.aiand.com`) directly for models and chats; Open WebUI's own server-side traffic depends on how you host and configure it.
+
+| Host | What it is for | Needed | How to turn it off |
+| --- | --- | --- | --- |
+| `api.aiand.com` | The ai& gateway, which `aiand openwebui on` writes as an OpenAI connection on the Open WebUI instance. | Required | Cannot be turned off |
+
 ### Every host
 
 Every host in this guide, required or optional, for every component:
@@ -277,6 +286,7 @@ default.exp-tas.com
 developers.openai.com
 dl.code.sakana.ai
 docs.github.com
+docs.openwebui.com
 downloads.claude.ai
 ffmpeg.martin-riedl.de
 files.pythonhosted.org
@@ -376,6 +386,7 @@ Node.js cannot call SSPI or GSS-API, so `aiand` has the operating system's own c
 | Hermes Agent (`hermes`) | Python | Yes | Yes | Yes | Unverified: not yet measured | No | No |
 | Jouzu (`jouzu`) | Node.js | Yes | With `NODE_USE_ENV_PROXY=1` | Yes | No | No | No |
 | Sakana Code (`sakana`) | Rust | Yes | Yes | Yes | Unverified: not yet measured | No | No |
+| Open WebUI (`openwebui`) | Self-hosted web app | No | Unverified: not yet measured | Unverified: not yet measured | Unverified: not yet measured | Unverified: not yet measured | Unverified: not yet measured |
 
 ## Coding agents have independent traffic
 

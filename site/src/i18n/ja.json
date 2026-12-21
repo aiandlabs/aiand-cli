@@ -141,6 +141,13 @@
       "quickstartTitle": "Sakana Code を起動",
       "writes": "セッション中だけ同じ端末の aiand を経由して接続します。/model で ai& のモデルを選べます。",
       "docSlug": "sakana-code"
+    },
+    "openwebui": {
+      "badge": "セルフホスト Web アプリ",
+      "command": "aiand openwebui",
+      "quickstartTitle": "Open WebUI を設定",
+      "writes": "管理 API（OPENWEBUI_URL と OPENWEBUI_API_KEY）経由で Open WebUI インスタンスに ai& の OpenAI 接続を追加します。",
+      "docSlug": "open-webui"
     }
   },
   "install": {

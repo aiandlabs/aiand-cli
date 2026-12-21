@@ -167,9 +167,31 @@ describe("openwebui connection list helpers", () => {
   });
 
   test("secret-bearing settings are split from the rest; auth_type is not a secret", () => {
-    const settings = { enable: true, auth_type: "bearer", headers: { "X-Key": "h" }, api_key: "x" };
-    assert.deepEqual(connections.withoutSecrets(settings), { enable: true, auth_type: "bearer" });
-    assert.deepEqual(connections.secretsOf(settings), { headers: { "X-Key": "h" }, api_key: "x" });
+    const settings = {
+      enable: true,
+      auth_type: "bearer",
+      headers: { "X-Key": "h" },
+      api_key: "x",
+      header: { Authorization: "Bearer secret-tok" },
+      nested: { label: "ok", client_secret: "nest-sec", deep: { token: "t1", flag: true } },
+      endpoint_note: "https://user:pass@proxy.example/v1?api_key=leak",
+    };
+    assert.deepEqual(connections.withoutSecrets(settings), {
+      enable: true,
+      auth_type: "bearer",
+      nested: { label: "ok", deep: { flag: true } },
+    });
+    assert.deepEqual(connections.secretsOf(settings), {
+      headers: { "X-Key": "h" },
+      api_key: "x",
+      header: { Authorization: "Bearer secret-tok" },
+      nested: { client_secret: "nest-sec", deep: { token: "t1" } },
+      endpoint_note: "https://user:pass@proxy.example/v1?api_key=leak",
+    });
+    assert.deepEqual(
+      connections.mergeSecrets(connections.withoutSecrets(settings), settings),
+      settings,
+    );
   });
 });
 
@@ -679,8 +701,9 @@ describe("aiand openwebui (open)", () => {
     await withOpener(
       (dir) => `printf '%s' "$1" > "${join(dir, "opened")}"`,
       async () => {
+        const openerDir = process.env.PATH.split(delimiter)[0];
         const { code, stdout } = await cli(["openwebui"], state, {
-          PATH: `${process.env.PATH}${delimiter}${hermeticPath(dirname(process.execPath))}`,
+          PATH: `${openerDir}${delimiter}${hermeticPath(dirname(process.execPath))}`,
           AIAND_NO_BROWSER: undefined,
         });
         assert.equal(code, 0);
@@ -880,5 +903,108 @@ describe("review follow-ups", () => {
     assert.deepEqual(owui.config.OPENAI_API_BASE_URLS, [credUrl, USER_B, addedUrl]);
     assert.deepEqual(owui.config.OPENAI_API_KEYS, ["sk-user-a", "", "sk-added-later"]);
     assert.equal(owui.config.ENABLE_OPENAI_API, true, "kept enabled for the newer connection");
+  });
+
+  // #62
+  test("disable without force refuses when OPENWEBUI_API_KEY is unset and keeps the record", async () => {
+    const { openwebuiAdapter } = await import("../dist/agents/openwebui/adapter.js");
+    const state = freshState();
+    seedTwoUserConnections();
+    assert.equal((await cli(["openwebui", "on"], state)).code, 0);
+
+    // Direct disable() without force must throw and retain added.json.
+    await withEnv(
+      {
+        AIAND_HOME: state.home,
+        AIAND_CONFIG_DIR: state.cfg,
+        OPENWEBUI_API_KEY: undefined,
+      },
+      async () => {
+        await assert.rejects(() => openwebuiAdapter.disable(), /OPENWEBUI_API_KEY is not set/);
+        await assert.rejects(
+          () => openwebuiAdapter.disable({ force: false }),
+          /OPENWEBUI_API_KEY is not set/,
+        );
+      },
+    );
+    assert.equal(existsSync(addedPath(state)), true, "record stays intact without --force");
+
+    // `aiand init --off` without OPENWEBUI_API_KEY fails and leaves the record intact.
+    const initOff = await cli(["init", "--off"], state, { OPENWEBUI_API_KEY: undefined });
+    assert.notEqual(initOff.code, 0, "init --off must fail when openwebui cannot be unwired");
+    assert.equal(existsSync(addedPath(state)), true);
+  });
+
+  // #62
+  test("snapshot strips nested secret fields and restore re-attaches them from live", async () => {
+    const state = freshState();
+    const nestedSecretConfig = {
+      enable: true,
+      auth_type: "bearer",
+      prefix_id: "corp",
+      custom: {
+        label: "keep",
+        api_key: "nested-key-secret-value",
+        deep: { token: "deep-token-secret-value", mode: "strict" },
+      },
+      authorization: "Bearer top-level-bearer-secret",
+    };
+    seed({
+      enable: true,
+      urls: [USER_A],
+      keys: ["sk-user-a"],
+      configs: { 0: nestedSecretConfig },
+    });
+    assert.equal((await cli(["openwebui", "on"], state)).code, 0);
+
+    const manifestText = readFileSync(join(snapshotDir(state), "latest.json"), "utf8");
+    assert.doesNotMatch(
+      manifestText,
+      /nested-key-secret-value|deep-token-secret-value|top-level-bearer-secret|sk-user-a/,
+      "no nested secret or key written to snapshot",
+    );
+
+    const { code, stderr } = await cli(["restore", "openwebui", "--force"], state);
+    assert.equal(code, 0, stderr);
+    assert.deepEqual(owui.config.OPENAI_API_CONFIGS["0"], nestedSecretConfig);
+  });
+
+  // #62
+  test("restore matches duplicate URLs by key hash and settings without swapping keys", async () => {
+    const state = freshState();
+    const sharedUrl = "https://shared.example/v1";
+    const cfgA = { enable: true, prefix_id: "team-a", tags: [], model_ids: [] };
+    const cfgB = { enable: true, prefix_id: "team-b", tags: [], model_ids: [] };
+    seed({
+      enable: true,
+      urls: [sharedUrl, sharedUrl],
+      keys: ["sk-team-a-secret", "sk-team-b-secret"],
+      configs: { 0: cfgA, 1: cfgB },
+    });
+    assert.equal((await cli(["openwebui", "on"], state)).code, 0);
+
+    // Reorder team-b ahead of team-a, and have another admin add team-c on the same URL.
+    const cfgC = { enable: true, prefix_id: "team-c", tags: [], model_ids: [] };
+    owui.config = {
+      ENABLE_OPENAI_API: true,
+      OPENAI_API_BASE_URLS: [sharedUrl, OURS_URL, sharedUrl, sharedUrl],
+      OPENAI_API_KEYS: ["sk-team-b-secret", K1, "sk-team-a-secret", "sk-team-c-secret"],
+      OPENAI_API_CONFIGS: { 0: cfgB, 2: cfgA, 3: cfgC },
+    };
+
+    const { code, stderr } = await cli(["restore", "openwebui", "--force"], state);
+    assert.equal(code, 0, stderr);
+    assert.deepEqual(owui.config.OPENAI_API_BASE_URLS, [sharedUrl, sharedUrl, sharedUrl]);
+    assert.deepEqual(owui.config.OPENAI_API_KEYS, [
+      "sk-team-a-secret",
+      "sk-team-b-secret",
+      "sk-team-c-secret",
+    ]);
+    assert.deepEqual(owui.config.OPENAI_API_CONFIGS, { 0: cfgA, 1: cfgB, 2: cfgC });
+    assert.doesNotMatch(
+      stderr,
+      /matched in list order/,
+      "disambiguated duplicate URLs do not warn about list-order matching",
+    );
   });
 });

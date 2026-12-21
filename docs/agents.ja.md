@@ -30,7 +30,7 @@
 - 接続済みエージェントの起動前に、aiand は設定内の全モデルスロットとピッカー一覧を組織の許可カタログおよび管理ポリシーと照合します。ピッカーのみのドリフトは自動で整理され、ブロック中のスロットがある場合は確認メニューで一時停止するため、アクティブモデルが暗黙に切り替わることはありません。全エージェントの一括同期は `aiand sync` を使用します。詳細は [モデル・ポリシー・設定ドリフト](models-and-policy.ja.md) を参照してください。
 - API キーがローテーションされると、aiand が接続済みのエージェントを更新します。そのため、もう一度 `on` を実行しなくても使い続けられます。更新するのは、キーと同じ API エンドポイントに接続されているエージェントのうち、置き換えられたキーをまだ保持しているものだけです。別のエンドポイントに接続されているエージェント(接続先を aiand が判断できないものを含む)は元のキーのままで、aiand はそのエージェントを移すための `aiand --profile <name> <agent> on` コマンドを表示します。
 
-エージェントの CLI は、各ベンダーのものです。インストールコマンドとドキュメントは次のとおりです。[OpenCode](https://opencode.ai)、[Claude Code](https://code.claude.com/docs)、[Codex](https://developers.openai.com/codex/cli)、[Pi](https://pi.dev)、[Oh My Pi](https://omp.sh)、[GitHub Copilot CLI](https://docs.github.com/en/copilot/get-started/cli-quickstart)、[GitHub Copilot アプリ](https://github.com/features/ai/github-app)、[Hermes Agent](https://hermes-agent.nousresearch.com/docs/)(Nous Research)、[Jouzu](https://github.com/shisa-ai/jouzu)(Shisa AI)、[Sakana Code](https://sakana.ai/code/)。
+エージェントの CLI は、各ベンダーのものです。インストールコマンドとドキュメントは次のとおりです。[OpenCode](https://opencode.ai)、[Claude Code](https://code.claude.com/docs)、[Codex](https://developers.openai.com/codex/cli)、[Pi](https://pi.dev)、[Oh My Pi](https://omp.sh)、[GitHub Copilot CLI](https://docs.github.com/en/copilot/get-started/cli-quickstart)、[GitHub Copilot アプリ](https://github.com/features/ai/github-app)、[Hermes Agent](https://hermes-agent.nousresearch.com/docs/)(Nous Research)、[Jouzu](https://github.com/shisa-ai/jouzu)(Shisa AI)、[Sakana Code](https://sakana.ai/code/)、[Open WebUI](https://docs.openwebui.com/getting-started/quick-start/)。
 
 ## OpenCode
 
@@ -258,3 +258,24 @@ aiand sakana resume --last
 `aiand login` の後は、そのまま `aiand sakana` を実行できます。`AIAND_API_KEY` を設定することもできます。ai& のキーは aiand 内に保持されます。Sakana は一時トークンを使い、同じ端末の aiand（`127.0.0.1`）に接続します。Git やエディターなどの補助プログラムも、このトークンを引き継いでセッションを利用できる場合があります。Sakana が終了すると接続が閉じ、トークンも無効になります。リクエストの上限は画像を含めて 1 回あたり 64 MiB です。
 
 Sakana の `/login` と `/logout` は macOS キーチェーンの通常のログイン情報を変更します。信頼できるツールとプロジェクトだけを使用してください。Sakana の `exec` と `-p` は、プロジェクトを信頼するかどうかの確認を省略します。
+
+## Open WebUI
+
+[Open WebUI](https://docs.openwebui.com/getting-started/quick-start/) はセルフホスト型のチャット Web アプリで、OpenAI 接続はインスタンスのデータベースに保存されます。aiand はすでに稼働しているインスタンスを管理 API 経由で設定し、サーバーの起動やホスティングは行いません。
+
+```bash
+export OPENWEBUI_URL=http://localhost:3000   # https、またはループバックの http
+export OPENWEBUI_API_KEY=<admin-api-key>     # コマンドごとに読み取り、保存しない
+aiand openwebui on                           # ai& の OpenAI 接続を追加
+aiand openwebui status                       # インスタンスの接続一覧を確認
+aiand openwebui off                          # ai& の接続だけを削除
+aiand openwebui                              # 必要なら設定し、ブラウザで開く
+```
+
+- `OPENWEBUI_URL` の既定値は `http://localhost:3000` で、`https` が必要です（平文の `http` はループバックのみ許可されます）。`on` はインスタンス URL を記録するため、以降のコマンドは同じインスタンスを対象にします。
+- `OPENWEBUI_API_KEY` には Open WebUI 管理者の API キーを指定します（Settings › Account › API keys。事前に Admin › Settings › General で API キーを有効にする必要があります）。aiand はコマンド実行時に読み取るだけで保存しません。
+- `on` は既存の接続、順序、キー、設定を保ったまま ai& の OpenAI 接続を末尾に追加します。aiand が追加していない ai& 接続がすでにある場合、`on` は変更せずエラーにします。
+- `off` は aiand が追加した接続だけを削除します。キーを手動で変更した接続はそのまま残します。インスタンスへ到達できない場合や `OPENWEBUI_API_KEY` が手元にない場合は、`aiand openwebui off --force` でローカルの記録を消去し、管理画面での接続削除と ai& コンソールでのキー失効を案内します。
+- `aiand restore openwebui --force` は、インスタンス上に現在あるキーを使いつつ、`on` の後に追加された接続を残したまま `on` 実行前の URL 一覧・設定・有効フラグへ戻します。ディスク上のスナップショットにはキーや認証情報を含む設定を保存しません。`run-agent openwebui` には対応していません。
+
+共有インスタンスでは、これらのモデルを利用できる全員が所属組織の ai& クレジットを消費し、会話履歴は Open WebUI 自身のデータベースに保存されます。Open WebUI は ai& が管理していないサードパーティのソフトウェアです。ai& のデータの保管場所と保持期間に関する約束が対象とするのは、ai& の API が受け取るデータだけです。Open WebUI 自身が保存、送信、実行する内容は対象外です。

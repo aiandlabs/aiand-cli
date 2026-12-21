@@ -124,21 +124,88 @@ export function removeConnection(config: OpenAIConfig, index: number): OpenAICon
 
 /**
  * Settings fields that can carry a credential (custom headers, Azure keys,
- * tokens). They are left out of the snapshot written to disk and taken from
- * the live instance again on restore.
+ * tokens, auth blocks, cookies). They are left out of the snapshot written to
+ * disk — at any nesting depth — and taken from the live instance again on
+ * restore.
  */
-const SECRET_FIELD = /key|token|secret|password|headers/i;
+const SECRET_FIELD =
+  /key|token|secret|pass|pwd|header|auth|cred|cookie|bearer|jwt|session|cert|private/i;
+const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const AUTH_SCHEME_VALUE = /^\s*(?:bearer|basic)\s+\S+/i;
+const KEY_LITERAL_VALUE = /\bsk-[A-Za-z0-9_-]{8,}\b/;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
 
 function isSecretField(name: string): boolean {
   return name !== "auth_type" && SECRET_FIELD.test(name);
 }
 
-/** A connection's settings without any field that can carry a credential. */
-export function withoutSecrets(settings: ConnectionConfig): ConnectionConfig {
-  return Object.fromEntries(Object.entries(settings).filter(([name]) => !isSecretField(name)));
+/** True when a string value itself looks like a credential or credential-bearing URL. */
+function isSecretValue(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  if (AUTH_SCHEME_VALUE.test(value) || KEY_LITERAL_VALUE.test(value)) return true;
+  if (/^https?:\/\//i.test(value.trim())) {
+    try {
+      const parsed = new URL(value.trim());
+      if (parsed.username !== "" || parsed.password !== "" || parsed.search !== "") return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
-/** Only the credential-bearing fields of a connection's settings. */
+function scrubValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.filter((item) => !isSecretValue(item)).map(scrubValue);
+  }
+  if (isPlainObject(value)) return withoutSecrets(value);
+  return value;
+}
+
+/** A connection's settings without any field or nested value that can carry a credential. */
+export function withoutSecrets(settings: ConnectionConfig): ConnectionConfig {
+  const out: ConnectionConfig = {};
+  for (const [name, value] of Object.entries(settings)) {
+    if (DANGEROUS_KEYS.has(name) || isSecretField(name) || isSecretValue(value)) continue;
+    out[name] = scrubValue(value);
+  }
+  return out;
+}
+
+/** Only the credential-bearing fields (top-level or nested) of a connection's settings. */
 export function secretsOf(settings: ConnectionConfig | undefined): ConnectionConfig {
-  return Object.fromEntries(Object.entries(settings ?? {}).filter(([name]) => isSecretField(name)));
+  if (!isPlainObject(settings)) return {};
+  const out: ConnectionConfig = {};
+  for (const [name, value] of Object.entries(settings)) {
+    if (DANGEROUS_KEYS.has(name)) continue;
+    if (isSecretField(name) || isSecretValue(value)) {
+      out[name] = value;
+    } else if (isPlainObject(value)) {
+      const nested = secretsOf(value);
+      if (Object.keys(nested).length > 0) out[name] = nested;
+    }
+  }
+  return out;
+}
+
+/** Re-attach top-level and nested credential fields from `live` onto a sanitized snapshot config. */
+export function mergeSecrets(
+  sanitized: ConnectionConfig,
+  live: ConnectionConfig | undefined,
+): ConnectionConfig {
+  const secrets = secretsOf(live);
+  if (Object.keys(secrets).length === 0) return { ...sanitized };
+  const out: ConnectionConfig = { ...sanitized };
+  for (const [name, value] of Object.entries(secrets)) {
+    if (DANGEROUS_KEYS.has(name)) continue;
+    if (isPlainObject(value) && isPlainObject(out[name]) && !isSecretField(name)) {
+      out[name] = mergeSecrets(out[name] as ConnectionConfig, value);
+    } else {
+      out[name] = value;
+    }
+  }
+  return out;
 }

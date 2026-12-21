@@ -1,7 +1,6 @@
-# ADR 0001: What "support" means for Open WebUI
+# 5. What "support" means for Open WebUI
 
-- Status: proposed
-- Date: 2026-11-17
+Status: proposed, 2026-11
 
 ## Context
 

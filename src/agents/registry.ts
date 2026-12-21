@@ -22,8 +22,8 @@ const registered: AgentAdapter[] = [
   copilotAppAdapter,
   hermesAdapter,
   jouzuAdapter,
-  openwebuiAdapter,
   sakanaAdapter,
+  openwebuiAdapter,
 ];
 
 export const AGENTS: readonly AgentAdapter[] = registered;

@@ -49,7 +49,7 @@
 
 ## 対応エージェント
 
-ai& CLI は 9 つのコーディングエージェントと GitHub Copilot デスクトップアプリに対応しています。
+ai& CLI は 9 つのコーディングエージェント、GitHub Copilot デスクトップアプリ、Open WebUI に対応しています。
 
 | エージェント | コマンド | `on` コマンドが変更するもの |
 | --- | --- | --- |
@@ -63,6 +63,7 @@ ai& CLI は 9 つのコーディングエージェントと GitHub Copilot デ�
 | [Hermes Agent](https://hermes-agent.nousresearch.com/docs/) | `aiand hermes` | `~/.hermes/plugins/` にプロバイダープラグインを追加し、`config.yaml` と `.env` を変更 |
 | [Jouzu](https://github.com/shisa-ai/jouzu) | `aiand jouzu` または `aiand jz` | Jouzu 自身の設定ディレクトリにある Pi の 3 つのファイル: `agent/models.json` にプロバイダー、`auth.json` にキー、`settings.json` に既定値を追加 |
 | [Sakana Code](https://sakana.ai/code/) | `aiand sakana` | macOS・Linux でセッションごとに起動。`/model` で ai& のモデルを選択 |
+| [Open WebUI](https://docs.openwebui.com/getting-started/quick-start/) | `aiand openwebui` | インスタンスの管理 API（`OPENWEBUI_URL`、`OPENWEBUI_API_KEY`）経由で ai& の OpenAI 接続を追加 |
 
 `aiand <agent>` は、エージェントを ai& で開きます。必要ならサインインと接続の設定を先に行います。ただし `aiand claude` と `aiand sakana` は例外で、1 回のセッションだけを起動し、接続の設定はしません([下の例](#例-claude-code-で-ai-を使う)を参照)。`aiand <agent> on` は、開かずに接続だけを設定します。`aiand <agent> off` は、aiand が追加した内容を削除します。`aiand <agent> status` は、エージェントが実際に使っている接続先を表示します。
 
@@ -337,6 +338,7 @@ pwsh -ExecutionPolicy Bypass -File "$env:USERPROFILE\.aiand\cli\install.ps1" uni
 | agent | `hermes` | `hermes-agent` | Hermes コーディングエージェント |
 | agent | `jouzu` | `jz` | Jouzu コーディングエージェント |
 | agent | `sakana` | - | Sakana Code を 1 セッション起動 |
+| agent | `openwebui` | - | Open WebUI セルフホストチャット Web アプリ |
 
 ### フラグのコントラクト
 
@@ -512,6 +514,14 @@ pwsh -ExecutionPolicy Bypass -File "$env:USERPROFILE\.aiand\cli\install.ps1" uni
 | agent:hermes | `--quiet` | `-q` | no | 通知を最小限に抑える |
 | agent:jouzu | `--verbose` | - | no | ポリシーとスロットの詳細を表示 |
 | agent:jouzu | `--quiet` | `-q` | no | 通知を最小限に抑える |
+| agent:openwebui | `--model` | - | yes | エージェントからのすべてのリクエストに使うモデルを指定 |
+| agent:openwebui | `--force` | - | no | 該当するガードを無視して続行 |
+| agent:openwebui | `--verbose` | - | no | ポリシーとスロットの詳細を表示 |
+| agent:openwebui | `--quiet` | `-q` | no | 通知を最小限に抑える |
+| agent:openwebui | `--json` | - | no | 機械可読形式で出力 |
+| agent:openwebui | `--profile` | - | yes | 保存済みプロファイルを使用 |
+| agent:openwebui | `--base-url` | - | yes | 別の API エンドポイントを指定 |
+| agent:openwebui | `--help` | `-h` | no | このヘルプを表示 |
 
 ### プロンプトの実行
 

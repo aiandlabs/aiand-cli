@@ -82,8 +82,9 @@ The agent CLIs are the vendors' own. Their install commands and docs:
 [GitHub Copilot CLI](https://docs.github.com/en/copilot/get-started/cli-quickstart),
 the [GitHub Copilot app](https://github.com/features/ai/github-app),
 [Hermes Agent](https://hermes-agent.nousresearch.com/docs/) (Nous Research),
-[Jouzu](https://github.com/shisa-ai/jouzu) (Shisa AI) and
-[Sakana Code](https://sakana.ai/code/).
+[Jouzu](https://github.com/shisa-ai/jouzu) (Shisa AI),
+[Sakana Code](https://sakana.ai/code/) and
+[Open WebUI](https://docs.openwebui.com/getting-started/quick-start/).
 
 ## OpenCode
 
@@ -680,3 +681,44 @@ images, can be up to 64 MiB.
 Use only tools and projects you trust. Sakana's `exec` and `-p` skip the
 interactive project trust prompt. On macOS, Sakana's `/login` and `/logout`
 change your usual Keychain entry.
+
+## Open WebUI
+
+[Open WebUI](https://docs.openwebui.com/getting-started/quick-start/) is a
+self-hosted chat web app whose OpenAI connections live in the instance's
+database. aiand wires an instance you already run through its admin API and
+never launches or hosts the server.
+
+```bash
+export OPENWEBUI_URL=http://localhost:3000   # https, or http on loopback
+export OPENWEBUI_API_KEY=<admin-api-key>     # read per command, never stored
+aiand openwebui on                           # add the ai& OpenAI connection
+aiand openwebui status                       # check the live connection list
+aiand openwebui off                          # remove only the ai& connection
+aiand openwebui                              # wire if needed and open in browser
+```
+
+- `OPENWEBUI_URL` defaults to `http://localhost:3000` and must use `https`
+  (plain `http` is allowed only on loopback). `on` records the instance URL so
+  later commands target the same instance.
+- `OPENWEBUI_API_KEY` must belong to an Open WebUI admin (Settings › Account ›
+  API keys, with API keys enabled in Admin › Settings › General). aiand reads
+  it for each command and never stores it.
+- `on` appends the ai& OpenAI connection while keeping existing connections,
+  order, keys, and settings. If an ai& connection already exists that aiand did
+  not add, `on` leaves it alone and refuses.
+- `off` removes only the connection aiand added; if you changed its key, `off`
+  leaves it. If the instance is unreachable or you no longer have
+  `OPENWEBUI_API_KEY`, `aiand openwebui off --force` forgets the local record
+  and reminds you to remove the connection and revoke the key in the ai&
+  console.
+- `aiand restore openwebui --force` puts back the pre-`on` URL list, settings,
+  and enabled flag using the keys currently on the instance while keeping
+  connections added after `on`. Snapshots on disk hold no keys or credential
+  settings. There is no `run-agent openwebui`.
+
+On a shared instance, everyone who can use these models spends your org's ai&
+credit, and Open WebUI keeps chats in its own database. Open WebUI is
+third-party software that ai& does not control. ai&'s data residency and
+retention commitments cover only the data our API receives, not what Open WebUI
+stores, sends, or does.
