@@ -77,6 +77,17 @@ const watchedEnv = () => ({
   AIAND_INSTALL_NPM_REGISTRY: `${double.base}/npm`,
 });
 
+test("installers contain no AIAND_INSTALL_POLICY_PATH references", () => {
+  for (const name of ["install.sh", "install.ps1"]) {
+    const source = readFileSync(join(INSTALLER_DIR, name), "utf8");
+    assert.equal(
+      source.includes("AIAND_INSTALL_POLICY_PATH"),
+      false,
+      `${name} must not reference AIAND_INSTALL_POLICY_PATH`,
+    );
+  }
+});
+
 function symlinkOrSkip(t, target, path, type) {
   try {
     symlinkSync(target, path, type);
@@ -615,10 +626,12 @@ for (const [file, kind, skip] of HOSTS) {
     }
   });
 
-  test(`${file} restricts the legacy policy mirror to loopback`, { skip }, async () => {
-    for (const [downloadMirror, rejected] of [
-      ["https://attacker.example.invalid/attacker", true],
-      [`${double.base}/attacker`, false],
+  test(`${file} ignores AIAND_INSTALL_POLICY_PATH and never queries its mirror`, {
+    skip,
+  }, async () => {
+    for (const downloadMirror of [
+      "https://attacker.example.invalid/attacker",
+      `${double.base}/attacker`,
     ]) {
       const c = caseDir();
       try {
@@ -636,14 +649,12 @@ for (const [file, kind, skip] of HOSTS) {
             AIAND_VERSION: version,
           },
         });
-        if (rejected) {
-          assert.notEqual(run.status, 0, run.stdout + run.stderr);
-          assert.match(run.stderr, /downloadMirror must be a loopback URL/);
-          assert.deepEqual(double.requests.slice(before), []);
-          continue;
-        }
         assert.equal(run.status, 0, run.stderr);
         assert.equal(installedVersion(run.home), version);
+        assert.doesNotMatch(
+          run.stdout + run.stderr,
+          /AIAND_INSTALL_POLICY_PATH is for the installer tests/,
+        );
         const requests = double.requests.slice(before);
         assert.ok(requests.includes(`/rel/download/v${version}/SHA256SUMS`));
         assert.equal(
