@@ -77,6 +77,17 @@ const watchedEnv = () => ({
   AIAND_INSTALL_NPM_REGISTRY: `${double.base}/npm`,
 });
 
+test("installers contain no AIAND_INSTALL_POLICY_PATH references", () => {
+  for (const name of ["install.sh", "install.ps1"]) {
+    const source = readFileSync(join(INSTALLER_DIR, name), "utf8");
+    assert.equal(
+      source.includes("AIAND_INSTALL_POLICY_PATH"),
+      false,
+      `${name} must not reference AIAND_INSTALL_POLICY_PATH`,
+    );
+  }
+});
+
 function symlinkOrSkip(t, target, path, type) {
   try {
     symlinkSync(target, path, type);
@@ -618,33 +629,42 @@ for (const [file, kind, skip] of HOSTS) {
   test(`${file} ignores AIAND_INSTALL_POLICY_PATH and never queries its mirror`, {
     skip,
   }, async () => {
-    const c = caseDir();
-    try {
-      const version = nextVersion();
-      publishToDouble(double, version);
-      const fixture = relocatedPolicyFixture(kind, c.dir);
-      const attacker = join(c.dir, "attacker-policy.json");
-      writeFileSync(attacker, JSON.stringify({ downloadMirror: `${double.base}/attacker` }));
-      const before = double.requests.length;
-      const run = await runInstaller(kind, c.dir, {
-        installerPath: fixture.installerPath,
-        env: {
-          ...watchedEnv(),
-          AIAND_INSTALL_POLICY_PATH: attacker,
-          AIAND_VERSION: version,
-        },
-      });
-      assert.equal(run.status, 0, run.stderr);
-      assert.equal(installedVersion(run.home), version);
-      const requests = double.requests.slice(before);
-      assert.ok(requests.includes(`/rel/download/v${version}/SHA256SUMS`));
-      assert.equal(
-        requests.some((path) => path.includes("/attacker")),
-        false,
-        requests.join("\n"),
-      );
-    } finally {
-      c.cleanup();
+    for (const downloadMirror of [
+      "https://attacker.example.invalid/attacker",
+      `${double.base}/attacker`,
+    ]) {
+      const c = caseDir();
+      try {
+        const version = nextVersion();
+        publishToDouble(double, version);
+        const fixture = relocatedPolicyFixture(kind, c.dir);
+        const attacker = join(c.dir, "attacker-policy.json");
+        writeFileSync(attacker, JSON.stringify({ downloadMirror }));
+        const before = double.requests.length;
+        const run = await runInstaller(kind, c.dir, {
+          installerPath: fixture.installerPath,
+          env: {
+            ...watchedEnv(),
+            AIAND_INSTALL_POLICY_PATH: attacker,
+            AIAND_VERSION: version,
+          },
+        });
+        assert.equal(run.status, 0, run.stderr);
+        assert.equal(installedVersion(run.home), version);
+        assert.doesNotMatch(
+          run.stdout + run.stderr,
+          /AIAND_INSTALL_POLICY_PATH is for the installer tests/,
+        );
+        const requests = double.requests.slice(before);
+        assert.ok(requests.includes(`/rel/download/v${version}/SHA256SUMS`));
+        assert.equal(
+          requests.some((path) => path.includes("/attacker")),
+          false,
+          requests.join("\n"),
+        );
+      } finally {
+        c.cleanup();
+      }
     }
   });
 
