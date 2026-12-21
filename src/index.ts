@@ -159,10 +159,18 @@ function shellQuote(value: string): string {
   return /^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replace(/'/g, "'\\''")}'`;
 }
 
+function hasFlagBeforeDoubleDash(args: readonly string[], flags: readonly string[]): boolean {
+  for (const arg of args) {
+    if (arg === "--") return false;
+    if (flags.includes(arg)) return true;
+  }
+  return false;
+}
+
 /**
  * Finish work an earlier command could not: today, a key rotation the open
- * GitHub Copilot app blocked. Runs after every command, terminal or not,
- * and never fails the command it follows.
+ * GitHub Copilot app blocked. Runs after non-teardown, non-help commands,
+ * terminal or not, and never fails the command it follows.
  */
 async function finishPendingWork(): Promise<void> {
   const { finishPendingAppKey } = await import("./agents/copilot-app/adapter.js");
@@ -409,10 +417,12 @@ async function main(): Promise<number> {
   if (!command) {
     const agent = findAgent(first);
     if (agent) {
+      const skipPending =
+        restArgs[0] === "off" || hasFlagBeforeDoubleDash(restArgs, ["--help", "-h"]);
       try {
         await runAgentCommand(agent, restArgs, globalArgs);
       } finally {
-        await finishPendingWork();
+        if (!skipPending) await finishPendingWork();
       }
       await runSystemHousekeeping();
       return 0;
@@ -434,10 +444,15 @@ async function main(): Promise<number> {
     return EXIT.NOT_FOUND;
   }
 
+  const skipPending =
+    command.name === "logout" ||
+    command.name === "restore" ||
+    (command.name === "init" && hasFlagBeforeDoubleDash(commandArgs, ["--off"])) ||
+    hasFlagBeforeDoubleDash(commandArgs, ["--help", "-h"]);
   try {
     await command.run(commandArgs);
   } finally {
-    await finishPendingWork();
+    if (!skipPending) await finishPendingWork();
   }
 
   // Housekeeping after a real command's output — never on the --version path,

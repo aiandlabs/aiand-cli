@@ -7,6 +7,7 @@ import { msg } from "../../cli/i18n.js";
 import { systemToolEnv } from "../../cli/spawn-env.js";
 import { windowsSystemTool } from "../../cli/win-spawn.js";
 import { agentHome, DEFAULT_BASE_URL, isRoutableBaseUrl, trimSlash } from "../../config.js";
+import type { LoadedPolicy } from "../../policy.js";
 import { clearAddedState, getAddedState, recordAddedState } from "../snapshot.js";
 import type {
   AgentAdapter,
@@ -571,9 +572,12 @@ export const copilotAppAdapter: AgentAdapter = {
 };
 
 /** Finish a key rotation the open app blocked, once it is closed. */
-export const finishPendingAppKey = (): Promise<string | undefined> =>
+export const finishPendingAppKey = (options?: {
+  readPolicy?: () => Promise<LoadedPolicy>;
+}): Promise<string | undefined> =>
   finishPendingKey({
     dbPath: copilotDataDbPath,
     findProvider: findAppProvider,
     isRunning: copilotAppProcessRunning,
+    readPolicy: options?.readPolicy,
   });
