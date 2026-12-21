@@ -4,4 +4,4 @@
 
 ### Fixed
 
-- Preserved original Hermes YAML field positions and leading comments through on/off, and refused sequence-shaped model mappings during provider routing.
+- Preserved original Hermes YAML field positions when restoring a routed model beside its retained provider.

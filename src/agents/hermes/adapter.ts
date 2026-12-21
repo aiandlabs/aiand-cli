@@ -270,10 +270,6 @@ async function enable(input: EnableInput): Promise<EnableResult> {
   const strippedEnvLines = prior?.strippedEnvLines ?? [];
   await recordAddedState(HERMES_ID, {
     previousProviderSpot,
-    providerWasAlreadyAiand: prior
-      ? prior.providerWasAlreadyAiand
-      : currentProvider === HERMES_PROVIDER_ID,
-    previousProviderAt: prior?.previousProviderAt ?? currentProviderSpot?.at,
     previousDefaultSpot: wroteDefault !== undefined ? previousDefaultSpot : undefined,
     wroteDefault,
     wroteProvider,
@@ -343,34 +339,21 @@ async function disable(): Promise<DisableResult> {
     }
   }
 
-  // Remove a provider inserted by on before using the other original body
-  // indexes. An existing provider stays as a positional anchor until last.
-  let providerHandled = false;
-  if (
-    added?.wroteProvider === true &&
-    added.providerWasAlreadyAiand === false &&
-    added.previousProviderSpot === undefined &&
-    readModelField(configText, "provider") === HERMES_PROVIDER_ID
-  ) {
-    configText = restoreHermesModelLine(configText, "provider", undefined);
-    providerHandled = true;
-  }
-
   // The model section's base_url first, while the section still holds the
-  // lines on wrote. Its recorded index crosses the routed default whenever
-  // on moved that default from one side of base_url to the other. A line the
-  // user wrote in between is theirs and stays, with a note.
+  // lines on wrote. A retained provider's original spot shows whether the
+  // routed default crossed base_url; a line the user wrote in between is
+  // theirs and stays, with a note.
   let baseUrlSpot = added?.previousBaseUrlSpot;
   if (
     baseUrlSpot !== undefined &&
     added?.wroteDefault !== undefined &&
-    added.providerWasAlreadyAiand !== undefined
+    added.previousProviderSpot !== undefined
   ) {
     const originalAt = baseUrlSpot.at;
-    const providerAt = added.previousProviderAt ?? added.previousProviderSpot?.at;
+    const providerAt = added.previousProviderSpot.at;
     const defaultSpot = added.previousDefaultSpot;
     const defaultWasBefore = defaultSpot !== undefined && defaultSpot.at < originalAt;
-    const defaultIsBefore = providerAt === undefined || providerAt < originalAt;
+    const defaultIsBefore = providerAt < originalAt;
     const shift = Number(defaultIsBefore) - Number(defaultWasBefore);
     if (shift !== 0) baseUrlSpot = { ...baseUrlSpot, at: originalAt + shift };
   }
@@ -392,7 +375,7 @@ async function disable(): Promise<DisableResult> {
       notes.push("left model.default because you edited it");
     }
   }
-  if (added?.wroteProvider === true && !providerHandled) {
+  if (added?.wroteProvider === true) {
     const current = readModelField(configText, "provider");
     if (current === HERMES_PROVIDER_ID) {
       configText = restoreHermesModelLine(configText, "provider", added.previousProviderSpot);

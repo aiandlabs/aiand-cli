@@ -467,10 +467,7 @@ export function pinHermesModel(text: string, model: string | undefined): string 
   const at = lines.findIndex((line) => /^model\s*:/.test(line));
   if (at === -1) {
     const block = ["model:", "  provider: aiand", ...(pinned ? [`  ${pinned}`] : [])];
-    const firstKey = lines.findIndex((line) => line.trim() !== "" && !isCommentLine(line));
-    const before = firstKey === -1 ? (text.trim() === "" ? 0 : lines.length) : firstKey;
-    lines.splice(before, 0, ...block);
-    return joinYamlLines(lines, trailingNewline, eol);
+    return joinYamlLines([...block, ...lines], trailingNewline, eol);
   }
   // An inline empty dict (`model: {}`, PyYAML's empty-dict dump) takes the
   // pinned provider without leaving a stale flow value beside the mapping.
@@ -553,7 +550,6 @@ export function setHermesModelProvider(text: string): string {
   const section = modelSection(lines);
   if (!section) return text;
   const { body, indent } = section;
-  throwOnSequenceBody(body, "model");
   const providerKey = modelFieldPattern("provider", indent);
   const at = body.findIndex((line) => providerKey.test(line));
   const alreadyRouted =

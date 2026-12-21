@@ -38,10 +38,6 @@ export const hermesPluginYamlPath = () => join(hermesProviderDir(), "plugin.yaml
 export type HermesRecord = {
   /** Where the `provider:` line sat before on (undefined = absent, or already ours). */
   previousProviderSpot?: ModelFieldSpot;
-  /** Whether model.provider already named aiand before on; absent on older records. */
-  providerWasAlreadyAiand?: boolean;
-  /** Its original body index, including when already routed, for base_url restoration. */
-  previousProviderAt?: number;
   /** Where the `default:` line sat before on (undefined = absent). */
   previousDefaultSpot?: ModelFieldSpot;
   /**

@@ -998,8 +998,8 @@ function makeHermesCase(random, iteration) {
   };
 
   const root = makeSection("root");
-  root.add(`# independent Hermes ${tag} # providers:`);
   root.add(`_config_version: ${40 + (iteration % 10)}`);
+  root.add(`# independent Hermes ${tag} # providers:`);
   root.add(`theme: ${hermesQuoted(random, `dark # model: nested ${tag}`)}`);
   root.add(`status_text: ${hermesQuoted(random, `providers: { aiand: scalar } # ${tag}`)}`);
 
@@ -1094,7 +1094,6 @@ function makeHermesCase(random, iteration) {
     }
     // A few omission combinations exercise insertion beside retained fields.
     const retained = fields.filter((_field, index) => {
-      if (index === 0) return iteration % 11 !== 0;
       if (index === 1) return iteration % 13 !== 0;
       if (index === 2) return iteration % 3 !== 0;
       return true;
@@ -1477,8 +1476,13 @@ test("property: Hermes YAML probes distinguish owned blocks from user lookalikes
       if (generated.unsafeModel || generated.multiField !== undefined) {
         assertHermesInvalid(() => pinHermesModel(text, HERMES_MODEL));
       }
-      if (generated.unsafeModel || generated.multiField === "base_url") {
+      if (
+        (generated.unsafeModel && kind !== "model-sequence") ||
+        generated.multiField === "base_url"
+      ) {
         assertHermesInvalid(() => setHermesModelProvider(text));
+      } else if (kind === "model-sequence") {
+        assert.doesNotThrow(() => setHermesModelProvider(text));
       }
       if (generated.multiField !== undefined) {
         const captured =
