@@ -22,7 +22,7 @@ import type { AgentAdapter } from "../agents/types.js";
 import { requestRaw } from "../api/client.js";
 import type { Model } from "../api/models.js";
 import { applyManagedEndpoint, requireSessionKey } from "../auth/session.js";
-import { CliError } from "../cli/errors.js";
+import { CliError, EXIT } from "../cli/errors.js";
 import { msg, parseStrictLocale, setLocale } from "../cli/i18n.js";
 import { out, style } from "../cli/output.js";
 import { assertHttpsBaseUrl, assertNoV1Suffix } from "../config.js";
@@ -37,7 +37,7 @@ Usage
   aiand run-agent <agent> [--model <id>] [--fast-model <id>] [--] [args…]
 
 Agents
-${AGENTS.map((a) => `  ${a.id.padEnd(HELP_ID_WIDTH)} ${a.label}`).join("\n")}
+${AGENTS.map((a) => `  ${a.id.padEnd(HELP_ID_WIDTH)} ${a.id === "opencode" ? "OpenCode (terminal only, not OpenCode Desktop)" : a.label}`).join("\n")}
 
 Options
       --model <id>       model from the catalog for every model the agent uses
@@ -265,6 +265,14 @@ async function launchSession(
   // Detect before resolving a session: a missing binary exits 127 with an
   // Install hint, never a login ceremony for a binary that isn't there.
   if (!adapter.detect().installed) throw notInstalledError(adapter);
+  // Installed as a desktop app only (OpenCode Desktop): there is no
+  // terminal program to launch, so no sign-in either.
+  if (adapter.appOnlyOpen?.() !== undefined) {
+    throw new CliError(`Only the ${adapter.label} desktop app is installed.`, {
+      exitCode: EXIT.NOT_FOUND,
+      hint: `run-agent runs the terminal program. Install it with: ${adapter.install.command}\nOr wire the app with: aiand ${adapter.id} on`,
+    });
+  }
 
   // Only a standalone flag can skip sign-in. A prompt, option value or
   // argument after an agent's own "--" can also look like a help flag.

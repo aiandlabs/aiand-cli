@@ -2455,20 +2455,6 @@ function Invoke-LoginOffer {
 # wins), /etc/aiand/policy.json on Linux and the macOS managed preferences,
 # each a regular file owned by root. Returns @{ Mirror; Source }.
 function Get-PolicyDownloadMirror {
-    # The old test policy path cannot select the managed file, but its mirror
-    # remains restricted to the local release double.
-    $inheritedPath = $env:AIAND_INSTALL_POLICY_PATH
-    if ($inheritedPath -and (Test-Path -LiteralPath $inheritedPath -PathType Leaf -ErrorAction SilentlyContinue)) {
-        try {
-            $inheritedJson = Get-Content -LiteralPath $inheritedPath -Raw -ErrorAction Stop
-        } catch {
-            $inheritedJson = ''
-        }
-        $inheritedMatch = [regex]::Match([string]$inheritedJson, '"downloadMirror"\s*:\s*"([^"\\]+)"')
-        if ($inheritedMatch.Success -and -not (Test-LoopbackUrl -Url $inheritedMatch.Groups[1].Value)) {
-            throw "error: AIAND_INSTALL_POLICY_PATH is for the installer tests' loopback double; its downloadMirror must be a loopback URL"
-        }
-    }
     $none = @{ Mirror = ''; Source = '' }
     $file = ''
     if ($env:OS -eq 'Windows_NT') {

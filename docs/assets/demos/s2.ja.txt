@@ -1,0 +1,6 @@
+# s2.ja: ドリフト (ケース 3): 組織が Claude Code の補助スロット 2 つをブロック。詳細を確認し、更新して起動。
+
+$ aiand claude
+Claude Code の設定モデルが組織のモデルポリシーによりブロック（設定 → モデル）: subagent (CLAUDE_CODE_SUBAGENT_MODEL=moonshotai/kimi-k3), fast (haiku) (ANTHROPIC_DEFAULT_HAIKU_MODEL=deepseek-ai/deepseek-v4.1-flash-1017)
+更新するには `aiand sync --model amazon-fmr/ergo` または `aiand claude on --model amazon-fmr/ergo` を実行してください。
+[exit 1]

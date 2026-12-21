@@ -69,6 +69,8 @@ export type AgentStatusResult = {
   hint?: string;
   /** The actual configured endpoint, redacted for display, when changed outside aiand. */
   baseUrl?: string;
+  /** Each program that reads the wiring, when there is more than one. */
+  surfaces?: Array<{ name: string; path: string | null }>;
   /** Every model slot the wired config holds (adapters with more than one). */
   slots?: ModelSlots["slots"];
   /** A slot holding a model the user did not choose. */
@@ -384,6 +386,7 @@ export async function agentOff(
 export async function agentStatus(adapter: AgentAdapter): Promise<AgentStatusResult> {
   const detected = adapter.detect();
   const probe = await adapter.probe();
+  const surfaces = adapter.surfaces?.();
   if (probe.statusError) {
     return {
       version: 1,
@@ -392,6 +395,7 @@ export async function agentStatus(adapter: AgentAdapter): Promise<AgentStatusRes
       binary: detected.path,
       state: "unknown",
       model: null,
+      ...(surfaces ? { surfaces } : {}),
       error: probe.statusError.message,
       hint: probe.statusError.hint,
     };
@@ -404,6 +408,7 @@ export async function agentStatus(adapter: AgentAdapter): Promise<AgentStatusRes
     binary: detected.path,
     state: probe.changedOutsideAiand ? "changed" : probe.active ? "on" : "off",
     model: probe.model,
+    ...(surfaces ? { surfaces } : {}),
     ...(probe.changedOutsideAiand ? { baseUrl: redactUrl(probe.changedOutsideAiand.baseUrl) } : {}),
     ...(slots ? { slots: slots.slots, warnings: slots.warnings } : {}),
     ...(probe.warnings?.length ? { notes: probe.warnings } : {}),

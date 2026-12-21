@@ -240,6 +240,9 @@ function replyResponses(res, model, effort, stream) {
  * - GET /v1/api.json (public map deliberately including disallowed models)
  * - GET /api/user, GET /api/orgs, GET /api/v1/whoami
  * - POST /v1/messages, /v1/messages/count_tokens, /v1/chat/completions, /v1/responses
+ *
+ * `options.user` / `options.org` override the identity those account routes
+ * report (scripts/demo uses a fixed "Acme Corp" demo org).
  */
 export async function startStrictGateway(options = {}) {
   let allowedModels = [...(options.allowedModels ?? [DEFAULT_ALLOWED_MODEL])];
@@ -252,6 +255,8 @@ export async function startStrictGateway(options = {}) {
   const rejectDisallowedInference = options.rejectDisallowedInference ?? true;
   const label = options.label ?? "aiand";
   let currentPhase = options.phase ?? "default";
+  const user = { id: "user_policy_test", email: "policy-test@example.com", ...options.user };
+  const org = { id: "org_policy_test", name: "Policy Verification Org", ...options.org };
   const records = [];
 
   const isAuthValid = (req) => {
@@ -332,7 +337,7 @@ export async function startStrictGateway(options = {}) {
         writeJson(res, 401, { error: { message: "Unauthorized" } });
         return;
       }
-      writeJson(res, 200, { id: "user_policy_test", email: "policy-test@example.com" });
+      writeJson(res, 200, { id: user.id, email: user.email });
       return;
     }
 
@@ -341,7 +346,7 @@ export async function startStrictGateway(options = {}) {
         writeJson(res, 401, { error: { message: "Unauthorized" } });
         return;
       }
-      writeJson(res, 200, [{ id: "org_policy_test", name: "Policy Verification Org" }]);
+      writeJson(res, 200, [{ id: org.id, name: org.name }]);
       return;
     }
 
@@ -351,8 +356,8 @@ export async function startStrictGateway(options = {}) {
         return;
       }
       writeJson(res, 200, {
-        user: { id: "user_policy_test", email: "policy-test@example.com" },
-        org: { id: "org_policy_test", name: "Policy Verification Org" },
+        user: { id: user.id, email: user.email },
+        org: { id: org.id, name: org.name },
         policy_restricted: restricted,
         allowed_models: [...allowedModels],
       });
