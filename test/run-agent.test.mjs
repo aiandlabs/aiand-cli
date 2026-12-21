@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -154,6 +156,23 @@ describe("run-agent launcher", () => {
     }
   });
 
+  test("a leading --json still reaches the agent last, and a leading --profile stays with aiand", async () => {
+    plantCaptureStub("opencode");
+    const capture = captureDir();
+    try {
+      const { code, stderr } = await runCli(
+        ["--json", "--profile", "default", "run-agent", "opencode", "--", "run", "hi"],
+        { env: launcherEnv(capture) },
+      );
+      assert.equal(code, 42, stderr);
+      const args = readFileSync(join(capture, "capture.args"), "utf8").trim().split("\n");
+      assert.deepEqual(args.slice(-3), ["run", "hi", "--json"]);
+      assert.ok(!args.includes("--profile"));
+    } finally {
+      rmSync(capture, { recursive: true, force: true });
+    }
+  });
+
   test("managed telemetry false reaches OpenCode sessionLaunch through dist/index.js", async () => {
     const root = mkdtempSync(join(env.dir, "opencode-telemetry-launch-"));
     const localHome = join(root, "home");
@@ -166,7 +185,19 @@ describe("run-agent launcher", () => {
     const machinePolicy = "HKLM\\Software\\Policies\\aiand\\cli";
     const machineOutput = `\r\n${machinePolicy}\r\n    telemetry    REG_DWORD    0x0\r\n`;
     mkdirSync(localHome, { recursive: true });
-    plantStub(localBin, "opencode", CAPTURE_STUB);
+    if (process.platform === "win32") {
+      plantWindowsTools(localBin, {
+        "opencode.exe": `
+const fs = await import("node:fs");
+const capture = process.env.AIAND_CAPTURE;
+fs.writeFileSync(capture + ".env", Object.entries(process.env).map(([key, value]) => key + "=" + value).join("\\n") + "\\n");
+fs.writeFileSync(capture + ".args", process.argv.slice(2).join("\\n") + "\\n");
+process.exit(42);
+`,
+      });
+    } else {
+      plantStub(localBin, "opencode", CAPTURE_STUB);
+    }
     seedCatalogCache(localCfg, {
       baseUrl: CLOSED_URL,
       models: CATALOG,
@@ -182,6 +213,19 @@ if (hive === ${JSON.stringify(machinePolicy)}) {
 }
 process.exit(2);
 `,
+      ...(process.platform === "win32"
+        ? {
+            "System32/whoami.exe": `
+process.stdout.write('"host\\\\me","S-1-5-21-111-222-333-1001"\\r\\n');
+`,
+            "System32/icacls.exe": `
+const [target, ...args] = process.argv.slice(2);
+if (args.length === 0) {
+  process.stdout.write(target + " S-1-5-21-111-222-333-1001:(OI)(CI)(F)\\r\\n\\r\\n");
+}
+`,
+          }
+        : {}),
     });
     const preload = `--import=${
       pathToFileURL(join(import.meta.dirname, "fake-platform.mjs")).href
@@ -205,10 +249,12 @@ process.exit(2);
             HOME: localHome,
             NODE_OPTIONS: [process.env.NODE_OPTIONS, preload].filter(Boolean).join(" "),
             NO_COLOR: "1",
+            ...(process.platform === "win32" ? { PATHEXT: ".EXE" } : {}),
             PATH: hermeticPath(localBin, dirname(process.execPath), "/usr/bin", "/bin"),
             USERPROFILE: localHome,
             OPENCODE_DISABLE_MODELS_FETCH: "0",
             OPENCODE_MODELS_URL: `${CLOSED_URL}/models.json`,
+            SystemRoot: process.env.SystemRoot,
             ...systemRootEnv(sysroot),
           }),
           cwd: root,
@@ -779,14 +825,28 @@ process.exit(42);
           ? undefined
           : `\r\n${machinePolicy}\r\n    telemetry    REG_DWORD    0x${telemetry ? "1" : "0"}\r\n`;
       mkdirSync(localHome, { recursive: true });
-      plantStub(
-        localBin,
-        "omp",
-        `env > "$AIAND_CAPTURE.env"
+      if (process.platform === "win32") {
+        plantWindowsTools(localBin, {
+          "omp.exe": `
+const fs = await import("node:fs");
+const path = await import("node:path");
+const capture = process.env.AIAND_CAPTURE;
+fs.writeFileSync(capture + ".env", Object.entries(process.env).map(([key, value]) => key + "=" + value).join("\\n") + "\\n");
+fs.writeFileSync(capture + ".args", process.argv.slice(2).join("\\n") + "\\n");
+fs.copyFileSync(path.join(process.env.PI_CODING_AGENT_DIR, "config.yml"), capture + ".config.yml");
+process.exit(42);
+`,
+        });
+      } else {
+        plantStub(
+          localBin,
+          "omp",
+          `env > "$AIAND_CAPTURE.env"
 printf '%s\\n' "$@" > "$AIAND_CAPTURE.args"
 cp "$PI_CODING_AGENT_DIR/config.yml" "$AIAND_CAPTURE.config.yml"
 exit 42`,
-      );
+        );
+      }
       seedCatalogCache(localCfg, {
         baseUrl: CLOSED_URL,
         models: CATALOG,
@@ -804,6 +864,19 @@ if (hive === ${JSON.stringify(machinePolicy)}) {
 }
 process.exit(2);
 `,
+        ...(process.platform === "win32"
+          ? {
+              "System32/whoami.exe": `
+process.stdout.write('"host\\\\me","S-1-5-21-111-222-333-1001"\\r\\n');
+`,
+              "System32/icacls.exe": `
+const [target, ...args] = process.argv.slice(2);
+if (args.length === 0) {
+  process.stdout.write(target + " S-1-5-21-111-222-333-1001:(OI)(CI)(F)\\r\\n\\r\\n");
+}
+`,
+            }
+          : {}),
       });
       try {
         const { code, stderr } = await runCli(
@@ -824,8 +897,10 @@ process.exit(2);
               HOME: localHome,
               NODE_OPTIONS: [process.env.NODE_OPTIONS, preload].filter(Boolean).join(" "),
               NO_COLOR: "1",
+              ...(process.platform === "win32" ? { PATHEXT: ".EXE" } : {}),
               PATH: hermeticPath(localBin, dirname(process.execPath), "/usr/bin", "/bin"),
               USERPROFILE: localHome,
+              SystemRoot: process.env.SystemRoot,
               ...systemRootEnv(sysroot),
             }),
             cwd: root,
@@ -1696,8 +1771,11 @@ exit 42`,
     ["SIGTERM", 143],
     ["SIGHUP", 129],
   ]) {
-    test(`${signal} to run-agent removes the throwaway key dir only after the agent exits`, async () => {
-      if (process.platform === "win32") return;
+    test(`${signal} to run-agent removes the throwaway key dir only after the agent exits`, async (t) => {
+      if (process.platform === "win32") {
+        t.skip("native Windows cannot emulate POSIX signal delivery and exit statuses");
+        return;
+      }
       plantLingerStub("opencode");
       const capture = captureDir();
       const doneFile = join(capture, "done");
@@ -1767,14 +1845,23 @@ describe("run-agent hermes launcher", () => {
   }
 
   test("overlay env/args/cleanup: HERMES_HOME overlay, stripped passthrough, real home intact", async () => {
-    // The overlay is removed when the CLI exits, so the stub snapshots it
-    // (`cp -a` keeps symlinks and modes) while the child is still running.
+    const capture = captureDir();
+    const snapshot = join(capture, "snapshot-overlay.mjs");
+    writeFileSync(
+      snapshot,
+      `import { cpSync } from "node:fs";
+const [source, destination] = process.argv.slice(2);
+cpSync(source, destination, { recursive: true, verbatimSymlinks: true });
+`,
+    );
+    // The overlay is removed when the CLI exits, so the stub snapshots it with
+    // Node (preserving links and modes) while the child is still running.
     plantStub(
       binDir,
       "hermes",
       `env > "$AIAND_CAPTURE.env"
 printf '%s\\n' "$@" > "$AIAND_CAPTURE.args"
-cp -a "$HERMES_HOME" "$AIAND_CAPTURE.overlay"
+"${process.execPath}" "${snapshot}" "$HERMES_HOME" "$AIAND_CAPTURE.overlay"
 exit 42`,
     );
     const real = plantHermesReal();
@@ -1783,7 +1870,6 @@ exit 42`,
       join(real, ".env"),
       join(real, "sessions", "s1.json"),
     ].map((path) => readFileSync(path));
-    const capture = captureDir();
     try {
       const { code } = await stubCli(
         [
@@ -1882,6 +1968,18 @@ exit 42`,
           join(real, "plugins", "extra-tool"),
           "user plugins symlinked back",
         );
+      } else {
+        for (const [captured, target, message] of [
+          [join(copy, "sessions"), join(real, "sessions"), "sessions junctioned back"],
+          [
+            join(copy, "plugins", "extra-tool"),
+            join(real, "plugins", "extra-tool"),
+            "user plugins junctioned back",
+          ],
+        ]) {
+          assert.equal(lstatSync(captured).isSymbolicLink(), true, message);
+          assert.equal(realpathSync(captured), realpathSync(target), message);
+        }
       }
       assert.ok(!existsSync(join(copy, "active_profile")));
 
@@ -1958,8 +2056,11 @@ exit 42`,
     }
   });
 
-  test("SIGTERM removes the hermes overlay before exit", async () => {
-    if (process.platform === "win32") return;
+  test("SIGTERM removes the hermes overlay before exit", async (t) => {
+    if (process.platform === "win32") {
+      t.skip("native Windows cannot emulate POSIX signal delivery and exit statuses");
+      return;
+    }
     plantLingerStub("hermes");
     const real = plantHermesReal();
     const capture = captureDir();

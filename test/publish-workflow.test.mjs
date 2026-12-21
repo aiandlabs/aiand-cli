@@ -21,13 +21,32 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import test, { describe } from "node:test";
 import { buildOfflineBundles } from "../scripts/offline-bundle.mjs";
 import { PREBUILT_PLATFORMS } from "../scripts/release.mjs";
+import { harnessEnv, plantStub } from "./helpers.mjs";
 
 const root = join(import.meta.dirname, "..");
 const workflow = readFileSync(join(root, ".github", "workflows", "publish.yml"), "utf8");
+
+function workflowEnv(overrides = {}) {
+  return { ...harnessEnv(), ...overrides };
+}
+
+test("workflow environments carry the test harness without host AIAND credentials", () => {
+  const env = workflowEnv({ FIXTURE_ONLY: "yes" });
+  assert.equal(env.FIXTURE_ONLY, "yes");
+  for (const name of ["NODE_OPTIONS", "AIAND_TEST_TMPDIR", "TMPDIR", "TMP", "TEMP"]) {
+    assert.equal(env[name], process.env[name], name);
+  }
+  assert.equal(env.AIAND_API_KEY, undefined);
+  assert.equal(env.AIAND_PROFILE, undefined);
+  if (process.platform === "win32") {
+    assert.ok(env.SystemRoot);
+    assert.equal(env.SystemRoot, process.env.SystemRoot);
+  }
+});
 
 const STEP = /- name: Stage the release tarball and SHA256SUMS\n {8}run: \|\n([\s\S]*?)\n {8}env:/
   .exec(workflow)?.[1]
@@ -36,6 +55,50 @@ const STEP = /- name: Stage the release tarball and SHA256SUMS\n {8}run: \|\n([\
 const TGZ = "aiand-cli-1.2.3.tgz";
 const SHA = "1111111111111111111111111111111111111111";
 const BUILT = "built-by-the-build-job";
+
+function publishEnv(dir, overrides = {}) {
+  const bin = join(dir, "bin");
+  const home = join(dir, "home");
+  const userProfile = join(dir, "user-profile");
+  const aiandHome = join(dir, "aiand-home");
+  const config = join(dir, "aiand-config");
+  mkdirSync(bin, { recursive: true });
+  for (const directory of [home, userProfile, aiandHome, config]) mkdirSync(directory);
+  const env = {
+    ...harnessEnv(),
+    HOME: home,
+    USERPROFILE: userProfile,
+    AIAND_HOME: aiandHome,
+    AIAND_CONFIG_DIR: config,
+    PATH: [bin, process.env.PATH].filter(Boolean).join(delimiter),
+    ...overrides,
+  };
+  assert.equal(env.AIAND_API_KEY, undefined);
+  assert.equal(env.AIAND_PROFILE, undefined);
+  if (process.platform === "win32") {
+    // Native Windows Node and cmd.exe need the host's real SystemRoot to start.
+    env.SystemRoot = process.env.SystemRoot;
+    assert.ok(env.SystemRoot);
+    assert.equal(env.SystemRoot, process.env.SystemRoot);
+  }
+  return env;
+}
+
+function plantSha256sum(bin) {
+  const fixture = join(bin, "sha256sum.mjs");
+  writeFileSync(
+    fixture,
+    `import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+
+for (const filename of process.argv.slice(2)) {
+  const digest = createHash("sha256").update(readFileSync(filename)).digest("hex");
+  process.stdout.write(digest + "  " + filename + "\\n");
+}
+`,
+  );
+  return plantStub(bin, "sha256sum", `exec "${process.execPath}" "${fixture}" "$@"`);
+}
 
 /**
  * Run the stage step. `draft` is the release a previous run left:
@@ -91,18 +154,16 @@ function packStep({ draft = null, resume = false, built = true } = {}) {
       ].join("\n"),
     );
     script("npm", `echo "npm $*" >> "${log}"; exit 1`);
-    script("sha256sum", 'shasum -a 256 "$@"');
+    plantSha256sum(bin);
     const run = spawnSync("bash", ["-c", STEP], {
       cwd: root,
       encoding: "utf8",
-      env: {
-        PATH: `${bin}:${process.env.PATH}`,
-        HOME: dir,
+      env: publishEnv(dir, {
         GITHUB_REF_NAME: "v1.2.3",
         GITHUB_SHA: SHA,
         RUNNER_TEMP: join(dir, "tmp"),
         ...(resume ? { RESUME: "1" } : {}),
-      },
+      }),
     });
     const read = (path) => (existsSync(path) ? readFileSync(path, "utf8") : null);
     return {
@@ -274,12 +335,10 @@ function releaseStep({ draft, packages = PACKAGES, prebuilts = PREBUILTS, bundle
     const run = spawnSync("bash", ["-c", RELEASE_STEP], {
       cwd: root,
       encoding: "utf8",
-      env: {
-        PATH: `${bin}:${process.env.PATH}`,
-        HOME: dir,
+      env: publishEnv(dir, {
         GITHUB_REF_NAME: "v1.2.3",
         RUNNER_TEMP: join(dir, "tmp"),
-      },
+      }),
     });
     return {
       status: run.status,
@@ -330,11 +389,10 @@ function packagesStep(built) {
     for (const name of built) writeFileSync(join(packages, name), `bytes of ${name}`);
     const bin = join(dir, "bin");
     mkdirSync(bin);
-    writeFileSync(join(bin, "sha256sum"), '#!/bin/sh\nshasum -a 256 "$@"\n');
-    chmodSync(join(bin, "sha256sum"), 0o755);
+    plantSha256sum(bin);
     const run = spawnSync("bash", ["-c", PACKAGES_STEP], {
       encoding: "utf8",
-      env: { PATH: `${bin}:${process.env.PATH}`, GITHUB_REF_NAME: "v1.2.3", RUNNER_TEMP: dir },
+      env: publishEnv(dir, { GITHUB_REF_NAME: "v1.2.3", RUNNER_TEMP: dir }),
     });
     const read = (path) => (existsSync(path) ? readFileSync(path, "utf8") : "");
     return {
@@ -362,13 +420,10 @@ test("every package goes into SHA256SUMS and the release's list, after the tarba
   const r = packagesStep(ALL_PACKAGES);
   assert.equal(r.status, 0, r.output);
   assert.deepEqual(r.list, ALL_PACKAGES);
-  const lines = r.sums.trim().split("\n");
-  assert.ok(lines[0].endsWith(`  ${TGZ}`), "the tarball line stays first");
-  for (const name of ALL_PACKAGES)
-    assert.ok(
-      lines.some((line) => line.endsWith(`  ${name}`)),
-      name,
-    );
+  const packageLines = ALL_PACKAGES.map(
+    (name) => `${createHash("sha256").update(`bytes of ${name}`).digest("hex")}  ${name}`,
+  );
+  assert.equal(r.sums, `${[`${"a".repeat(64)}  ${TGZ}`, ...packageLines].join("\n")}\n`);
 });
 
 test("a missing package stops the release before anything is published", () => {
@@ -442,7 +497,7 @@ function prebuiltsStep(entries = PREBUILT_ENTRIES) {
     const run = spawnSync("bash", ["-c", PREBUILTS_STEP], {
       cwd: root,
       encoding: "utf8",
-      env: { PATH: process.env.PATH, GITHUB_REF_NAME: "v1.2.3", RUNNER_TEMP: dir },
+      env: publishEnv(dir, { GITHUB_REF_NAME: "v1.2.3", RUNNER_TEMP: dir }),
     });
     const read = (path) => (existsSync(path) ? readFileSync(path, "utf8") : "");
     return {
@@ -514,20 +569,29 @@ test("offline bundles build from a release directory that includes packages and 
     }
     const bin = join(dir, "bin");
     mkdirSync(bin);
-    writeFileSync(join(bin, "sha256sum"), '#!/bin/sh\nshasum -a 256 "$@"\n');
-    chmodSync(join(bin, "sha256sum"), 0o755);
+    plantSha256sum(bin);
+    const env = publishEnv(dir, { GITHUB_REF_NAME: "v1.2.3", RUNNER_TEMP: dir });
     const pkgRun = spawnSync("bash", ["-c", PACKAGES_STEP], {
       cwd: root,
       encoding: "utf8",
-      env: { PATH: `${bin}:${process.env.PATH}`, GITHUB_REF_NAME: "v1.2.3", RUNNER_TEMP: dir },
+      env,
     });
     assert.equal(pkgRun.status, 0, pkgRun.stderr + pkgRun.stdout);
     const prebuiltRun = spawnSync("bash", ["-c", PREBUILTS_STEP], {
       cwd: root,
       encoding: "utf8",
-      env: { PATH: `${bin}:${process.env.PATH}`, GITHUB_REF_NAME: "v1.2.3", RUNNER_TEMP: dir },
+      env,
     });
     assert.equal(prebuiltRun.status, 0, prebuiltRun.stderr + prebuiltRun.stdout);
+    const releaseFiles = [
+      ...core,
+      ...PREBUILT_ENTRIES.map(([, name]) => [name, `bytes of ${name}`]),
+      ...ALL_PACKAGES.map((name) => [name, `bytes of ${name}`]),
+    ];
+    const expectedSums = releaseFiles
+      .map(([name, body]) => `${createHash("sha256").update(body).digest("hex")}  ${name}\n`)
+      .join("");
+    assert.equal(readFileSync(join(out, "SHA256SUMS"), "utf8"), expectedSums);
     const written = buildOfflineBundles(out, offline);
     assert.equal(written.length, 6);
     assert.ok(written.some(({ name }) => name === "aiand-offline-1.2.3-win32-arm64.zip"));
@@ -634,9 +698,25 @@ describe("job layout", () => {
     assert.match(JOBS.packages, /\n {4}permissions:\n {6}contents: read\n/);
     assert.doesNotMatch(JOBS.packages, /id-token|: write|environment:/);
     assert.match(JOBS.publish, /\n {4}if: github\.ref_type == 'tag'\n/);
-    assert.match(JOBS["publish-next"], /\n {4}if: github\.ref_type == 'branch'\n/);
+    assert.match(
+      JOBS["publish-next"],
+      /\n {4}if: github\.ref_type == 'branch' && vars\.PUBLISH_NEXT == 'true'\n/,
+    );
     assert.match(JOBS.publish, /npm publish "\$TARBALL" --tag "\$DIST_TAG"/);
     assert.match(JOBS["publish-next"], /npm publish "\$TARBALL" --tag next --provenance/);
+  });
+
+  // Until npm has a trusted publisher for `next`, every push to main failed
+  // with ENEEDAUTH. PUBLISH_NEXT keeps main from trying; tags are untouched.
+  test("a push to main builds and publishes next only once PUBLISH_NEXT is true", () => {
+    assert.match(
+      JOBS.build,
+      /\n {4}if: github\.ref_type == 'tag' \|\| vars\.PUBLISH_NEXT == 'true'\n/,
+    );
+    assert.match(JOBS["publish-next-manifest"], /\n {4}needs: \[build, publish-next\]\n/);
+    assert.doesNotMatch(JOBS["publish-next-manifest"], /always\(\)/);
+    assert.doesNotMatch(JOBS.publish, /PUBLISH_NEXT/);
+    assert.doesNotMatch(JOBS.packages, /PUBLISH_NEXT/);
   });
 
   test("the build job packs with no publish credential and no write access", () => {
@@ -823,15 +903,13 @@ describe("publish-next step", () => {
       const run = spawnSync("bash", ["-c", PUBLISH_NEXT_STEP], {
         cwd: root,
         encoding: "utf8",
-        env: {
-          PATH: `${bin}:${process.env.PATH}`,
-          HOME: dir,
+        env: publishEnv(dir, {
           RUNNER_TEMP: join(dir, "tmp"),
           GITHUB_OUTPUT: output,
           VERSION: version,
           TGZ: tgz,
           REPO_PRIVATE: repoPrivate ? "true" : "false",
-        },
+        }),
       });
       return {
         status: run.status,
@@ -903,13 +981,18 @@ describe("check-artifact.sh", () => {
   function check(files, { name = TGZ, of = "honest bytes", sha256, sha512 } = {}) {
     const dir = mkdtempSync(join(tmpdir(), "aiand-artifact-"));
     try {
-      for (const [file, bytes] of Object.entries(files)) writeFileSync(join(dir, file), bytes);
+      const artifact = join(dir, "artifact");
+      mkdirSync(artifact);
+      for (const [file, bytes] of Object.entries(files)) {
+        writeFileSync(join(artifact, file), bytes);
+      }
       const expected = digests(of);
       return spawnSync(
         "bash",
-        [SCRIPT, dir, name, sha256 ?? expected.sha256, sha512 ?? expected.sha512],
+        [SCRIPT, artifact, name, sha256 ?? expected.sha256, sha512 ?? expected.sha512],
         {
           encoding: "utf8",
+          env: publishEnv(dir),
         },
       );
     } finally {

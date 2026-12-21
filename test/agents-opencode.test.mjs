@@ -1,13 +1,5 @@
 import assert from "node:assert/strict";
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, join } from "node:path";
 import test, { beforeEach, describe } from "node:test";
@@ -20,6 +12,7 @@ import {
   hermeticPath,
   plantStub,
   runCli,
+  symlinkOrSkip,
   withFetch,
   withMockGateway,
   withTestEnv,
@@ -474,7 +467,7 @@ describe("opencode adapter", () => {
     assert.match(result.notes.join(" "), /left small_model because you edited it/);
   });
 
-  test("enable(): refuses an opencode.json stowed into a dotfiles repo", async () => {
+  test("enable(): refuses an opencode.json stowed into a dotfiles repo", async (t) => {
     const repo = join(home(), "dotfiles");
     const target = join(repo, "opencode", "opencode.json");
     mkdirSync(join(repo, ".git"), { recursive: true });
@@ -482,7 +475,7 @@ describe("opencode adapter", () => {
     writeFileSync(target, '{"theme":"dark"}\n');
     mkdirSync(dirname(configPath()), { recursive: true });
     rmSync(configPath(), { force: true });
-    symlinkSync(target, configPath());
+    if (!symlinkOrSkip(t, target, configPath(), "file")) return;
     try {
       await withFetch(
         async () => okApiJson(),

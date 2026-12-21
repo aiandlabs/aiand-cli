@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { shimEnv } from "../dist/cli/win-spawn.js";
 import { harnessEnv, hermeticPath, plantStub } from "./helpers.mjs";
 
 const SMOKE = fileURLToPath(new URL("../scripts/hermes-smoke.mjs", import.meta.url));
@@ -197,6 +198,8 @@ function runSmoke(t, { empty = false, badKind = "", badModel = "" } = {}) {
     ...harnessEnv(),
     HOME: home,
     USERPROFILE: userProfile,
+    // Native Windows Node needs the real SystemRoot before it can start.
+    SystemRoot: process.platform === "win32" ? process.env.SystemRoot : undefined,
     AIAND_HOME: aiandHome,
     AIAND_CONFIG_DIR: config,
     HERMES_HOME: hermesHome,
@@ -211,6 +214,7 @@ function runSmoke(t, { empty = false, badKind = "", badModel = "" } = {}) {
   };
   assert.equal(env.AIAND_API_KEY, undefined, "the host API key must not leak into the smoke");
   assert.equal(env.AIAND_PROFILE, undefined, "the host profile must not leak into the smoke");
+  const expectedPath = process.platform === "win32" ? shimEnv(env).PATH : path;
 
   const result = spawnSync(process.execPath, [SMOKE], {
     encoding: "utf8",
@@ -233,7 +237,7 @@ function runSmoke(t, { empty = false, badKind = "", badModel = "" } = {}) {
     originalHermesMode,
     capture,
     netLog,
-    path,
+    path: expectedPath,
     invocations: () => jsonLines(capture),
     completions: () => jsonLines(completions),
   };

@@ -292,6 +292,7 @@ const stableDispatchManifest = [
   { kind: "agent", name: "copilot-app", aliases: [] },
   { kind: "agent", name: "hermes", aliases: ["hermes-agent"] },
   { kind: "agent", name: "jouzu", aliases: ["jz"] },
+  { kind: "agent", name: "sakana", aliases: [] },
   { kind: "command", name: "sync", aliases: [] },
 ];
 
@@ -627,6 +628,11 @@ const stableFlagManifest = [
   { owner: "agent:jouzu", long: "--profile", short: null, takesValue: true },
   { owner: "agent:jouzu", long: "--base-url", short: null, takesValue: true },
   { owner: "agent:jouzu", long: "--help", short: "-h", takesValue: false },
+  { owner: "agent:sakana", long: "--model", short: null, takesValue: true },
+  { owner: "agent:sakana", long: "--json", short: null, takesValue: false },
+  { owner: "agent:sakana", long: "--profile", short: null, takesValue: true },
+  { owner: "agent:sakana", long: "--base-url", short: null, takesValue: true },
+  { owner: "agent:sakana", long: "--help", short: "-h", takesValue: false },
   // #5086 Config command flags are stable and exercised by the probes below.
   { owner: "command:config", long: "--profile", short: null, takesValue: true },
   { owner: "command:config", long: "--base-url", short: null, takesValue: true },
@@ -1499,6 +1505,8 @@ const stableJsonManifest = [
   { invocation: "<agent> status --json", field: "slots[].label", type: "string" },
   { invocation: "<agent> status --json", field: "slots[].model", type: "nullable string" },
   { invocation: "<agent> status --json", field: "warnings[]", type: "optional string" },
+  { invocation: "<agent> status --json", field: "notes", type: "optional array" },
+  { invocation: "<agent> status --json", field: "notes[]", type: "optional string" },
   { invocation: "status --json", field: "version", type: "1" },
   { invocation: "status --json", field: "auth", type: "object" },
   { invocation: "status --json", field: "agents", type: "array" },
@@ -1529,6 +1537,8 @@ const stableJsonManifest = [
   { invocation: "status --json", field: "agents[].slots[].label", type: "string" },
   { invocation: "status --json", field: "agents[].slots[].model", type: "nullable string" },
   { invocation: "status --json", field: "agents[].warnings[]", type: "optional string" },
+  { invocation: "status --json", field: "agents[].notes", type: "optional array" },
+  { invocation: "status --json", field: "agents[].notes[]", type: "optional string" },
   { invocation: "status --json", field: "locks.baseUrl", type: "optional string" },
   { invocation: "status --json", field: "locks.allowedModels", type: "optional string" },
   { invocation: "status --json", field: "locks.allowedAgents", type: "optional string" },

@@ -7,6 +7,7 @@ import {
   chmodSync,
   copyFileSync,
   existsSync,
+  linkSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -967,6 +968,9 @@ test("offline bundles refuse a release whose files do not match its SHA256SUMS",
       /unexpected release asset: stray\.txt/,
     );
     const linked = stageRelease(c.dir, "9.8.9");
+    const hardlinked = stageRelease(c.dir, "9.8.10");
+    linkSync(join(hardlinked, "SHA256SUMS"), join(c.dir, "sums-link"));
+    assert.throws(() => buildOfflineBundles(hardlinked, join(c.dir, "out-hardlink")), /hard links/);
     if (!symlinkOrSkip(t, linked, join(c.dir, "linked-release"), "dir")) return;
     assert.throws(
       () => buildOfflineBundles(join(c.dir, "linked-release"), join(c.dir, "out-link")),
@@ -1031,7 +1035,7 @@ test("policy.ts, install.sh and install.ps1 agree on valid and invalid mirror UR
     'allowed_download_base "$1"',
   ].join("\n");
   const shBashAllowed = (value) => {
-    const run = spawnSync("/bin/bash", ["-c", bashHarness, "_", value], {
+    const run = spawnSync("bash", ["-c", bashHarness, "_", value], {
       encoding: "utf8",
       env: { ...process.env, LC_ALL: "en_US.UTF-8", LANG: "en_US.UTF-8" },
     });
@@ -1145,7 +1149,7 @@ test("install.sh Windows policy_download_mirror fails closed on reg.exe errors a
         writeFileSync(regExe, `#!/bin/sh\n${scriptBody}\n`);
         chmodSync(regExe, 0o755);
       }
-      return spawnSync("/bin/bash", ["-c", harness], {
+      return spawnSync("bash", ["-c", harness], {
         encoding: "utf8",
         env: { PATH: process.env.PATH, SYSTEMROOT: sysRoot },
       });
@@ -1227,7 +1231,7 @@ for (const bash of BASHES) {
         assert.match(mirror.stderr, /the download base https:\/\/mirror\.example\.com\//);
         if (locale !== "C") {
           // Valid UTF-8 around the controls is kept, so a Japanese path reads as written.
-          assert.match(from.stderr, /共有\/バンドル- +\[2J +\.tar\.gz/);
+          assert.match(from.stderr.replaceAll("\\", "/"), /共有\/バンドル- +\[2J +\.tar\.gz/);
         }
       } finally {
         c.cleanup();

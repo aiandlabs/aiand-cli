@@ -217,7 +217,7 @@ allowedAgents  HKLM\Software\Policies\aiand\cli
 | --- | --- | --- | --- |
 | `baseUrl` | `REG_SZ` | string | The ai& API endpoint for sign-in and API calls, for example `https://api.aiand.com`. Use https; leave out `/v1`. |
 | `allowedModels` | `REG_MULTI_SZ` | array of strings | The model ids `aiand <agent> on` may write into a coding agent's configuration. An empty list allows none. |
-| `allowedAgents` | `REG_MULTI_SZ` | array of strings | The coding agents that may be set up (`aiand <agent> on`, `aiand init`, opening an agent): `opencode`, `claude`, `codex`, `pi`, `omp`, `copilot`, `copilot-app`, `hermes`, `jouzu`. An empty list blocks all setup and turns off every remaining wired agent during sync. Removing an id also makes the next `aiand sync` turn off that wired agent; explicit off and `aiand status` stay available. |
+| `allowedAgents` | `REG_MULTI_SZ` | array of strings | The coding agents that may be set up (`aiand <agent> on`, `aiand init`, opening an agent): `opencode`, `claude`, `codex`, `pi`, `omp`, `copilot`, `copilot-app`, `hermes`, `jouzu`, `sakana` (sessions only). An empty list blocks all setup and turns off every remaining wired agent during sync. Removing an id also makes the next `aiand sync` turn off that wired agent; explicit off and `aiand status` stay available. |
 | `telemetry` | `REG_DWORD` `0` or `1` | boolean | The direct CLI has no separate automatic telemetry reporter or telemetry destination. When managed telemetry is absent or `true`, `aiand run` and `aiand chat` send optional `X-Aiand-Metrics: true` inference request metadata. A managed `telemetry: false` omits that header, without blocking inference in `aiand run` or `aiand chat`, or explicit `aiand usage` reads. A managed `telemetry: false` also sets `OPENCODE_DISABLE_MODELS_FETCH=1` for OpenCode Launcher sessions (`aiand run-agent opencode`) and already-wired bare opens (`aiand opencode`), even when discovery opt-ins are inherited. For Oh My Pi, managed `telemetry: false` makes `aiand omp on` and already-wired bare opens persist `startup.checkUpdate: false` and a `disabledProviders` list containing exactly these six managed additions: `alibaba-coding-plan`, `charm-hyper`, `commandcode`, `kilo`, `venice`, `zenmux`. Oh My Pi Launcher overlays retain those controls for every policy value, and `aiand omp off` removes only aiand-owned additions. These targeted suppressions are not a blanket block on every agent-owned connection. The unconditional Codex Statsig/OTEL shutdown (`statsig_gates = false` and `metrics_exporter = "none"`) and the Copilot launcher's `COPILOT_OFFLINE=true` safeguard remain in force when managed `telemetry` is absent, `true`, or `false`. |
 | `selfUpdate` | `REG_DWORD` `0` or `1` | boolean | `0`/`false` turns update notices off; IT deploys new versions. |
 | `downloadMirror` | `REG_SZ` | string | The `https://` base URL that `install.sh` and `install.ps1` download release files from (for example `https://artifactory.example.com/artifactory/github-aiand-cli/releases`), with no credentials, query or fragment. |
@@ -231,6 +231,12 @@ no spaces around it.
 `aiand status` reports every setting above as locked as soon as it is set: the
 CLI enforces all nine settings, and `install.sh` / `install.ps1` read
 `downloadMirror` directly from the same administrator-owned locations.
+
+### Upgrade clients before adding a new agent
+
+Add `sakana` to `allowedAgents` only after every target device recognizes it.
+Older clients reject the entire list if an ID is unknown, blocking setup and
+launch for all agents. The sample profiles keep the previous list for this reason.
 
 ### Removing an agent from `allowedAgents`
 

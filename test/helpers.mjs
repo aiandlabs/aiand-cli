@@ -24,6 +24,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -262,6 +263,7 @@ export function harnessEnv() {
     "TMPDIR",
     "TMP",
     "TEMP",
+    "SystemRoot",
   ];
   return Object.fromEntries(
     keys.filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]]),
@@ -285,6 +287,20 @@ export function cliEnv(overrides = {}) {
 export function assertMode(path, expected, message) {
   if (ON_WINDOWS) return;
   assert.equal(statSync(path).mode & 0o777, expected, message);
+}
+
+/** Create a symlink fixture, skipping only when native Windows denies the privilege. */
+export function symlinkOrSkip(t, target, path, type) {
+  try {
+    symlinkSync(target, path, type);
+    return true;
+  } catch (error) {
+    if (process.platform === "win32" && (error.code === "EPERM" || error.code === "EACCES")) {
+      t.skip("creating a symlink requires a privilege on Windows");
+      return false;
+    }
+    throw error;
+  }
 }
 
 /** The CLI ends its lines with os.EOL, CRLF on Windows; tests compare against LF. */

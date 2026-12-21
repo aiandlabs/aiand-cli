@@ -38,7 +38,7 @@ const storeBundlePath = (): string => join(configDir(), "system-ca.pem");
 /**
  * Agents that read the OS store on their own, and so need nothing when run
  * directly: Claude Code (`CLAUDE_CODE_CERT_STORE` defaults to `bundled,system`),
- * Codex (native roots), OpenCode (built with `--use-system-ca`), the Copilot
+ * Codex and Sakana Code (native roots), OpenCode (built with `--use-system-ca`), the Copilot
  * CLI and app, and Hermes (truststore). Pi, Oh My Pi and Jouzu use their
  * runtime's bundled roots only.
  */
@@ -49,6 +49,7 @@ const READS_STORE_ITSELF: ReadonlySet<string> = new Set([
   "copilot",
   "copilot-app",
   "hermes",
+  "sakana",
 ]);
 
 function getVar(

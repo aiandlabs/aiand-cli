@@ -5,9 +5,10 @@
 **Less setup. More building.**
 
 `aiand` is the command line for ai& inference. It signs you in through your
-browser, then points your coding agent at ai& (Claude Code, OpenCode, Codex and
-others) without a proxy or a daemon. It also sends prompts, lists models and
-prices, and shows your requests and usage.
+browser and connects coding agents like Claude Code, OpenCode and Codex
+directly to ai&. [Sakana Code](docs/agents.md#sakana-code) connects through
+aiand on your computer for one session so your key stays in aiand.
+You can also send prompts, list models and prices, and see your requests and usage.
 
 Guide: [docs.aiand.com/cli](https://docs.aiand.com/cli/) · Overview: [code.aiand.com](https://code.aiand.com/)
 
@@ -58,7 +59,7 @@ Open a new terminal if `aiand` is not found after installing.
 
 ## Supported agents
 
-The ai& CLI works with 8 coding agents plus the GitHub Copilot desktop app:
+The ai& CLI works with 9 coding agents plus the GitHub Copilot desktop app:
 
 | Agent | Command | What the `on` command changes |
 | --- | --- | --- |
@@ -71,10 +72,11 @@ The ai& CLI works with 8 coding agents plus the GitHub Copilot desktop app:
 | [GitHub Copilot app](https://github.com/features/ai/github-app) | `aiand copilot-app` | Writes provider rows to `~/.copilot/data.db`. aiand wires it; you open the app |
 | [Hermes Agent](https://hermes-agent.nousresearch.com/docs/) | `aiand hermes` | Adds a provider plugin under `~/.hermes/plugins/`, plus `config.yaml` and `.env` |
 | [Jouzu](https://github.com/shisa-ai/jouzu) | `aiand jouzu` or `aiand jz` | Pi's three files, in Jouzu's own config dir: a provider in `agent/models.json`, the key in `auth.json`, the default in `settings.json` |
+| [Sakana Code](https://sakana.ai/code/) | `aiand sakana` | One session on macOS or Linux. Choose an ai& model with `/model` |
 
 `aiand <agent>` opens the agent on ai&, signing you in and wiring it first if
-needed. `aiand claude` is the exception: it runs one session and wires nothing
-(see the [example below](#example-use-ai-with-claude-code)). `aiand <agent> on` wires it without opening it. `aiand <agent> off`
+needed. `aiand claude` and `aiand sakana` open one session without changing
+your connection settings (see the [Claude Code example](#example-use-ai-with-claude-code)). `aiand <agent> on` wires it without opening it. `aiand <agent> off`
 removes what aiand added. `aiand <agent> status` shows what the agent really
 uses.
 
@@ -547,6 +549,7 @@ agent and is not part of this contract.
 | agent | `copilot-app` | - | GitHub Copilot desktop app |
 | agent | `hermes` | `hermes-agent` | Hermes coding agent |
 | agent | `jouzu` | `jz` | Jouzu coding agent |
+| agent | `sakana` | - | Open one Sakana Code session |
 
 ### Flag contract
 
@@ -704,6 +707,11 @@ and are not yet covered by the 1.0 stability promise.
 | agent:jouzu | `--profile` | - | yes | Use a stored profile |
 | agent:jouzu | `--base-url` | - | yes | Use a different API endpoint |
 | agent:jouzu | `--help` | `-h` | no | Show help |
+| agent:sakana | `--model` | - | yes | Select the model |
+| agent:sakana | `--json` | - | no | Produce machine-readable output |
+| agent:sakana | `--profile` | - | yes | Use a stored profile |
+| agent:sakana | `--base-url` | - | yes | Use a different API endpoint |
+| agent:sakana | `--help` | `-h` | no | Show help |
 | agent:opencode | `--verbose` | - | no | Show full compliance and slot details |
 | agent:opencode | `--quiet` | `-q` | no | Minimal notices |
 | agent:claude | `--verbose` | - | no | Show full compliance and slot details |
@@ -1160,6 +1168,8 @@ promise.
 | `<agent> status --json` | `slots[].label` | `string` | The slot's display label |
 | `<agent> status --json` | `slots[].model` | `nullable string` | The slot's model, or `null` when none is configured |
 | `<agent> status --json` | `warnings[]` | `optional string` | One model-slot warning |
+| `<agent> status --json` | `notes` | `optional array` | The adapter's own notes on why the wired agent may still not work, such as the Copilot app's missing Copilot access |
+| `<agent> status --json` | `notes[]` | `optional string` | One adapter note |
 | `status --json` | `version` | `1` | The CLI-owned top-level JSON-schema version |
 | `status --json` | `auth` | `object` | The authentication report |
 | `status --json` | `agents` | `array` | The shared agent-status reports |
@@ -1190,6 +1200,8 @@ promise.
 | `status --json` | `agents[].slots[].label` | `string` | The slot's display label |
 | `status --json` | `agents[].slots[].model` | `nullable string` | The slot's model, or `null` when none is configured |
 | `status --json` | `agents[].warnings[]` | `optional string` | One model-slot warning |
+| `status --json` | `agents[].notes` | `optional array` | The adapter's own notes on why the wired agent may still not work, such as the Copilot app's missing Copilot access |
+| `status --json` | `agents[].notes[]` | `optional string` | One adapter note |
 | `status --json` | `locks.baseUrl` | `optional string` | The managed-policy source locking the API base URL |
 | `status --json` | `locks.allowedModels` | `optional string` | The managed-policy source locking the allowed models |
 | `status --json` | `locks.allowedAgents` | `optional string` | The managed-policy source locking the allowed agents |
@@ -1248,9 +1260,10 @@ For top-level `status --json`, every `agents[]` entry comes from the shared
 entries retain the producer's literal `on`, `off`, `changed`, and `unknown`
 states and its optional diagnostics unchanged, so the direct-status semantics
 above also apply to `agents[].error`, `agents[].hint`, `agents[].baseUrl`,
-`agents[].slots`, and `agents[].warnings`. Whenever `agents[].slots` is present,
-every slot owns the required `key`, `label`, and nullable `model` fields;
-`agents[].warnings[]` contains only strings.
+`agents[].slots`, `agents[].warnings`, and `agents[].notes`. Whenever
+`agents[].slots` is present, every slot owns the required `key`, `label`, and
+nullable `model` fields; `agents[].warnings[]` and `agents[].notes[]` contain
+only strings.
 
 Top-level `status --json` writes one JSON document to stdout, with no prose, for
 all three reports. A signed-in, reachable report has `auth.signed_in: true` and

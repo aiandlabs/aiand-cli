@@ -58,9 +58,17 @@ function parseSums(text) {
  */
 function readRelease(releaseDir) {
   const root = resolve(releaseDir);
-  const sumsStat = lstatSync(join(root, "SHA256SUMS"), { throwIfNoEntry: false });
+  if (realpathSync(root) !== root) {
+    throw new Error("release staging path must not include symbolic links");
+  }
+  const sumsStat = lstatSync(join(root, "SHA256SUMS"), { bigint: true, throwIfNoEntry: false });
   if (!sumsStat) throw new Error("missing release file: SHA256SUMS");
   if (!sumsStat.isFile()) throw new Error("release file SHA256SUMS is not a regular file");
+  if (sumsStat.nlink !== 1n) {
+    throw new Error(
+      `release file SHA256SUMS has ${sumsStat.nlink} hard links; stage a copy with exactly one`,
+    );
+  }
   const sums = readFileSync(join(root, "SHA256SUMS"));
   const listed = parseSums(sums.toString("utf8"));
   const tarballs = [...listed.keys()].filter((name) => /^aiand-cli-.+\.tgz$/.test(name));

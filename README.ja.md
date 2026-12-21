@@ -4,7 +4,7 @@
 
 **Less setup. More building.**
 
-`aiand` は ai& の推論 API を使うためのコマンドラインツールです。ブラウザでサインインし、そのあとで Claude Code、OpenCode、Codex などのコーディングエージェントを ai& につなぎます。プロキシやデーモンは使いません。プロンプトの送信、モデルと料金の一覧表示、リクエストと使用量の確認もできます。
+`aiand` は ai& の推論 API を使うためのコマンドラインツールです。ブラウザでサインインし、そのあとで Claude Code、OpenCode、Codex などのコーディングエージェントを ai& につなぎます。通常は ai& に直接接続します。[Sakana Code](docs/agents.ja.md#sakana-code) だけは、キーを aiand 内に保つため、セッション中のみ同じ端末の aiand を経由します。プロンプトの送信、モデルと料金の一覧表示、リクエストと使用量の確認もできます。
 
 ガイド: [docs.aiand.com/ja/cli](https://docs.aiand.com/ja/cli/) · 概要: [code.aiand.com](https://code.aiand.com/)
 
@@ -49,7 +49,7 @@
 
 ## 対応エージェント
 
-ai& CLI は 8 つのコーディングエージェントと GitHub Copilot デスクトップアプリに対応しています。
+ai& CLI は 9 つのコーディングエージェントと GitHub Copilot デスクトップアプリに対応しています。
 
 | エージェント | コマンド | `on` コマンドが変更するもの |
 | --- | --- | --- |
@@ -62,8 +62,9 @@ ai& CLI は 8 つのコーディングエージェントと GitHub Copilot デ�
 | [GitHub Copilot アプリ](https://github.com/features/ai/github-app) | `aiand copilot-app` | `~/.copilot/data.db` にプロバイダーの行を書き込み。aiand は接続の設定だけを行い、アプリは自分で開きます |
 | [Hermes Agent](https://hermes-agent.nousresearch.com/docs/) | `aiand hermes` | `~/.hermes/plugins/` にプロバイダープラグインを追加し、`config.yaml` と `.env` を変更 |
 | [Jouzu](https://github.com/shisa-ai/jouzu) | `aiand jouzu` または `aiand jz` | Jouzu 自身の設定ディレクトリにある Pi の 3 つのファイル: `agent/models.json` にプロバイダー、`auth.json` にキー、`settings.json` に既定値を追加 |
+| [Sakana Code](https://sakana.ai/code/) | `aiand sakana` | macOS・Linux でセッションごとに起動。`/model` で ai& のモデルを選択 |
 
-`aiand <agent>` は、エージェントを ai& で開きます。必要ならサインインと接続の設定を先に行います。ただし `aiand claude` は例外で、1 回のセッションだけを起動し、接続の設定はしません([下の例](#例-claude-code-で-ai-を使う)を参照)。`aiand <agent> on` は、開かずに接続だけを設定します。`aiand <agent> off` は、aiand が追加した内容を削除します。`aiand <agent> status` は、エージェントが実際に使っている接続先を表示します。
+`aiand <agent>` は、エージェントを ai& で開きます。必要ならサインインと接続の設定を先に行います。ただし `aiand claude` と `aiand sakana` は例外で、1 回のセッションだけを起動し、接続の設定はしません([下の例](#例-claude-code-で-ai-を使う)を参照)。`aiand <agent> on` は、開かずに接続だけを設定します。`aiand <agent> off` は、aiand が追加した内容を削除します。`aiand <agent> status` は、エージェントが実際に使っている接続先を表示します。
 
 - ほかのプロバイダーやご自身の編集はそのまま残ります。`off` は aiand が書き込んだ内容だけを削除します。`aiand restore <agent> --force` は、aiand が最初に変更する前のファイルに戻します。
 - `aiand run-agent <agent>` は、1 回のセッションだけ ai& を使い、エージェントの設定には何も書き込みません。
@@ -335,6 +336,7 @@ pwsh -ExecutionPolicy Bypass -File "$env:USERPROFILE\.aiand\cli\install.ps1" uni
 | agent | `copilot-app` | - | GitHub Copilot デスクトップアプリ |
 | agent | `hermes` | `hermes-agent` | Hermes コーディングエージェント |
 | agent | `jouzu` | `jz` | Jouzu コーディングエージェント |
+| agent | `sakana` | - | Sakana Code を 1 セッション起動 |
 
 ### フラグのコントラクト
 
@@ -487,6 +489,11 @@ pwsh -ExecutionPolicy Bypass -File "$env:USERPROFILE\.aiand\cli\install.ps1" uni
 | agent:jouzu | `--profile` | - | yes | 保存済みプロファイルを使用 |
 | agent:jouzu | `--base-url` | - | yes | 別の API エンドポイントを指定 |
 | agent:jouzu | `--help` | `-h` | no | このヘルプを表示 |
+| agent:sakana | `--model` | - | yes | エージェントからのすべてのリクエストに使うモデルを指定 |
+| agent:sakana | `--json` | - | no | 機械可読形式で出力 |
+| agent:sakana | `--profile` | - | yes | 保存済みプロファイルを使用 |
+| agent:sakana | `--base-url` | - | yes | 別の API エンドポイントを指定 |
+| agent:sakana | `--help` | `-h` | no | このヘルプを表示 |
 | agent:opencode | `--verbose` | - | no | ポリシーとスロットの詳細を表示 |
 | agent:opencode | `--quiet` | `-q` | no | 通知を最小限に抑える |
 | agent:claude | `--verbose` | - | no | ポリシーとスロットの詳細を表示 |
@@ -891,6 +898,8 @@ aiand config path                                # ファイルの場所
 | `<agent> status --json` | `slots[].label` | `string` | スロットの表示名 |
 | `<agent> status --json` | `slots[].model` | `nullable string` | スロットのモデル。未設定の場合は `null` |
 | `<agent> status --json` | `warnings[]` | `optional string` | 1 つのモデルスロット警告 |
+| `<agent> status --json` | `notes` | `optional array` | 接続済みのエージェントがまだ動かない理由についてのアダプター自身の注記(GitHub Copilot アプリに Copilot のアクセス権がない場合など) |
+| `<agent> status --json` | `notes[]` | `optional string` | 1 つのアダプターの注記 |
 | `status --json` | `version` | `1` | CLI が管理するトップレベルの JSON スキーマバージョン |
 | `status --json` | `auth` | `object` | 認証レポート |
 | `status --json` | `agents` | `array` | 共有エージェントステータスのレポート |
@@ -921,6 +930,8 @@ aiand config path                                # ファイルの場所
 | `status --json` | `agents[].slots[].label` | `string` | スロットの表示名 |
 | `status --json` | `agents[].slots[].model` | `nullable string` | スロットのモデル。未設定の場合は `null` |
 | `status --json` | `agents[].warnings[]` | `optional string` | 1 つのモデルスロット警告 |
+| `status --json` | `agents[].notes` | `optional array` | 接続済みのエージェントがまだ動かない理由についてのアダプター自身の注記(GitHub Copilot アプリに Copilot のアクセス権がない場合など) |
+| `status --json` | `agents[].notes[]` | `optional string` | 1 つのアダプターの注記 |
 | `status --json` | `locks.baseUrl` | `optional string` | API ベース URL をロックしている管理ポリシーのソース |
 | `status --json` | `locks.allowedModels` | `optional string` | 許可モデルをロックしている管理ポリシーのソース |
 | `status --json` | `locks.allowedAgents` | `optional string` | 許可エージェントをロックしている管理ポリシーのソース |
@@ -937,7 +948,7 @@ aiand config path                                # ファイルの場所
 
 直接の `<agent> status --json` 結果では、設定プローブを読み取れない場合 (`state` は `unknown`) に `error` と `hint` を含めます。`baseUrl` は、設定済みエンドポイントが aiand の外部で変更された場合 (`state` は `changed`) に含め、その値は秘匿情報を除去したエンドポイントです。モデルスロットを報告するアクティブなアダプターは `slots` と `warnings` を含めます。スロットの行はすべてのスロットを、`warnings[]` はすべての警告を記述します。
 
-トップレベルの `status --json` では、すべての `agents[]` エントリが共有の `agentStatus()` プロデューサー由来で、正規の登録済みエージェント ID を使います。これらのエントリは、プロデューサーのリテラル状態 `on`、`off`、`changed`、`unknown` と省略可能な診断を変更せずに保持します。そのため、上記の直接ステータスの意味は `agents[].error`、`agents[].hint`、`agents[].baseUrl`、`agents[].slots`、`agents[].warnings` にも適用されます。`agents[].slots` が存在する場合、すべてのスロットが必須の `key`、`label`、nullable の `model` フィールドを持ち、`agents[].warnings[]` には文字列だけを含めます。
+トップレベルの `status --json` では、すべての `agents[]` エントリが共有の `agentStatus()` プロデューサー由来で、正規の登録済みエージェント ID を使います。これらのエントリは、プロデューサーのリテラル状態 `on`、`off`、`changed`、`unknown` と省略可能な診断を変更せずに保持します。そのため、上記の直接ステータスの意味は `agents[].error`、`agents[].hint`、`agents[].baseUrl`、`agents[].slots`、`agents[].warnings`、`agents[].notes` にも適用されます。`agents[].slots` が存在する場合、すべてのスロットが必須の `key`、`label`、nullable の `model` フィールドを持ち、`agents[].warnings[]` と `agents[].notes[]` には文字列だけを含めます。
 
 トップレベルの `status --json` は、3 種類のレポートのいずれでも、通常の文章を混ぜずに 1 つの JSON ドキュメントを stdout に書き込みます。サインイン済みで到達可能なレポートは `auth.signed_in: true`、`auth.reachable: true` で、終了コードは 0 です。到達可能でサインアウト済みのレポートは `auth.signed_in: false`、`auth.reachable: true` で、JSON ドキュメントを書き込み、終了コードは 1 です。到達不能のレポートは `auth.signed_in: false`、`auth.reachable: false` で、JSON ドキュメントを書き込み、終了コードは 0 です。認証、エージェント、スロット、ロックの各オブジェクトを含むトップレベルの status ドキュメントにある、表にない追加フィールドは実験的なままで、1.0 の安定性の約束の対象外です。
 
