@@ -6,7 +6,7 @@
 // load test/net-guard.mjs (see sandbox.mjs).
 import { startStrictGateway } from "../policy-metaharness/strict-gateway.mjs";
 
-/** Obviously fake: the CLI wants `sk-`, and check-public allows `sk-demo-`. */
+/** Obviously fake: the CLI wants `sk-`, and check-public allows only this exact placeholder. */
 export const DEMO_KEY = "sk-demo-aiand-00000000000000000000000000000";
 const DEMO_ORG = { id: "org_demo_acme", name: "Acme Corp" };
 const DEMO_USER = { id: "user_demo", email: "demo@example.com" };

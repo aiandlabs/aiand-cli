@@ -43,3 +43,4 @@ copilot      on     meta/muse-spark-open        verified  /home/demo/.local/bin/
 copilot-app  off    —                           —         install: Install the GitHub Copilot desktop app, then open it once
 hermes       off    —                           —         /home/demo/.local/bin/hermes
 jouzu        off    —                           —         /home/demo/.local/bin/jouzu
+sakana       off    —                           —         install: curl -fsSL https://dl.code.sakana.ai/cli/install.sh | sh

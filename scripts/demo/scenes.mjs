@@ -226,6 +226,7 @@ export const SCENES = {
     steps: () => [
       {
         cmd: `cat ${MANAGED_POLICY_PATH}`,
+        // run.mjs's demo.bashrc redirects the same path in local interactive shells.
         transcriptCmd: `cat "\${AIAND_DEMO_POLICY_FILE:-${MANAGED_POLICY_PATH}}"`,
         wait: 2,
       },

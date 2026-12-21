@@ -22,12 +22,12 @@ Claude Code's fast (haiku) model (ANTHROPIC_DEFAULT_HAIKU_MODEL) is deepseek-ai/
 To put every slot on amazon-fmr/ergo, run aiand claude on --model amazon-fmr/ergo.
 
 $ aiand status
-メール  demo@example.com
-組織    Acme Corp
+メール        demo@example.com
+組織          Acme Corp
 プロファイル  default
-キー    sk-demo...0000
-取得元  pasted-key
-保存先  keychain
+キー          sk-demo...0000
+取得元        pasted-key
+保存先        keychain
 
 エージェント  状態  モデル           ポリシー  バイナリ
 opencode      無効  —                —         /home/demo/.local/bin/opencode
@@ -39,6 +39,7 @@ copilot       無効  —                —         /home/demo/.local/bin/copil
 copilot-app   無効  —                —         導入: Install the GitHub Copilot desktop app, then open it once
 hermes        無効  —                —         /home/demo/.local/bin/hermes
 jouzu         無効  —                —         /home/demo/.local/bin/jouzu
+sakana        無効  —                —         導入: curl -fsSL https://dl.code.sakana.ai/cli/install.sh | sh
 Claude Code の前回設定後にモデルポリシーが変更されました（組織のモデルポリシーによりブロック（設定 → モデル））。
   ブロック中のスロット (2 件): subagent (moonshotai/kimi-k3), fast (haiku) (deepseek-ai/deepseek-v4.1-flash-1017)
   ピッカー: 未許可のモデル 3 件を削除します。

@@ -61,7 +61,10 @@ function fitGif(path) {
     ]);
     renameSync(tmp, path);
   }
-  if (statSync(path).size > GIF_LIMIT) throw new Error(`${path} is still over 2 MB`);
+  if (statSync(path).size > GIF_LIMIT) {
+    rmSync(path, { force: true });
+    throw new Error(`${path} is still over 2 MB`);
+  }
 }
 
 /** Container side: render each `scene.lang` tape in turn. */

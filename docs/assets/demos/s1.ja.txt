@@ -15,7 +15,7 @@ storage  keychain
 $ aiand claude on
 Claude Code で ai& を使用する設定にしました。
 エージェント  claude
-モデル  meta/muse-spark-open
+モデル        meta/muse-spark-open
 設定ファイル  /home/demo/.claude/settings.json
 If you have Claude Code open in other windows, they now send requests to ai&. One that starts failing needs a restart: type /exit, then run claude --continue. To use ai& in one session only, run aiand claude off, then aiand claude.
 

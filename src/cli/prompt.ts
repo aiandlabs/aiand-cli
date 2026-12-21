@@ -180,14 +180,20 @@ export async function readSecret(
       input.on("end", onEnd);
     });
   } finally {
-    // resume() above holds the event loop open; without this the command
-    // finishes but the process never exits (`aiand login --paste` on a TTY).
-    // A later reader (readline, readStdin) resumes stdin itself.
-    input.pause();
     try {
       input.setRawMode(false);
     } catch {
       // Raw mode was already gone (a console that closed under us): the result or the Ctrl-C exit code stands.
+    }
+    // resume() above holds the event loop open; without this the command
+    // finishes but the process never exits (`aiand login --paste` on a TTY).
+    // A later reader (readline, readStdin) resumes stdin itself.
+    if (typeof input.pause === "function") {
+      try {
+        input.pause();
+      } catch {
+        // The stream may already be closed; keep the prompt result and raw-mode reset.
+      }
     }
     output.write("\n");
   }

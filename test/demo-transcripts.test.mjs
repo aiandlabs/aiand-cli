@@ -6,11 +6,13 @@
 // then re-render the media (node scripts/demo/render.mjs, or the Demos workflow).
 // The tapes VHS types from are generated from the same scenes and must be current.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import test, { describe } from "node:test";
 import { DEMO_KEY } from "../scripts/demo/gateway.mjs";
 import { transcript, transcriptPath } from "../scripts/demo/run.mjs";
+import { createDemoSandbox } from "../scripts/demo/sandbox.mjs";
 import { LANGS, SCENES } from "../scripts/demo/scenes.mjs";
 import { checkTapes } from "../scripts/demo/tapes.mjs";
 
@@ -73,6 +75,33 @@ describe("demo harness files", { skip }, () => {
     const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
     for (const entry of pkg.files) {
       assert.ok(!entry.startsWith("scripts") && !entry.startsWith("docs"), entry);
+    }
+  });
+
+  // #246
+  test("every scene outside the render container isolates /etc/aiand/policy.json", () => {
+    const prev = process.env.AIAND_DEMO_POLICY_FILE;
+    process.env.AIAND_DEMO_POLICY_FILE = "/tmp/should-not-leak-policy.json";
+    let sb;
+    try {
+      sb = createDemoSandbox({ baseUrl: "http://127.0.0.1:4000", lang: "en" });
+    } finally {
+      if (prev === undefined) delete process.env.AIAND_DEMO_POLICY_FILE;
+      else process.env.AIAND_DEMO_POLICY_FILE = prev;
+    }
+    try {
+      assert.equal(sb.env.AIAND_DEMO_POLICY_FILE, join(sb.dir, "policy.json"));
+      const probe = spawnSync(
+        process.execPath,
+        [
+          "-e",
+          'import("node:fs").then((fs) => { try { fs.lstatSync("/etc/aiand/policy.json"); process.exit(1); } catch (e) { process.exit(e?.code === "ENOENT" ? 0 : 2); } })',
+        ],
+        { env: sb.env, encoding: "utf8" },
+      );
+      assert.equal(probe.status, 0, probe.stderr || probe.stdout);
+    } finally {
+      sb.cleanup();
     }
   });
 });

@@ -6,10 +6,11 @@
 //    container, and pinning it keeps golden transcripts made on macOS
 //    identical to the recordings and to CI (platform-specific hints, such as
 //    how to install an agent, would otherwise differ).
-// 3. AIAND_DEMO_POLICY_FILE (scene S8, outside a root Linux container):
-//    /etc/aiand/policy.json reads come from that file, owned by "root". In
-//    the VHS container the scene writes the real /etc/aiand/policy.json
-//    instead and this hook stays off.
+// 3. AIAND_DEMO_POLICY_FILE (set by sandbox.mjs for every scene outside a
+//    root Linux container): /etc/aiand/policy.json reads come from that path
+//    (owned by "root" when present, ENOENT when absent), so a host managed
+//    policy cannot affect demo transcripts. In the VHS container the scene
+//    writes the real /etc/aiand/policy.json instead and this hook stays off.
 import { createRequire, syncBuiltinESMExports } from "node:module";
 
 await import("../../test/net-guard.mjs");

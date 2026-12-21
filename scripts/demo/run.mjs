@@ -61,32 +61,35 @@ export async function setUpScene(sceneId, lang) {
   if (!LANGS.includes(lang)) throw new Error(`Unknown language "${lang}" (en or ja).`);
   const container = inContainer();
   const gateway = await startDemoGateway();
-  const sb = createDemoSandbox({ baseUrl: gateway.baseUrl, lang });
-  let env = cleanEnv({ ...sb.env, ...scene.env });
-  if (scene.rows) env.LINES = String(scene.rows);
-  const quiet = cleanEnv({ ...env, NO_COLOR: "1", FORCE_COLOR: "0" });
-
-  const ctx = {
-    lang,
-    sb,
-    gateway,
-    async aiand(args, { stdin } = {}) {
-      const result = await sh(`aiand ${args}`, { env: quiet, cwd: sb.project, stdin });
-      if (result.code !== 0) {
-        throw new Error(`setup step \`aiand ${args}\` exited ${result.code}:\n${result.output}`);
-      }
-      return result.output;
-    },
-    installManagedPolicy(contents) {
-      const extra = writeManagedPolicy({ container, sandboxDir: sb.dir, contents });
-      env = { ...env, ...extra };
-    },
-  };
+  let sb = null;
+  let env;
   try {
+    sb = createDemoSandbox({ baseUrl: gateway.baseUrl, lang });
+    env = cleanEnv({ ...sb.env, ...scene.env });
+    if (scene.rows) env.LINES = String(scene.rows);
+    const quiet = cleanEnv({ ...env, NO_COLOR: "1", FORCE_COLOR: "0" });
+
+    const ctx = {
+      lang,
+      sb,
+      gateway,
+      async aiand(args, { stdin } = {}) {
+        const result = await sh(`aiand ${args}`, { env: quiet, cwd: sb.project, stdin });
+        if (result.code !== 0) {
+          throw new Error(`setup step \`aiand ${args}\` exited ${result.code}:\n${result.output}`);
+        }
+        return result.output;
+      },
+      installManagedPolicy(contents) {
+        const extra = writeManagedPolicy({ container, sandboxDir: sb.dir, contents });
+        env = { ...env, ...extra };
+      },
+    };
     await scene.prepare(ctx);
   } catch (error) {
     await gateway.close();
-    sb.cleanup();
+    if (container) rmSync("/etc/aiand/policy.json", { force: true });
+    sb?.cleanup();
     throw error;
   }
   return {
@@ -107,10 +110,10 @@ export async function setUpScene(sceneId, lang) {
 /** The normalized, uncoloured transcript of one scene in one language. */
 export async function transcript(sceneId, lang) {
   const run = await setUpScene(sceneId, lang);
-  const version = JSON.parse(readFileSync(join(run.sb.repoRoot, "package.json"), "utf8")).version;
-  const env = cleanEnv({ ...run.env, NO_COLOR: "1", FORCE_COLOR: "0" });
-  const parts = [`# ${sceneId}.${lang}: ${run.scene.summary[lang]}`, ""];
   try {
+    const version = JSON.parse(readFileSync(join(run.sb.repoRoot, "package.json"), "utf8")).version;
+    const env = cleanEnv({ ...run.env, NO_COLOR: "1", FORCE_COLOR: "0" });
+    const parts = [`# ${sceneId}.${lang}: ${run.scene.summary[lang]}`, ""];
     for (const step of run.scene.steps(lang)) {
       if (step.clear) continue;
       const result = await sh(step.transcriptCmd ?? step.cmd, {
@@ -123,10 +126,10 @@ export async function transcript(sceneId, lang) {
       if (result.code !== 0) parts.push(`[exit ${result.code}]`);
       parts.push("");
     }
+    return normalizeTranscript(run.sb.normalize(parts.join("\n")), version);
   } finally {
     await run.close();
   }
-  return normalizeTranscript(run.sb.normalize(parts.join("\n")), version);
 }
 
 /** Line endings, trailing blanks, colour codes and the release version. */
@@ -148,26 +151,48 @@ export function transcriptPath(repoRoot, sceneId, lang) {
 /** Open an interactive bash inside the prepared scene, for VHS to type into. */
 async function shell(sceneId, lang) {
   const run = await setUpScene(sceneId, lang);
-  const rc = join(run.sb.dir, "demo.bashrc");
-  writeFileSync(
-    rc,
-    [
-      // The prompt: dim working directory, then an ai& red `$`.
-      "PS1='\\[\\e[38;2;161;161;170m\\]\\w\\[\\e[0m\\] \\[\\e[38;2;255;84;89m\\]$\\[\\e[0m\\] '",
-      "unset HISTFILE PROMPT_COMMAND",
-      `cd "${run.sb.project}"`,
-      "clear",
-      "",
-    ].join("\n"),
-  );
-  const child = spawn("bash", ["--noprofile", "--rcfile", rc, "-i"], {
-    env: run.env,
-    cwd: run.sb.project,
-    stdio: "inherit",
-  });
-  const code = await new Promise((resolve) => child.on("close", (c) => resolve(c ?? 0)));
-  await run.close();
-  process.exitCode = code;
+  try {
+    const rc = join(run.sb.dir, "demo.bashrc");
+    writeFileSync(
+      rc,
+      [
+        // The prompt: dim working directory, then an ai& red `$`.
+        "PS1='\\[\\e[38;2;161;161;170m\\]\\w\\[\\e[0m\\] \\[\\e[38;2;255;84;89m\\]$\\[\\e[0m\\] '",
+        "unset HISTFILE PROMPT_COMMAND",
+        // Outside the render container, S8 writes its policy to AIAND_DEMO_POLICY_FILE;
+        // keep `cat /etc/aiand/policy.json` working locally without reading the host's file.
+        'if [ -n "$AIAND_DEMO_POLICY_FILE" ]; then',
+        "  cat() {",
+        '    if [ "$#" -eq 1 ] && [ "$1" = "/etc/aiand/policy.json" ]; then',
+        '      if [ -f "$AIAND_DEMO_POLICY_FILE" ]; then',
+        '        command cat "$AIAND_DEMO_POLICY_FILE"',
+        "      else",
+        '        printf "cat: /etc/aiand/policy.json: No such file or directory\\n" >&2',
+        "        return 1",
+        "      fi",
+        "    else",
+        '      command cat "$@"',
+        "    fi",
+        "  }",
+        "fi",
+        `cd "${run.sb.project}"`,
+        "clear",
+        "",
+      ].join("\n"),
+    );
+    const child = spawn("bash", ["--noprofile", "--rcfile", rc, "-i"], {
+      env: run.env,
+      cwd: run.sb.project,
+      stdio: "inherit",
+    });
+    const code = await new Promise((resolve, reject) => {
+      child.on("error", reject);
+      child.on("close", (c) => resolve(c ?? 0));
+    });
+    process.exitCode = code;
+  } finally {
+    await run.close();
+  }
 }
 
 async function main() {

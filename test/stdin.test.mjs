@@ -199,6 +199,46 @@ describe("readSecret raw mode", () => {
     assert.equal(ended.flowing, false);
   });
 
+  // #246
+  test("still restores raw mode and preserves result when pause throws or is missing", async () => {
+    const order = [];
+    const throwing = new FakeSecretInput();
+    throwing.setRawMode = (mode) => {
+      throwing.raw = mode;
+      order.push(`raw:${mode}`);
+    };
+    throwing.pause = () => {
+      order.push("pause");
+      throw new Error("closed");
+    };
+    const throwingOutput = new FakeSecretOutput();
+    const entered = readSecret("key: ", { input: throwing, output: throwingOutput });
+    throwing.send(`sk-abc${KEY.ENTER_CR}`);
+    assert.equal(await entered, "sk-abc");
+    assert.equal(throwing.raw, false);
+    assert.deepEqual(order, ["raw:true", "raw:false", "pause"]);
+    assert.ok(throwingOutput.text.endsWith("\n"));
+
+    const cancelledInput = new FakeSecretInput();
+    cancelledInput.pause = () => {
+      throw new Error("closed");
+    };
+    const cancelledRead = readSecret("key: ", {
+      input: cancelledInput,
+      output: new FakeSecretOutput(),
+    });
+    cancelledInput.send(KEY.CTRL_C);
+    await assert.rejects(cancelledRead, (error) => error.exitCode === 130);
+    assert.equal(cancelledInput.raw, false);
+
+    const noPause = new FakeSecretInput();
+    noPause.pause = undefined;
+    const noPauseRead = readSecret("key: ", { input: noPause, output: new FakeSecretOutput() });
+    noPause.send(`sk-xyz${KEY.ENTER_CR}`);
+    assert.equal(await noPauseRead, "sk-xyz");
+    assert.equal(noPause.raw, false);
+  });
+
   test("arrow keys add no stars and no key material", async () => {
     const input = new FakeSecretInput();
     const output = new FakeSecretOutput();

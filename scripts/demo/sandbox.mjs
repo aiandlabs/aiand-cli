@@ -105,6 +105,7 @@ export function createDemoSandbox({ baseUrl, lang }) {
     "LC_ALL",
     "LC_MESSAGES",
     "AIAND_DEMO_CONTAINER",
+    "AIAND_DEMO_POLICY_FILE",
   ]) {
     delete env[name];
   }
@@ -124,6 +125,11 @@ export function createDemoSandbox({ baseUrl, lang }) {
     // Loopback only (test/net-guard.mjs), and process.platform pinned to linux.
     NODE_OPTIONS: `--import=${pathToFileURL(PRELOAD).href}`,
   });
+  // Outside the render container, redirect /etc/aiand/policy.json for every
+  // scene (not just S8) so a host managed policy never leaks into transcripts.
+  if (!inContainer()) {
+    env.AIAND_DEMO_POLICY_FILE = join(root, "policy.json");
+  }
 
   /** Map this sandbox's paths and the gateway's port to what a recording shows. */
   function normalize(text) {

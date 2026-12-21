@@ -10,12 +10,12 @@ $ cat /etc/aiand/policy.json
 }
 
 $ aiand status
-メール  demo@example.com
-組織    Acme Corp
+メール        demo@example.com
+組織          Acme Corp
 プロファイル  default
-キー    sk-demo...0000
-取得元  pasted-key
-保存先  keychain
+キー          sk-demo...0000
+取得元        pasted-key
+保存先        keychain
 
 管理ポリシー
 設定項目       適用元
@@ -33,6 +33,7 @@ copilot       無効  —                —         /home/demo/.local/bin/copil
 copilot-app   無効  —                —         導入: Install the GitHub Copilot desktop app, then open it once
 hermes        無効  —                —         /home/demo/.local/bin/hermes
 jouzu         無効  —                —         /home/demo/.local/bin/jouzu
+sakana        無効  —                —         導入: curl -fsSL https://dl.code.sakana.ai/cli/install.sh | sh
 [claude] 2 件のスロットが管理ポリシーによりブロック (/etc/aiand/policy.json): meta/muse-spark-open
 設定済みエージェントを確認・更新するには `aiand sync` を実行してください。
 
