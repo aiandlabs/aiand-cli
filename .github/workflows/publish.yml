@@ -660,6 +660,23 @@ jobs:
         run: |
           set -euo pipefail
           TARBALL="$RUNNER_TEMP/build/$TGZ"
+          # When the OIDC exchange fails (no matching trusted publisher, missing
+          # id-token permission, or a refused exchange), npm carries on with no
+          # credential and says only ENEEDAUTH; verbose logs carry the real
+          # reason under `npm verbose oidc`.
+          npm_publish() {
+            local err="$RUNNER_TEMP/npm-publish.err"
+            if npm publish --loglevel verbose "$@" 2> "$err"; then
+              cat "$err" >&2
+              return 0
+            fi
+            cat "$err" >&2
+            if grep -q ENEEDAUTH "$err"; then
+              grep 'npm verbose oidc' "$err" >&2 || true
+              echo "::error::npm minted no publish credential for this run: verify that @aiand/cli has a trusted publisher for repository $GITHUB_REPOSITORY, workflow publish.yml, environment next, with direct npm publish allowed (check any npm verbose oidc lines above for the OIDC exchange reason). Nothing was published (CONTRIBUTING.md, Settings outside the repository)"
+            fi
+            exit 1
+          }
           # Empty only when the package has no `next` tag yet. A failed lookup
           # stops the run, since reading it as empty could move `next` back.
           if ! CURRENT="$(npm view @aiand/cli dist-tags.next)"; then
@@ -672,10 +689,10 @@ jobs:
             echo "::notice::npm's next is already $CURRENT, newer than $VERSION: nothing to publish"
             echo "skip=1" >> "$GITHUB_OUTPUT"
           elif [ "$REPO_PRIVATE" = "false" ]; then
-            npm publish "$TARBALL" --tag next --provenance --access public
+            npm_publish "$TARBALL" --tag next --provenance --access public
           else
             echo "::warning::Source repository is private — publishing without provenance."
-            npm publish "$TARBALL" --tag next --access public
+            npm_publish "$TARBALL" --tag next --access public
           fi
         env:
           VERSION: ${{ needs.build.outputs.version }}

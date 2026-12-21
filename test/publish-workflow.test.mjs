@@ -589,7 +589,7 @@ describe("job layout", () => {
       /\n {4}if: github\.event_name == 'push' && github\.ref_type == 'branch' && needs\.publish-next\.outputs\.skipped != '1'\n/,
     );
     assert.match(JOBS.publish, /npm publish "\$TARBALL" --tag "\$DIST_TAG"/);
-    assert.match(JOBS["publish-next"], /npm publish "\$TARBALL" --tag next --provenance/);
+    assert.match(JOBS["publish-next"], /npm_publish "\$TARBALL" --tag next --provenance/);
   });
 
   // Until npm has a trusted publisher for `next`, every push to main failed
@@ -738,6 +738,7 @@ describe("publish-next step", () => {
     currentNextFails = false,
     alreadyOnNpm = false,
     repoPrivate = false,
+    publishError = "",
   }) {
     assert.ok(PUBLISH_NEXT_STEP, "found the publish-next step in publish.yml");
     const dir = mkdtempSync(join(tmpdir(), "aiand-publish-next-"));
@@ -762,7 +763,9 @@ describe("publish-next step", () => {
         alreadyOnNpm ? `  printf '%s\\n' "${version}"` : "  exit 1",
         "  exit 0",
         "fi",
-        'if [ "$1" = "publish" ]; then exit 0; fi',
+        'if [ "$1" = "publish" ]; then',
+        publishError ? `  printf '%s\\n' "${publishError}" >&2; exit 1` : "  exit 0",
+        "fi",
         "exit 1",
       ].join("\n");
       writeFileSync(join(bin, "npm"), `${npmStub}\n`);
@@ -776,6 +779,7 @@ describe("publish-next step", () => {
           VERSION: version,
           TGZ: tgz,
           REPO_PRIVATE: repoPrivate ? "true" : "false",
+          GITHUB_REPOSITORY: "aiandlabs/aiand-cli",
         }),
       });
       return {
@@ -829,6 +833,39 @@ describe("publish-next step", () => {
       r.calls.join(" | "),
     );
     assert.equal(r.githubOutput, "");
+  });
+
+  // npm 11 falls back to no credential when OIDC exchange fails and reports
+  // only ENEEDAUTH; verbose mode exposes the `npm verbose oidc` reason.
+  test("names the expected trusted publisher and OIDC diagnostics when npm publish fails with ENEEDAUTH", () => {
+    const r = publishNextStep({
+      version: NEWER,
+      currentNext: CURRENT,
+      publishError:
+        "npm verbose oidc Failed token exchange request with body message: not configured\nnpm error code ENEEDAUTH",
+    });
+    assert.notEqual(r.status, 0);
+    assert.ok(
+      r.calls.some((c) => c.startsWith("npm publish --loglevel verbose")),
+      r.calls.join(" | "),
+    );
+    assert.match(r.output, /npm verbose oidc Failed token exchange/);
+    assert.match(r.output, /npm error code ENEEDAUTH/);
+    assert.match(
+      r.output,
+      /::error::npm minted no publish credential.*verify that @aiand\/cli has a trusted publisher for repository aiandlabs\/aiand-cli, workflow publish\.yml, environment next/,
+    );
+  });
+
+  test("fails on any other npm publish error without blaming trusted publishing", () => {
+    const r = publishNextStep({
+      version: NEWER,
+      currentNext: CURRENT,
+      publishError: "npm error code E403",
+    });
+    assert.notEqual(r.status, 0);
+    assert.match(r.output, /npm error code E403/);
+    assert.doesNotMatch(r.output, /trusted publisher/);
   });
 
   test("does not re-publish a version already on npm and lets downstream checks run", () => {
