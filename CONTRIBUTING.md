@@ -296,7 +296,11 @@ with admin rights sets them once:
       `aiandlabs/aiand-cli`, workflow `publish.yml`, environment `next`.
       Allow direct publishing with `npm publish` on it: an entry made now
       allows only `npm stage publish` unless that is chosen, and
-      `publish-next` runs `npm publish --tag next`.
+      `publish-next` runs `npm publish --tag next`. Without this entry npm
+      mints no credential for `publish-next` and the job fails with
+      `ENEEDAUTH`. An owner of the package can list the entries with
+      `npm trust list @aiand/cli` (npm 11.15 or newer, 2FA on the account).
+      Add it last, after the `next` environment and the `main` branch rule.
 - [ ] GitHub, Settings, Secrets and variables, Actions, Variables: set
       `PUBLISH_NEXT` to `true` once the `next` environment, the `main` branch
       rule, and npm's `next` trusted publisher above are all in place. Until

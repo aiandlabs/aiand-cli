@@ -1,5 +1,5 @@
 import { unlink } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Model } from "../../api/models.js";
 import { CliError } from "../../cli/errors.js";
@@ -39,13 +39,16 @@ import type {
 } from "../types.js";
 import { CODEX_ALL_FEATURE_KEYS, codexFeatures } from "./features.js";
 import {
+  foldDottedKeys,
   logicalLines,
+  originalHeader,
   readKeys,
   renderInline,
   renderTable,
   splitSections,
   type TomlSection,
   type TomlTable,
+  unquoteKey,
 } from "./toml.js";
 
 const CODEX_ID = "codex";
@@ -218,10 +221,11 @@ const OWNED_KEYS = new Map<string, Set<string>>([
   ["analytics", new Set(Object.keys(ANALYTICS))],
 ]);
 
-const KEY_LINE = /^\s*([A-Za-z0-9_-]+)\s*=/;
+const KEY_LINE = /^\s*([A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*')\s*=/;
 
 function ownedKey(table: string, line: string): string | null {
-  const key = KEY_LINE.exec(line)?.[1];
+  const raw = KEY_LINE.exec(line)?.[1];
+  const key = raw === undefined ? undefined : unquoteKey(raw);
   return key !== undefined && OWNED_KEYS.get(table)?.has(key) ? key : null;
 }
 
@@ -252,7 +256,7 @@ const hasContent = (text: string): boolean =>
 function leftover(section: TomlSection, keep?: (line: string) => boolean): string {
   const lines = OWNED_KEYS.has(section.name) ? theirLines(section, keep) : section.text.trim();
   if (!hasContent(lines)) return "";
-  const header = OWNED_KEYS.has(section.name) && section.name ? `[${section.name}]\n` : "";
+  const header = OWNED_KEYS.has(section.name) && section.name ? originalHeader(section) : "";
   return `${header}${lines.trim()}\n`;
 }
 
@@ -301,30 +305,7 @@ const routedByUs = (keys: Record<string, Record<string, unknown>>): boolean =>
   spawnableByCodex(keys[AUTH_TABLE]?.command) &&
   isRoutableBaseUrl(keys[PROVIDER_TABLE]?.base_url);
 
-const DOTTED_KEY = /^(\s*)([A-Za-z0-9_.-]+)\.([A-Za-z0-9_-]+)(\s*=)/;
-
-// A root `features.x = …` beside the `[features]` header `on` writes would define the table twice.
-function foldDottedKeys(sections: TomlSection[]): TomlSection[] {
-  const moved = new Map<string, string>();
-  const root = logicalLines(sections[0]!.text).filter((line) => {
-    const dotted = DOTTED_KEY.exec(line);
-    if (!dotted || !OWNED_KEYS.has(dotted[2]!)) return true;
-    const body = line.replace(DOTTED_KEY, "$1$3$4");
-    moved.set(
-      dotted[2]!,
-      `${moved.get(dotted[2]!) ?? ""}${body.endsWith("\n") ? body : `${body}\n`}`,
-    );
-    return false;
-  });
-  if (moved.size === 0) return sections;
-  const folded = [{ name: "", text: root.join("") }, ...sections.slice(1)];
-  for (const [name, lines] of moved) {
-    const section = folded.find((entry) => entry.name === name);
-    if (section) section.text = `${section.text.replace(/\n*$/, "\n")}${lines}`;
-    else folded.push({ name, text: `[${name}]\n${lines}` });
-  }
-  return folded;
-}
+const OWNED_TABLE_NAMES = new Set(OWNED_KEYS.keys());
 
 const inCatalog = (catalog: Model[], id: unknown): id is string =>
   typeof id === "string" && catalog.some((model) => model.id === id);
@@ -333,7 +314,7 @@ async function readProfile(
   path = currentProfilePath(),
 ): Promise<{ raw: string; sections: TomlSection[] }> {
   const raw = await readTextIfExists(path);
-  return { raw, sections: foldDottedKeys(splitSections(raw)) };
+  return { raw, sections: foldDottedKeys(splitSections(raw), OWNED_TABLE_NAMES) };
 }
 
 async function probeDetail(): Promise<ProbeDetail> {
@@ -450,7 +431,9 @@ async function enable(input: EnableInput): Promise<EnableResult> {
   const owned = tables.map(([name, table]) => {
     const section = byName.get(name);
     const theirs = section ? theirLines(section) : "";
-    return `${renderTable(name, table)}${theirs.trim() ? `${theirs.trim()}\n` : ""}`;
+    const header = section?.name ? originalHeader(section) : "";
+    const rendered = header ? `${header}${renderTable("", table)}` : renderTable(name, table);
+    return `${rendered}${theirs.trim() ? `${theirs.trim()}\n` : ""}`;
   });
   const kept = sections.filter((section) => !OWNED_KEYS.has(section.name));
   const text = `${HEADER}${owned.join("\n")}${kept.map((section) => `\n${section.text.trim()}\n`).join("")}`;
@@ -459,7 +442,7 @@ async function enable(input: EnableInput): Promise<EnableResult> {
   if (
     prior?.codexOwned !== undefined &&
     before !== prior.codexOwned &&
-    before !== ownedText(foldDottedKeys(splitSections(text)))
+    before !== ownedText(foldDottedKeys(splitSections(text), OWNED_TABLE_NAMES))
   ) {
     warnings.push(`Rewrote ${path}; your edits to ai&'s settings there were replaced.`);
   }
@@ -471,7 +454,7 @@ async function enable(input: EnableInput): Promise<EnableResult> {
   }
   await recordAddedState(CODEX_ID, {
     path,
-    codexOwned: ownedText(foldDottedKeys(splitSections(text))),
+    codexOwned: ownedText(foldDottedKeys(splitSections(text), OWNED_TABLE_NAMES)),
     userProjects,
   } satisfies CodexRecord);
 
@@ -483,30 +466,41 @@ async function enable(input: EnableInput): Promise<EnableResult> {
   };
 }
 
+function matchesLoggingOutOrigin(pin: AuthPin, base: unknown, expected: string): boolean {
+  const want = normalizeBaseUrl(expected);
+  const pinOrigin = pin.origin !== null ? normalizeBaseUrl(pin.origin) : null;
+  const baseOrigin = isRoutableBaseUrl(base)
+    ? normalizeBaseUrl(String(base).replace(/\/v1\/*$/, ""))
+    : null;
+  if (base !== undefined && baseOrigin === null) return false;
+  if (pinOrigin === null && baseOrigin === null) return false;
+  return (pinOrigin === null || pinOrigin === want) && (baseOrigin === null || baseOrigin === want);
+}
+
 async function disable(input: DisableInput = {}): Promise<DisableResult> {
   const added = await getAddedState<CodexRecord>(CODEX_ID);
   const currentPath = currentProfilePath();
   const path = added?.path ?? currentPath;
-  if (input.loggingOut && input.loggingOut !== loadConfig().profile && path !== currentPath) {
+  const activeProfile = loadConfig().profile;
+  if (
+    input.loggingOut &&
+    input.loggingOut !== activeProfile &&
+    resolve(path) !== resolve(currentPath)
+  ) {
     return { stripped: false };
   }
   const { sections } = await readProfile(path);
   const keys = readKeys(sections);
-  if (!markedByUs(keys)) {
-    if (!input.loggingOut || input.loggingOut === loadConfig().profile)
-      await clearAddedState(CODEX_ID);
+  const pin = authPin(keys);
+  if (!pin) {
+    if (!input.loggingOut || input.loggingOut === activeProfile) await clearAddedState(CODEX_ID);
     return { stripped: false };
   }
-  const pin = authPin(keys);
   if (input.loggingOut) {
-    if ((pin?.profile ?? loadConfig().profile) !== input.loggingOut) return { stripped: false };
-    const base = keys[PROVIDER_TABLE]?.base_url;
-    const codexOrigin =
-      pin?.origin ?? (isRoutableBaseUrl(base) ? String(base).replace(/\/v1\/*$/, "") : null);
+    if ((pin.profile ?? activeProfile) !== input.loggingOut) return { stripped: false };
     if (
       input.loggingOutOrigin !== undefined &&
-      codexOrigin !== null &&
-      normalizeBaseUrl(codexOrigin) !== normalizeBaseUrl(input.loggingOutOrigin)
+      !matchesLoggingOutOrigin(pin, keys[PROVIDER_TABLE]?.base_url, input.loggingOutOrigin)
     )
       return { stripped: false };
   }
@@ -561,25 +555,11 @@ function codexOverrides(tables: [string, TomlTable][]): string[] {
   return pairs.flatMap((pair) => ["-c", pair]);
 }
 
-const NON_RUNTIME_COMMANDS = new Set([
-  "a",
-  "agents",
-  "app",
-  "app-server",
-  "apply",
-  "cloud",
-  "completion",
-  "doctor",
-  "exec-server",
-  "features",
-  "help",
-  "login",
-  "logout",
-  "migrate-rollouts",
-  "plugin",
-  "remote-control",
-  "update",
-]);
+const NON_RUNTIME_COMMANDS = new Set(
+  "a agents app app-server apply cloud completion doctor exec-server features help login logout migrate-rollouts plugin remote-control update".split(
+    " ",
+  ),
+);
 
 /**
  * The Codex release `open` installs (check-dist requires every npm install
