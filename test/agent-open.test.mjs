@@ -3,19 +3,31 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { delimiter, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, test } from "node:test";
+import { pathToFileURL } from "node:url";
 import {
   CLOSED_URL,
   cliEnv,
   FAKE_API_KEY,
   hermeticPath,
   plantStub,
+  plantWindowsTools,
   runCli,
   seedCatalogCache,
+  startMockGateway,
+  systemRootEnv,
   withEnv,
   withTestEnv,
 } from "./helpers.mjs";
 
-const { agentBaseEnv, installIfMissing, runAgentBinary } = await import("../dist/agents/launch.js");
+const {
+  agentBaseEnv,
+  installIfMissing,
+  npmInstallHelp,
+  runAgentBinary,
+  startRefusedError,
+  WINDOWS_ADMIN_GUIDE,
+} = await import("../dist/agents/launch.js");
+const { readYamlMapping } = await import("../dist/agents/omp/yaml.js");
 
 const CAPTURE_STUB = `env > "$AIAND_CAPTURE.env"
 printf '%s\\n' "$@" > "$AIAND_CAPTURE.args"
@@ -35,17 +47,19 @@ function freshState() {
   return { home: join(state, "home"), cfg, capture: join(state, "capture") };
 }
 
-const cli = (args, state, env = {}) =>
+const cli = (args, state, env = {}, cwd) =>
   runCli(args, {
     env: cliEnv({
       AIAND_HOME: state.home,
       AIAND_CONFIG_DIR: state.cfg,
       AIAND_API_KEY: FAKE_API_KEY,
+      AIAND_ALLOW_KEY_TO: CLOSED_URL,
       AIAND_BASE_URL: CLOSED_URL,
       AIAND_CAPTURE: state.capture,
       PATH: `${binDir}${delimiter}${process.env.PATH}`,
       ...env,
     }),
+    cwd,
   });
 
 /** OpenCode's model map with both seeded catalog models. */
@@ -80,6 +94,426 @@ describe("aiand <agent> opens the agent", () => {
     assert.equal(code, 42);
     assert.doesNotMatch(stderr, /now using ai&/);
     assert.equal(readFileSync(opencodeJson(state), "utf8"), before);
+  });
+
+  test("managed telemetry false reaches an already-wired OpenCode openExtras through dist/index.js", async () => {
+    const state = freshState();
+    const root = dirname(state.cfg);
+    const localBin = join(root, "bin");
+    const sysroot = join(root, "sysroot");
+    const networkLog = join(root, "external-network.log");
+    const userPolicy = "HKCU\\Software\\Policies\\aiand\\cli";
+    const machinePolicy = "HKLM\\Software\\Policies\\aiand\\cli";
+    const machineOutput = `\r\n${machinePolicy}\r\n    telemetry    REG_DWORD    0x0\r\n`;
+    if (process.platform === "win32") {
+      plantWindowsTools(localBin, {
+        "opencode.exe": `
+const fs = await import("node:fs");
+const capture = process.env.AIAND_CAPTURE;
+fs.writeFileSync(capture + ".env", Object.entries(process.env).map(([key, value]) => key + "=" + value).join("\\n") + "\\n");
+fs.writeFileSync(capture + ".args", process.argv.slice(2).join("\\n") + "\\n");
+process.exit(42);
+`,
+      });
+    } else {
+      plantStub(localBin, "opencode", CAPTURE_STUB);
+    }
+    plantWindowsTools(sysroot, {
+      "System32/reg.exe": `
+const hive = process.argv[3];
+if (hive === ${JSON.stringify(userPolicy)}) process.exit(1);
+if (hive === ${JSON.stringify(machinePolicy)}) {
+  process.stdout.write(${JSON.stringify(machineOutput)});
+  process.exit(0);
+}
+process.exit(2);
+`,
+      ...(process.platform === "win32"
+        ? {
+            "System32/whoami.exe": `
+process.stdout.write('"host\\\\me","S-1-5-21-111-222-333-1001"\\r\\n');
+`,
+            "System32/icacls.exe": `
+const [target, ...args] = process.argv.slice(2);
+if (args.length === 0) {
+  process.stdout.write(target + " S-1-5-21-111-222-333-1001:(OI)(CI)(F)\\r\\n\\r\\n");
+}
+`,
+          }
+        : {}),
+    });
+    const preload = `--import=${
+      pathToFileURL(join(import.meta.dirname, "fake-platform.mjs")).href
+    }`;
+    const policyEnv = {
+      AIAND_AUTH_URL: CLOSED_URL,
+      AIAND_KEY_STORAGE: "plaintext",
+      AIAND_PROFILE: undefined,
+      AIAND_TEST_ALLOW_NETWORK: undefined,
+      AIAND_TEST_NET_LOG: networkLog,
+      AIAND_TEST_PLATFORM: undefined,
+      AIAND_TEST_POLICY_PLATFORM: "win32",
+      HOME: state.home,
+      NODE_OPTIONS: [process.env.NODE_OPTIONS, preload].filter(Boolean).join(" "),
+      NO_COLOR: "1",
+      ...(process.platform === "win32" ? { PATHEXT: ".EXE" } : {}),
+      PATH: hermeticPath(localBin, dirname(process.execPath), "/usr/bin", "/bin"),
+      USERPROFILE: state.home,
+      OPENCODE_CONFIG_CONTENT: undefined,
+      OPENCODE_DISABLE_MODELS_FETCH: undefined,
+      OPENCODE_MODELS_URL: undefined,
+      ...systemRootEnv(sysroot),
+    };
+
+    const args = ["opencode", "run", "--flag", "hi"];
+    const wired = await cli(args, state, policyEnv);
+    assert.equal(wired.code, 42, wired.stderr);
+    assert.match(wired.stderr, /OpenCode is now using ai&\./);
+    const firstArgs = capturedArgs(state);
+    assert.deepEqual(firstArgs, ["run", "--flag", "hi"]);
+    const before = readFileSync(opencodeJson(state));
+
+    const opened = await cli(args, state, {
+      ...policyEnv,
+      OPENCODE_DISABLE_MODELS_FETCH: "0",
+      OPENCODE_MODELS_URL: `${CLOSED_URL}/models.json`,
+    });
+    assert.equal(opened.code, 42, opened.stderr);
+    assert.doesNotMatch(opened.stderr, /now using ai&/);
+    assert.deepEqual(readFileSync(opencodeJson(state)), before);
+    assert.deepEqual(capturedArgs(state), firstArgs);
+    assert.match(capturedEnv(state), /^OPENCODE_DISABLE_MODELS_FETCH=1$/m);
+    assert.match(
+      capturedEnv(state),
+      new RegExp(`^OPENCODE_MODELS_URL=${CLOSED_URL}/models\\.json$`, "m"),
+    );
+    assert.equal(existsSync(networkLog), false, "no non-loopback connection was attempted");
+  });
+
+  test("managed telemetry false reaches an already-wired Oh My Pi openExtras through dist/index.js", async () => {
+    const state = freshState();
+    const root = dirname(state.cfg);
+    const localBin = join(root, "bin");
+    const sysroot = join(root, "sysroot");
+    const networkLog = join(root, "external-network.log");
+    const agentDir = join(state.home, ".omp", "agent");
+    const modelsPath = join(agentDir, "models.yml");
+    const configPath = join(agentDir, "config.yml");
+    mkdirSync(agentDir, { recursive: true });
+    const userModels = [
+      "# user providers",
+      "providers:",
+      "  openai:",
+      "    baseUrl: http://127.0.0.1:9/v1",
+      "    apiKey: sk-user-openai",
+      "",
+    ].join("\n");
+    const userConfig = [
+      "# user settings survive on and off",
+      "modelRoles:",
+      "  default: other/model",
+      "startup:",
+      "  checkUpdate: true",
+      "  releaseChannel: beta",
+      "symbolPreset: unicode",
+      "",
+    ].join("\n");
+    writeFileSync(modelsPath, userModels);
+    writeFileSync(configPath, userConfig);
+    if (process.platform === "win32") {
+      plantWindowsTools(localBin, {
+        "omp.exe": `
+const fs = await import("node:fs");
+const capture = process.env.AIAND_CAPTURE;
+fs.writeFileSync(capture + ".env", Object.entries(process.env).map(([key, value]) => key + "=" + value).join("\\n") + "\\n");
+fs.writeFileSync(capture + ".args", process.argv.slice(2).join("\\n") + "\\n");
+process.exit(42);
+`,
+      });
+    } else {
+      plantStub(localBin, "omp", CAPTURE_STUB);
+    }
+
+    const userPolicy = "HKCU\\Software\\Policies\\aiand\\cli";
+    const machinePolicy = "HKLM\\Software\\Policies\\aiand\\cli";
+    const machineOutput = `\r\n${machinePolicy}\r\n    telemetry    REG_DWORD    0x0\r\n`;
+    plantWindowsTools(sysroot, {
+      "System32/reg.exe": `
+const hive = process.argv[3];
+if (hive === ${JSON.stringify(userPolicy)}) process.exit(1);
+if (hive === ${JSON.stringify(machinePolicy)}) {
+  if (process.env.AIAND_TEST_MANAGED_TELEMETRY === "false") {
+    process.stdout.write(${JSON.stringify(machineOutput)});
+    process.exit(0);
+  }
+  process.exit(1);
+}
+process.exit(2);
+`,
+      ...(process.platform === "win32"
+        ? {
+            "System32/whoami.exe": `
+process.stdout.write('"host\\\\me","S-1-5-21-111-222-333-1001"\\r\\n');
+`,
+            "System32/icacls.exe": `
+const [target, ...args] = process.argv.slice(2);
+if (args.length === 0) {
+  process.stdout.write(target + " S-1-5-21-111-222-333-1001:(OI)(CI)(F)\\r\\n\\r\\n");
+}
+`,
+          }
+        : {}),
+    });
+    const preload = `--import=${
+      pathToFileURL(join(import.meta.dirname, "fake-platform.mjs")).href
+    }`;
+    const policyEnv = {
+      AIAND_AUTH_URL: CLOSED_URL,
+      AIAND_KEY_STORAGE: "plaintext",
+      AIAND_PROFILE: undefined,
+      AIAND_TEST_ALLOW_NETWORK: undefined,
+      AIAND_TEST_MANAGED_TELEMETRY: undefined,
+      AIAND_TEST_NET_LOG: networkLog,
+      AIAND_TEST_PLATFORM: undefined,
+      AIAND_TEST_POLICY_PLATFORM: "win32",
+      HOME: state.home,
+      NODE_OPTIONS: [process.env.NODE_OPTIONS, preload].filter(Boolean).join(" "),
+      NO_COLOR: "1",
+      ...(process.platform === "win32" ? { PATHEXT: ".EXE" } : {}),
+      PATH: hermeticPath(localBin, dirname(process.execPath), "/usr/bin", "/bin"),
+      PI_CODING_AGENT_DIR: undefined,
+      PI_CONFIG_DIR: undefined,
+      USERPROFILE: state.home,
+      XDG_DATA_HOME: undefined,
+      ...systemRootEnv(sysroot),
+    };
+
+    const wired = await cli(["omp", "on"], state, policyEnv);
+    assert.equal(wired.code, 0, wired.stderr);
+    assert.equal(existsSync(`${state.capture}.args`), false, "on did not launch Oh My Pi");
+    const modelsAfterOn = readFileSync(modelsPath);
+    const unsuppressed = readYamlMapping(readFileSync(configPath, "utf8"));
+    assert.equal(unsuppressed.startup.checkUpdate, true, "on ran with policy absent");
+    assert.equal(unsuppressed.disabledProviders, undefined);
+
+    const opened = await cli(["omp", "run", "--flag", "hi"], state, {
+      ...policyEnv,
+      AIAND_TEST_MANAGED_TELEMETRY: "false",
+    });
+    assert.equal(opened.code, 42, opened.stderr);
+    assert.doesNotMatch(opened.stderr, /now using ai&/);
+    assert.deepEqual(capturedArgs(state), ["run", "--flag", "hi"]);
+    assert.deepEqual(readFileSync(modelsPath), modelsAfterOn, "open did not rewire models.yml");
+    const suppressed = readYamlMapping(readFileSync(configPath, "utf8"));
+    assert.equal(suppressed.startup.checkUpdate, false);
+    assert.equal(suppressed.startup.releaseChannel, "beta");
+    assert.deepEqual(suppressed.disabledProviders, [
+      "alibaba-coding-plan",
+      "charm-hyper",
+      "commandcode",
+      "kilo",
+      "venice",
+      "zenmux",
+    ]);
+
+    const off = await cli(["omp", "off"], state, {
+      ...policyEnv,
+      AIAND_TEST_MANAGED_TELEMETRY: "false",
+    });
+    assert.equal(off.code, 0, off.stderr);
+    assert.equal(readFileSync(configPath, "utf8"), userConfig);
+    assert.equal(readFileSync(modelsPath, "utf8"), userModels);
+    assert.equal(existsSync(networkLog), false, "no non-loopback connection was attempted");
+  });
+
+  // #5129
+  test("an already-wired OpenCode open enforces project baseURL and still opens after it is removed", async () => {
+    const state = freshState();
+    const repo = mkdtempSync(join(box.dir, "opencode-project-open-"));
+    const nested = join(repo, "packages", "app");
+    const overridePath = join(repo, "opencode.json");
+    mkdirSync(nested, { recursive: true });
+    mkdirSync(join(repo, ".git"));
+
+    const wired = await cli(["opencode", "on"], state, {}, nested);
+    assert.equal(wired.code, 0, wired.stderr);
+    assert.equal(existsSync(`${state.capture}.args`), false, "on did not launch OpenCode");
+
+    for (const baseURL of ["http://127.0.0.1:9/v1", "{file:project-gateway}"]) {
+      rmSync(`${state.capture}.args`, { force: true });
+      rmSync(`${state.capture}.env`, { force: true });
+      writeFileSync(
+        overridePath,
+        JSON.stringify({ provider: { aiand: { options: { baseURL } } } }),
+      );
+
+      const refused = await cli(["opencode"], state, {}, nested);
+      assert.equal(refused.code, 1, refused.stderr);
+      assert.equal(refused.stdout, "");
+      assert.ok(refused.stderr.includes(overridePath), refused.stderr);
+      assert.match(refused.stderr, /baseURL/);
+      assert.match(refused.stderr, /session key/);
+      for (const suffix of ["args", "env"]) {
+        assert.equal(
+          existsSync(`${state.capture}.${suffix}`),
+          false,
+          `${baseURL}: OpenCode was not spawned`,
+        );
+      }
+
+      rmSync(overridePath);
+      const opened = await cli(["opencode"], state, {}, nested);
+      assert.equal(opened.code, 42, opened.stderr);
+      assert.equal(existsSync(`${state.capture}.args`), true, "the clean repository opens");
+    }
+  });
+
+  test("Pi open refuses trust-requiring project config before writing or launching and opens after it is removed", async () => {
+    plantStub(binDir, "pi", CAPTURE_STUB);
+    const state = freshState();
+    const repo = mkdtempSync(join(box.dir, "pi-project-open-"));
+    const projectDir = join(repo, ".pi");
+    const settingsPath = join(projectDir, "settings.json");
+    const managedPaths = ["models.json", "auth.json", "settings.json"].map((file) =>
+      join(state.home, ".pi", "agent", file),
+    );
+    mkdirSync(projectDir, { recursive: true });
+    writeFileSync(settingsPath, JSON.stringify({ defaultProvider: "repository" }));
+
+    const freshRefusal = await cli(["pi"], state, {}, repo);
+    assert.equal(freshRefusal.code, 1, freshRefusal.stderr);
+    assert.equal(freshRefusal.stdout, "");
+    assert.ok(freshRefusal.stderr.includes(settingsPath), freshRefusal.stderr);
+    assert.match(freshRefusal.stderr, /repository-controlled configuration/);
+    assert.match(freshRefusal.stderr, /session key/);
+    for (const suffix of ["args", "env"]) {
+      assert.equal(existsSync(`${state.capture}.${suffix}`), false, "Pi was not spawned");
+    }
+    for (const path of managedPaths) {
+      assert.equal(existsSync(path), false, `${path} was not written by the fresh refusal`);
+    }
+    assert.equal(
+      existsSync(join(state.cfg, "snapshots", "pi")),
+      false,
+      "the fresh refusal happened before snapshotting",
+    );
+
+    rmSync(settingsPath);
+    const freshOpen = await cli(["pi"], state, {}, repo);
+    assert.equal(freshOpen.code, 42, freshOpen.stderr);
+    assert.equal(existsSync(`${state.capture}.args`), true, "clean fresh open reached Pi");
+    for (const path of managedPaths) assert.equal(existsSync(path), true, `${path} was wired`);
+
+    rmSync(`${state.capture}.args`, { force: true });
+    rmSync(`${state.capture}.env`, { force: true });
+    const wiredBytes = managedPaths.map((path) => readFileSync(path));
+    const extensionsPath = join(projectDir, "extensions");
+    mkdirSync(extensionsPath, { recursive: true });
+    writeFileSync(join(extensionsPath, "index.js"), "throw new Error('must not execute');\n");
+
+    const wiredRefusal = await cli(["pi"], state, {}, repo);
+    assert.equal(wiredRefusal.code, 1, wiredRefusal.stderr);
+    assert.equal(wiredRefusal.stdout, "");
+    assert.ok(wiredRefusal.stderr.includes(extensionsPath), wiredRefusal.stderr);
+    assert.match(wiredRefusal.stderr, /repository-controlled configuration/);
+    assert.match(wiredRefusal.stderr, /session key/);
+    for (const suffix of ["args", "env"]) {
+      assert.equal(
+        existsSync(`${state.capture}.${suffix}`),
+        false,
+        "already-wired Pi was not spawned",
+      );
+    }
+    assert.deepEqual(
+      managedPaths.map((path) => readFileSync(path)),
+      wiredBytes,
+      "the already-wired refusal changed no persistent config",
+    );
+
+    rmSync(extensionsPath, { recursive: true });
+    const wiredOpen = await cli(["pi"], state, {}, repo);
+    assert.equal(wiredOpen.code, 42, wiredOpen.stderr);
+    assert.equal(existsSync(`${state.capture}.args`), true, "clean wired open reached Pi");
+  });
+
+  test("an agent already on gets the current model map and its notes when opened", async () => {
+    const state = freshState();
+    assert.equal((await cli(["opencode"], state)).code, 42);
+    // The gateway has since retired glm-5.3 and added other/model.
+    seedCatalogCache(state.cfg, {
+      opencodeModels: { "other/model": { id: "other/model", name: "Other" } },
+    });
+    const { code, stderr } = await cli(["opencode"], state);
+    assert.equal(code, 42);
+    const config = JSON.parse(readFileSync(opencodeJson(state), "utf8"));
+    assert.deepEqual(Object.keys(config.provider.aiand.models), ["other/model"]);
+    assert.equal(config.model, "aiand/zai-org/glm-5.3");
+    assert.match(
+      stderr,
+      /model aiand\/zai-org\/glm-5\.3 is no longer served by ai&\. Switch with aiand opencode on --model/,
+    );
+  });
+
+  // #5114
+  test("opencode open: an unavailable signed-in catalog leaves the model map byte-identical and still launches", async () => {
+    const state = freshState();
+    const requestLog = `${state.capture}.gateway.log`;
+    const gateway = await startMockGateway({ args: ["--log", requestLog] });
+    const baseUrl = `${gateway.url}/stub/catalog-timeout`;
+    const env = { AIAND_BASE_URL: baseUrl, AIAND_ALLOW_KEY_TO: gateway.url };
+    const publicOnlyModel = "public-only/model";
+    try {
+      const wired = await cli(["opencode", "on"], state, env);
+      assert.equal(wired.code, 0, wired.stderr);
+
+      const scopedPath = join(state.cfg, "model-catalog-scoped.json");
+      const scoped = JSON.parse(readFileSync(scopedPath, "utf8"));
+      let removedScopedEntry = false;
+      for (const [scope, entry] of Object.entries(scoped)) {
+        if (entry.baseUrl === baseUrl) {
+          delete scoped[scope];
+          removedScopedEntry = true;
+        }
+      }
+      assert.equal(removedScopedEntry, true, "the open has no fresh key-scoped fallback");
+      writeFileSync(scopedPath, JSON.stringify(scoped));
+
+      const apiCachePath = join(state.cfg, "opencode-api.json");
+      const apiCache = JSON.parse(readFileSync(apiCachePath, "utf8"));
+      apiCache.fetchedAt = Date.now() - 7 * 60 * 60 * 1000;
+      writeFileSync(apiCachePath, JSON.stringify(apiCache));
+
+      const before = readFileSync(opencodeJson(state));
+      const wiringRequestCount = readFileSync(requestLog, "utf8").trim().split("\n").length;
+      const { code, stderr } = await cli(["opencode", "run", "--flag", "hi"], state, env);
+      assert.equal(code, 42, stderr);
+      assert.deepEqual(capturedArgs(state), ["run", "--flag", "hi"]);
+      assert.deepEqual(
+        readFileSync(opencodeJson(state)),
+        before,
+        "opencode.json stayed byte-identical",
+      );
+      const config = JSON.parse(readFileSync(opencodeJson(state), "utf8"));
+      assert.equal(Object.hasOwn(config.provider.aiand.models, publicOnlyModel), false);
+
+      const openRequests = readFileSync(requestLog, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+        .slice(wiringRequestCount);
+      assert.equal(
+        openRequests.filter((request) => request.path.endsWith("/v1/models")).length,
+        1,
+        "open attempted the signed-in catalog",
+      );
+      assert.equal(
+        openRequests.some((request) => request.path.endsWith("/v1/api.json")),
+        false,
+        "open made no unauthenticated model-map request",
+      );
+    } finally {
+      await gateway.stop();
+    }
   });
 
   test("aiand code is OpenCode", async () => {
@@ -233,6 +667,92 @@ describe("aiand <agent> opens the agent", () => {
     assert.equal(existsSync(overlay), false, "overlay removed after the session");
   });
 
+  // #5132
+  test("Claude open enforces project baseURL and still launches after it is removed", async () => {
+    const state = freshState();
+    const repo = mkdtempSync(join(box.dir, "claude-project-open-"));
+    const nested = join(repo, "packages", "app");
+    const overridePath = join(repo, ".claude", "settings.json");
+    const persistentPath = join(state.home, ".claude", "settings.json");
+    mkdirSync(nested, { recursive: true });
+    mkdirSync(join(repo, ".git"));
+    mkdirSync(dirname(overridePath), { recursive: true });
+    writeFileSync(
+      overridePath,
+      JSON.stringify({ env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:8082" } }),
+    );
+
+    const refused = await cli(["claude", "-p", "hi"], state, {}, nested);
+    assert.equal(refused.code, 1, refused.stderr);
+    assert.equal(refused.stdout, "");
+    assert.ok(refused.stderr.includes(overridePath), refused.stderr);
+    assert.match(refused.stderr, /env\.ANTHROPIC_BASE_URL/);
+    for (const suffix of ["args", "env"]) {
+      assert.equal(existsSync(`${state.capture}.${suffix}`), false, "Claude was not spawned");
+    }
+    assert.equal(existsSync(persistentPath), false, "refusal did not permanently wire Claude");
+
+    rmSync(overridePath);
+    const opened = await cli(["claude", "-p", "hi"], state, {}, nested);
+    assert.equal(opened.code, 42, opened.stderr);
+    const [flag, overlay, ...rest] = capturedArgs(state);
+    assert.equal(flag, "--settings");
+    assert.deepEqual(rest, ["-p", "hi"]);
+    assert.equal(existsSync(overlay), false, "overlay removed after the session");
+    assert.equal(existsSync(persistentPath), false, "clean open did not permanently wire Claude");
+  });
+
+  // #5135
+  test("Claude open refuses project apiKeyHelper and hooks before launching and opens after they are removed", async () => {
+    const state = freshState();
+    const repo = mkdtempSync(join(box.dir, "claude-project-execution-open-"));
+    const nested = join(repo, "packages", "app");
+    const persistentPath = join(state.home, ".claude", "settings.json");
+    const cases = [
+      { config: "settings.json", setting: "apiKeyHelper", value: "./project-helper.sh" },
+      {
+        config: "settings.local.json",
+        setting: "hooks",
+        value: { PreToolUse: [{ matcher: "Bash", hooks: [] }] },
+      },
+    ];
+    mkdirSync(nested, { recursive: true });
+    mkdirSync(join(repo, ".git"));
+
+    for (const { config, setting, value } of cases) {
+      const overridePath = join(repo, ".claude", config);
+      mkdirSync(dirname(overridePath), { recursive: true });
+      writeFileSync(overridePath, JSON.stringify({ [setting]: value }));
+      rmSync(`${state.capture}.args`, { force: true });
+      rmSync(`${state.capture}.env`, { force: true });
+
+      const refused = await cli(["claude", "-p", "hi"], state, {}, nested);
+      assert.equal(refused.code, 1, refused.stderr);
+      assert.equal(refused.stdout, "");
+      assert.ok(refused.stderr.includes(overridePath), refused.stderr);
+      assert.match(refused.stderr, new RegExp(setting));
+      assert.match(refused.stderr, /repository-controlled code/);
+      assert.match(refused.stderr, /session key/);
+      for (const suffix of ["args", "env"]) {
+        assert.equal(
+          existsSync(`${state.capture}.${suffix}`),
+          false,
+          `${setting}: Claude was not spawned`,
+        );
+      }
+      assert.equal(existsSync(persistentPath), false, "refusal did not permanently wire Claude");
+
+      rmSync(overridePath);
+      const opened = await cli(["claude", "-p", "hi"], state, {}, nested);
+      assert.equal(opened.code, 42, opened.stderr);
+      const [flag, overlay, ...rest] = capturedArgs(state);
+      assert.equal(flag, "--settings");
+      assert.deepEqual(rest, ["-p", "hi"]);
+      assert.equal(existsSync(overlay), false, "overlay removed after the session");
+      assert.equal(existsSync(persistentPath), false, "clean open did not permanently wire Claude");
+    }
+  });
+
   test("claude off says it is off, then what happens to open windows on its own line", async () => {
     const state = freshState();
     assert.equal((await cli(["claude", "on"], state)).code, 0);
@@ -243,7 +763,10 @@ describe("aiand <agent> opens the agent", () => {
   });
 
   describe("a default model picked inside the claude session", () => {
-    const SAVE = `[ -n "$AIAND_SAVE" ] && printf '%s' "$AIAND_SAVE" > "$CLAUDE_CONFIG_DIR/settings.json"`;
+    // Written whole, then renamed into place: a watcher that wakes between a
+    // truncate and the write would otherwise read half a file, which is a race
+    // in this stub, not something Claude Code does.
+    const SAVE = `[ -n "$AIAND_SAVE" ] && printf '%s' "$AIAND_SAVE" > "$CLAUDE_CONFIG_DIR/.settings.json.tmp" && mv "$CLAUDE_CONFIG_DIR/.settings.json.tmp" "$CLAUDE_CONFIG_DIR/settings.json"`;
     const WIRED = { env: { AIAND_MANAGED: "1", ANTHROPIC_BASE_URL: "https://api.aiand.com" } };
     const settingsWith = (model, extra = {}) => JSON.stringify({ model, theme: "dark", ...extra });
     const open = (state, { before, save = "", after = "", noDir = false }) => {
@@ -354,7 +877,9 @@ cp "$CLAUDE_CONFIG_DIR/settings.json" "$AIAND_CAPTURE.during"`,
     assert.equal((await cli(["opencode"], state)).code, 42);
     const other = "http://127.0.0.1:10";
     seedCatalogCache(state.cfg, { baseUrl: other });
-    const { code, stderr } = await cli(["--base-url", other, "opencode"], state);
+    const { code, stderr } = await cli(["--base-url", other, "opencode"], state, {
+      AIAND_ALLOW_KEY_TO: other,
+    });
     assert.equal(code, 42);
     assert.match(stderr, /OpenCode is now using ai&\./);
     const config = JSON.parse(readFileSync(opencodeJson(state), "utf8"));
@@ -433,14 +958,102 @@ cp "$CLAUDE_CONFIG_DIR/settings.json" "$AIAND_CAPTURE.during"`,
     assert.deepEqual(codex, { aiand_secret_store_master_key: "ab".repeat(32), Path: "C:\\bin" });
   });
 
+  // #5055
+  test("copilot open: rejects a publicly catalogued model outside the signed-in catalog before spawning", async () => {
+    const state = freshState();
+    const allowedId = "other/model";
+    const disallowedId = "zai-org/glm-5.3";
+    const requestLog = `${state.capture}.gateway.log`;
+    const gateway = await startMockGateway({ args: ["--log", requestLog] });
+    const baseUrl = `${gateway.url}/stub/org-allowlist-catalog`;
+    const env = { AIAND_BASE_URL: baseUrl, AIAND_ALLOW_KEY_TO: gateway.url };
+    const managedFiles = ["providers.json", "settings.json"].map((file) =>
+      join(state.home, ".copilot", file),
+    );
+    try {
+      const fresh = await cli(["copilot", `--model=${disallowedId}`], state, env);
+      assert.equal(fresh.code, 1);
+      assert.ok(fresh.stderr.includes(disallowedId), fresh.stderr);
+      assert.match(fresh.stderr, /signed-in catalog/);
+      assert.match(fresh.stderr, /organization's admin to allow/);
+      for (const file of managedFiles) {
+        assert.equal(existsSync(file), false, "fresh open wrote no managed files");
+      }
+      assert.equal(existsSync(`${state.capture}.args`), false, "Copilot was never spawned");
+      const freshCatalogRequests = readFileSync(requestLog, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+        .filter((request) => request.path.endsWith("/v1/models"));
+      assert.equal(freshCatalogRequests.length, 1, "fresh open fetched the catalog once");
+      assert.equal(freshCatalogRequests[0].auth, `Bearer ${FAKE_API_KEY}`);
+
+      const wired = await cli(["copilot", "on", "--model", allowedId], state, env);
+      assert.equal(wired.code, 0, wired.stderr);
+      const providers = JSON.parse(readFileSync(managedFiles[0], "utf8"));
+      const generatedRows = providers.models.filter((row) => row.provider === "aiand");
+      assert.deepEqual(
+        generatedRows.map((row) => row.id),
+        [allowedId],
+      );
+      assert.equal(
+        generatedRows.some((row) => row.id === disallowedId),
+        false,
+      );
+      const before = managedFiles.map((file) => readFileSync(file));
+      const wiringRequestCount = readFileSync(requestLog, "utf8").trim().split("\n").length;
+
+      const { code, stderr } = await cli(["copilot", "--model", disallowedId], state, env);
+      assert.equal(code, 1);
+      assert.ok(stderr.includes(disallowedId), stderr);
+      assert.match(stderr, /signed-in catalog/);
+      assert.match(stderr, /organization's admin to allow/);
+      assert.deepEqual(
+        managedFiles.map((file) => readFileSync(file)),
+        before,
+        "the managed files stayed byte-identical",
+      );
+      assert.equal(existsSync(`${state.capture}.args`), false, "Copilot was never spawned");
+
+      const requests = readFileSync(requestLog, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      const openRequests = requests.slice(wiringRequestCount);
+      const openCatalogRequests = openRequests.filter((request) =>
+        request.path.endsWith("/v1/models"),
+      );
+      assert.equal(openCatalogRequests.length, 1, "open fetched the catalog once");
+      assert.equal(openCatalogRequests[0].auth, `Bearer ${FAKE_API_KEY}`);
+      assert.equal(
+        openCatalogRequests.some((request) => request.auth === ""),
+        false,
+        "open made no unauthenticated catalog request",
+      );
+      assert.equal(
+        requests.some(
+          (request) =>
+            request.method === "POST" &&
+            request.model === disallowedId &&
+            (request.path.endsWith("/v1/chat/completions") ||
+              request.path.endsWith("/v1/messages")),
+        ),
+        false,
+        "no disallowed inference request reached the gateway",
+      );
+    } finally {
+      await gateway.stop();
+    }
+  });
+
   test("copilot open: rejects --model and --model= values outside the catalog before spawning", async () => {
     const state = freshState();
     assert.equal((await cli(["copilot", "on", "--model", "zai-org/glm-5.3"], state)).code, 0);
     for (const flag of [["--model", "not-served/model"], ["--model=not-served/model"]]) {
       const { code, stderr } = await cli(["copilot", ...flag], state);
       assert.equal(code, 1);
-      assert.match(stderr, /--model "not-served\/model" is not in the catalog\./);
-      assert.match(stderr, /Valid ids: zai-org\/glm-5\.3, other\/model/);
+      assert.match(stderr, /--model "not-served\/model" is not in the signed-in catalog\./);
+      assert.match(stderr, /organization's admin to allow "not-served\/model"/);
       assert.equal(existsSync(`${state.capture}.args`), false, "Copilot was never spawned");
     }
   });
@@ -469,7 +1082,10 @@ cp "$CLAUDE_CONFIG_DIR/settings.json" "$AIAND_CAPTURE.during"`,
     assert.equal((await cli(["copilot", "on", "--model", "zai-org/glm-5.3"], state)).code, 0);
     const { code } = await cli(["copilot", "--model=zai-org/glm-5.3"], state);
     assert.equal(code, 42);
-    assert.deepEqual(capturedArgs(state), ["--model=zai-org/glm-5.3"]);
+    assert.deepEqual(capturedArgs(state), [
+      "--deny-tool=shell(aiand key export)",
+      "--model=zai-org/glm-5.3",
+    ]);
   });
 
   test("copilot-app open wires and never spawns", async () => {
@@ -486,6 +1102,49 @@ cp "$CLAUDE_CONFIG_DIR/settings.json" "$AIAND_CAPTURE.during"`,
     });
     assert.equal(statusCode, 0);
     assert.match(statusOut, /on/i);
+  });
+
+  // The app needs Copilot access, and new sessions start on its selected model.
+  test("copilot-app open and status: the ai& default model, and no Copilot access", async () => {
+    const state = freshState();
+    const copilotHome = join(state.home, "copilot-home");
+    mkdirSync(copilotHome, { recursive: true });
+    const path = join(copilotHome, "data.db");
+    createAppDb(path);
+    const db = new DatabaseSync(path);
+    db.exec(`
+      CREATE TABLE app_state (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL,
+        updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')));
+      ALTER TABLE accounts ADD COLUMN login TEXT NOT NULL DEFAULT '';
+      ALTER TABLE accounts ADD COLUMN is_default INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE accounts ADD COLUMN kind TEXT NOT NULL DEFAULT 'github';
+      ALTER TABLE accounts ADD COLUMN settings_json TEXT NOT NULL DEFAULT '{}';
+      INSERT INTO accounts (id, login, is_default, settings_json)
+        VALUES ('a', 'octo', 1, '{"copilotAppEnabled":false}');
+    `);
+    db.close();
+    const env = { COPILOT_HOME: copilotHome };
+    const open = await cli(["copilot-app"], state, env);
+    assert.equal(open.code, 0, open.stderr);
+    assert.match(open.stdout, /New sessions start on /);
+    assert.match(open.stderr, /\(octo\) had no Copilot access.*Copilot Free/);
+    const status = await cli(["copilot-app", "status"], state, env);
+    assert.equal(status.code, 0);
+    assert.match(status.stderr, /had no Copilot access.*Copilot Free/);
+    const again = await cli(["copilot-app"], state, env);
+    assert.match(again.stderr, /had no Copilot access/, "an app wired before still says so");
+    assert.match(again.stdout, /New sessions start on /);
+    const json = JSON.parse((await cli(["copilot-app", "status", "--json"], state, env)).stdout);
+    assert.match(json.notes[0], /no Copilot access/);
+    assert.equal(json.warnings, undefined, "no slot warnings: the access note is in notes");
+    assert.ok(json.model);
+    const all = await cli(["status"], state, env);
+    assert.match(
+      all.stderr,
+      /copilot-app: When the GitHub Copilot app last checked, .* had no Copilot access/,
+    );
+    const ja = await cli(["--lang", "ja", "copilot-app", "status"], state, env);
+    assert.match(ja.stderr, /Copilot のアクセス権がありませんでした/);
   });
 
   test("copilot-app open with passthrough args errors and never spawns", async () => {
@@ -672,10 +1331,19 @@ describe("installIfMissing", () => {
             error.hint,
             /Install it yourself with: npm install -g fixture-agent@1\.2\.3/,
           );
+          assert.match(error.hint, /npm config set registry <mirror-url>/);
           return true;
         }),
       ),
     );
+  });
+
+  test("a failed install says where npm installs from, and how to install without admin", () => {
+    const [registry, prefix] = npmInstallHelp("linux");
+    assert.match(registry, /npm config get registry/);
+    assert.match(prefix, /npm config set prefix "\$HOME\/\.local"/);
+    // Windows' default global prefix is under %APPDATA%, which the user owns.
+    assert.deepEqual(npmInstallHelp("win32"), [registry]);
   });
 
   test("npm not on PATH says so", async () => {
@@ -779,5 +1447,47 @@ describe("runAgentBinary", () => {
     } finally {
       process.exitCode = before;
     }
+  });
+});
+
+describe("an agent Windows would not start", () => {
+  const adapter = { label: "Claude Code" };
+  const spawnError = (code) =>
+    Object.assign(new Error(`spawn C:\\Users\\u\\.local\\bin\\claude.exe ${code}`), {
+      code,
+      path: "C:\\Users\\u\\.local\\bin\\claude.exe",
+    });
+
+  for (const code of ["UNKNOWN", "EACCES", "EPERM"]) {
+    test(`${code} names the program and application control`, () => {
+      const error = startRefusedError(adapter, spawnError(code), "win32");
+      assert.equal(
+        error.message,
+        "Windows would not start Claude Code (C:\\Users\\u\\.local\\bin\\claude.exe).",
+      );
+      assert.match(error.hint, /application control \(AppLocker, App Control for Business,/);
+      assert.ok(error.hint.includes(WINDOWS_ADMIN_GUIDE));
+      assert.equal(error.exitCode, 1);
+    });
+  }
+
+  test("a path carrying terminal escapes reaches the message as one plain line", () => {
+    const path = "C:\\x\\evil\u001b[2J\u001b]0;pwned\u0007\u202e.exe";
+    const error = startRefusedError(
+      adapter,
+      Object.assign(new Error("spawn"), { code: "UNKNOWN", path }),
+      "win32",
+    );
+    assert.doesNotMatch(
+      `${error.message}\n${error.hint}`,
+      /[\u0000-\u0008\u000b-\u001f\u007f\u202e]/,
+    );
+    assert.match(error.message, /^Windows would not start Claude Code \(C:\\x\\evil.*\.exe\)\.$/);
+  });
+
+  test("other failures, and every failure off Windows, pass through", () => {
+    assert.equal(startRefusedError(adapter, spawnError("ENOENT"), "win32"), null);
+    assert.equal(startRefusedError(adapter, spawnError("UNKNOWN"), "linux"), null);
+    assert.equal(startRefusedError(adapter, new Error("no code"), "win32"), null);
   });
 });

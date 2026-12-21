@@ -45,6 +45,10 @@ export async function run(argv: string[]): Promise<void> {
     });
   }
 
+  if (process.env.AIAND_AGENT_SESSION === "1" || process.env.CLAUDECODE || process.env.OPENCODE) {
+    throw new CliError("Refusing to export a key inside an agent session.");
+  }
+
   const profileName = str(parsed, "profile");
   const session = await requireSessionKey(profileName);
   // The origin the caller will send the key to, not the one this process resolves: Codex runs

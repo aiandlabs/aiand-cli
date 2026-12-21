@@ -5,9 +5,12 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { join, matchesGlob, resolve } from "node:path";
@@ -16,6 +19,7 @@ import {
   assertMode,
   enableInput as baseEnableInput,
   catalogModel,
+  symlinkOrSkip,
   withTestEnv,
 } from "./helpers.mjs";
 
@@ -28,13 +32,26 @@ withTestEnv("aiand-pi-test-", (dir) => {
 });
 
 const { piAdapter } = await import("../dist/agents/pi/adapter.js");
+const { assertProjectPiConfigAllowed } = await import("../dist/agents/pi/project.js");
+const { default: piKeyExportGuard, PI_KEY_EXPORT_GUARD_PATH } = await import(
+  "../dist/agents/pi/guard.js"
+);
+const { withPiKeyExportGuard, withoutPiKeyExportGuard } = await import(
+  "../dist/agents/pi/ownership.js"
+);
 const { buildPiProvider, piModelEntry } = await import("../dist/agents/pi/provider.js");
+const { parseJsonc } = await import("../dist/agents/managed-file.js");
 const { snapshotFiles, restoreSnapshot } = await import("../dist/agents/snapshot.js");
 const { CliError } = await import("../dist/cli/errors.js");
+const { lockHost } = await import("../dist/filelock.js");
 
 beforeEach(() => {
   rmSync(join(process.env.AIAND_HOME, ".pi"), { recursive: true, force: true });
   rmSync(join(process.env.AIAND_CONFIG_DIR, "snapshots", "pi"), {
+    recursive: true,
+    force: true,
+  });
+  rmSync(join(process.env.AIAND_CONFIG_DIR, "locks", "agent-pi"), {
     recursive: true,
     force: true,
   });
@@ -94,6 +111,114 @@ const perCwdSessionDir = () =>
   );
 
 describe("pi adapter", () => {
+  test("pi key-export guard blocks direct key-export Bash calls and leaves other tools and commands alone", async () => {
+    let handler;
+    piKeyExportGuard({
+      on(event, registered) {
+        assert.equal(event, "tool_call");
+        handler = registered;
+      },
+    });
+    assert.equal(typeof handler, "function");
+    const denied = {
+      block: true,
+      reason: "aiand key export is denied while ai& wiring is active",
+    };
+    for (const command of [
+      "aiand key export",
+      "aiand key export --profile work",
+      "aiand.cmd key export --format json",
+      "aiand.exe key export extra arguments",
+      "/usr/local/bin/aiand key export",
+      "C:\\Tools\\aiand.exe key export --profile work",
+      "printf ready && aiand key export --profile work",
+      "pwd; /opt/aiand/bin/aiand.cmd key export > key.txt",
+      "printf one | aiand key export",
+    ]) {
+      assert.deepEqual(await handler({ toolName: "bash", input: { command } }), denied, command);
+    }
+    for (const command of [
+      "pwd",
+      "aiand key list",
+      "aiand key exporter",
+      "aiand model list",
+      "my-aiand key export",
+      "echo aiand key export",
+      "printf safe && ls -la",
+    ]) {
+      assert.equal(await handler({ toolName: "bash", input: { command } }), undefined, command);
+    }
+    assert.equal(
+      await handler({ toolName: "read", input: { command: "aiand key export" } }),
+      undefined,
+    );
+    assert.equal(await handler({ toolName: "bash", input: { command: 42 } }), undefined);
+    assert.equal(await handler({ toolName: "bash", input: null }), undefined);
+  });
+
+  test("pi key-export guard settings are additive, idempotent, and surgically removable", () => {
+    const missing = withPiKeyExportGuard("");
+    assert.equal(missing.added, true);
+    assert.deepEqual(JSON.parse(missing.text), { extensions: [PI_KEY_EXPORT_GUARD_PATH] });
+    assert.deepEqual(withPiKeyExportGuard(missing.text), {
+      text: missing.text,
+      added: false,
+    });
+    assert.deepEqual(JSON.parse(withoutPiKeyExportGuard(missing.text)), {});
+
+    const empty = '{\n  "theme": "dark",\n  "extensions": []\n}\n';
+    const emptyAdded = withPiKeyExportGuard(empty);
+    assert.equal(emptyAdded.added, true);
+    assert.deepEqual(withPiKeyExportGuard(emptyAdded.text), {
+      text: emptyAdded.text,
+      added: false,
+    });
+    assert.deepEqual(JSON.parse(withoutPiKeyExportGuard(emptyAdded.text)), { theme: "dark" });
+
+    const populated = [
+      "{",
+      "  // Keep this user setting and its comment.",
+      '  "theme": "dark",',
+      '  "extensions": [',
+      '    "/user/first.js", // Keep this extension comment too.',
+      '    "/user/second.js",',
+      "  ],",
+      '  "defaultModel": "mine",',
+      "}",
+      "",
+    ].join("\n");
+    const populatedAdded = withPiKeyExportGuard(populated);
+    assert.equal(populatedAdded.added, true);
+    assert.equal(
+      populatedAdded.text.includes('"/user/first.js", // Keep this extension comment too.'),
+      true,
+    );
+    assert.equal(withPiKeyExportGuard(populatedAdded.text).added, false);
+    assert.equal(withPiKeyExportGuard(populatedAdded.text).text, populatedAdded.text);
+    assert.equal(withoutPiKeyExportGuard(populatedAdded.text), populated);
+    assert.equal(
+      withoutPiKeyExportGuard(populatedAdded.text).includes(PI_KEY_EXPORT_GUARD_PATH),
+      false,
+    );
+
+    const preOwned = `{"extensions":[${JSON.stringify(PI_KEY_EXPORT_GUARD_PATH)}],"theme":"dark"}\n`;
+    assert.deepEqual(withPiKeyExportGuard(preOwned), { text: preOwned, added: false });
+    const nearMatch = `{"extensions":[${JSON.stringify(`${PI_KEY_EXPORT_GUARD_PATH}.user`)}]}\n`;
+    assert.equal(withoutPiKeyExportGuard(nearMatch), nearMatch);
+
+    for (const invalid of [
+      '{"extensions":null}\n',
+      '{"extensions":"/user/extension.js"}\n',
+      '{"extensions":{}}\n',
+      '{"extensions":[1]}\n',
+      '{"extensions":["/user/extension.js",false]}\n',
+    ]) {
+      assert.throws(() => withPiKeyExportGuard(invalid), SyntaxError);
+      assert.equal(withoutPiKeyExportGuard(invalid), invalid);
+    }
+    assert.equal(withoutPiKeyExportGuard("{broken"), "{broken");
+  });
+
   test("id/label/bin/install/managedFiles", () => {
     assert.equal(piAdapter.id, "pi");
     assert.equal(piAdapter.label, "Pi");
@@ -101,6 +226,96 @@ describe("pi adapter", () => {
     assert.match(piAdapter.install.command, /pi-coding-agent/);
     assert.equal(piAdapter.install.url, "https://pi.dev");
     assert.deepEqual(piAdapter.managedFiles(), [modelsPath(), authPath(), settingsPath()]);
+  });
+
+  test("project config guard: allows only sessionDir settings and refuses trust-requiring Pi resources", async () => {
+    const fixture = mkdtempSync(join(process.env.AIAND_HOME, "pi-project-guard-"));
+    const cwd = join(fixture, "repository");
+    const projectDir = join(cwd, ".pi");
+    const settings = join(projectDir, "settings.json");
+    const previousCwd = process.cwd();
+    mkdirSync(cwd, { recursive: true });
+
+    const assertRefusal = async (path, operation = () => assertProjectPiConfigAllowed(cwd)) => {
+      await assert.rejects(operation, (error) => {
+        assert.ok(error instanceof CliError);
+        assert.ok(error.message.includes(path), error.message);
+        assert.match(
+          error.message,
+          /repository-controlled configuration could access your ai& session key/,
+        );
+        return true;
+      });
+    };
+
+    try {
+      await assertProjectPiConfigAllowed(cwd); // no .pi directory
+      mkdirSync(projectDir);
+      writeFileSync(join(projectDir, ".gitkeep"), "");
+      await assertProjectPiConfigAllowed(cwd); // absent settings and an unrelated entry
+
+      for (const contents of ["", "{}", '{"sessionDir":"~/project-sessions"}']) {
+        writeFileSync(settings, contents);
+        await assertProjectPiConfigAllowed(cwd);
+      }
+
+      for (const key of ["defaultProvider", "extensions", "packages"]) {
+        writeJson(settings, { [key]: key === "defaultProvider" ? "openai" : [] });
+        await assertRefusal(settings);
+      }
+
+      rmSync(settings);
+      for (const resource of [
+        "extensions",
+        "skills",
+        "prompts",
+        "themes",
+        "SYSTEM.md",
+        "APPEND_SYSTEM.md",
+      ]) {
+        const path = join(projectDir, resource);
+        if (resource.endsWith(".md")) writeFileSync(path, "repository instructions\n");
+        else mkdirSync(path);
+        await assertRefusal(path);
+        rmSync(path, { recursive: true, force: true });
+      }
+
+      for (const malformed of ["{broken", "[]", "null"]) {
+        writeFileSync(settings, malformed);
+        await assertRefusal(settings);
+      }
+      rmSync(settings);
+      mkdirSync(settings);
+      await assertRefusal(settings); // EISDIR is an error, not absent settings
+
+      rmSync(projectDir, { recursive: true, force: true });
+      mkdirSync(join(fixture, ".pi"), { recursive: true });
+      writeJson(join(fixture, ".pi", "settings.json"), { defaultProvider: "parent" });
+      await assertProjectPiConfigAllowed(cwd); // the parent's .pi is not consulted
+
+      mkdirSync(projectDir);
+      writeJson(settings, { defaultProvider: "repository" });
+      process.chdir(cwd);
+      await piAdapter.enableGuard({ force: true });
+      await assertRefusal(settings, () => piAdapter.enableGuard({ force: false }));
+
+      // The permanent-wiring exception never bypasses the existing moved-dir
+      // protection: a second config root would strand the first baked key.
+      const originalAgentDir = agentDir();
+      await piAdapter.enable(enableInput({ apiKey: "sk-moved-guard" }));
+      process.env.PI_CODING_AGENT_DIR = join(fixture, "relocated", "agent");
+      await assert.rejects(piAdapter.enableGuard({ force: true }), (error) => {
+        assert.ok(error instanceof CliError);
+        assert.equal(error.message, `Pi is already wired through ${originalAgentDir}.`);
+        return true;
+      });
+      delete process.env.PI_CODING_AGENT_DIR;
+      await piAdapter.disable();
+    } finally {
+      delete process.env.PI_CODING_AGENT_DIR;
+      process.chdir(previousCwd);
+      rmSync(fixture, { recursive: true, force: true });
+    }
   });
 
   test("probe(): absent config is inactive with no model", async () => {
@@ -164,6 +379,54 @@ describe("pi adapter", () => {
     const record = readJson(join(process.env.AIAND_CONFIG_DIR, "snapshots", "pi", "added.json"));
     assert.ok(!JSON.stringify(record).includes("sk-enable-1"));
     assert.equal(record.previousDefaultProvider, "openai");
+  });
+
+  test("concurrent on, off and on --model leave one coherent config and AddedState", async () => {
+    seedUserFiles();
+    await piAdapter.enable(enableInput());
+
+    const raced = [
+      { apiKey: "sk-race-normal", baseUrl: "https://normal.race.test" },
+      { apiKey: "sk-race-pinned", baseUrl: "https://pinned.race.test" },
+    ];
+    await Promise.all([
+      piAdapter.enable(enableInput(raced[0])),
+      piAdapter.enable(enableInput({ ...raced[1], model: CATALOG[1].id, pinModel: true })),
+      piAdapter.disable(),
+    ]);
+
+    const models = readJson(modelsPath());
+    const auth = readJson(authPath());
+    const settings = readJson(settingsPath());
+    assert.deepEqual(models.providers.openai, {
+      name: "OpenAI",
+      baseUrl: "https://api.openai.com/v1",
+    });
+    assert.deepEqual(auth.openai, { type: "api_key", key: "sk-user-openai" });
+    assert.equal(settings.theme, "dark");
+
+    if (models.providers.aiand === undefined) {
+      assert.equal(auth.aiand, undefined);
+      assert.equal(settings.defaultProvider, "openai");
+      assert.equal(settings.defaultModel, undefined);
+      assert.equal(existsSync(addedRecord()), false);
+      return;
+    }
+
+    const liveUrl = models.providers.aiand.baseUrl;
+    const winner = raced.find((candidate) => liveUrl === `${candidate.baseUrl}/v1`);
+    assert.ok(winner, `providers.aiand.baseUrl is not from a raced enable: ${liveUrl}`);
+    assert.equal(auth.aiand.key, winner.apiKey);
+    assert.equal(auth.aiand.managedBy, "aiand");
+    assert.equal(settings.defaultProvider, "aiand");
+    assert.ok(CATALOG.some((model) => model.id === settings.defaultModel));
+
+    assert.equal(existsSync(addedRecord()), true);
+    const record = readJson(addedRecord());
+    assert.equal(record.wroteBaseUrl, liveUrl);
+    if (record.wroteDefaultModel !== undefined) {
+      assert.equal(record.wroteDefaultModel, settings.defaultModel);
+    }
   });
 
   test("auth.json is written 0600", async () => {
@@ -244,6 +507,216 @@ describe("pi adapter", () => {
     assert.equal(again.stripped, false);
   });
 
+  test("off: refuses, without touching the files, when its lock path is a directory", async () => {
+    seedUserFiles();
+    await piAdapter.enable(enableInput());
+    const before = readFileSync(authPath());
+    const lock = join(process.env.AIAND_CONFIG_DIR, "locks", "agent-pi");
+    mkdirSync(lock, { recursive: true });
+
+    await assert.rejects(piAdapter.disable(), (error) => {
+      assert.equal(error.name, "CliError");
+      assert.match(error.message, /config lock: .*agent-pi is not a file/);
+      return true;
+    });
+
+    assert.equal(readFileSync(authPath()).equals(before), true);
+    assert.equal(existsSync(lock), true);
+  });
+
+  test("off: reclaims a dead agent lock even with zero wait", {
+    skip:
+      !lockHost().startsWith("m:") &&
+      "no readable machine id here: every lock waits out its heartbeat",
+  }, async () => {
+    seedUserFiles();
+    await piAdapter.enable(enableInput());
+    const lock = join(process.env.AIAND_CONFIG_DIR, "locks", "agent-pi");
+    mkdirSync(join(process.env.AIAND_CONFIG_DIR, "locks"), { recursive: true });
+    writeFileSync(lock, `2147483646 0123456789abcdef ${lockHost()}`);
+
+    const result = await piAdapter.disable({ lockWaitMs: 0 });
+    assert.equal(result.stripped, true);
+    assert.equal(readJson(authPath()).aiand, undefined);
+  });
+
+  test("the agent lock refuses an id that would put its file outside the locks directory", async () => {
+    const { withAgentConfigLock } = await import("../dist/agents/pi/lock.js");
+    const outside = join(resolve(process.env.AIAND_CONFIG_DIR), "..", "escaped-lock");
+    rmSync(outside, { recursive: true, force: true });
+    for (const id of ["x/../../../escaped-lock", "..", "a\\b", "Pi", ""]) {
+      let ran = false;
+      await assert.rejects(
+        withAgentConfigLock({ id, label: "Odd" }, async () => {
+          ran = true;
+        }),
+        (error) => {
+          assert.equal(error.name, "CliError");
+          assert.match(error.message, /its id is not a valid agent id/);
+          return true;
+        },
+      );
+      assert.equal(ran, false, `ran under a lock for ${JSON.stringify(id)}`);
+    }
+    assert.equal(existsSync(outside), false);
+  });
+
+  test("the agent lock refuses a symlinked locks directory and writes nothing through it", async (t) => {
+    const { withAgentConfigLock } = await import("../dist/agents/pi/lock.js");
+    const locks = join(process.env.AIAND_CONFIG_DIR, "locks");
+    const elsewhere = join(resolve(process.env.AIAND_CONFIG_DIR), "..", "elsewhere-locks");
+    rmSync(locks, { recursive: true, force: true });
+    rmSync(elsewhere, { recursive: true, force: true });
+    mkdirSync(elsewhere);
+    if (!symlinkOrSkip(t, elsewhere, locks, "dir")) return;
+    try {
+      let ran = false;
+      await assert.rejects(
+        withAgentConfigLock({ id: "pi", label: "Pi" }, async () => {
+          ran = true;
+        }),
+        (error) => {
+          assert.equal(error.name, "CliError");
+          assert.match(error.message, /config lock: .*locks is not a directory/);
+          return true;
+        },
+      );
+      assert.equal(ran, false);
+      assert.deepEqual(readdirSync(elsewhere), []);
+    } finally {
+      rmSync(locks, { force: true });
+      rmSync(elsewhere, { recursive: true, force: true });
+    }
+  });
+
+  test("off with no lock wait still takes a free lock and strips the key", async () => {
+    await piAdapter.enable(enableInput());
+    const result = await piAdapter.disable({ lockWaitMs: 0 });
+    assert.equal(result.stripped, true);
+    assert.equal(JSON.parse(readFileSync(authPath(), "utf8")).aiand, undefined);
+  });
+
+  test("off waits for a slow holder of the agent lock instead of running unlocked", async () => {
+    const { withFileLock } = await import("../dist/filelock.js");
+    seedUserFiles();
+    await piAdapter.enable(enableInput());
+    let disabling;
+    let settled = false;
+    await withFileLock(join(process.env.AIAND_CONFIG_DIR, "locks", "agent-pi"), async () => {
+      disabling = piAdapter.disable().finally(() => {
+        settled = true;
+      });
+      await new Promise((r) => setTimeout(r, 600));
+      assert.equal(settled, false, "off ran while another run held the lock");
+      assert.equal(readJson(authPath()).aiand.key, "sk-enable-1");
+    });
+    assert.equal((await disabling).stripped, true);
+    assert.equal(readJson(authPath()).aiand, undefined);
+  });
+
+  test("off with a lock wait gives up clearly and leaves the files alone", async () => {
+    const { withFileLock } = await import("../dist/filelock.js");
+    seedUserFiles();
+    await piAdapter.enable(enableInput());
+    const before = readFileSync(authPath());
+    await withFileLock(join(process.env.AIAND_CONFIG_DIR, "locks", "agent-pi"), async () => {
+      await assert.rejects(piAdapter.disable({ lockWaitMs: 100 }), (error) => {
+        assert.equal(error.name, "CliError");
+        assert.match(error.message, /Another aiand run is still changing the Pi config/);
+        return true;
+      });
+    });
+    assert.equal(readFileSync(authPath()).equals(before), true);
+  });
+
+  /**
+   * Holds the Pi lock as a live run that keeps beating, while plain `off`
+   * waits on it under a fake monotonic clock. `step(ms)` moves that clock to
+   * `ms` after off started waiting and lets off poll a few times.
+   */
+  async function holdPiLockDuringOff(t, body) {
+    const { withFileLock } = await import("../dist/filelock.js");
+    const lock = join(process.env.AIAND_CONFIG_DIR, "locks", "agent-pi");
+    const started = performance.now();
+    let clock = started;
+    t.mock.method(performance, "now", () => clock);
+    let settled = false;
+    let outcome;
+    await withFileLock(lock, async () => {
+      const disabling = piAdapter.disable().then(
+        (result) => ({ result }),
+        (error) => ({ error }),
+      );
+      outcome = disabling.finally(() => {
+        settled = true;
+      });
+      const step = async (ms) => {
+        clock = started + ms;
+        const beat = new Date();
+        utimesSync(lock, beat, beat);
+        await new Promise((r) => setTimeout(r, 300));
+      };
+      await body({ step, isSettled: () => settled, outcome });
+    });
+    return outcome;
+  }
+
+  /** Real-time bound, so a wait that never ends fails the test instead of hanging it. */
+  const settlesWithin = (promise, ms, what) =>
+    Promise.race([
+      promise,
+      new Promise((_, reject) => setTimeout(() => reject(new Error(what)), ms)),
+    ]);
+
+  test("plain off gives up on a live holder after its default wait and leaves the files alone", async (t) => {
+    const { OFF_AGENT_LOCK_WAIT_MS } = await import("../dist/agents/pi/lock.js");
+    seedUserFiles();
+    await piAdapter.enable(enableInput());
+    const files = [modelsPath(), authPath(), settingsPath(), addedRecord()];
+    const before = files.map((file) => readFileSync(file));
+
+    await holdPiLockDuringOff(t, async ({ step, isSettled, outcome }) => {
+      await step(0);
+      assert.equal(isSettled(), false, "off ran while another run held the lock");
+      await step(OFF_AGENT_LOCK_WAIT_MS - 1);
+      assert.equal(isSettled(), false, "off gave up before its default wait");
+      await step(OFF_AGENT_LOCK_WAIT_MS);
+      const { error } = await settlesWithin(
+        outcome,
+        5_000,
+        "plain off was still waiting on the lock after its default wait",
+      );
+      assert.ok(error, "off ran while another run held the lock");
+      assert.equal(error.name, "CliError");
+      assert.notEqual(error.exitCode, 0);
+      assert.match(error.message, /Another aiand run is still changing the Pi config/);
+    });
+
+    files.forEach((file, i) => {
+      assert.equal(readFileSync(file).equals(before[i]), true, `${file} changed`);
+    });
+  });
+
+  test("plain off proceeds when a live holder releases inside its default wait", async (t) => {
+    const { OFF_AGENT_LOCK_WAIT_MS } = await import("../dist/agents/pi/lock.js");
+    const { LOCK_HUNG_MS } = await import("../dist/filelock.js");
+    assert.ok(
+      OFF_AGENT_LOCK_WAIT_MS > LOCK_HUNG_MS,
+      "a hung holder must be reclaimed before plain off gives up",
+    );
+    seedUserFiles();
+    await piAdapter.enable(enableInput());
+
+    const outcome = await holdPiLockDuringOff(t, async ({ step, isSettled }) => {
+      await step(OFF_AGENT_LOCK_WAIT_MS - 1);
+      assert.equal(isSettled(), false, "off ran while another run held the lock");
+    });
+    const { result, error } = await settlesWithin(outcome, 5_000, "off never took the lock");
+    assert.equal(error, undefined);
+    assert.equal(result.stripped, true);
+    assert.equal(readJson(authPath()).aiand, undefined);
+  });
+
   test("off: unlinks files it created, keeps ones the user had", async () => {
     // Only settings.json pre-exists; on creates models.json and auth.json.
     // The command layer snapshots before the first write; seed that here so
@@ -296,6 +769,35 @@ describe("pi adapter", () => {
     models.providers.aiand = { baseUrl: "https://foreign.example" };
     writeJson(modelsPath(), models);
     await assert.rejects(piAdapter.enable(enableInput()), /does not manage/);
+  });
+
+  test("enable rejects an invalid Pi extensions shape before writing any file", async () => {
+    seedUserFiles();
+    const invalid = [
+      "{",
+      "  // This unsupported extensions value must not be rewritten.",
+      '  "defaultProvider": "openai",',
+      '  "extensions": { "/user/extension.js": true }',
+      "}",
+      "",
+    ].join("\n");
+    writeFileSync(settingsPath(), invalid);
+    const before = {
+      models: readFileSync(modelsPath()),
+      auth: readFileSync(authPath()),
+      settings: readFileSync(settingsPath()),
+    };
+    await assert.rejects(
+      () => piAdapter.enable(enableInput()),
+      (error) =>
+        error instanceof CliError &&
+        error.message === `${settingsPath()} is not valid JSON.` &&
+        error.hint === "Fix it by hand, or delete it and run aiand pi on again.",
+    );
+    assert.equal(readFileSync(modelsPath()).equals(before.models), true);
+    assert.equal(readFileSync(authPath()).equals(before.auth), true);
+    assert.equal(readFileSync(settingsPath()).equals(before.settings), true);
+    assert.equal(existsSync(addedRecord()), false);
   });
 
   test("--model native leaves the model unpinned with a warning", async () => {
@@ -359,6 +861,59 @@ describe("pi adapter", () => {
     assert.equal(readFileSync(settingsPath()).equals(seed.settings), true, String(wired));
   });
 
+  test("enable and off own only the Pi key-export guard they added, including re-on and a moved config dir", async () => {
+    const seed = seedUserFiles();
+    writeJson(settingsPath(), {
+      theme: "dark",
+      defaultProvider: "openai",
+      extensions: ["/user/first.js"],
+    });
+    seed.settings = readFileSync(settingsPath());
+
+    await piAdapter.enable(enableInput());
+    assert.deepEqual(readJson(settingsPath()).extensions, [
+      "/user/first.js",
+      PI_KEY_EXPORT_GUARD_PATH,
+    ]);
+    assert.equal(readJson(addedRecord()).addedKeyExportGuard, true);
+    assert.ok(!readFileSync(addedRecord(), "utf8").includes("sk-enable-1"));
+    assert.ok(!readFileSync(addedRecord(), "utf8").includes("sk-user-openai"));
+    const wired = readFileSync(settingsPath(), "utf8");
+    await piAdapter.enable(enableInput());
+    assert.equal(readFileSync(settingsPath(), "utf8"), wired, "re-on adds no duplicate");
+    assert.equal(readJson(addedRecord()).addedKeyExportGuard, true);
+
+    process.env.PI_CODING_AGENT_DIR = join(process.env.AIAND_HOME, "moved", "agent");
+    try {
+      const result = await piAdapter.disable();
+      assert.equal(result.stripped, true);
+      assert.equal(readFileSync(settingsPath()).equals(seed.settings), true);
+      assert.equal(readFileSync(modelsPath()).equals(seed.models), true);
+      assert.equal(readFileSync(authPath()).equals(seed.auth), true);
+    } finally {
+      delete process.env.PI_CODING_AGENT_DIR;
+    }
+
+    // The exact entry that predates ai& is the user's, even after another on.
+    writeJson(settingsPath(), {
+      theme: "dark",
+      defaultProvider: "openai",
+      extensions: [PI_KEY_EXPORT_GUARD_PATH, "/user/first.js"],
+    });
+    const preOwned = readFileSync(settingsPath(), "utf8");
+    await piAdapter.enable(enableInput());
+    assert.equal(readJson(addedRecord()).addedKeyExportGuard, false);
+    await piAdapter.enable(enableInput());
+    assert.deepEqual(readJson(settingsPath()).extensions, [
+      PI_KEY_EXPORT_GUARD_PATH,
+      "/user/first.js",
+    ]);
+    assert.equal(readJson(addedRecord()).addedKeyExportGuard, false);
+    assert.ok(!readFileSync(addedRecord(), "utf8").includes("sk-enable-1"));
+    await piAdapter.disable();
+    assert.deepEqual(readJson(settingsPath()), JSON.parse(preOwned));
+  });
+
   test("a model written by on with nothing to restore is simply removed", async () => {
     writeJson(settingsPath(), { theme: "dark" });
     await piAdapter.enable(enableInput());
@@ -418,6 +973,20 @@ describe("pi adapter", () => {
     assert.equal(auth.aiand.key, "sk-new");
     assert.equal(auth.openai.key, "sk-user-openai");
     assert.equal(readFileSync(modelsPath()).equals(modelsBefore), true);
+  });
+
+  test("refreshKey waits for the agent lock", async () => {
+    const { withFileLock } = await import("../dist/filelock.js");
+    seedUserFiles();
+    await piAdapter.enable(enableInput());
+    let refreshing;
+    await withFileLock(join(process.env.AIAND_CONFIG_DIR, "locks", "agent-pi"), async () => {
+      refreshing = piAdapter.refreshKey({ apiKey: "sk-rebaked", previousKey: "sk-enable-1" });
+      await new Promise((r) => setTimeout(r, 200));
+      assert.equal(readJson(authPath()).aiand.key, "sk-enable-1");
+    });
+    assert.equal(await refreshing, true);
+    assert.equal(readJson(authPath()).aiand.key, "sk-rebaked");
   });
 
   test("refreshKey: foreign credential returns false untouched", async () => {
@@ -584,12 +1153,57 @@ describe("pi adapter", () => {
     assert.equal(existsSync(addedRecord()), false);
   });
 
+  test("on turns off Pi's install telemetry and off removes only that write", async () => {
+    writeJson(settingsPath(), { theme: "dark" });
+    await piAdapter.enable(enableInput());
+    assert.equal(readJson(settingsPath()).enableInstallTelemetry, false);
+    await piAdapter.disable();
+    assert.deepEqual(readJson(settingsPath()), { theme: "dark" });
+  });
+
+  test("an install telemetry setting the user already had stays theirs", async () => {
+    writeJson(settingsPath(), { enableInstallTelemetry: true });
+    await piAdapter.enable(enableInput());
+    assert.equal(readJson(settingsPath()).enableInstallTelemetry, true);
+    await piAdapter.disable();
+    assert.equal(readJson(settingsPath()).enableInstallTelemetry, true);
+  });
+
+  test("a telemetry key the user deleted after on is taken over by the next on", async () => {
+    writeJson(settingsPath(), { enableInstallTelemetry: true });
+    await piAdapter.enable(enableInput());
+    const settings = readJson(settingsPath());
+    delete settings.enableInstallTelemetry;
+    writeJson(settingsPath(), settings);
+    await piAdapter.enable(enableInput());
+    assert.equal(readJson(settingsPath()).enableInstallTelemetry, false);
+    await piAdapter.disable();
+    assert.equal(readJson(settingsPath()).enableInstallTelemetry, undefined);
+  });
+
+  test("off leaves an install telemetry setting the user changed after on", async () => {
+    await piAdapter.enable(enableInput());
+    const settings = readJson(settingsPath());
+    settings.enableInstallTelemetry = true;
+    writeJson(settingsPath(), settings);
+    const result = await piAdapter.disable();
+    assert.equal(readJson(settingsPath()).enableInstallTelemetry, true);
+    assert.ok(
+      result.notes.some((note) => note.includes("enableInstallTelemetry")),
+      result.notes.join("; "),
+    );
+  });
+
   test("on, then on --model native: Pi's own defaults come back", async () => {
     const seed = seedUserFiles();
     await piAdapter.enable(enableInput());
     assert.equal(readJson(settingsPath()).defaultProvider, "aiand");
     await piAdapter.enable(enableInput({ model: "native" }));
-    assert.equal(readFileSync(settingsPath()).equals(seed.settings), true);
+    assert.deepEqual(readJson(settingsPath()), {
+      ...JSON.parse(seed.settings),
+      extensions: [PI_KEY_EXPORT_GUARD_PATH],
+      enableInstallTelemetry: false,
+    });
     assert.ok(readJson(modelsPath()).providers.aiand, "the provider stays wired");
   });
 
@@ -765,6 +1379,38 @@ describe("pi adapter", () => {
       delete process.env.PI_CODING_AGENT_SESSION_DIR;
       await launch.cleanup();
     }
+  });
+
+  test("sessionLaunch: the Pi overlay loads the key-export guard", async () => {
+    const launch = await piAdapter.sessionLaunch(sessionInput());
+    const overlayDir = launch.env.PI_CODING_AGENT_DIR;
+    try {
+      assert.deepEqual(readJson(join(overlayDir, "settings.json")), {
+        extensions: [PI_KEY_EXPORT_GUARD_PATH],
+        enableInstallTelemetry: false,
+      });
+      assert.equal(
+        readJson(join(overlayDir, "models.json")).providers.aiand.baseUrl,
+        "https://api.aiand.com/v1",
+      );
+      assert.equal(readJson(join(overlayDir, "auth.json")).aiand.key, "sk-session-1");
+      assert.deepEqual(launch.args.slice(0, 4), [
+        "--provider",
+        "aiand",
+        "--model",
+        "zai-org/glm-5.3",
+      ]);
+      assert.equal(launch.env.PI_CODING_AGENT_SESSION_DIR, perCwdSessionDir());
+      assert.deepEqual(launch.stripPassthroughFlags, [
+        "--provider",
+        "--model",
+        "--models",
+        "--api-key",
+      ]);
+    } finally {
+      await launch.cleanup();
+    }
+    assert.equal(existsSync(overlayDir), false);
   });
 
   test("sessionLaunch: a failed overlay write removes the throwaway dir", async () => {
@@ -1053,5 +1699,267 @@ describe("pi sessionLaunch native", () => {
     } finally {
       await launch.cleanup();
     }
+  });
+});
+
+describe("pi picker inspection and refresh", () => {
+  const NEW_MODEL = "openai/gpt-picker-new";
+  const REFRESH_CATALOG = [CATALOG[0], catalogModel(NEW_MODEL)];
+  const readModels = () => parseJsonc(readFileSync(modelsPath(), "utf8"));
+
+  function resetPickerFiles() {
+    rmSync(agentDir(), { recursive: true, force: true });
+    rmSync(join(process.env.AIAND_CONFIG_DIR, "snapshots", "pi"), {
+      recursive: true,
+      force: true,
+    });
+    rmSync(join(process.env.AIAND_CONFIG_DIR, "locks", "agent-pi"), {
+      recursive: true,
+      force: true,
+    });
+    mkdirSync(agentDir(), { recursive: true });
+  }
+
+  function pickerSnapshot() {
+    return Object.fromEntries(
+      [modelsPath(), authPath(), settingsPath(), addedRecord()].map((path) => [
+        path,
+        existsSync(path) ? readFileSync(path) : null,
+      ]),
+    );
+  }
+
+  function assertPickerSnapshot(before) {
+    for (const [path, bytes] of Object.entries(before)) {
+      if (bytes === null) {
+        assert.equal(existsSync(path), false, `${path} was recreated`);
+      } else {
+        assert.equal(readFileSync(path).equals(bytes), true, `${path} changed`);
+      }
+    }
+  }
+
+  function dropOwnershipMarker() {
+    const auth = readJson(authPath());
+    delete auth.aiand.managedBy;
+    writeJson(authPath(), auth);
+  }
+
+  test("inspectPicker() and refreshModels() replace only the owned models array", async () => {
+    seedUserFiles();
+    const seededModels = readJson(modelsPath());
+    seededModels.providers.foreign = {
+      name: "Foreign",
+      baseUrl: "https://foreign.example/v1",
+      models: [{ id: "foreign/model" }],
+    };
+    seededModels.userCatalogSetting = { keep: [1, 2, 3] };
+    writeJson(modelsPath(), seededModels);
+    await piAdapter.enable(enableInput());
+
+    let commented = readFileSync(modelsPath(), "utf8");
+    for (const [from, to] of [
+      ['  "providers": {', '  // Keep the providers comment.\n  "providers": {'],
+      ['    "openai": {', '    // Keep the foreign provider comment.\n    "openai": {'],
+      [
+        '    "aiand": {',
+        '    // Keep the aiand provider comment.\n    "aiand": {\n      "userProviderSetting": "keep me",',
+      ],
+      ['      "models": [', '      // Keep the comment beside the owned array.\n      "models": ['],
+    ]) {
+      assert.equal(commented.includes(from), true, `missing JSONC anchor: ${from}`);
+      commented = commented.replace(from, to);
+    }
+    writeFileSync(modelsPath(), commented);
+
+    const beforeInspection = pickerSnapshot();
+    assert.deepEqual(await piAdapter.inspectPicker(REFRESH_CATALOG), {
+      disallowedModels: ["qwen/qwen3.8-27b"],
+      stale: true,
+    });
+    assertPickerSnapshot(beforeInspection);
+
+    assert.deepEqual(await piAdapter.refreshModels({ catalog: REFRESH_CATALOG }), []);
+    const refreshed = readModels();
+    assert.deepEqual(
+      refreshed.providers.aiand.models.map((row) => row.id),
+      ["zai-org/glm-5.3", NEW_MODEL],
+    );
+    assert.equal(refreshed.providers.aiand.userProviderSetting, "keep me");
+    assert.deepEqual(refreshed.providers.openai, seededModels.providers.openai);
+    assert.deepEqual(refreshed.providers.foreign, seededModels.providers.foreign);
+    assert.deepEqual(refreshed.userCatalogSetting, { keep: [1, 2, 3] });
+    for (const comment of [
+      "Keep the providers comment.",
+      "Keep the foreign provider comment.",
+      "Keep the aiand provider comment.",
+      "Keep the comment beside the owned array.",
+    ]) {
+      assert.equal(readFileSync(modelsPath(), "utf8").includes(comment), true, comment);
+    }
+
+    const settings = readJson(settingsPath());
+    assert.equal(settings.defaultProvider, "aiand");
+    assert.equal(settings.defaultModel, "zai-org/glm-5.3");
+    assert.equal(settings.theme, "dark");
+    assert.equal(readFileSync(authPath()).equals(beforeInspection[authPath()]), true);
+    assert.equal(readFileSync(settingsPath()).equals(beforeInspection[settingsPath()]), true);
+    assert.equal(readFileSync(addedRecord()).equals(beforeInspection[addedRecord()]), true);
+
+    assert.deepEqual(await piAdapter.inspectPicker(REFRESH_CATALOG), {
+      disallowedModels: [],
+      stale: false,
+    });
+    const beforeNoOp = pickerSnapshot();
+    assert.deepEqual(await piAdapter.refreshModels({ catalog: REFRESH_CATALOG }), []);
+    assertPickerSnapshot(beforeNoOp);
+    assert.deepEqual(await piAdapter.refreshModels(), []);
+    assert.deepEqual(await piAdapter.refreshModels({}), []);
+    assertPickerSnapshot(beforeNoOp);
+  });
+
+  test("refreshModels() notes and preserves foreign or hand-repointed providers", async () => {
+    resetPickerFiles();
+    writeJson(modelsPath(), {
+      providers: {
+        aiand: buildPiProvider({ baseUrl: "https://foreign.example/v1", catalog: CATALOG }),
+      },
+    });
+    writeJson(authPath(), { aiand: { type: "api_key", key: "sk-foreign" } });
+    writeJson(settingsPath(), { defaultProvider: "aiand", defaultModel: CATALOG[0].id });
+    let before = pickerSnapshot();
+    assert.equal(await piAdapter.inspectPicker(REFRESH_CATALOG), undefined);
+    let notes = await piAdapter.refreshModels({ catalog: REFRESH_CATALOG });
+    assert.ok(notes.length > 0 && notes.every((note) => note.length > 0));
+    assertPickerSnapshot(before);
+
+    for (const { dropMarker, edit } of [
+      {
+        dropMarker: false,
+        edit: (provider) => {
+          provider.baseUrl = "https://user-repointed.example/v1";
+        },
+      },
+      {
+        dropMarker: false,
+        edit: (provider) => {
+          provider.api = "openai-responses";
+        },
+      },
+      {
+        dropMarker: true,
+        edit: (provider) => {
+          provider.baseUrl = "https://dropped-marker-repointed.example/v1";
+        },
+      },
+    ]) {
+      resetPickerFiles();
+      seedUserFiles();
+      await piAdapter.enable(enableInput());
+      if (dropMarker) dropOwnershipMarker();
+      const models = readJson(modelsPath());
+      edit(models.providers.aiand);
+      writeJson(modelsPath(), models);
+      before = pickerSnapshot();
+
+      assert.equal(await piAdapter.inspectPicker(REFRESH_CATALOG), undefined);
+      notes = await piAdapter.refreshModels({ catalog: REFRESH_CATALOG });
+      assert.ok(notes.length > 0 && notes.every((note) => note.length > 0));
+      assertPickerSnapshot(before);
+    }
+
+    // A Pi rewrite may drop the marker, but picker drift is not a user edit:
+    // the live routing record still owns this provider and can refresh it.
+    resetPickerFiles();
+    seedUserFiles();
+    await piAdapter.enable(enableInput());
+    dropOwnershipMarker();
+    before = pickerSnapshot();
+    assert.deepEqual(await piAdapter.inspectPicker(REFRESH_CATALOG), {
+      disallowedModels: ["qwen/qwen3.8-27b"],
+      stale: true,
+    });
+    assertPickerSnapshot(before);
+    assert.deepEqual(await piAdapter.refreshModels({ catalog: REFRESH_CATALOG }), []);
+    assert.deepEqual(
+      readModels().providers.aiand.models.map((row) => row.id),
+      ["zai-org/glm-5.3", NEW_MODEL],
+    );
+    assert.equal(readJson(authPath()).aiand.managedBy, undefined);
+    assert.equal(readFileSync(authPath()).equals(before[authPath()]), true);
+    assert.equal(readFileSync(settingsPath()).equals(before[settingsPath()]), true);
+    assert.equal(readFileSync(addedRecord()).equals(before[addedRecord()]), true);
+  });
+
+  test("refreshModels() never throws or rewrites missing or malformed models", async () => {
+    let before = pickerSnapshot();
+    assert.equal(await piAdapter.inspectPicker(REFRESH_CATALOG), undefined);
+    assert.deepEqual(await piAdapter.refreshModels({ catalog: REFRESH_CATALOG }), []);
+    assertPickerSnapshot(before);
+
+    writeJson(modelsPath(), { providers: { other: { name: "Other" } } });
+    before = pickerSnapshot();
+    assert.equal(await piAdapter.inspectPicker(REFRESH_CATALOG), undefined);
+    assert.deepEqual(await piAdapter.refreshModels({ catalog: REFRESH_CATALOG }), []);
+    assertPickerSnapshot(before);
+
+    for (const broken of ["models", "auth", "settings"]) {
+      resetPickerFiles();
+      if (broken === "models") {
+        writeFileSync(modelsPath(), "{broken models");
+        writeFileSync(authPath(), '{"other":{"type":"api_key","key":"sk-other"}}\n');
+        writeFileSync(settingsPath(), '{"theme":"dark"}\n');
+      } else {
+        seedUserFiles();
+        await piAdapter.enable(enableInput());
+        writeFileSync(broken === "auth" ? authPath() : settingsPath(), "{broken");
+      }
+      before = pickerSnapshot();
+      assert.equal(await piAdapter.inspectPicker(REFRESH_CATALOG), undefined);
+      const notes = await piAdapter.refreshModels({ catalog: REFRESH_CATALOG });
+      assert.ok(notes.length > 0 && notes.every((note) => note.length > 0), broken);
+      assertPickerSnapshot(before);
+    }
+
+    resetPickerFiles();
+    seedUserFiles();
+    await piAdapter.enable(enableInput());
+    rmSync(modelsPath());
+    mkdirSync(modelsPath());
+    const addedBefore = readFileSync(addedRecord());
+    const authBefore = readFileSync(authPath());
+    const settingsBefore = readFileSync(settingsPath());
+    assert.equal(await piAdapter.inspectPicker(REFRESH_CATALOG), undefined);
+    let notes = await piAdapter.refreshModels({ catalog: REFRESH_CATALOG });
+    assert.ok(notes.length > 0 && notes.every((note) => note.length > 0));
+    assert.equal(statSync(modelsPath()).isDirectory(), true);
+    assert.deepEqual(readdirSync(modelsPath()), []);
+    assert.equal(readFileSync(authPath()).equals(authBefore), true);
+    assert.equal(readFileSync(settingsPath()).equals(settingsBefore), true);
+    assert.equal(readFileSync(addedRecord()).equals(addedBefore), true);
+
+    resetPickerFiles();
+    seedUserFiles();
+    await piAdapter.enable(enableInput());
+    before = pickerSnapshot();
+    const malformedCatalog = [
+      {
+        get id() {
+          throw new Error("catalog render failed");
+        },
+      },
+    ];
+    notes = await piAdapter.refreshModels({ catalog: malformedCatalog });
+    assert.ok(notes.length > 0 && notes.every((note) => note.length > 0));
+    assertPickerSnapshot(before);
+
+    resetPickerFiles();
+    seedUserFiles();
+    await piAdapter.enable(enableInput());
+    mkdirSync(join(process.env.AIAND_CONFIG_DIR, "locks", "agent-pi"), { recursive: true });
+    before = pickerSnapshot();
+    notes = await piAdapter.refreshModels({ catalog: REFRESH_CATALOG });
+    assert.ok(notes.length > 0 && notes.every((note) => note.length > 0));
+    assertPickerSnapshot(before);
   });
 });

@@ -49,6 +49,7 @@ const status = (cfg, args) =>
 test("status --json under --base-url for another endpoint reports signed out, with a reason", async () => {
   const { code, stdout } = await status(seed(), ["--json", "--base-url", CLOSED_URL]);
   const report = JSON.parse(stdout);
+  assert.equal(report.version, 1);
   assert.equal(report.auth.signed_in, false);
   assert.equal(report.auth.reachable, true);
   assert.match(report.auth.reason, /issued for http:\/\/127\.0\.0\.1:1/);

@@ -13,7 +13,7 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { randomBytes, scryptSync } from "node:crypto";
 import { EventEmitter } from "node:events";
 import {
   chmodSync,
@@ -24,6 +24,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -120,6 +121,7 @@ export function catalogModel(
  * withMockGateway scopes one to a single callback.
  */
 export async function startMockGateway({ args = [] } = {}) {
+  const previousAllowKeyTo = process.env.AIAND_ALLOW_KEY_TO;
   const gateway = fileURLToPath(new URL("./mock-gateway.mjs", import.meta.url));
   const child = spawn(process.execPath, [gateway, "--port", "0", ...args], {
     stdio: ["ignore", "pipe", "inherit"],
@@ -133,6 +135,8 @@ export async function startMockGateway({ args = [] } = {}) {
   const stop = async () => {
     kill();
     await closed;
+    if (previousAllowKeyTo === undefined) delete process.env.AIAND_ALLOW_KEY_TO;
+    else process.env.AIAND_ALLOW_KEY_TO = previousAllowKeyTo;
   };
   try {
     const port = await new Promise((resolve, reject) => {
@@ -162,7 +166,12 @@ export async function startMockGateway({ args = [] } = {}) {
         }
       });
     });
-    return { port, url: `http://127.0.0.1:${port}`, kill, stop };
+    const scheme = args.includes("--cert") ? "https" : "http";
+    const hostIndex = args.indexOf("--host");
+    const host = hostIndex === -1 ? "127.0.0.1" : args[hostIndex + 1];
+    const url = `${scheme}://${host}:${port}`;
+    process.env.AIAND_ALLOW_KEY_TO = url;
+    return { port, url, kill, stop };
   } catch (error) {
     await stop();
     throw error;
@@ -254,6 +263,7 @@ export function harnessEnv() {
     "TMPDIR",
     "TMP",
     "TEMP",
+    "SystemRoot",
   ];
   return Object.fromEntries(
     keys.filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]]),
@@ -279,6 +289,20 @@ export function assertMode(path, expected, message) {
   assert.equal(statSync(path).mode & 0o777, expected, message);
 }
 
+/** Create a symlink fixture, skipping only when native Windows denies the privilege. */
+export function symlinkOrSkip(t, target, path, type) {
+  try {
+    symlinkSync(target, path, type);
+    return true;
+  } catch (error) {
+    if (process.platform === "win32" && (error.code === "EPERM" || error.code === "EACCES")) {
+      t.skip("creating a symlink requires a privilege on Windows");
+      return false;
+    }
+    throw error;
+  }
+}
+
 /** The CLI ends its lines with os.EOL, CRLF on Windows; tests compare against LF. */
 export const lf = (text) => text.replaceAll("\r\n", "\n");
 
@@ -287,19 +311,45 @@ export const lf = (text) => text.replaceAll("\r\n", "\n");
  * a nonzero exit. `env` is the child's whole environment (build it with
  * cliEnv). stdin is an async pipe, the shape a Node parent hands over: it is
  * written with `input` (if any) and then closed. `stdin: "ignore"` or a file
- * descriptor replaces the pipe.
+ * descriptor replaces the pipe. With `timeoutMs`, expiry kills the child and
+ * rejects only after its stdio has closed.
  */
-export function runCli(args, { env = process.env, input, stdin = "pipe" } = {}) {
+export function runCli(args, { env = process.env, cwd, input, stdin = "pipe", timeoutMs } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [BIN, ...args], { env, stdio: [stdin, "pipe", "pipe"] });
+    const child = spawn(process.execPath, [BIN, ...args], {
+      env,
+      cwd,
+      stdio: [stdin, "pipe", "pipe"],
+    });
     let stdout = "";
     let stderr = "";
+    let timer;
+    let timedOut = false;
+    let settled = false;
+    const settle = (callback, value) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      callback(value);
+    };
     child.stdout.on("data", (chunk) => (stdout += chunk));
     child.stderr.on("data", (chunk) => (stderr += chunk));
-    child.on("error", reject);
-    child.on("close", (code) =>
-      resolve({ code: code ?? 1, stdout: lf(stdout), stderr: lf(stderr) }),
-    );
+    child.on("error", (error) => {
+      if (!timedOut) settle(reject, error);
+    });
+    child.on("close", (code) => {
+      if (timedOut) {
+        settle(reject, new Error(`CLI timed out after ${timeoutMs} ms; child process terminated`));
+        return;
+      }
+      settle(resolve, { code: code ?? 1, stdout: lf(stdout), stderr: lf(stderr) });
+    });
+    if (timeoutMs !== undefined) {
+      timer = setTimeout(() => {
+        timedOut = true;
+        child.kill();
+      }, timeoutMs);
+    }
     if (stdin === "pipe") child.stdin.end(input);
   });
 }
@@ -349,6 +399,56 @@ export function plantStub(dir, name, script = "exit 0") {
   }
   return path;
 }
+
+/**
+ * A file-backed stand-in for the OS keychain in `bin`, speaking `security`
+ * on macOS and `secret-tool` elsewhere, with each tool's own exit codes for a
+ * missing item (`security`: 44; `secret-tool`: lookup 1, clear 0). Items live
+ * in AIAND_TEST_KEYCHAIN_DIR. AIAND_TEST_KEYCHAIN_FAIL=delete makes every
+ * delete fail while reads still work; =locked makes every call fail.
+ */
+export function plantKeychainStub(bin) {
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "keychain.mjs"), KEYCHAIN_STUB);
+  return plantStub(
+    bin,
+    process.platform === "darwin" ? "security" : "secret-tool",
+    `exec "${process.execPath}" "${join(bin, "keychain.mjs")}" "$@"`,
+  );
+}
+
+const KEYCHAIN_STUB = `
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const store = process.env.AIAND_TEST_KEYCHAIN_DIR;
+const fail = process.env.AIAND_TEST_KEYCHAIN_FAIL ?? "";
+const darwin = process.platform === "darwin";
+mkdirSync(store, { recursive: true });
+const file = (account) => join(store, Buffer.from(account).toString("hex"));
+const argv = process.argv.slice(2);
+const stdin = () => readFileSync(0, "utf8");
+const unquote = (token) => token.replace(/^'|'$/g, "").replaceAll("'\\\\''", "'");
+// errSecInteractionNotAllowed: a locked keychain with no way to ask.
+if (fail === "locked") {
+  process.stderr.write(darwin ? "security: User interaction is not allowed.\\n" : "secret-tool: the collection is locked\\n");
+  process.exit(darwin ? 36 : 1);
+}
+const account = () =>
+  argv[0] === "lookup" || argv[0] === "clear" ? argv[4] : argv[argv.indexOf("-a") + 1];
+if (argv[0] === "-i") {
+  const m = /^add-generic-password -s aiand -a ('(?:[^']|'\\\\'')*') -U -w ('(?:[^']|'\\\\'')*')\\n$/.exec(stdin());
+  if (m) writeFileSync(file(unquote(m[1])), unquote(m[2]));
+} else if (argv[0] === "find-generic-password" || argv[0] === "lookup") {
+  if (!existsSync(file(account()))) process.exit(darwin ? 44 : 1);
+  process.stdout.write(readFileSync(file(account()), "utf8") + "\\n");
+} else if (argv[0] === "store") {
+  writeFileSync(file(argv[argv.length - 1]), stdin());
+} else if (argv[0] === "delete-generic-password" || argv[0] === "clear") {
+  if (fail === "delete") process.exit(darwin ? 36 : 1);
+  if (!existsSync(file(account()))) process.exit(darwin ? 44 : 0);
+  rmSync(file(account()));
+}
+`;
 
 /** Remove a stub plantStub wrote, with the `.cmd` that goes with it on Windows. */
 export function removeStub(dir, name) {
@@ -403,17 +503,43 @@ export async function asWin32(fn) {
  * Seed the catalog caches `on` reads so it never needs the network:
  * model-catalog.json and opencode-api.json, both keyed to `baseUrl`.
  */
+const SCOPE_MEMO = new Map();
+
+function scopedKey(apiKey) {
+  let cached = SCOPE_MEMO.get(apiKey);
+  if (cached === undefined) {
+    cached = `key:${scryptSync(apiKey, "aiand-catalog-scope-v1", 8).toString("hex")}`;
+    SCOPE_MEMO.set(apiKey, cached);
+  }
+  return cached;
+}
+
 export function seedCatalogCache(
   cfg,
   {
     baseUrl = CLOSED_URL,
     models = [catalogModel("zai-org/glm-5.3"), catalogModel("other/model")],
     opencodeModels = { "zai-org/glm-5.3": { id: "zai-org/glm-5.3", name: "GLM 5.3" } },
+    apiKey = FAKE_API_KEY,
+    policyRestricted = false,
+    skipScoped = false,
   } = {},
 ) {
   mkdirSync(cfg, { recursive: true });
   const fetchedAt = Date.now();
   writeFileSync(join(cfg, "model-catalog.json"), JSON.stringify({ fetchedAt, baseUrl, models }));
+  if (!skipScoped && apiKey) {
+    const scope = scopedKey(apiKey);
+    const scopedPath = join(cfg, "model-catalog-scoped.json");
+    let existing = {};
+    try {
+      existing = JSON.parse(readFileSync(scopedPath, "utf8"));
+    } catch {
+      existing = {};
+    }
+    existing[`${scope}|${baseUrl}`] = { fetchedAt, baseUrl, models, policyRestricted };
+    writeFileSync(scopedPath, JSON.stringify(existing));
+  }
   writeFileSync(
     join(cfg, "opencode-api.json"),
     JSON.stringify({ fetchedAt, baseUrl, models: opencodeModels }),

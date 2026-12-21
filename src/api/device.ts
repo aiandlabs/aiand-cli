@@ -1,4 +1,5 @@
 import { ApiError, CliError, EXIT, loginCancelled } from "../cli/errors.js";
+import { isValidKeyShape, redactSecrets } from "../cli/redact.js";
 import { isLoopbackHost } from "../config.js";
 import { SECOND_MS } from "../time.js";
 import { parseJsonResponse, publicRequest, readBoundedText } from "./client.js";
@@ -10,10 +11,84 @@ export type DeviceCodeResponse = {
   device_code: string;
   user_code: string;
   verification_uri: string;
-  verification_uri_complete: string;
+  verification_uri_complete?: string;
   expires_in: number;
   interval: number;
 };
+
+function invalidDeviceCodeResponse(): CliError {
+  return new CliError("The sign-in service returned an invalid device-code response.", {
+    hint: "Run `aiand login` again.",
+  });
+}
+
+function validVerificationReference(value: string): boolean {
+  try {
+    const parsed = /^https?:\/\//i.test(value)
+      ? new URL(value)
+      : new URL(value, "https://device.invalid/");
+    if (parsed.protocol === "https:") return true;
+    // verificationUrl() takes plain http from a loopback gateway, so the response must too.
+    return parsed.protocol === "http:" && isLoopbackHost(parsed.hostname.replace(/^\[|\]$/g, ""));
+  } catch {
+    return false;
+  }
+}
+
+export function validDeviceCodeResponse(body: unknown): DeviceCodeResponse {
+  if (body === null || typeof body !== "object" || Array.isArray(body)) {
+    throw invalidDeviceCodeResponse();
+  }
+  const candidate = body as Record<string, unknown>;
+  const {
+    device_code,
+    user_code,
+    verification_uri,
+    verification_uri_complete,
+    expires_in,
+    interval,
+  } = candidate;
+  if (
+    !Object.hasOwn(candidate, "device_code") ||
+    typeof device_code !== "string" ||
+    device_code.length === 0 ||
+    !Object.hasOwn(candidate, "user_code") ||
+    typeof user_code !== "string" ||
+    user_code.length === 0 ||
+    !Object.hasOwn(candidate, "verification_uri") ||
+    typeof verification_uri !== "string" ||
+    verification_uri.length === 0 ||
+    !validVerificationReference(verification_uri) ||
+    (Object.hasOwn(candidate, "verification_uri_complete") &&
+      (typeof verification_uri_complete !== "string" ||
+        (verification_uri_complete.length > 0 &&
+          !validVerificationReference(verification_uri_complete)))) ||
+    !Object.hasOwn(candidate, "expires_in") ||
+    typeof expires_in !== "number" ||
+    !Number.isFinite(expires_in) ||
+    expires_in <= 0 ||
+    !Object.hasOwn(candidate, "interval") ||
+    typeof interval !== "number" ||
+    !Number.isFinite(interval) ||
+    interval < 0
+  ) {
+    throw invalidDeviceCodeResponse();
+  }
+  const validated: DeviceCodeResponse = {
+    device_code,
+    user_code,
+    verification_uri,
+    expires_in,
+    interval,
+  };
+  if (
+    Object.hasOwn(candidate, "verification_uri_complete") &&
+    typeof verification_uri_complete === "string"
+  ) {
+    validated.verification_uri_complete = verification_uri_complete;
+  }
+  return validated;
+}
 
 export type TokenResponse = {
   access_token: string;
@@ -22,6 +97,54 @@ export type TokenResponse = {
   expires_in: number;
   org?: { id: string; name: string };
 };
+
+function incompleteTokenResponse(): CliError {
+  return new CliError("The sign-in service returned an incomplete token response.", {
+    hint: "Run `aiand login` again.",
+  });
+}
+
+export function validTokenResponse(body: unknown): TokenResponse {
+  if (body === null || typeof body !== "object" || Array.isArray(body)) {
+    throw incompleteTokenResponse();
+  }
+  const candidate = body as Record<string, unknown>;
+  const { access_token, refresh_token, expires_in, token_type } = candidate;
+  if (
+    typeof access_token !== "string" ||
+    !isValidKeyShape(access_token) ||
+    typeof refresh_token !== "string" ||
+    refresh_token.length === 0 ||
+    typeof expires_in !== "number" ||
+    !Number.isFinite(expires_in) ||
+    expires_in <= 0 ||
+    typeof token_type !== "string" ||
+    token_type.length === 0
+  ) {
+    throw incompleteTokenResponse();
+  }
+
+  if (Object.hasOwn(candidate, "org")) {
+    const org = candidate.org;
+    const fields =
+      org !== null && typeof org === "object" ? (org as Record<string, unknown>) : null;
+    if (
+      fields === null ||
+      Array.isArray(fields) ||
+      typeof fields.id !== "string" ||
+      typeof fields.name !== "string"
+    ) {
+      const result = { ...candidate };
+      delete result.org;
+      return result as TokenResponse;
+    }
+    return {
+      ...candidate,
+      org: { id: fields.id, name: fields.name },
+    } as TokenResponse;
+  }
+  return body as TokenResponse;
+}
 
 type TokenErrorBody = { error: string; error_description?: string };
 
@@ -49,7 +172,7 @@ export async function startDeviceAuthorization(
       hint: `${authUrl} did not accept the request (HTTP ${response.status}).`,
     });
   }
-  return parseJsonResponse<DeviceCodeResponse>(response);
+  return validDeviceCodeResponse(await parseJsonResponse<unknown>(response));
 }
 
 export function verificationUrl(authUrl: string, device: DeviceCodeResponse): string {
@@ -109,7 +232,7 @@ export async function pollForToken(
       device_code: device.device_code,
     });
 
-    if (response.ok) return parseJsonResponse<TokenResponse>(response);
+    if (response.ok) return validTokenResponse(await parseJsonResponse<unknown>(response));
 
     let body: Partial<TokenErrorBody> = {};
     try {
@@ -139,10 +262,28 @@ export async function pollForToken(
       default:
         throw new ApiError(
           response.status,
-          (body.error_description || body.error || "Device login failed.").slice(0, 500),
+          redactSecrets(
+            (body.error_description || body.error || "Device login failed.").slice(0, 500),
+          ),
           { hint: "Run `aiand login` again." },
         );
     }
+  }
+}
+
+/** Keep the CLI's existing sign-in error and expose transient failures to native clients. */
+export class TokenRefreshError extends CliError {
+  readonly retryStatus?: number;
+  readonly retryAfter: string | null;
+
+  constructor(response: Response) {
+    super("Your CLI session could not be refreshed.", {
+      exitCode: EXIT.NOT_SIGNED_IN,
+      hint: "Run `aiand login` to sign in again.",
+    });
+    const { status } = response;
+    if (status === 408 || status === 429 || status >= 500) this.retryStatus = status;
+    this.retryAfter = response.headers.get("retry-after");
   }
 }
 
@@ -157,12 +298,21 @@ export async function rotateTokens(
     AbortSignal.timeout(timeoutMs),
   );
   if (!response.ok) {
-    throw new CliError("Your CLI session could not be refreshed.", {
-      exitCode: EXIT.NOT_SIGNED_IN,
-      hint: "Run `aiand login` to sign in again.",
-    });
+    await response.body?.cancel().catch(() => {});
+    throw new TokenRefreshError(response);
   }
-  return parseJsonResponse<TokenResponse>(response);
+  const body = await parseJsonResponse<unknown>(response);
+  try {
+    return validTokenResponse(body);
+  } catch (error) {
+    if (error instanceof CliError) {
+      throw new CliError(error.message, {
+        exitCode: EXIT.NOT_SIGNED_IN,
+        hint: error.hint,
+      });
+    }
+    throw error;
+  }
 }
 
 /**

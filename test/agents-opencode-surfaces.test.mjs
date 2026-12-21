@@ -315,8 +315,10 @@ describe("opencode launches on each line", { skip: !posix }, () => {
       assert.deepEqual(own.args, ["--standalone"]);
       assert.match(own.env.OPENCODE_CONFIG_CONTENT, /aiand\/zai-org\/glm-5\.3/);
       writeFileSync(config, JSON.stringify({ model: "aiand/zai-org/glm-5.3" }));
-      // The shared service re-reads opencode.json itself: nothing to add.
-      assert.deepEqual(await opencodeAdapter.openExtras({ args: [] }), {});
+      // The shared service re-reads opencode.json itself: no --standalone or inline config to add.
+      assert.deepEqual(await opencodeAdapter.openExtras({ args: [] }), {
+        env: { OPENCODE_DISABLE_MODELS_FETCH: "1" },
+      });
     });
   });
 });
@@ -337,6 +339,7 @@ describe("OpenCode Desktop without the terminal program", {
         AIAND_CONFIG_DIR: cfg,
         AIAND_API_KEY: FAKE_API_KEY,
         AIAND_BASE_URL: CLOSED_URL,
+        AIAND_ALLOW_KEY_TO: CLOSED_URL,
         PATH: hermeticPath("/usr/bin", "/bin"),
       }),
     };
@@ -516,6 +519,7 @@ describe("pre-XDG configs", { skip: !posix }, () => {
       AIAND_CONFIG_DIR: cfg,
       AIAND_API_KEY: FAKE_API_KEY,
       AIAND_BASE_URL: CLOSED_URL,
+      AIAND_ALLOW_KEY_TO: CLOSED_URL,
       PATH: hermeticPath(join(root, "bin"), "/usr/bin", "/bin"),
     });
     const on = await runCli(["opencode", "on"], { env });
@@ -548,6 +552,7 @@ describe("pre-XDG configs", { skip: !posix }, () => {
       AIAND_CONFIG_DIR: cfg,
       AIAND_API_KEY: FAKE_API_KEY,
       AIAND_BASE_URL: CLOSED_URL,
+      AIAND_ALLOW_KEY_TO: CLOSED_URL,
       PATH: hermeticPath(join(root, "bin"), "/usr/bin", "/bin"),
     });
     const on = await runCli(["opencode", "on"], { env });
@@ -576,5 +581,81 @@ describe("pre-XDG configs", { skip: !posix }, () => {
     );
     await opencodeAdapter.disable();
     assert.equal(JSON.parse(readFileSync(config, "utf8")).model, "aiand/zai-org/glm-5.3");
+  });
+
+  test("off strips the active config even when the pre-XDG config is unparseable", async () => {
+    const root = join(box.dir, "legacy-corrupt-active-key");
+    const home = join(root, "home");
+    const xdg = join(root, "xdg");
+    const legacy = join(home, ".config", "opencode", "opencode.json");
+    mkdirSync(join(legacy, ".."), { recursive: true });
+    writeFileSync(legacy, '{"provider":{"aiand":{"options":{"apiKey":"sk-legacy"');
+    const current = join(xdg, "opencode", "opencode.json");
+    mkdirSync(join(current, ".."), { recursive: true });
+    writeFileSync(
+      current,
+      JSON.stringify({
+        theme: "dark",
+        provider: {
+          aiand: {
+            options: {
+              apiKey: "sk-active-secret",
+              baseURL: CLOSED_URL,
+              "x-aiand": true,
+            },
+          },
+        },
+      }),
+    );
+    await withEnv({ AIAND_HOME: undefined, HOME: home, XDG_CONFIG_HOME: xdg }, async () => {
+      const result = await opencodeAdapter.disable();
+      assert.equal(result.stripped, false, "unparseable pre-XDG file may still hold a key");
+      assert.ok(
+        result.notes?.some((note) => note.includes("not valid JSON")),
+        JSON.stringify(result.notes),
+      );
+      assert.ok(!readFileSync(current, "utf8").includes("sk-active-secret"));
+    });
+  });
+
+  test("off skips pre-XDG cleanup when XDG_CONFIG_HOME symlinks to ~/.config", async () => {
+    const root = join(box.dir, "legacy-symlink");
+    const home = join(root, "home");
+    const realConfig = join(home, ".config");
+    const xdgLink = join(root, "xdg-link");
+    mkdirSync(join(realConfig, "opencode"), { recursive: true });
+    symlinkSync(realConfig, xdgLink);
+    const config = join(realConfig, "opencode", "opencode.json");
+    writeFileSync(
+      config,
+      JSON.stringify({
+        theme: "dark",
+        provider: {
+          aiand: {
+            options: {
+              apiKey: "sk-same-file",
+              baseURL: CLOSED_URL,
+              "x-aiand": true,
+            },
+            customUserField: "keep-me",
+          },
+        },
+      }),
+    );
+    await withEnv({ AIAND_HOME: undefined, HOME: home, XDG_CONFIG_HOME: xdgLink }, async () => {
+      await recordAddedState("opencode", {
+        configPath: config,
+        providerAiand: { options: { baseURL: CLOSED_URL, "x-aiand": true } },
+      });
+      const result = await opencodeAdapter.disable();
+      assert.equal(result.stripped, true);
+      assert.ok(
+        !(result.notes ?? []).some((note) => note.includes("does not read")),
+        JSON.stringify(result.notes),
+      );
+      const after = JSON.parse(readFileSync(config, "utf8"));
+      assert.equal(after.provider.aiand.customUserField, "keep-me");
+      assert.equal(after.provider.aiand.options.apiKey, undefined);
+    });
   });
 });

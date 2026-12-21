@@ -1,7 +1,8 @@
-import { join } from "node:path";
+import { realpath } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { agentHome, writeFileAtomic } from "../../config.js";
 import { DEFAULT_FILE_MODE, existingFileMode } from "../../fsutil.js";
-import { jsoncDelete, parseJsonc, readTextIfExists } from "../managed-file.js";
+import { asObject, jsoncDelete, parseJsonc, readTextIfExists } from "../managed-file.js";
 import { opencodeConfigDir } from "./surfaces.js";
 
 /**
@@ -21,6 +22,22 @@ export function legacyConfigPath(): string {
   return join(agentHome(), ".config", "opencode", "opencode.json");
 }
 
+export type LegacyStripResult = {
+  stripped: boolean;
+  note?: string;
+  unparseable?: boolean;
+};
+
+export async function sameConfigPath(a: string, b: string): Promise<boolean> {
+  if (resolve(a) === resolve(b)) return true;
+  try {
+    const [realA, realB] = await Promise.all([realpath(a), realpath(b)]);
+    return realA === realB;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Strip our marked provider from a pre-XDG config, if one is there, and say
  * so in the words of the command (`on` warns, `off` notes). `isOurs` is the
@@ -31,42 +48,58 @@ export async function stripLegacyConfig(
   providerId: string,
   isOurs: (parsed: Record<string, unknown>) => boolean,
   command: "on" | "off",
-): Promise<string | undefined> {
+): Promise<LegacyStripResult> {
   const path = legacyConfigPath();
-  if (path === opencodeConfigPath()) return undefined;
+  if (await sameConfigPath(path, opencodeConfigPath())) return { stripped: false };
   try {
-    if (!(await stripProvider(path, providerId, isOurs))) return undefined;
+    const outcome = await stripProvider(path, providerId, isOurs);
+    if (outcome === "none") return { stripped: false };
+    if (outcome === "unparseable") {
+      return {
+        stripped: false,
+        unparseable: true,
+        note: `${path} is not valid JSON and may still hold your ai& key; fix it, then check it by hand.`,
+      };
+    }
   } catch (error) {
     // `on` has already wired the current file; an unwritable old one is a
     // warning, not a failed `on`.
     if (command === "off") throw error;
-    return `Could not check ${path} for an old ai& key; check it by hand.`;
+    return {
+      stripped: false,
+      note: `Could not check ${path} for an old ai& key; check it by hand.`,
+    };
   }
-  return command === "on"
-    ? `Removed the aiand provider, with its key, from ${path}: OpenCode does not read that file while XDG_CONFIG_HOME is set.`
-    : `stripped the aiand provider from ${path}, which OpenCode does not read while XDG_CONFIG_HOME is set`;
+  return {
+    stripped: true,
+    note:
+      command === "on"
+        ? `Removed the aiand provider, with its key, from ${path}: OpenCode does not read that file while XDG_CONFIG_HOME is set.`
+        : `stripped the aiand provider from ${path}, which OpenCode does not read while XDG_CONFIG_HOME is set`,
+  };
 }
 
 async function stripProvider(
   path: string,
   providerId: string,
   isOurs: (parsed: Record<string, unknown>) => boolean,
-): Promise<boolean> {
+): Promise<"stripped" | "none" | "unparseable"> {
   const raw = await readTextIfExists(path);
-  if (!raw.trim()) return false;
-  let parsed: Record<string, unknown>;
+  if (!raw.trim()) return "none";
+  let parsed: Record<string, unknown> | undefined;
   try {
-    parsed = parseJsonc(raw) as Record<string, unknown>;
+    parsed = asObject(parseJsonc(raw));
   } catch {
-    return false;
+    return "unparseable";
   }
-  if (!parsed || typeof parsed !== "object" || !isOurs(parsed)) return false;
+  if (!parsed) return "unparseable";
+  if (!isOurs(parsed)) return "none";
   let text = jsoncDelete(raw, ["provider", providerId]);
   const left = (parseJsonc(text) as Record<string, unknown>).provider;
-  if (left && typeof left === "object" && Object.keys(left).length === 0) {
+  if (left && typeof left === "object" && !Array.isArray(left) && Object.keys(left).length === 0) {
     text = jsoncDelete(text, ["provider"]);
   }
   // The file may hold another provider's key: keep the mode it has.
   await writeFileAtomic(path, text, { mode: (await existingFileMode(path)) ?? DEFAULT_FILE_MODE });
-  return true;
+  return "stripped";
 }

@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { statSync } from "node:fs";
 import {
   chmod,
   lstat,
@@ -14,7 +15,7 @@ import {
   unlink,
 } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { CliError } from "./cli/errors.js";
 import { systemToolEnv } from "./cli/spawn-env.js";
 import { windowsSystemTool } from "./cli/win-spawn.js";
@@ -26,6 +27,7 @@ import {
   readConfigId,
   readMarkerId,
 } from "./config-files.js";
+import { refuseGitWorkTree } from "./secrets-git.js";
 
 /**
  * Config paths, containment checks, and the atomic writer, shared by config,
@@ -41,6 +43,23 @@ export const PRIVATE_DIR_MODE = 0o700;
 /** What a file we lock to 0600 goes back to when we cannot tell what it had. */
 export const DEFAULT_FILE_MODE = 0o644;
 
+// secrets.ts writes these two stores through the shared atomic writer. The
+// encrypted file store and its key preflight both paths in secrets-file.ts.
+const DIRECT_SECRET_STORE_FILES = new Set([
+  "secret-store.dpapi.json",
+  "credentials-plaintext.json",
+]);
+
+/** whoami.exe and icacls.exe use CP932 on Japanese Windows, not the CLI's UTF-8. */
+export function decodeWindowsToolOutput(chunks: readonly Uint8Array[]): string {
+  const bytes = Buffer.concat(chunks);
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return new TextDecoder("shift_jis").decode(bytes);
+  }
+}
+
 /**
  * Run a helper tool with stdin piped and stdout captured. A secret, when
  * there is one, rides `input` only: argv and the environment are readable by
@@ -49,11 +68,16 @@ export const DEFAULT_FILE_MODE = 0o644;
 export async function runTool(
   cmd: string,
   args: string[],
-  options: { input?: string; timeoutMs: number },
-): Promise<{ code: number | null; stdout: string }> {
+  options: {
+    input?: string;
+    timeoutMs: number;
+    decodeOutput?: (chunks: readonly Uint8Array[]) => string;
+  },
+): Promise<{ code: number | null; stdout: string; stderr: string }> {
   const { promise, resolve, reject } = Promise.withResolvers<{
     code: number | null;
     stdout: string;
+    stderr: string;
   }>();
   const child = spawn(cmd, args, {
     stdio: ["pipe", "pipe", "pipe"],
@@ -63,9 +87,16 @@ export async function runTool(
   // Not spawn's own `timeout`: its timer outlives a spawn that fails with
   // ENOENT and holds the process open for the full timeout.
   const timer = setTimeout(() => child.kill("SIGKILL"), options.timeoutMs);
-  let stdout = "";
+  const decodeOutput =
+    options.decodeOutput ??
+    ((chunks: readonly Uint8Array[]) => Buffer.concat(chunks).toString("utf8"));
+  const stdout: Uint8Array[] = [];
+  const stderr: Uint8Array[] = [];
   child.stdout.on("data", (chunk: Buffer) => {
-    stdout += chunk.toString("utf8");
+    stdout.push(chunk);
+  });
+  child.stderr.on("data", (chunk: Buffer) => {
+    stderr.push(chunk);
   });
   child.on("error", (error) => {
     clearTimeout(timer);
@@ -73,7 +104,7 @@ export async function runTool(
   });
   child.on("close", (code) => {
     clearTimeout(timer);
-    resolve({ code, stdout });
+    resolve({ code, stdout: decodeOutput(stdout), stderr: decodeOutput(stderr) });
   });
   // A fast-exiting tool (broken dbus, PATH shim) closes stdin before the write
   // lands: without this listener that EPIPE is an unhandled crash, not a
@@ -124,7 +155,7 @@ function currentUser(): Promise<WindowsUser | null> {
   ownerPrincipal ??= runTool(
     windowsSystemTool("whoami.exe", process.env),
     ["/user", "/fo", "csv", "/nh"],
-    { timeoutMs: WINDOWS_TOOL_TIMEOUT_MS },
+    { timeoutMs: WINDOWS_TOOL_TIMEOUT_MS, decodeOutput: decodeWindowsToolOutput },
   )
     .then((result) => {
       if (result.code !== 0) return undefined;
@@ -195,7 +226,11 @@ export async function restrictToOwner(
     const user = await currentUser();
     if (!user) throw new Error("the current user is unknown");
     const icacls = windowsSystemTool("icacls.exe", process.env);
-    const run = (args: string[]) => runTool(icacls, args, { timeoutMs: WINDOWS_TOOL_TIMEOUT_MS });
+    const run = (args: string[]) =>
+      runTool(icacls, args, {
+        timeoutMs: WINDOWS_TOOL_TIMEOUT_MS,
+        decodeOutput: decodeWindowsToolOutput,
+      });
     const granted = await run([
       path,
       "/inheritance:r",
@@ -238,8 +273,8 @@ export async function restrictToOwner(
  * one, so the files written into it afterwards are ours alone; create them
  * with flag "wx". The caller removes the dir.
  */
-export async function makePrivateTempDir(prefix: string): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), prefix));
+export async function makePrivateTempDir(prefix: string, root = tmpdir()): Promise<string> {
+  const dir = await mkdtemp(join(root, prefix));
   try {
     // Fails closed: a dir that could not be restricted keeps the ACL it
     // inherited, and the key would be written under it.
@@ -278,8 +313,24 @@ export async function prepareConfigDir(): Promise<void> {
   await restrictToOwner(dir, { dir: true });
 }
 
+function assertConfigDir(path: string): void {
+  try {
+    if (statSync(path).isDirectory()) return;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  throw new CliError(`Config dir is not a directory: ${path}`, {
+    hint: "Point AIAND_CONFIG_DIR at a directory or unset it.",
+  });
+}
+
 export function configDir(): string {
-  if (process.env.AIAND_CONFIG_DIR) return process.env.AIAND_CONFIG_DIR;
+  const override = process.env.AIAND_CONFIG_DIR;
+  if (override) {
+    assertConfigDir(override);
+    return override;
+  }
   const xdg = process.env.XDG_CONFIG_HOME;
   return xdg ? join(xdg, "aiand") : join(homedir(), ".config", "aiand");
 }
@@ -394,18 +445,58 @@ export async function existingFileMode(filePath: string): Promise<number | undef
   }
 }
 
+/** Refuse an outside managed path whose existing target is in the real config dir. */
+async function refuseCredentialStoreLink(filePath: string): Promise<void> {
+  const configured = configDir();
+  if (pathIsInside(resolve(configured), resolve(filePath))) return;
+
+  let target: string;
+  try {
+    target = await realpath(filePath);
+  } catch (error) {
+    // Keep the broken-link replacement recovery; other failures stay closed.
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+
+  let credentialRoot: string;
+  try {
+    credentialRoot = await realpath(configured);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  if (!pathIsInside(credentialRoot, target)) return;
+  throw new CliError(
+    `Refusing to write ${filePath}: its link resolves into aiand's credential directory.`,
+    {
+      hint: "Point the managed file's link outside aiand's config directory, or replace it with a regular file, then try again.",
+    },
+  );
+}
+
 /**
  * Temp file in the same directory, then rename over the target, so readers
  * (OpenCode loading opencode.json) never see a truncated file. Follows
  * symlinks to the real file so stow/chezmoi links survive. Without `mode`, the
  * target's existing permissions are kept rather than the umask default.
+ * `removingEntry` is a credential-removal caller's assertion that this write
+ * only removes an already-present entry, not a general opt-out from the git
+ * work-tree refusal.
  */
 export async function writeFileAtomic(
   filePath: string,
   data: string | Uint8Array,
-  options: { mode?: number } = {},
+  options: { mode?: number; removingEntry?: boolean } = {},
 ): Promise<void> {
   const dir = dirname(filePath);
+  if (
+    DIRECT_SECRET_STORE_FILES.has(basename(filePath)) &&
+    resolve(dir) === resolve(configDir()) &&
+    options.removingEntry !== true
+  ) {
+    await refuseGitWorkTree(filePath);
+  }
   try {
     await mkdir(dir, { recursive: true, mode: PRIVATE_DIR_MODE });
   } catch (error) {
@@ -418,6 +509,7 @@ export async function writeFileAtomic(
       hint: "Remove or rename the file blocking the path, then try again.",
     });
   }
+  await refuseCredentialStoreLink(filePath);
   // mkdir mode only covers newly created dirs — tighten our own config tree
   // best-effort; never chmod third-party dirs (e.g. ~/.config/opencode).
   const configRoot = await configRootContaining(dir);
@@ -441,6 +533,7 @@ export async function writeFileAtomic(
   const realDir = dirname(real);
   const targetMode = options.mode ?? (await existingFileMode(real));
   const tempPath = join(realDir, `.${process.pid}-${randomBytes(6).toString("hex")}.tmp`);
+  let temporaryWriteError: unknown;
   try {
     const handle = await open(tempPath, "w", targetMode ?? PRIVATE_FILE_MODE);
     try {
@@ -450,7 +543,12 @@ export async function writeFileAtomic(
       if (options.mode === PRIVATE_FILE_MODE && !restrictedDirs.has(realDir)) {
         await restrictToOwner(tempPath, { dir: false, recordAs: real });
       }
-      await handle.writeFile(data);
+      try {
+        await handle.writeFile(data);
+      } catch (error) {
+        temporaryWriteError = error;
+        throw error;
+      }
       await handle.sync();
     } finally {
       await handle.close();
@@ -474,6 +572,16 @@ export async function writeFileAtomic(
     }
   } catch (error) {
     await unlink(tempPath).catch(() => {});
+    if (
+      error === temporaryWriteError &&
+      (error as NodeJS.ErrnoException | null | undefined)?.code === "ENOSPC"
+    ) {
+      throw new CliError(`Cannot write ${filePath}: no space left on device.`);
+    }
+    const code = (error as NodeJS.ErrnoException | null | undefined)?.code;
+    if (code === "EACCES" || code === "EPERM") {
+      throw new CliError(`Cannot write ${filePath}: permission denied.`);
+    }
     throw error;
   }
   if (targetMode !== undefined) {

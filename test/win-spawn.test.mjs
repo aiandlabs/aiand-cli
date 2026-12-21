@@ -181,17 +181,25 @@ test("a POSIX host takes an absolute SystemRoot as given: the seam tests stub to
     windowsSystemTool("WindowsPowerShell/v1.0/powershell.exe", { SYSTEMROOT: "/tmp/fake" }),
     "/tmp/fake/System32/WindowsPowerShell/v1.0/powershell.exe",
   );
-  for (const root of ["", ".", "tmp/fake"]) {
+  for (const root of ["", ".", "tmp/fake", "/tmp/../evil"]) {
     assert.equal(
       windowsSystemTool("icacls.exe", { SystemRoot: root }),
       "C:\\Windows\\System32\\icacls.exe",
-      "a relative root never wins",
+      "a relative or traversing root never wins",
     );
   }
 });
 
-test("system tools fall back to C:\\Windows when SystemRoot is unset or not drive-rooted", () => {
-  for (const env of [{}, { SystemRoot: "" }, { SystemRoot: "Windows" }, { SystemRoot: "." }]) {
+test("system tools fall back to C:\\Windows when SystemRoot is unset, not drive-rooted, or traverses", () => {
+  for (const env of [
+    {},
+    { SystemRoot: "" },
+    { SystemRoot: "Windows" },
+    { SystemRoot: "." },
+    { SystemRoot: "C:Windows" },
+    { SystemRoot: "\\\\srv\\share\\Windows" },
+    { SystemRoot: "C:\\Windows\\..\\Users" },
+  ]) {
     assert.equal(windowsSystemTool("rundll32.exe", env), "C:\\Windows\\System32\\rundll32.exe");
   }
 });

@@ -74,6 +74,19 @@ describe("piped stdin across stdio shapes", () => {
     }
   });
 
+  test("login --paste with empty stdin exits 1 with an AIAND_API_KEY hint", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "aiand-stdin-test-"));
+    try {
+      const r = await runCli(["login", "--paste"], { env: childEnv(dir), input: "" });
+      assert.equal(r.code, 1, `expected usage error, got ${r.code}: ${r.stderr}`);
+      assert.match(r.stderr, /Input required\./);
+      assert.match(r.stderr, /AIAND_API_KEY/);
+      assert.doesNotMatch(r.stderr, /Unexpected error|\n\s+at /);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("login --with-token rejects leftover stdin lines", async () => {
     const dir = mkdtempSync(join(tmpdir(), "aiand-stdin-test-"));
     try {
@@ -206,14 +219,15 @@ describe("readSecret raw mode", () => {
     assert.match(output.text, /\^C\n/);
   });
 
-  test("empty Enter rejects CliError with exit 2, not a generic Error", async () => {
+  test("empty Enter rejects CliError with exit 1 and an AIAND_API_KEY hint", async () => {
     const input = new FakeSecretInput();
     const output = new FakeSecretOutput();
     const promise = readSecret("key: ", { input, output });
     input.send(KEY.ENTER_CR);
     await assert.rejects(promise, (error) => {
       assert.ok(error instanceof CliError);
-      assert.equal(error.exitCode, 2);
+      assert.equal(error.exitCode, 1);
+      assert.match(error.hint, /AIAND_API_KEY/);
       return true;
     });
     assert.equal(input.raw, false);
@@ -324,13 +338,14 @@ describe("readSecret on a Windows console", () => {
 });
 
 describe("readSecret non-TTY", () => {
-  test("empty line rejects CliError with exit 2", async () => {
+  test("empty line rejects CliError with exit 1 and an AIAND_API_KEY hint", async () => {
     const input = new PassThrough();
     input.write("\n");
     const output = new FakeSecretOutput();
     await assert.rejects(readSecret("key: ", { input, output }), (error) => {
       assert.ok(error instanceof CliError);
-      assert.equal(error.exitCode, 2);
+      assert.equal(error.exitCode, 1);
+      assert.match(error.hint, /AIAND_API_KEY/);
       return true;
     });
   });
@@ -376,5 +391,64 @@ describe("prompt output defaults to stderr", () => {
     const value = await confirm("Sure?", { input, output });
     assert.equal(value, true);
     assert.match(output.text, /Sure\?/);
+  });
+
+  test("confirm: NFKC-normalizes full-width IME affirmative answers", async () => {
+    for (const answer of ["Ｙ", "ｙ", "ＹＥＳ", "ｙｅｓ", " \tｙｅｓ \t", "ＹeＳ", "yＥs"]) {
+      const input = new PassThrough();
+      input.isTTY = true;
+      input.write(`${answer}\n`);
+      const output = new FakeSecretOutput();
+      assert.equal(await confirm("Sure?", { input, output }), true, JSON.stringify(answer));
+    }
+  });
+
+  test("confirm: ASCII y and yes remain affirmative", async () => {
+    for (const answer of ["y", "Y", "yes", "YES", " Yes "]) {
+      const input = new PassThrough();
+      input.isTTY = true;
+      input.write(`${answer}\n`);
+      const output = new FakeSecretOutput();
+      assert.equal(await confirm("Sure?", { input, output }), true, JSON.stringify(answer));
+    }
+  });
+
+  test("confirm: empty answers preserve true and false defaults", async () => {
+    for (const fallback of [true, false]) {
+      for (const answer of ["", " \t"]) {
+        const input = new PassThrough();
+        input.isTTY = true;
+        input.write(`${answer}\n`);
+        const output = new FakeSecretOutput();
+        assert.equal(await confirm("Sure?", { default: fallback, input, output }), fallback);
+        assert.match(output.text, fallback ? /\[Y\/n\]/ : /\[y\/N\]/);
+      }
+    }
+  });
+
+  test("confirm: unrecognized answers return false", async () => {
+    for (const [answer, fallback] of [
+      ["n", false],
+      ["no", false],
+      ["oui", false],
+      ["はい", false],
+      ["ＹＥＳＳ", false],
+      ["not yes", true],
+    ]) {
+      const input = new PassThrough();
+      input.isTTY = true;
+      input.write(`${answer}\n`);
+      const output = new FakeSecretOutput();
+      assert.equal(await confirm("Sure?", { default: fallback, input, output }), false);
+    }
+  });
+
+  test("confirm: non-TTY returns the default without prompting", async () => {
+    const input = new PassThrough();
+    input.write("yes\n");
+    const output = new FakeSecretOutput();
+    assert.equal(await confirm("Sure?", { input, output }), false);
+    assert.equal(output.text, "");
+    assert.equal(await readLineVisible("", { input, output }), "yes");
   });
 });

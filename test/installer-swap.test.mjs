@@ -7,7 +7,8 @@
 // #58 review: a kill between the two `mv`s lost ~/.aiand/cli, and the EXIT trap
 // deleted the staged copy without restoring cli.prev-<pid>.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import {
   chmodSync,
   existsSync,
@@ -19,6 +20,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { after, before, describe, test } from "node:test";
 import {
   caseDir,
@@ -52,6 +54,73 @@ const names = (dir) => readdirSync(dir).sort();
 // A pid that no process has: the child has exited by the time spawnSync returns.
 const deadPid = spawnSync(process.execPath, ["-e", ""]).pid;
 
+// Hold a process open in the PID namespace that the corresponding installer
+// checks. In particular, a native Node PID is not necessarily a Git Bash PID.
+async function startLiveInstallerProcess(kind) {
+  const child =
+    kind === "sh"
+      ? spawn("bash", ["-c", "printf '%s\\n' \"$$\"; IFS= read -r _"], {
+          stdio: ["pipe", "pipe", "inherit"],
+        })
+      : spawn(process.execPath, ["-e", "process.stdin.resume();"], {
+          stdio: ["pipe", "ignore", "inherit"],
+        });
+  const closed = once(child, "close");
+  // The holder may already have exited; stop still waits for it to be reaped.
+  child.stdin.on("error", () => {});
+  let stopping;
+  const stop = () => {
+    if (!stopping) {
+      stopping = (async () => {
+        child.stdin.end();
+        const kill = setTimeout(() => child.kill(), 5_000);
+        try {
+          await closed;
+        } finally {
+          clearTimeout(kill);
+        }
+      })();
+    }
+    return stopping;
+  };
+
+  try {
+    let pid = child.pid;
+    if (kind === "sh") {
+      const lines = createInterface({ input: child.stdout });
+      const [line] = await Promise.race([
+        once(lines, "line"),
+        closed.then(([code, signal]) => {
+          throw new Error(
+            `live bash exited before reporting its PID (status ${code}, signal ${signal})`,
+          );
+        }),
+      ]);
+      lines.close();
+      assert.match(line, /^[1-9]\d*$/, "live bash must report its MSYS/Git Bash PID");
+      pid = Number(line);
+    }
+    assert.ok(Number.isInteger(pid) && pid > 0, "live installer holder must have a PID");
+    return { pid, stop };
+  } catch (error) {
+    await stop();
+    throw error;
+  }
+}
+
+function directorySymlinkOrSkip(t, target, path) {
+  try {
+    symlinkSync(target, path, "dir");
+    return true;
+  } catch (error) {
+    if (process.platform === "win32" && (error.code === "EPERM" || error.code === "EACCES")) {
+      t.skip("creating a directory symlink requires a privilege on Windows");
+      return false;
+    }
+    throw error;
+  }
+}
+
 /**
  * A directory first on PATH holding an `mv` that, the first time it is asked to
  * move a staging folder into place, sends `signal` to the installer instead and
@@ -82,9 +151,19 @@ function fakeMvDir(dir, installDir, signal) {
   return { bin, fired };
 }
 
-describe("install.sh: stopped between the two moves of the swap", { skip: !HAS_BASH }, () => {
+function posixSignalSkip(windowsReason) {
+  if (!HAS_BASH) return "no bash on PATH";
+  if (process.platform === "win32") return windowsReason;
+  return false;
+}
+
+describe("install.sh: stopped between the two moves of the swap", () => {
   for (const signal of ["TERM", "INT", "HUP"]) {
-    test(`SIG${signal} puts the previous install back and removes the staging folder`, async () => {
+    test(`SIG${signal} puts the previous install back and removes the staging folder`, {
+      skip: posixSignalSkip(
+        `POSIX SIG${signal} delivery and the asserted exit status 130 are unavailable on Windows`,
+      ),
+    }, async () => {
       const c = caseDir();
       try {
         publishToDouble(double, NEW);
@@ -123,7 +202,11 @@ describe("install.sh: stopped between the two moves of the swap", { skip: !HAS_B
       return install;
     }
 
-    test("the next run puts the previous install back first, even when it then fails", async () => {
+    test("the next run puts the previous install back first, even when it then fails", {
+      skip: posixSignalSkip(
+        "the POSIX SIGKILL close signal required by this setup is unavailable on Windows",
+      ),
+    }, async () => {
       const c = caseDir();
       try {
         const install = await killed(c);
@@ -137,7 +220,11 @@ describe("install.sh: stopped between the two moves of the swap", { skip: !HAS_B
       }
     });
 
-    test("the next run that succeeds updates from the restored install and leaves nothing", async () => {
+    test("the next run that succeeds updates from the restored install and leaves nothing", {
+      skip: posixSignalSkip(
+        "the POSIX SIGKILL close signal required by this setup is unavailable on Windows",
+      ),
+    }, async () => {
       const c = caseDir();
       try {
         const install = await killed(c);
@@ -155,6 +242,8 @@ describe("install.sh: stopped between the two moves of the swap", { skip: !HAS_B
 const HOSTS = [
   ["install.sh", "sh", HAS_BASH ? false : "no bash on PATH"],
   ["install.ps1", "ps1", PWSH ? false : "no pwsh on PATH"],
+  // How AppLocker and App Control for Business run a script they have not approved.
+  ["install.ps1 (Constrained Language Mode)", "ps1-clm", PWSH ? false : "no pwsh on PATH"],
 ];
 
 describe("a previous install set aside by a run that was killed", () => {
@@ -201,15 +290,18 @@ describe("a previous install set aside by a run that was killed", () => {
         skip,
       }, async () => {
         const c = caseDir();
+        let liveProcess;
         try {
+          liveProcess = await startLiveInstallerProcess(kind);
           const aiand = join(c.dir, "home", ".aiand");
-          const live = join(aiand, name(process.pid));
+          const live = join(aiand, name(liveProcess.pid));
           seedInstall(live, OLD);
           const run = await runInstaller(kind, c.dir, { env: releaseEnv(MISSING) });
           assert.notEqual(run.status, 0);
           assert.ok(!existsSync(join(aiand, "cli")), "not moved into place under the other run");
           assert.equal(versionAt(live), OLD, "left where it was, intact");
         } finally {
+          await liveProcess?.stop();
           c.cleanup();
         }
       });
@@ -240,9 +332,12 @@ describe("a previous install set aside by a run that was killed", () => {
 
 describe("what an earlier run left next to the install is cleaned up, and only that", () => {
   for (const [file, kind, skip] of HOSTS) {
-    test(file, { skip }, async () => {
+    test(file, { skip }, async (t) => {
       const c = caseDir();
+      let liveProcess;
       try {
+        liveProcess = await startLiveInstallerProcess(kind);
+        const livePid = liveProcess.pid;
         const aiand = join(c.dir, "home", ".aiand");
         seedInstall(join(aiand, "cli"), OLD);
         const put = (name, files = {}) => {
@@ -258,16 +353,17 @@ describe("what an earlier run left next to the install is cleaned up, and only t
         put(".cli-staging-legacy", aiandPkg);
         put(`cli.prev-${deadPid}`, aiandPkg);
         // Kept: a run that is still going (its staging folder or its set-aside install), anything that is not ours, and a link.
-        put(`.cli-staging-${process.pid}-alive`, aiandPkg);
-        put(`cli.prev-${process.pid}`, aiandPkg);
-        put(`cli.prev-${process.pid}-1700000000-42`, aiandPkg);
+        put(`.cli-staging-${livePid}-alive`, aiandPkg);
+        put(`cli.prev-${livePid}`, aiandPkg);
+        put(`cli.prev-${livePid}-1700000000-42`, aiandPkg);
         put(`.cli-staging-${deadPid}-foreign`, { "package.json": '{"name":"somebody-else"}' });
         put(`cli.prev-${deadPid}-2`, { "package.json": '{"name":"somebody-else"}' });
         put("cli.prev-notes", { "readme.txt": "mine" });
         const outside = join(c.dir, "outside");
         mkdirSync(outside);
         writeFileSync(join(outside, "keep.txt"), "keep");
-        symlinkSync(outside, join(aiand, `.cli-staging-${deadPid}-link`));
+        const linkPath = join(aiand, `.cli-staging-${deadPid}-link`);
+        if (!directorySymlinkOrSkip(t, outside, linkPath)) return;
 
         const run = await runInstaller(kind, c.dir, { env: releaseEnv(MISSING) });
         assert.notEqual(run.status, 0);
@@ -276,10 +372,10 @@ describe("what an earlier run left next to the install is cleaned up, and only t
           [
             `.cli-staging-${deadPid}-foreign`,
             `.cli-staging-${deadPid}-link`,
-            `.cli-staging-${process.pid}-alive`,
+            `.cli-staging-${livePid}-alive`,
             "cli",
-            `cli.prev-${process.pid}`,
-            `cli.prev-${process.pid}-1700000000-42`,
+            `cli.prev-${livePid}`,
+            `cli.prev-${livePid}-1700000000-42`,
             `cli.prev-${deadPid}-2`,
             "cli.prev-notes",
           ].sort(),
@@ -288,6 +384,7 @@ describe("what an earlier run left next to the install is cleaned up, and only t
         assert.equal(readFileSync(join(outside, "keep.txt"), "utf8"), "keep");
         assert.equal(versionAt(join(aiand, "cli")), OLD);
       } finally {
+        await liveProcess?.stop();
         c.cleanup();
       }
     });

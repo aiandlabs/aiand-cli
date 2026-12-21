@@ -68,6 +68,7 @@ export async function run(argv: string[]): Promise<void> {
 
   if (bool(parsed, "json")) {
     return json({
+      version: 1,
       agent: adapter.id,
       state: "restored",
       ...(wired.length > 0 ? { not_captured: wired } : {}),

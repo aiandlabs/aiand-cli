@@ -254,6 +254,19 @@ export async function inlineConfig(
   };
 }
 
+/**
+ * Prevent OpenCode from dialing models.dev / models.opencode.ai when aiand
+ * already supplies the org-filtered model map, unless the user opted into
+ * custom fetch or mirror settings.
+ */
+export function opencodeNoModelsFetchEnv(telemetry?: boolean): Record<string, string> {
+  if (telemetry === false) return { OPENCODE_DISABLE_MODELS_FETCH: "1" };
+  if (process.env.OPENCODE_DISABLE_MODELS_FETCH || process.env.OPENCODE_MODELS_URL) {
+    return {};
+  }
+  return { OPENCODE_DISABLE_MODELS_FETCH: "1" };
+}
+
 /** The adapter members that tell the terminal program and the desktop app apart. */
 export function opencodeSurfaces(
   bin: string,

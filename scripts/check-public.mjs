@@ -17,11 +17,17 @@ const ROOTS = [
   "README.md",
   "README.ja.md",
   "docs",
+  "site",
+  "packaging",
   "CHANGELOG.md",
   "AGENTS.md",
   "CONTEXT.md",
   "CONTRIBUTING.md",
+  "GOVERNANCE.md",
+  "GOVERNANCE.ja.md",
   "SECURITY.md",
+  "SUPPORT.md",
+  "SUPPORT.ja.md",
   "THANKS.md",
   ".env.example",
   "package.json",
@@ -35,13 +41,25 @@ const SCAN_EXT = new Set([
   ".cjs",
   ".json",
   ".md",
+  ".html",
   ".yml",
   ".yaml",
   ".sh",
   ".ps1",
+  ".xml",
+  ".wxs",
+  ".admx",
+  ".adml",
+  ".plist",
+  ".mobileconfig",
 ]);
 
-const PUBLIC_HOSTS = new Set(["api.aiand.com", "console.aiand.com", "docs.aiand.com"]);
+const PUBLIC_HOSTS = new Set([
+  "api.aiand.com",
+  "code.aiand.com",
+  "console.aiand.com",
+  "docs.aiand.com",
+]);
 
 const RULES = [
   {
@@ -225,6 +243,7 @@ if (findings.length > 0) {
     "https://internal.api.aiand.com/v1",
     "https://staging.console.aiand.com/",
     "https://secret-gateway.docs.aiand.com/x",
+    "https://internal.code.aiand.com/",
   ]) {
     const matches = verdicts(line);
     assert.ok(
