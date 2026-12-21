@@ -292,6 +292,7 @@ const stableDispatchManifest = [
   { kind: "agent", name: "copilot-app", aliases: [] },
   { kind: "agent", name: "hermes", aliases: ["hermes-agent"] },
   { kind: "agent", name: "jouzu", aliases: ["jz"] },
+  { kind: "agent", name: "sakana", aliases: [] },
   { kind: "command", name: "sync", aliases: [] },
 ];
 
@@ -627,6 +628,11 @@ const stableFlagManifest = [
   { owner: "agent:jouzu", long: "--profile", short: null, takesValue: true },
   { owner: "agent:jouzu", long: "--base-url", short: null, takesValue: true },
   { owner: "agent:jouzu", long: "--help", short: "-h", takesValue: false },
+  { owner: "agent:sakana", long: "--model", short: null, takesValue: true },
+  { owner: "agent:sakana", long: "--json", short: null, takesValue: false },
+  { owner: "agent:sakana", long: "--profile", short: null, takesValue: true },
+  { owner: "agent:sakana", long: "--base-url", short: null, takesValue: true },
+  { owner: "agent:sakana", long: "--help", short: "-h", takesValue: false },
   // #5086 Config command flags are stable and exercised by the probes below.
   { owner: "command:config", long: "--profile", short: null, takesValue: true },
   { owner: "command:config", long: "--base-url", short: null, takesValue: true },

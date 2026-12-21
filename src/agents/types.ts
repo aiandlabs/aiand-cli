@@ -1,3 +1,4 @@
+import type { RequestOptions } from "../api/client.js";
 import type { Model } from "../api/models.js";
 
 export type Verb = "on" | "off" | "status";
@@ -67,15 +68,16 @@ export type DisableResult = {
 
 /** Everything a one-process session launcher needs to build its injection. */
 export type SessionLaunchInput = {
-  apiKey: string; // resolved session key; launchers must not put it in the child env
-  // (a throwaway file the agent reads itself is fine). The one exception:
-  // Codex asks `aiand key export` for the key, so when it came from
-  // AIAND_API_KEY the launcher hands that variable back.
+  // Keep the resolved key out of the child environment except for Codex
+  // (AIAND_API_KEY for env-key sessions).
+  apiKey: string;
+  /** Send through the signed-in session without passing refresh credentials to an adapter. */
+  gatewayRequest: (options: RequestOptions) => Promise<Response>;
   model: string | undefined; // --model, catalog-validated; undefined = adapter picks
   fastModel?: string; // --fast-model, catalog-validated (adapters with fastModelFlag)
   profileModel?: string; // the profile's default, for adapters that must bake a concrete model
   profileName: string; // the aiand profile, for adapters that ask aiand for the key themselves
-  catalog: Model[]; // live /v1/models (adapters that build model maps)
+  catalog: Model[]; // allowed tool-calling models
   baseUrl?: string; // --base-url override; adapters fall back to their default
   /** Only explicit false requests nonessential-telemetry/discovery suppression.
    * Absent or true must never relax protections the agent already applies. */
@@ -90,6 +92,8 @@ type SessionLaunch = {
   // and `--flag=value` forms of these are dropped so the launcher's
   // routing cannot be overridden. Everything else passes verbatim.
   stripPassthroughFlags?: string[];
+  /** Inherited names read from the user's config to drop before injection. */
+  stripEnv?: string[];
   // Always run by the launcher after the child exits, success or failure:
   // remove throwaway overlays, close ephemeral servers. The launcher owns
   // this lifecycle because sessionLaunch is async — ephemeral servers can
@@ -147,6 +151,11 @@ export type AgentAdapter = {
   allowUnpinnedModel?: boolean; // "--model native" skips catalog validation
   // ^ Adapters that read "native" as "leave the model unpinned" opt in;
   // every other adapter keeps the catalog-membership error for it.
+  withLaunchPath?(args: string[], launch: () => Promise<void>): Promise<void>;
+  // ^ Restrict PATH before binary detection and credential lookup.
+  infoFlags?: readonly string[]; // standalone native help/version flags that need no session
+  /** Check the policy-filtered catalog before starting the native program. */
+  validateSessionCatalog?(catalog: Model[]): void;
   sessionLaunch?(input: SessionLaunchInput): Promise<SessionLaunch>;
   openExtras?(input: {
     args: string[];

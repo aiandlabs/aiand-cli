@@ -3,6 +3,7 @@ import { agentOff, agentOn } from "../agents/setup.js";
 import type { AgentAdapter } from "../agents/types.js";
 import { bool, parse, str } from "../cli/args.js";
 import { CliError, cancelled } from "../cli/errors.js";
+import { msg } from "../cli/i18n.js";
 import { err, json, out, printNotes, safeLine, style } from "../cli/output.js";
 import { isInteractive } from "../cli/prompt.js";
 import { redactSecrets } from "../cli/redact.js";
@@ -228,8 +229,22 @@ function printInstallHints(adapters: AgentAdapter[]): void {
 }
 
 async function runInteractive(jsonOut: boolean, profile?: string, force?: boolean): Promise<void> {
-  const detected = installedAgents();
-  const missing = AGENTS.filter((adapter) => !detected.includes(adapter));
+  const installed = installedAgents();
+  const detected = installed.filter((adapter) => !adapter.launcherOnly);
+  const missing = AGENTS.filter((adapter) => !installed.includes(adapter));
+  const sessions = installed.filter((adapter) => adapter.launcherOnly);
+  if (sessions.length > 0) {
+    const commands = sessions.map((adapter) => `aiand ${adapter.id}`).join(", ");
+    const hint = msg(
+      `No setup needed. Start a session with ${commands}.`,
+      `設定は不要です。${commands} でセッションを開始してください。`,
+    );
+    if (!jsonOut) out(hint);
+    if (detected.length === 0) {
+      if (jsonOut) json({ version: 1, agents: [], message: hint });
+      return;
+    }
+  }
 
   // --json never prompts: a TTY gets the same machine-readable shape as a
   // pipe, with stdout exclusively JSON.

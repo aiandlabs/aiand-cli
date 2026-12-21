@@ -55,10 +55,10 @@ import { pathToFileURL } from "node:url";
 import { buildLauncher } from "./win-stub-launcher.mjs";
 
 if (!process.env.AIAND_TEST_TMPDIR) {
-  // On Windows tmpdir() can be an 8.3 short path (C:\Users\ADMINI~1\...) while
-  // the CLI reports realpaths in long form, so tests that compare paths
-  // would never match; start from the long form.
-  const root = process.platform === "win32" ? realpathSync.native(tmpdir()) : tmpdir();
+  // Use the physical root so that a custom link into the test scratch
+  // directory cannot trigger a fallback to the system temp directory.
+  // This also expands 8.3 short paths on Windows.
+  const root = realpathSync.native(tmpdir());
   const scratch = mkdtempSync(join(root, "aiand-test-tmp-"));
   process.env.AIAND_TEST_TMPDIR = scratch;
   process.env.TMPDIR = scratch;
@@ -112,6 +112,8 @@ delete process.env.CLAUDE_CONFIG_DIR;
 delete process.env.CODEX_HOME;
 delete process.env.HERMES_HOME;
 delete process.env.JOUZU_HOME;
+delete process.env.SAKANA_HOME;
+delete process.env.SAKANA_API_KEY;
 delete process.env.PI_CODING_AGENT_DIR;
 delete process.env.PI_CODING_AGENT_SESSION_DIR;
 delete process.env.PI_CONFIG_DIR;

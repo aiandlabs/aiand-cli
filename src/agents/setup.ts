@@ -205,9 +205,15 @@ export async function agentOn(
 
   // Launcher-only adapters have no persistent wiring to turn on.
   if (adapter.launcherOnly) {
-    throw new CliError(`${adapter.label} runs on ai& per session only.`, {
-      hint: `Use: aiand run-agent ${adapter.id}`,
-    });
+    throw new CliError(
+      msg(
+        `${adapter.label} runs on ai& per session only.`,
+        `${adapter.label} はセッションごとに ai& で起動します。`,
+      ),
+      {
+        hint: msg(`Run \`aiand ${adapter.id}\`.`, `\`aiand ${adapter.id}\` を実行してください。`),
+      },
+    );
   }
 
   if (opts.fastModel !== undefined) assertFastModelFlag(adapter);

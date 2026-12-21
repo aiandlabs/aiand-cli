@@ -45,6 +45,7 @@ const DOUBLE = (
   stream,
   opencodeModels,
   logAuthorization,
+  toolCall,
 ) => `import { createServer } from "node:http";
 import { appendFileSync } from "node:fs";
 const MODELS = ${JSON.stringify(models)};
@@ -52,6 +53,7 @@ const LOG_PATH = ${JSON.stringify(logPath ?? null)};
 const STREAM = ${JSON.stringify(stream)};
 const OPENCODE_MODELS = ${JSON.stringify(opencodeModels)};
 const LOG_AUTHORIZATION = ${JSON.stringify(logAuthorization)};
+let toolCall = ${JSON.stringify(toolCall)};
 const server = createServer((req, res) => {
   if (req.url === "/v1/api.json" && req.method === "GET" && OPENCODE_MODELS !== null) {
     res.writeHead(200, { "content-type": "application/json" });
@@ -75,8 +77,12 @@ const server = createServer((req, res) => {
       let model = "";
       let loggedModel = null;
       let effort = "absent";
+      let toolOutput;
       try {
         const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed.input)) {
+          toolOutput = parsed.input.find(item => item.type === "function_call_output" && item.call_id === "smoke-call")?.output;
+        }
         model = parsed.model ?? "";
         loggedModel = parsed.model ?? null;
         if (parsed.reasoning?.effort != null) effort = String(parsed.reasoning.effort);
@@ -88,6 +94,7 @@ const server = createServer((req, res) => {
             method: "POST",
             path: "/v1/responses",
             model: loggedModel,
+            toolOutput,
             ...(LOG_AUTHORIZATION ? { authorization: req.headers.authorization ?? null } : {}),
           }) + "\\n",
         );
@@ -114,6 +121,22 @@ const server = createServer((req, res) => {
         res.write("data: " + JSON.stringify({ type, ...body }) + "\\n\\n");
       };
       send("response.created", { response });
+      if (toolCall) {
+        const item = { ...toolCall, id: "smoke-tool", type: "function_call", call_id: "smoke-call" };
+        toolCall = null;
+        send("response.output_item.added", { output_index: 0, item });
+        send("response.output_item.done", { output_index: 0, item });
+        send("response.completed", { response: { ...response, status: "completed", output: [item] } });
+        res.end();
+        return;
+      }
+      // Sakana Code assembles assistant text from deltas.
+      send("response.output_item.added", {
+        output_index: 0, item: { ...message, status: "in_progress", content: [] },
+      });
+      send("response.output_text.delta", {
+        item_id: message.id, output_index: 0, content_index: 0, delta: text,
+      });
       send("response.output_item.done", { output_index: 0, item: message });
       send("response.completed", {
         response: {
@@ -216,6 +239,7 @@ export function auditRequestLog(logPath, { expectedModel, expectedPath }) {
  * at /v1/api.json; null keeps that endpoint's 404 response.
  * `logAuthorization` adds the completion request's authorization value (or
  * null) to its log row; it defaults to false and is never printed elsewhere.
+ * `toolCall` requests one tool call before the first Responses echo.
  */
 export async function startSmokeDouble(
   dir,
@@ -225,12 +249,13 @@ export async function startSmokeDouble(
     stream = true,
     opencodeModels = null,
     logAuthorization = false,
+    toolCall = null,
   } = {},
 ) {
   // Start the double and wait for its READY line.
   writeFileSync(
     join(dir, "double.mjs"),
-    DOUBLE(logPath, models, stream, opencodeModels, logAuthorization),
+    DOUBLE(logPath, models, stream, opencodeModels, logAuthorization, toolCall),
   );
   const doubleChild = spawn(process.execPath, [join(dir, "double.mjs")], {
     stdio: ["ignore", "pipe", "inherit"],
