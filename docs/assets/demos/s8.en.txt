@@ -34,6 +34,7 @@ copilot-app  off    —                —           install: Install the GitHub
 hermes       off    —                —           /home/demo/.local/bin/hermes
 jouzu        off    —                —           /home/demo/.local/bin/jouzu
 sakana       off    —                —           install: curl -fsSL https://dl.code.sakana.ai/cli/install.sh | sh
+openwebui    off    —                —           install: pip install open-webui
 [claude] 2 slots blocked by managed policy (/etc/aiand/policy.json): meta/muse-spark-open.
 Run `aiand sync` to review and update wired agent configs.
 

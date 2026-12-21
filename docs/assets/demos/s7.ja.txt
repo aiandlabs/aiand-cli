@@ -44,3 +44,4 @@ copilot-app   無効  —                           —         導入: Install 
 hermes        無効  —                           —         /home/demo/.local/bin/hermes
 jouzu         無効  —                           —         /home/demo/.local/bin/jouzu
 sakana        無効  —                           —         導入: curl -fsSL https://dl.code.sakana.ai/cli/install.sh | sh
+openwebui     無効  —                           —         導入: pip install open-webui
