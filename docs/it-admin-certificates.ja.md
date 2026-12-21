@@ -59,6 +59,7 @@ HTTPS を検査するネットワーク(ゲートウェイがすべてのサイ�
 | Pi | いいえ(Node.js 自身のルート証明書のみ) | `NODE_USE_SYSTEM_CA=1`(Node.js 22.19 以降)を設定するか、企業のルート証明書を含む PEM ファイルを `NODE_EXTRA_CA_CERTS` に設定 |
 | Oh My Pi | いいえ(Bun 自身のルート証明書のみ) | 企業のルート証明書を含む PEM ファイルを `NODE_EXTRA_CA_CERTS` に設定。Bun 1.2.23 以降では `NODE_USE_SYSTEM_CA=1` も使えます |
 | Jouzu | いいえ(Node.js 自身のルート証明書のみ) | Pi と同じ |
+| Sakana Code | はい (Rust のネイティブルート証明書) | 設定不要 |
 
 Pi、Oh My Pi、Jouzu について、`aiand <agent> on` はゲートウェイの証明書をエージェント自身のルート証明書で確認し、その確認に失敗した場合(ネットワークが、ストアにしかないルート証明書で接続を署名し直している場合)にだけ、`NODE_USE_SYSTEM_CA=1` を挙げた注意を表示します。使われていない追加のルート証明書(Apple のものや MDM プロファイルのもの)では何も表示しません。プロキシ経由ではこの確認を直接行えないため、注意の先頭に「If your network inspects HTTPS」と付けて表示します。エージェントを直接起動する利用者がいる場合は、この変数をマシン全体に設定してください(Windows ではグループポリシーの環境変数、それ以外では `/etc/environment` やプロファイルスクリプト)。
 

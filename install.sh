@@ -2725,65 +2725,72 @@ uninstall_cli() {
 #   Windows  HKLM, then HKCU, \Software\Policies\aiand\cli (Git Bash)
 # Sets POLICY_MIRROR to the URL (empty when no policy sets one) and
 # POLICY_SOURCE to where it was read.
-# AIAND_INSTALL_POLICY_PATH is the installer tests' stand-in for the file: it
-# skips the owner check, so it may only name a loopback mirror.
 POLICY_SOURCE=""
 POLICY_MIRROR=""
 policy_download_mirror() {
-  local file="" dir="" override="${AIAND_INSTALL_POLICY_PATH:-}" owner json="" value="" reg hive line out rc found_value
+  local file="" dir="" owner json="" value="" reg hive line out rc found_value
+  local inherited="${AIAND_INSTALL_POLICY_PATH:-}" inherited_json="" inherited_value=""
   local reg_sz_re='^    downloadMirror    REG_SZ    (.*)$'
   local reg_other_re='^[[:space:]]+downloadMirror[[:space:]]+'
-  if [[ -n "${override}" ]]; then
-    file="${override}"
-  else
-    case "$(uname -s)" in
-      Linux) file='/etc/aiand/policy.json' ;;
-      Darwin) file='/Library/Managed Preferences/com.aiand.cli.plist' ;;
-      MINGW* | MSYS* | CYGWIN*)
-        reg="${SYSTEMROOT:-${SystemRoot:-C:\\Windows}}/System32/reg.exe"
-        if [[ ! -f "${reg}" ]]; then
-          prebuilt_error "managed policy could not be read: ${reg} was not found"
+  # The old test policy path cannot select the managed file, but its mirror
+  # remains restricted to the local release double.
+  if [[ -n "${inherited}" && -f "${inherited}" && -r "${inherited}" ]]; then
+    inherited_json="$(<"${inherited}")"
+    if [[ "${inherited_json}" =~ \"downloadMirror\"[[:space:]]*:[[:space:]]*\"([^\"\\]+)\" ]]; then
+      inherited_value="${BASH_REMATCH[1]}"
+    fi
+    if [[ -n "${inherited_value}" ]] && ! allowed_loopback_url "${inherited_value}"; then
+      prebuilt_error "AIAND_INSTALL_POLICY_PATH is for the installer tests' loopback double; its downloadMirror must be a loopback URL"
+      return 1
+    fi
+  fi
+  case "$(uname -s)" in
+    Linux) file='/etc/aiand/policy.json' ;;
+    Darwin) file='/Library/Managed Preferences/com.aiand.cli.plist' ;;
+    MINGW* | MSYS* | CYGWIN*)
+      reg="${SYSTEMROOT:-${SystemRoot:-C:\\Windows}}/System32/reg.exe"
+      if [[ ! -f "${reg}" ]]; then
+        prebuilt_error "managed policy could not be read: ${reg} was not found"
+        return 1
+      fi
+      # Machine policy wins over user policy, as in src/policy.ts.
+      for hive in 'HKCU\Software\Policies\aiand\cli' 'HKLM\Software\Policies\aiand\cli'; do
+        out=""
+        rc=0
+        out="$(MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "${reg}" query "${hive}" /v downloadMirror 2>/dev/null)" || rc=$?
+        if ((rc == 1)) && [[ -z "${out}" ]]; then
+          continue
+        fi
+        if ((rc != 0)); then
+          prebuilt_error "managed policy ${hive} could not be read with reg.exe"
           return 1
         fi
-        # Machine policy wins over user policy, as in src/policy.ts.
-        for hive in 'HKCU\Software\Policies\aiand\cli' 'HKLM\Software\Policies\aiand\cli'; do
-          out=""
-          rc=0
-          out="$(MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "${reg}" query "${hive}" /v downloadMirror 2>/dev/null)" || rc=$?
-          if ((rc == 1)) && [[ -z "${out}" ]]; then
-            continue
-          fi
-          if ((rc != 0)); then
-            prebuilt_error "managed policy ${hive} could not be read with reg.exe"
-            return 1
-          fi
-          found_value=0
-          while IFS= read -r line; do
-            line="${line%$'\r'}"
-            if [[ "${line}" =~ ${reg_sz_re} ]]; then
-              value="${BASH_REMATCH[1]}"
-              POLICY_SOURCE="${hive}"
-              found_value=1
-              if [[ -z "${value}" ]]; then
-                prebuilt_error "managed policy ${hive} has an invalid \"downloadMirror\" setting"
-                return 1
-              fi
-            elif [[ "${line}" =~ ${reg_other_re} ]]; then
-              prebuilt_error "managed policy ${hive} has an invalid \"downloadMirror\" setting (it must be a REG_SZ)"
+        found_value=0
+        while IFS= read -r line; do
+          line="${line%$'\r'}"
+          if [[ "${line}" =~ ${reg_sz_re} ]]; then
+            value="${BASH_REMATCH[1]}"
+            POLICY_SOURCE="${hive}"
+            found_value=1
+            if [[ -z "${value}" ]]; then
+              prebuilt_error "managed policy ${hive} has an invalid \"downloadMirror\" setting"
               return 1
             fi
-          done <<< "${out}"
-          if ((found_value == 0)); then
-            prebuilt_error "managed policy ${hive} has invalid reg.exe query output"
+          elif [[ "${line}" =~ ${reg_other_re} ]]; then
+            prebuilt_error "managed policy ${hive} has an invalid \"downloadMirror\" setting (it must be a REG_SZ)"
             return 1
           fi
-        done
-        POLICY_MIRROR="${value}"
-        return 0
-        ;;
-      *) return 0 ;;
-    esac
-  fi
+        done <<< "${out}"
+        if ((found_value == 0)); then
+          prebuilt_error "managed policy ${hive} has invalid reg.exe query output"
+          return 1
+        fi
+      done
+      POLICY_MIRROR="${value}"
+      return 0
+      ;;
+    *) return 0 ;;
+  esac
   dir="$(dirname "${file}")"
   if [[ -d "${dir}" && ! -x "${dir}" ]]; then
     prebuilt_error "managed policy ${file} could not be inspected"
@@ -2795,12 +2802,10 @@ policy_download_mirror() {
     prebuilt_error "managed policy ${file} must be a regular file owned by root"
     return 1
   fi
-  if [[ -z "${override}" ]]; then
-    owner="$(command -p stat -c %u "${file}" 2>/dev/null || command -p stat -f %u "${file}" 2>/dev/null)" || owner=''
-    if [[ "${owner}" != 0 ]]; then
-      prebuilt_error "managed policy ${file} must be a regular file owned by root"
-      return 1
-    fi
+  owner="$(command -p stat -c %u "${file}" 2>/dev/null || command -p stat -f %u "${file}" 2>/dev/null)" || owner=''
+  if [[ "${owner}" != 0 ]]; then
+    prebuilt_error "managed policy ${file} must be a regular file owned by root"
+    return 1
   fi
   if [[ "${file}" == *.plist ]]; then
     if [[ ! -r "${file}" ]] || ! json="$(/usr/bin/plutil -convert json -o - "${file}" 2>/dev/null)"; then
@@ -2817,10 +2822,6 @@ policy_download_mirror() {
     value="${BASH_REMATCH[1]}"
   elif [[ "${json}" == *'"downloadMirror"'* ]]; then
     prebuilt_error "managed policy ${file} has an invalid \"downloadMirror\" setting"
-    return 1
-  fi
-  if [[ -n "${override}" && -n "${value}" ]] && ! allowed_loopback_url "${value}"; then
-    prebuilt_error "AIAND_INSTALL_POLICY_PATH is for the installer tests' loopback double; its downloadMirror must be a loopback URL"
     return 1
   fi
   POLICY_MIRROR="${value}"

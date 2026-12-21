@@ -7,6 +7,7 @@ import { jouzuAdapter } from "./jouzu/adapter.js";
 import { ompAdapter } from "./omp/adapter.js";
 import { opencodeAdapter } from "./opencode/adapter.js";
 import { piAdapter } from "./pi/adapter.js";
+import { sakanaAdapter } from "./sakana/adapter.js";
 import type { AgentAdapter } from "./types.js";
 
 /** Every adapter ships here, in display order: adding one is an import plus a line. */
@@ -20,6 +21,7 @@ const registered: AgentAdapter[] = [
   copilotAppAdapter,
   hermesAdapter,
   jouzuAdapter,
+  sakanaAdapter,
 ];
 
 export const AGENTS: readonly AgentAdapter[] = registered;

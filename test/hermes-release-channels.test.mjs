@@ -73,8 +73,8 @@ test("stable resolves HERMES_COMMIT and its installer digest without fetching", 
     },
   });
 
-  assert.ok(hermesInstallCommand().includes(`/${HERMES_COMMIT}/scripts/install.sh`));
-  assert.ok(hermesInstallCommand().includes(HERMES_INSTALL_SHA256));
+  assert.ok(hermesInstallCommand("linux").includes(`/${HERMES_COMMIT}/scripts/install.sh`));
+  assert.ok(hermesInstallCommand("linux").includes(HERMES_INSTALL_SHA256));
   assert.deepEqual(descriptor, {
     channel: "stable",
     commit: HERMES_COMMIT,
@@ -239,6 +239,11 @@ test("the command reports both channel descriptors through its entry point again
   };
   assert.equal(env.AIAND_API_KEY, undefined);
   assert.equal(env.AIAND_PROFILE, undefined);
+  if (process.platform === "win32") {
+    env.SystemRoot = process.env.SystemRoot;
+    assert.ok(env.SystemRoot);
+    assert.equal(env.SystemRoot, process.env.SystemRoot);
+  }
 
   const stable = await runCommand(["stable"], env);
   assert.equal(stable.status, 0, stable.stderr);

@@ -11,7 +11,6 @@ import {
   readFileSync,
   rmSync,
   statSync,
-  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -22,6 +21,7 @@ import {
   assertMode,
   enableInput as baseEnableInput,
   catalogModel,
+  symlinkOrSkip,
   withTestEnv,
 } from "./helpers.mjs";
 
@@ -785,14 +785,14 @@ describe("pi adapter", () => {
     assert.equal(existsSync(outside), false);
   });
 
-  test("the agent lock refuses a symlinked locks directory and writes nothing through it", async () => {
+  test("the agent lock refuses a symlinked locks directory and writes nothing through it", async (t) => {
     const { withAgentConfigLock } = await import("../dist/agents/pi/lock.js");
     const locks = join(process.env.AIAND_CONFIG_DIR, "locks");
     const elsewhere = join(resolve(process.env.AIAND_CONFIG_DIR), "..", "elsewhere-locks");
     rmSync(locks, { recursive: true, force: true });
     rmSync(elsewhere, { recursive: true, force: true });
     mkdirSync(elsewhere);
-    symlinkSync(elsewhere, locks);
+    if (!symlinkOrSkip(t, elsewhere, locks, "dir")) return;
     try {
       let ran = false;
       await assert.rejects(

@@ -27,6 +27,7 @@ const {
   startRefusedError,
   WINDOWS_ADMIN_GUIDE,
 } = await import("../dist/agents/launch.js");
+const { readYamlMapping } = await import("../dist/agents/omp/yaml.js");
 
 const CAPTURE_STUB = `env > "$AIAND_CAPTURE.env"
 printf '%s\\n' "$@" > "$AIAND_CAPTURE.args"
@@ -104,7 +105,19 @@ describe("aiand <agent> opens the agent", () => {
     const userPolicy = "HKCU\\Software\\Policies\\aiand\\cli";
     const machinePolicy = "HKLM\\Software\\Policies\\aiand\\cli";
     const machineOutput = `\r\n${machinePolicy}\r\n    telemetry    REG_DWORD    0x0\r\n`;
-    plantStub(localBin, "opencode", CAPTURE_STUB);
+    if (process.platform === "win32") {
+      plantWindowsTools(localBin, {
+        "opencode.exe": `
+const fs = await import("node:fs");
+const capture = process.env.AIAND_CAPTURE;
+fs.writeFileSync(capture + ".env", Object.entries(process.env).map(([key, value]) => key + "=" + value).join("\\n") + "\\n");
+fs.writeFileSync(capture + ".args", process.argv.slice(2).join("\\n") + "\\n");
+process.exit(42);
+`,
+      });
+    } else {
+      plantStub(localBin, "opencode", CAPTURE_STUB);
+    }
     plantWindowsTools(sysroot, {
       "System32/reg.exe": `
 const hive = process.argv[3];
@@ -115,6 +128,19 @@ if (hive === ${JSON.stringify(machinePolicy)}) {
 }
 process.exit(2);
 `,
+      ...(process.platform === "win32"
+        ? {
+            "System32/whoami.exe": `
+process.stdout.write('"host\\\\me","S-1-5-21-111-222-333-1001"\\r\\n');
+`,
+            "System32/icacls.exe": `
+const [target, ...args] = process.argv.slice(2);
+if (args.length === 0) {
+  process.stdout.write(target + " S-1-5-21-111-222-333-1001:(OI)(CI)(F)\\r\\n\\r\\n");
+}
+`,
+          }
+        : {}),
     });
     const preload = `--import=${
       pathToFileURL(join(import.meta.dirname, "fake-platform.mjs")).href
@@ -130,6 +156,7 @@ process.exit(2);
       HOME: state.home,
       NODE_OPTIONS: [process.env.NODE_OPTIONS, preload].filter(Boolean).join(" "),
       NO_COLOR: "1",
+      ...(process.platform === "win32" ? { PATHEXT: ".EXE" } : {}),
       PATH: hermeticPath(localBin, dirname(process.execPath), "/usr/bin", "/bin"),
       USERPROFILE: state.home,
       OPENCODE_CONFIG_CONTENT: undefined,
@@ -160,6 +187,142 @@ process.exit(2);
       capturedEnv(state),
       new RegExp(`^OPENCODE_MODELS_URL=${CLOSED_URL}/models\\.json$`, "m"),
     );
+    assert.equal(existsSync(networkLog), false, "no non-loopback connection was attempted");
+  });
+
+  test("managed telemetry false reaches an already-wired Oh My Pi openExtras through dist/index.js", async () => {
+    const state = freshState();
+    const root = dirname(state.cfg);
+    const localBin = join(root, "bin");
+    const sysroot = join(root, "sysroot");
+    const networkLog = join(root, "external-network.log");
+    const agentDir = join(state.home, ".omp", "agent");
+    const modelsPath = join(agentDir, "models.yml");
+    const configPath = join(agentDir, "config.yml");
+    mkdirSync(agentDir, { recursive: true });
+    const userModels = [
+      "# user providers",
+      "providers:",
+      "  openai:",
+      "    baseUrl: http://127.0.0.1:9/v1",
+      "    apiKey: sk-user-openai",
+      "",
+    ].join("\n");
+    const userConfig = [
+      "# user settings survive on and off",
+      "modelRoles:",
+      "  default: other/model",
+      "startup:",
+      "  checkUpdate: true",
+      "  releaseChannel: beta",
+      "symbolPreset: unicode",
+      "",
+    ].join("\n");
+    writeFileSync(modelsPath, userModels);
+    writeFileSync(configPath, userConfig);
+    if (process.platform === "win32") {
+      plantWindowsTools(localBin, {
+        "omp.exe": `
+const fs = await import("node:fs");
+const capture = process.env.AIAND_CAPTURE;
+fs.writeFileSync(capture + ".env", Object.entries(process.env).map(([key, value]) => key + "=" + value).join("\\n") + "\\n");
+fs.writeFileSync(capture + ".args", process.argv.slice(2).join("\\n") + "\\n");
+process.exit(42);
+`,
+      });
+    } else {
+      plantStub(localBin, "omp", CAPTURE_STUB);
+    }
+
+    const userPolicy = "HKCU\\Software\\Policies\\aiand\\cli";
+    const machinePolicy = "HKLM\\Software\\Policies\\aiand\\cli";
+    const machineOutput = `\r\n${machinePolicy}\r\n    telemetry    REG_DWORD    0x0\r\n`;
+    plantWindowsTools(sysroot, {
+      "System32/reg.exe": `
+const hive = process.argv[3];
+if (hive === ${JSON.stringify(userPolicy)}) process.exit(1);
+if (hive === ${JSON.stringify(machinePolicy)}) {
+  if (process.env.AIAND_TEST_MANAGED_TELEMETRY === "false") {
+    process.stdout.write(${JSON.stringify(machineOutput)});
+    process.exit(0);
+  }
+  process.exit(1);
+}
+process.exit(2);
+`,
+      ...(process.platform === "win32"
+        ? {
+            "System32/whoami.exe": `
+process.stdout.write('"host\\\\me","S-1-5-21-111-222-333-1001"\\r\\n');
+`,
+            "System32/icacls.exe": `
+const [target, ...args] = process.argv.slice(2);
+if (args.length === 0) {
+  process.stdout.write(target + " S-1-5-21-111-222-333-1001:(OI)(CI)(F)\\r\\n\\r\\n");
+}
+`,
+          }
+        : {}),
+    });
+    const preload = `--import=${
+      pathToFileURL(join(import.meta.dirname, "fake-platform.mjs")).href
+    }`;
+    const policyEnv = {
+      AIAND_AUTH_URL: CLOSED_URL,
+      AIAND_KEY_STORAGE: "plaintext",
+      AIAND_PROFILE: undefined,
+      AIAND_TEST_ALLOW_NETWORK: undefined,
+      AIAND_TEST_MANAGED_TELEMETRY: undefined,
+      AIAND_TEST_NET_LOG: networkLog,
+      AIAND_TEST_PLATFORM: undefined,
+      AIAND_TEST_POLICY_PLATFORM: "win32",
+      HOME: state.home,
+      NODE_OPTIONS: [process.env.NODE_OPTIONS, preload].filter(Boolean).join(" "),
+      NO_COLOR: "1",
+      ...(process.platform === "win32" ? { PATHEXT: ".EXE" } : {}),
+      PATH: hermeticPath(localBin, dirname(process.execPath), "/usr/bin", "/bin"),
+      PI_CODING_AGENT_DIR: undefined,
+      PI_CONFIG_DIR: undefined,
+      USERPROFILE: state.home,
+      XDG_DATA_HOME: undefined,
+      ...systemRootEnv(sysroot),
+    };
+
+    const wired = await cli(["omp", "on"], state, policyEnv);
+    assert.equal(wired.code, 0, wired.stderr);
+    assert.equal(existsSync(`${state.capture}.args`), false, "on did not launch Oh My Pi");
+    const modelsAfterOn = readFileSync(modelsPath);
+    const unsuppressed = readYamlMapping(readFileSync(configPath, "utf8"));
+    assert.equal(unsuppressed.startup.checkUpdate, true, "on ran with policy absent");
+    assert.equal(unsuppressed.disabledProviders, undefined);
+
+    const opened = await cli(["omp", "run", "--flag", "hi"], state, {
+      ...policyEnv,
+      AIAND_TEST_MANAGED_TELEMETRY: "false",
+    });
+    assert.equal(opened.code, 42, opened.stderr);
+    assert.doesNotMatch(opened.stderr, /now using ai&/);
+    assert.deepEqual(capturedArgs(state), ["run", "--flag", "hi"]);
+    assert.deepEqual(readFileSync(modelsPath), modelsAfterOn, "open did not rewire models.yml");
+    const suppressed = readYamlMapping(readFileSync(configPath, "utf8"));
+    assert.equal(suppressed.startup.checkUpdate, false);
+    assert.equal(suppressed.startup.releaseChannel, "beta");
+    assert.deepEqual(suppressed.disabledProviders, [
+      "alibaba-coding-plan",
+      "charm-hyper",
+      "commandcode",
+      "kilo",
+      "venice",
+      "zenmux",
+    ]);
+
+    const off = await cli(["omp", "off"], state, {
+      ...policyEnv,
+      AIAND_TEST_MANAGED_TELEMETRY: "false",
+    });
+    assert.equal(off.code, 0, off.stderr);
+    assert.equal(readFileSync(configPath, "utf8"), userConfig);
+    assert.equal(readFileSync(modelsPath, "utf8"), userModels);
     assert.equal(existsSync(networkLog), false, "no non-loopback connection was attempted");
   });
 
@@ -937,6 +1100,49 @@ cp "$CLAUDE_CONFIG_DIR/settings.json" "$AIAND_CAPTURE.during"`,
     });
     assert.equal(statusCode, 0);
     assert.match(statusOut, /on/i);
+  });
+
+  // The app needs Copilot access, and new sessions start on its selected model.
+  test("copilot-app open and status: the ai& default model, and no Copilot access", async () => {
+    const state = freshState();
+    const copilotHome = join(state.home, "copilot-home");
+    mkdirSync(copilotHome, { recursive: true });
+    const path = join(copilotHome, "data.db");
+    createAppDb(path);
+    const db = new DatabaseSync(path);
+    db.exec(`
+      CREATE TABLE app_state (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL,
+        updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')));
+      ALTER TABLE accounts ADD COLUMN login TEXT NOT NULL DEFAULT '';
+      ALTER TABLE accounts ADD COLUMN is_default INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE accounts ADD COLUMN kind TEXT NOT NULL DEFAULT 'github';
+      ALTER TABLE accounts ADD COLUMN settings_json TEXT NOT NULL DEFAULT '{}';
+      INSERT INTO accounts (id, login, is_default, settings_json)
+        VALUES ('a', 'octo', 1, '{"copilotAppEnabled":false}');
+    `);
+    db.close();
+    const env = { COPILOT_HOME: copilotHome };
+    const open = await cli(["copilot-app"], state, env);
+    assert.equal(open.code, 0, open.stderr);
+    assert.match(open.stdout, /New sessions start on /);
+    assert.match(open.stderr, /\(octo\) had no Copilot access.*Copilot Free/);
+    const status = await cli(["copilot-app", "status"], state, env);
+    assert.equal(status.code, 0);
+    assert.match(status.stderr, /had no Copilot access.*Copilot Free/);
+    const again = await cli(["copilot-app"], state, env);
+    assert.match(again.stderr, /had no Copilot access/, "an app wired before still says so");
+    assert.match(again.stdout, /New sessions start on /);
+    const json = JSON.parse((await cli(["copilot-app", "status", "--json"], state, env)).stdout);
+    assert.match(json.notes[0], /no Copilot access/);
+    assert.equal(json.warnings, undefined, "no slot warnings: the access note is in notes");
+    assert.ok(json.model);
+    const all = await cli(["status"], state, env);
+    assert.match(
+      all.stderr,
+      /copilot-app: When the GitHub Copilot app last checked, .* had no Copilot access/,
+    );
+    const ja = await cli(["--lang", "ja", "copilot-app", "status"], state, env);
+    assert.match(ja.stderr, /Copilot のアクセス権がありませんでした/);
   });
 
   test("copilot-app open with passthrough args errors and never spawns", async () => {

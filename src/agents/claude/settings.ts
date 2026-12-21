@@ -27,6 +27,13 @@ const ATTRIBUTION_KEY = "CLAUDE_CODE_ATTRIBUTION_HEADER";
  * https://code.claude.com/docs/en/model-config#which-ids-claude_code_max_context_tokens-applies-to
  */
 const DISABLE_1M_KEY = "CLAUDE_CODE_DISABLE_1M_CONTEXT";
+/**
+ * Claude Code sizes the skill list at 1% of the context window (6,000 chars
+ * at 200k, 3,932 at 131k), and past that drops the descriptions of your skills.
+ * Fixed at what Claude Code gives Anthropic's own 1M models.
+ */
+const SKILL_BUDGET_KEY = "SLASH_COMMAND_TOOL_CHAR_BUDGET";
+const SKILL_BUDGET_CHARS = "30000";
 const SUBPROCESS_ENV_SCRUB_KEY = "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB";
 /**
  * A gateway base URL alone leaves Claude Code's telemetry, feature-flag and
@@ -179,6 +186,7 @@ export function gatewayEnv(apiKey: string, baseUrl: string): Env {
     [MARKER_KEY]: ENV_ON,
     [ATTRIBUTION_KEY]: ENV_OFF,
     [DISABLE_1M_KEY]: ENV_ON,
+    [SKILL_BUDGET_KEY]: SKILL_BUDGET_CHARS,
     ...(subprocessScrubSupported() ? { [SUBPROCESS_ENV_SCRUB_KEY]: ENV_ON } : {}),
     [AUTO_MODE_SERVER_KEY]: ENV_OFF,
     [NONESSENTIAL_TRAFFIC_KEY]: ENV_ON,

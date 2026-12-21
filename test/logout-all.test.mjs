@@ -162,6 +162,24 @@ async function runAll(opts, flow = logoutAll) {
   return captured;
 }
 
+/** Directory links need a privilege on Windows unless Developer Mode is enabled. */
+function requireDirectorySymlink(t) {
+  const probe = join(dir, "directory-symlink-probe");
+  try {
+    symlinkSync(dir, probe, "dir");
+    return true;
+  } catch (error) {
+    if (process.platform === "win32" && (error.code === "EPERM" || error.code === "EACCES")) {
+      t.skip("creating a directory symlink requires a privilege on Windows");
+      return false;
+    }
+    throw error;
+  } finally {
+    // Remove only the link itself, without recursion through its target.
+    rmSync(probe, { force: true });
+  }
+}
+
 describe("logout --all (serial)", { concurrency: 1 }, () => {
   test("revokes every minted key, strips every agent, wipes the config dir", async () => {
     await seedMachine();
@@ -242,7 +260,8 @@ describe("logout --all (serial)", { concurrency: 1 }, () => {
     assert.deepEqual(result, { removed: true, left: [], kept: [] });
   });
 
-  test("a symlinked locks directory is left alone, and nothing it points at is deleted", async () => {
+  test("a symlinked locks directory is left alone, and nothing it points at is deleted", async (t) => {
+    if (!requireDirectorySymlink(t)) return;
     const { wipeConfigDir } = await import("../dist/auth/logout-all.js");
     const real = join(dir, "symlinked-locks");
     const elsewhere = join(dir, "symlinked-locks-target");
@@ -253,7 +272,7 @@ describe("logout --all (serial)", { concurrency: 1 }, () => {
     writeFileSync(victim, "2147483646 0123456789abcdef");
     const old = new Date(Date.now() - 3_600_000);
     utimesSync(victim, old, old);
-    symlinkSync(elsewhere, join(real, "locks"));
+    symlinkSync(elsewhere, join(real, "locks"), "dir");
 
     const result = await wipeConfigDir(real, { keep: new Set(), keepSnapshots: new Set() });
 
@@ -483,11 +502,12 @@ describe("logout --all (serial)", { concurrency: 1 }, () => {
     assert.equal(existsSync(join(cfg, "snapshots")), false);
   });
 
-  test("a symlinked config dir is removed along with its link", async () => {
+  test("a symlinked config dir is removed along with its link", async (t) => {
+    if (!requireDirectorySymlink(t)) return;
     const real = join(home, "real-aiand");
     mkdirSync(real, { recursive: true });
     rmSync(cfg, { recursive: true, force: true });
-    symlinkSync(real, cfg);
+    symlinkSync(real, cfg, "dir");
     await seedMachine();
     await runAll({ json: true });
     assert.equal(existsSync(real), false);
@@ -615,10 +635,11 @@ describe("logout --all deletes only the directory it checked (serial)", { concur
   /** The config dir is replaced by a link to `documents`, the way a slow step lets someone do. */
   const swapForLink = (documents) => {
     renameSync(cfg, `${cfg}.original`);
-    symlinkSync(documents, cfg);
+    symlinkSync(documents, cfg, "dir");
   };
 
-  test("a config dir swapped for a link during a slow revoke loses nothing", async () => {
+  test("a config dir swapped for a link during a slow revoke loses nothing", async (t) => {
+    if (!requireDirectorySymlink(t)) return;
     await seedMachine();
     const documents = plantDocuments();
     let swapped = false;
@@ -643,7 +664,8 @@ describe("logout --all deletes only the directory it checked (serial)", { concur
     assert.equal(report.config_dir.removed, false);
   });
 
-  test("a config dir swapped just before the deletion is refused too", async () => {
+  test("a config dir swapped just before the deletion is refused too", async (t) => {
+    if (!requireDirectorySymlink(t)) return;
     // The slow part is over and the secrets are cleared; only the delete is left.
     await seedMachine();
     const documents = plantDocuments();
@@ -675,7 +697,8 @@ describe("logout --all deletes only the directory it checked (serial)", { concur
     assert.match(report.problems.join("\n"), /no longer the config directory/);
   });
 
-  test("a config dir swapped between two profiles gets no lock file", async () => {
+  test("a config dir swapped between two profiles gets no lock file", async (t) => {
+    if (!requireDirectorySymlink(t)) return;
     // The first profile is cleared, then the directory is swapped before the
     // next profile's refresh lock is taken: that lock must not land in it.
     await seedMachine();
@@ -706,7 +729,8 @@ describe("logout --all deletes only the directory it checked (serial)", { concur
     assert.match(report.problems.join("\n"), /no longer the config directory/);
   });
 
-  test("a config dir swapped while taking a profile's refresh lock is left alone", async () => {
+  test("a config dir swapped while taking a profile's refresh lock is left alone", async (t) => {
+    if (!requireDirectorySymlink(t)) return;
     // The pre-lock target check passes, then the directory is swapped right
     // as the lock is acquired so only the inside-lock check can stop the read.
     await seedMachine();
@@ -1585,7 +1609,8 @@ describe("logout sweeps session overlays (serial)", { concurrency: 1 }, () => {
 });
 
 describe("sweepOverlays", () => {
-  test("only marked, finished, old-enough overlays go", async () => {
+  test("only marked, finished, old-enough overlays go", async (t) => {
+    if (!requireDirectorySymlink(t)) return;
     const fresh = plantOverlay(DEAD_PID, { age: 0 });
     const old = plantOverlay(DEAD_PID, { age: 2 * 24 * 60 * 60 * 1000 });
     const abandoned = plantOverlay(process.ppid, { age: 8 * 24 * 60 * 60 * 1000 });
@@ -1594,7 +1619,7 @@ describe("sweepOverlays", () => {
     const badMarker = mkdtempSync(join(tmpdir(), "aiand-bad-"));
     writeFileSync(join(badMarker, ".aiand-overlay"), "not json");
     const linked = join(tmpdir(), `aiand-link-${process.pid}`);
-    symlinkSync(old, linked);
+    symlinkSync(old, linked, "dir");
 
     const result = await sweepOverlays({ minAgeMs: 24 * 60 * 60 * 1000 });
     assert.equal(existsSync(fresh), true, "younger than minAge");
