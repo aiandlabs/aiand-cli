@@ -41,3 +41,14 @@ test("another file with the same name, or a link to the binary, is not", () => {
     assert.equal(authArguments({ command: link, args: ARGS }), undefined);
   }
 });
+
+test("a renamed standalone binary matches when it is the exact absolute command recorded by on", () => {
+  const older = join(dir, "v1", "aiand-darwin-arm64");
+  const unrelated = join(dir, "v0", "aiand-darwin-arm64");
+  assert.deepEqual(authArguments({ command: older, args: ARGS }, older), ARGS);
+  assert.equal(authArguments({ command: unrelated, args: ARGS }, older), undefined);
+  assert.equal(
+    authArguments({ command: "aiand-darwin-arm64", args: ARGS }, "aiand-darwin-arm64"),
+    undefined,
+  );
+});

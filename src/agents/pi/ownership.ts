@@ -1,4 +1,6 @@
+import { dirname, join } from "node:path";
 import { isRoutableBaseUrl } from "../../config.js";
+import { isSeaRuntime } from "../../sea.js";
 import { asObject, jsoncDelete, jsoncSet, parseWrittenObject } from "../managed-file.js";
 import { piKeyExportGuardPath } from "./guard-path.js";
 
@@ -26,8 +28,10 @@ export type PiRecord = {
   wroteBaseUrl?: string;
   /** True only when on appended the key-export guard; pre-owned entries stay. */
   addedKeyExportGuard?: boolean;
-  /** The exact guard path `on` appended, so off strips it across SEA/Node or config-dir moves. */
+  /** The exact guard path `on` most recently appended (kept for older readers/records). */
   wroteKeyExportGuardPath?: string;
+  /** Every guard path `on` appended, so off strips them across SEA/Node or install moves. */
+  wroteKeyExportGuardPaths?: string[];
   /** True only when on wrote `enableInstallTelemetry: false`; a value the user set stays theirs. */
   addedInstallTelemetryOff?: boolean;
   /** File mode before `on` wrote it, per file off rewrites. */
@@ -264,6 +268,24 @@ export function withoutPiKeyExportGuard(
   }
 }
 
+/** Merge any prior recorded guard paths with one newly added by `on`. */
+export function guardRecordFields(
+  prior: PiRecord | null,
+  guardPath: string,
+  added: boolean,
+): Pick<PiRecord, "addedKeyExportGuard" | "wroteKeyExportGuardPath" | "wroteKeyExportGuardPaths"> {
+  const priorPaths = [
+    ...(prior?.wroteKeyExportGuardPaths ?? []),
+    ...(prior?.wroteKeyExportGuardPath ? [prior.wroteKeyExportGuardPath] : []),
+  ];
+  const paths = [...new Set([...priorPaths, ...(added ? [guardPath] : [])])];
+  return {
+    addedKeyExportGuard: (prior?.addedKeyExportGuard ?? false) || added,
+    wroteKeyExportGuardPath: added ? guardPath : prior?.wroteKeyExportGuardPath,
+    ...(paths.length > 0 ? { wroteKeyExportGuardPaths: paths } : {}),
+  };
+}
+
 /**
  * The proof that a stamp-less routing is still ours: the models.json
  * block names the baseUrl `on` wrote, it is still routable, and
@@ -316,7 +338,21 @@ export function handBackSettings(
     notes.push("left defaultProvider because you edited it");
   }
   if (added?.addedKeyExportGuard === true) {
-    out = withoutPiKeyExportGuard(out, added.wroteKeyExportGuardPath);
+    const recordedPaths = [
+      ...(added.wroteKeyExportGuardPaths ?? []),
+      ...(added.wroteKeyExportGuardPath ? [added.wroteKeyExportGuardPath] : []),
+    ];
+    const pathsToStrip =
+      recordedPaths.length > 0
+        ? [...new Set(recordedPaths)]
+        : [
+            piKeyExportGuardPath(),
+            // Pre-1.0.1 SEA builds wrote `dirname(execPath)/guard.js` with no path recorded.
+            ...(isSeaRuntime() ? [join(dirname(process.execPath), "guard.js")] : []),
+          ];
+    for (const guardPath of pathsToStrip) {
+      out = withoutPiKeyExportGuard(out, guardPath);
+    }
   }
   if (added?.addedInstallTelemetryOff === true) {
     const telemetry = withoutInstallTelemetryOff(out);

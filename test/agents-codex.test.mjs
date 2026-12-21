@@ -42,7 +42,7 @@ const { codexAdapter, resolveAuthLauncher, resolveSessionAuthLauncher } = await 
   "../dist/agents/codex/adapter.js"
 );
 const { CliError } = await import("../dist/cli/errors.js");
-const { hasSnapshot, snapshotFiles } = await import("../dist/agents/snapshot.js");
+const { hasSnapshot, recordAddedState, snapshotFiles } = await import("../dist/agents/snapshot.js");
 
 // The auth table as this platform bakes it: bare `aiand` on POSIX, node plus
 // this install's entry script on Windows (no shim, no PATH walk).
@@ -998,5 +998,27 @@ describe("codex sessionLaunch", () => {
     } finally {
       process.env.PATH = savedPath;
     }
+  });
+
+  test("off strips a profile wired by a different renamed standalone binary using recorded authCommand", async () => {
+    const olderBin = WIN
+      ? "C:\\Users\\me\\Downloads\\aiand-win32-x64.exe"
+      : "/opt/downloads/aiand-darwin-arm64";
+    seed(`model = "${GLM}"
+model_provider = "aiand"
+
+[model_providers.aiand]
+name = "ai&"
+base_url = "https://api.aiand.com/v1"
+wire_api = "responses"
+
+[model_providers.aiand.auth]
+command = ${JSON.stringify(olderBin)}
+args = ["key", "export", "--for", "https://api.aiand.com"]
+`);
+    await recordAddedState("codex", { path: profilePath(), authCommand: olderBin });
+    const result = await codexAdapter.disable();
+    assert.equal(result.stripped, true);
+    assert.equal(existsSync(profilePath()), false);
   });
 });

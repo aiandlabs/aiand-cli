@@ -37,6 +37,7 @@ import { OFF_AGENT_LOCK_WAIT_MS, withAgentConfigLock } from "./lock.js";
 import {
   aiandProvider,
   dropPiProvider,
+  guardRecordFields,
   handBackSettings,
   PI_PROVIDER_ID,
   type PiRecord,
@@ -287,8 +288,7 @@ export function createPiFamily(spec: PiFamilySpec): PiFamilyCore {
     await writeFileAtomic(paths.settings, settingsText, { mode: previousSettingsMode });
     // The record tells off what to hand back. The key literal never appears.
     await recordAddedState(id, {
-      addedKeyExportGuard: prior?.addedKeyExportGuard ?? keyExportGuard.added,
-      wroteKeyExportGuardPath: keyExportGuard.added ? guardPath : prior?.wroteKeyExportGuardPath,
+      ...guardRecordFields(prior, guardPath, keyExportGuard.added),
       // A key this run wrote is ours even if an earlier on found the user's
       // own: they deleted it since, so off must take it back out.
       addedInstallTelemetryOff: telemetryOff.added || (prior?.addedInstallTelemetryOff ?? false),

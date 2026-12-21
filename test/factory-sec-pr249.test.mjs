@@ -17,6 +17,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { resolveAuthLauncher } from "../dist/agents/codex/adapter.js";
+import { dotfilesRepoFor } from "../dist/agents/git-tree.js";
 import { PI_KEY_EXPORT_GUARD_PATH } from "../dist/agents/pi/guard.js";
 import { ensurePiKeyExportGuardPath, PI_GUARD_CONFIG_FILE } from "../dist/agents/pi/guard-path.js";
 import { updateInstallHint } from "../dist/index.js";
@@ -326,4 +327,45 @@ test("standalone SEA binary with forged marker and AIAND_DIR is not an installer
     else process.env.AIAND_DIR = originalAiandDir;
     rmSync(evilRoot, { recursive: true, force: true });
   }
+});
+
+test("Windows MSIX SEA launcher rejects traversal in knownLocalAppData and execPath", () => {
+  const traversalLocalAppData = resolveAuthLauncher("win32", () => null, {
+    execPath: "C:\\Program Files\\WindowsApps\\aiand.cli_1.0.0.0_x64__abc123\\aiand.exe",
+    entry: "",
+    sea: true,
+    knownLocalAppData: "C:\\Users\\me\\AppData\\Local\\..\\..\\..\\evil",
+  });
+  assert.ok(!traversalLocalAppData?.command.toLowerCase().includes("evil"));
+
+  const traversalExecPath = resolveAuthLauncher("win32", () => null, {
+    execPath: "C:\\Program Files\\WindowsApps\\..\\..\\evil\\aiand.exe",
+    entry: "",
+    sea: true,
+    knownLocalAppData: "C:\\Users\\me\\AppData\\Local",
+  });
+  assert.equal(
+    traversalExecPath?.command,
+    "C:\\Program Files\\WindowsApps\\..\\..\\evil\\aiand.exe",
+  );
+});
+
+test("a SEA binary inside a bare dotfiles repo with core.worktree = ~ is not trusted", {
+  skip: !POSIX,
+}, () => {
+  withHome("home-bare-tilde-", (home) => {
+    const gitDir = join(home, ".dotfiles");
+    mkdirSync(join(gitDir, "objects"), { recursive: true });
+    mkdirSync(join(gitDir, "refs"), { recursive: true });
+    writeFileSync(join(gitDir, "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(join(gitDir, "config"), "[core]\n\tworktree = ~\n");
+    chmodSync(home, 0o755);
+    assert.equal(seaLauncher(seaBinaryIn(join(home, "bin"))), null);
+  });
+});
+
+test("dotfilesRepoFor keeps its async Promise contract", async () => {
+  const pending = dotfilesRepoFor("/nonexistent/path/aiand");
+  assert.ok(pending instanceof Promise);
+  assert.equal(await pending, null);
 });

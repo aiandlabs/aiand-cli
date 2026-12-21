@@ -1,10 +1,11 @@
 import { lstatSync } from "node:fs";
 import { lstat, readFile, rmdir, unlink } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { getAsset, isSea } from "node:sea";
+import { getAsset } from "node:sea";
 import { CliError } from "../../cli/errors.js";
 import { msg } from "../../cli/i18n.js";
 import { configDir, PRIVATE_FILE_MODE, restrictToOwner, writeFileAtomic } from "../../fsutil.js";
+import { isSeaRuntime } from "../../sea.js";
 import { gitWorkTreeFor } from "../managed-file.js";
 import { PI_KEY_EXPORT_GUARD_PATH } from "./guard.js";
 
@@ -57,14 +58,6 @@ async function sharedDirectoryReason(dir: string): Promise<string | null> {
     const parent = dirname(current);
     if (parent === current) return null;
     current = parent;
-  }
-}
-
-function isSeaRuntime(): boolean {
-  try {
-    return isSea();
-  } catch {
-    return false;
   }
 }
 

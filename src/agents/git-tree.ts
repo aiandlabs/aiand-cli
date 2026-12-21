@@ -1,4 +1,5 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 
 import { agentHome, pathIsInside } from "../fsutil.js";
@@ -10,12 +11,23 @@ import { agentHome, pathIsInside } from "../fsutil.js";
  * instead (or, for yadm and vcsh, in their own directories), and what it tracks is named by its own `core.worktree`, or, when
  * the work tree only ever rides on the command line, implied by an `index`
  * file: a bare repository has none until something is added through an
- * external work tree. Synchronous, so the Codex launcher check (which
- * decides what Codex's config bakes) can use it as well as the key-file guard.
+ * external work tree. Both async (`dotfilesRepoFor`) and sync
+ * (`dotfilesRepoForSync`, for the Codex launcher check) variants are provided.
  */
 
+const MAX_GIT_CONFIG_BYTES = 1024 * 1024;
+
 /** A git directory, by what git itself needs to see: HEAD, objects/ and refs/. */
-function isGitDir(dir: string): boolean {
+async function isGitDir(dir: string): Promise<boolean> {
+  if (!existsSync(join(dir, "HEAD"))) return false;
+  const [objects, refs] = await Promise.all([
+    stat(join(dir, "objects")).catch(() => null),
+    stat(join(dir, "refs")).catch(() => null),
+  ]);
+  return objects?.isDirectory() === true && refs?.isDirectory() === true;
+}
+
+function isGitDirSync(dir: string): boolean {
   if (!existsSync(join(dir, "HEAD"))) return false;
   const isDir = (path: string): boolean => {
     try {
@@ -44,17 +56,32 @@ function coreWorktree(config: string): string | undefined {
   return found;
 }
 
-function resolveWorktree(gitDir: string, config: string): string | null {
+function declaredWorktreePath(gitDir: string, config: string): string | null {
   const declared = coreWorktree(config);
-  let tree: string;
   if (declared !== undefined) {
-    tree = declared.startsWith("~/") ? join(agentHome(), declared.slice(2)) : declared;
-    tree = resolve(gitDir, tree);
-  } else if (existsSync(join(gitDir, "index"))) {
-    tree = agentHome();
-  } else {
-    return null;
+    const expanded =
+      declared === "~"
+        ? agentHome()
+        : declared.startsWith("~/")
+          ? join(agentHome(), declared.slice(2))
+          : declared;
+    return resolve(gitDir, expanded);
   }
+  if (existsSync(join(gitDir, "index"))) {
+    return agentHome();
+  }
+  return null;
+}
+
+async function resolveWorktree(gitDir: string, config: string): Promise<string | null> {
+  const tree = declaredWorktreePath(gitDir, config);
+  if (tree === null) return null;
+  return realpath(tree).catch(() => resolve(tree));
+}
+
+function resolveWorktreeSync(gitDir: string, config: string): string | null {
+  const tree = declaredWorktreePath(gitDir, config);
+  if (tree === null) return null;
   try {
     return realpathSync(tree);
   } catch {
@@ -62,8 +89,32 @@ function resolveWorktree(gitDir: string, config: string): string | null {
   }
 }
 
+/** Read a git config only when it is a regular file within MAX_GIT_CONFIG_BYTES. */
+async function readGitConfig(gitDir: string): Promise<string> {
+  const configPath = join(gitDir, "config");
+  const info = await stat(configPath).catch(() => null);
+  if (!info?.isFile() || info.size > MAX_GIT_CONFIG_BYTES) return "";
+  return readFile(configPath, "utf8").catch(() => "");
+}
+
+function readGitConfigSync(gitDir: string): string {
+  const configPath = join(gitDir, "config");
+  try {
+    const info = statSync(configPath);
+    if (!info.isFile() || info.size > MAX_GIT_CONFIG_BYTES) return "";
+    return readFileSync(configPath, "utf8");
+  } catch {
+    return "";
+  }
+}
+
 /** Directories in `dir` named `*.git` (vcsh keeps one repository per name); none when unreadable. */
-function readNames(dir: string): string[] {
+async function bareReposIn(dir: string): Promise<string[]> {
+  const names = await readdir(dir).catch(() => [] as string[]);
+  return names.filter((name) => name.endsWith(".git")).map((name) => join(dir, name));
+}
+
+function readNamesSync(dir: string): string[] {
   try {
     return readdirSync(dir);
   } catch {
@@ -71,9 +122,27 @@ function readNames(dir: string): string[] {
   }
 }
 
-function bareReposIn(dir: string): string[] {
-  const names = readNames(dir);
-  return names.filter((name) => name.endsWith(".git")).map((name) => join(dir, name));
+function bareReposInSync(dir: string): string[] {
+  return readNamesSync(dir)
+    .filter((name) => name.endsWith(".git"))
+    .map((name) => join(dir, name));
+}
+
+function managerRoots(home: string): {
+  yadm: string[];
+  vcshDirs: string[];
+} {
+  const absolute = (value: string | undefined): string | null =>
+    value && isAbsolute(value) ? value : null;
+  const dataDirs = [join(home, ".local", "share"), absolute(process.env.XDG_DATA_HOME)];
+  const configDirs = [join(home, ".config"), absolute(process.env.XDG_CONFIG_HOME)];
+  const yadm = new Set<string>();
+  const yadmEnv = absolute(process.env.YADM_REPO);
+  if (yadmEnv !== null) yadm.add(yadmEnv);
+  for (const dir of dataDirs) if (dir !== null) yadm.add(join(dir, "yadm", "repo.git"));
+  const vcshDirs: string[] = [];
+  for (const dir of configDirs) if (dir !== null) vcshDirs.push(join(dir, "vcsh", "repo.d"));
+  return { yadm: [...yadm], vcshDirs };
 }
 
 /**
@@ -83,18 +152,20 @@ function bareReposIn(dir: string): string[] {
  * `vcsh/repo.d` in the config dir. Both set `core.worktree` to HOME, so the
  * walk up from a config file never meets a `.git` for them either.
  */
-function managerRepos(home: string): string[] {
-  const absolute = (value: string | undefined): string | null =>
-    value && isAbsolute(value) ? value : null;
-  const dataDirs = [join(home, ".local", "share"), absolute(process.env.XDG_DATA_HOME)];
-  const configDirs = [join(home, ".config"), absolute(process.env.XDG_CONFIG_HOME)];
-  const found = new Set<string>();
-  const yadm = absolute(process.env.YADM_REPO);
-  if (yadm !== null) found.add(yadm);
-  for (const dir of dataDirs) if (dir !== null) found.add(join(dir, "yadm", "repo.git"));
-  for (const dir of configDirs) {
-    if (dir === null) continue;
-    for (const repo of bareReposIn(join(dir, "vcsh", "repo.d"))) found.add(repo);
+async function managerRepos(home: string): Promise<string[]> {
+  const { yadm, vcshDirs } = managerRoots(home);
+  const found = new Set<string>(yadm);
+  for (const dir of vcshDirs) {
+    for (const repo of await bareReposIn(dir)) found.add(repo);
+  }
+  return [...found];
+}
+
+function managerReposSync(home: string): string[] {
+  const { yadm, vcshDirs } = managerRoots(home);
+  const found = new Set<string>(yadm);
+  for (const dir of vcshDirs) {
+    for (const repo of bareReposInSync(dir)) found.add(repo);
   }
   return [...found];
 }
@@ -106,16 +177,30 @@ function managerRepos(home: string): string[] {
  * cloned repository can plant, and git could not be pointed at these
  * repositories without already knowing where they are.
  */
-export function dotfilesRepoFor(real: string): string | null {
+export async function dotfilesRepoFor(real: string): Promise<string | null> {
   const home = agentHome();
-  const candidates = [...readNames(home).map((name) => join(home, name)), ...managerRepos(home)];
+  const inHome = await readdir(home).catch(() => [] as string[]);
+  const candidates = [...inHome.map((name) => join(home, name)), ...(await managerRepos(home))];
   for (const gitDir of candidates) {
-    if (!isGitDir(gitDir)) continue;
-    let config = "";
-    try {
-      config = readFileSync(join(gitDir, "config"), "utf8");
-    } catch {}
-    const tree = resolveWorktree(gitDir, config);
+    if (!(await isGitDir(gitDir))) continue;
+    const config = await readGitConfig(gitDir);
+    const tree = await resolveWorktree(gitDir, config);
+    if (tree !== null && pathIsInside(tree, real)) return gitDir;
+  }
+  return null;
+}
+
+/** Synchronous counterpart of `dotfilesRepoFor` for the Codex launcher check. */
+export function dotfilesRepoForSync(real: string): string | null {
+  const home = agentHome();
+  const candidates = [
+    ...readNamesSync(home).map((name) => join(home, name)),
+    ...managerReposSync(home),
+  ];
+  for (const gitDir of candidates) {
+    if (!isGitDirSync(gitDir)) continue;
+    const config = readGitConfigSync(gitDir);
+    const tree = resolveWorktreeSync(gitDir, config);
     if (tree !== null && pathIsInside(tree, real)) return gitDir;
   }
   return null;

@@ -490,7 +490,7 @@ export async function gitWorkTreeFor(
     if (parent === dir) break;
     dir = parent;
   }
-  const bare = dotfilesRepoFor(real);
+  const bare = await dotfilesRepoFor(real);
   return bare === null ? null : { real, repo: bare };
 }
 

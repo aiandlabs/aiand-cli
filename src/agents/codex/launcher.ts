@@ -1,10 +1,10 @@
 import { existsSync, lstatSync, realpathSync, type Stats, statSync } from "node:fs";
 import { userInfo } from "node:os";
 import { dirname, isAbsolute, resolve, win32 } from "node:path";
-import { isSea } from "node:sea";
 import { fileURLToPath } from "node:url";
+import { isSeaRuntime } from "../../sea.js";
 import { findOnPath } from "../detect.js";
-import { dotfilesRepoFor } from "../git-tree.js";
+import { dotfilesRepoForSync } from "../git-tree.js";
 
 /** Also the ownership marker: --strict-config rejects unknown keys, so no marker key can be added. */
 export const AUTH_COMMAND = "aiand";
@@ -24,15 +24,6 @@ export type AuthLauncherRuntime = {
   sharedTempRoots?: readonly string[];
 };
 
-/** Safe check for Node's Single Executable Application runtime. */
-function isSeaRuntime(): boolean {
-  try {
-    return isSea();
-  } catch {
-    return false;
-  }
-}
-
 /** This install's entry point (`dist/index.js`), when running under plain Node. */
 function defaultAiandEntry(): string {
   if (isSeaRuntime()) return "";
@@ -40,12 +31,24 @@ function defaultAiandEntry(): string {
 }
 
 const WINDOWS_ABS_PATH = /^[a-z]:[\\/]/i;
-const WINDOWS_APPS_PACKAGE_DIR = /(?:^[a-z]:)?\/program files(?: \(x86\))?\/windowsapps\//i;
+const WINDOWS_CONTROL_OR_QUOTE = /[\0-\x1f\x7f"]/;
+const WINDOWS_APPS_PACKAGE_DIR = /^[a-z]:\/program files(?: \(x86\))?\/windowsapps\//i;
+
+function isSafeWindowsRoot(value: string): string | null {
+  const trimmed = value.trim();
+  if (!WINDOWS_ABS_PATH.test(trimmed) || WINDOWS_CONTROL_OR_QUOTE.test(trimmed)) return null;
+  if (trimmed.split(/[\\/]/).includes("..")) return null;
+  const resolved = win32.resolve(trimmed);
+  // Refuse a bare drive root like `C:\`.
+  if (/^[a-z]:\\?$/i.test(resolved)) return null;
+  return resolved;
+}
 
 /** True when `execPath` sits inside a versioned MSIX WindowsApps package directory. */
 function isWindowsAppsPackagePath(execPath: string): boolean {
-  const normalized = execPath.replaceAll("\\", "/");
-  return WINDOWS_APPS_PACKAGE_DIR.test(normalized);
+  if (!WINDOWS_ABS_PATH.test(execPath) || WINDOWS_CONTROL_OR_QUOTE.test(execPath)) return false;
+  const resolved = win32.resolve(execPath).replaceAll("\\", "/");
+  return WINDOWS_APPS_PACKAGE_DIR.test(resolved);
 }
 
 /**
@@ -54,14 +57,14 @@ function isWindowsAppsPackagePath(execPath: string): boolean {
  * `os.userInfo().homedir` reads the process token via `GetUserProfileDirectoryW`.
  */
 function osWindowsLocalAppData(knownLocalAppData?: string): string | null {
-  if (knownLocalAppData && WINDOWS_ABS_PATH.test(knownLocalAppData.trim())) {
-    return knownLocalAppData.trim();
+  if (knownLocalAppData !== undefined) {
+    return isSafeWindowsRoot(knownLocalAppData);
   }
   if (process.platform !== "win32") return null;
   try {
     const home = userInfo().homedir;
     if (home && WINDOWS_ABS_PATH.test(home)) {
-      return win32.join(home, "AppData", "Local");
+      return isSafeWindowsRoot(win32.join(home, "AppData", "Local"));
     }
   } catch {}
   return null;
@@ -105,7 +108,7 @@ function underSharedTemp(path: string, roots: readonly string[]): boolean {
  */
 function isSafePosixPath(normalized: string, sharedTempRoots: readonly string[]): boolean {
   if (underSharedTemp(normalized, sharedTempRoots)) return false;
-  if (dotfilesRepoFor(normalized) !== null) return false;
+  if (dotfilesRepoForSync(normalized) !== null) return false;
   try {
     if ((statSync(normalized).mode & 0o022) !== 0) return false;
   } catch {
@@ -273,13 +276,23 @@ const isNodeEntryLaunch = (command: unknown, args: unknown[]): boolean =>
   args[0].replaceAll("/", "\\").toLowerCase().endsWith("\\dist\\index.js");
 
 /** The arguments after the aiand program, or undefined when this is not aiand. */
-export function authArguments(auth: Record<string, unknown> | undefined): unknown[] | undefined {
+export function authArguments(
+  auth: Record<string, unknown> | undefined,
+  recordedCommand?: string,
+): unknown[] | undefined {
   const args = auth?.args;
   if (!Array.isArray(args)) return undefined;
   const name = programName(auth?.command);
   if (name === AUTH_COMMAND) return args;
-  // Any other name is ours only when it is this very SEA binary (a renamed
-  // standalone prebuilt), never by name alone.
+  // A renamed standalone prebuilt is ours when it is this very SEA binary or
+  // matches the exact absolute auth command `on` recorded in CodexRecord.
   if (name !== null && matchesRunningSeaExecutable(auth?.command)) return args;
+  if (
+    recordedCommand !== undefined &&
+    isAbsoluteCommand(recordedCommand) &&
+    auth?.command === recordedCommand
+  ) {
+    return args;
+  }
   return isNodeEntryLaunch(auth?.command, args) ? args.slice(1) : undefined;
 }

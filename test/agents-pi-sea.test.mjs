@@ -3,9 +3,9 @@
 // in this process (as test/fake-sea.mjs does for subprocesses), so it gets its
 // own file.
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire, syncBuiltinESMExports } from "node:module";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { beforeEach, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { assertMode, catalogModel, enableInput, withTestEnv } from "./helpers.mjs";
@@ -29,6 +29,8 @@ withTestEnv("aiand-pi-sea-test-", (dir) => {
 });
 
 const { piAdapter } = await import("../dist/agents/pi/adapter.js");
+const { handBackSettings } = await import("../dist/agents/pi/ownership.js");
+const { getAddedState, recordAddedState } = await import("../dist/agents/snapshot.js");
 const { CliError } = await import("../dist/cli/errors.js");
 
 const agentDir = () => join(process.env.AIAND_HOME, ".pi", "agent");
@@ -73,4 +75,76 @@ test("on under SEA refuses before any write when the guard cannot be placed", {
   } finally {
     chmodSync(process.env.AIAND_CONFIG_DIR, 0o700);
   }
+});
+
+test("re-on across guard paths records all added paths and off strips every one", async () => {
+  const oldGuard = "/old/npm/dist/agents/pi/guard.js";
+  const userExt = "/opt/user/my-ext.js";
+  const settingsPath = join(agentDir(), "settings.json");
+  writeFileSync(
+    join(agentDir(), "auth.json"),
+    JSON.stringify({ aiand: { type: "api_key", key: "sk-old", managedBy: "aiand" } }),
+  );
+  writeFileSync(
+    join(agentDir(), "models.json"),
+    JSON.stringify({ providers: { aiand: { baseUrl: "https://api.aiand.com/v1" } } }),
+  );
+  writeFileSync(
+    settingsPath,
+    JSON.stringify({ defaultProvider: "aiand", extensions: [userExt, oldGuard] }, null, 2),
+  );
+  await recordAddedState("pi", {
+    addedKeyExportGuard: true,
+    wroteKeyExportGuardPath: oldGuard,
+    wroteBaseUrl: "https://api.aiand.com/v1",
+  });
+  chmodSync(process.env.AIAND_CONFIG_DIR, 0o700);
+  await piAdapter.enable(input());
+  const seaGuard = join(process.env.AIAND_CONFIG_DIR, "pi-guard.mjs");
+  const recorded = await getAddedState("pi");
+  assert.deepEqual(recorded?.wroteKeyExportGuardPaths, [oldGuard, seaGuard]);
+  const afterOn = JSON.parse(readFileSync(settingsPath, "utf8"));
+  assert.deepEqual(afterOn.extensions, [userExt, oldGuard, seaGuard]);
+
+  await piAdapter.disable();
+  const afterOff = JSON.parse(readFileSync(settingsPath, "utf8"));
+  assert.deepEqual(afterOff.extensions, [userExt]);
+});
+
+test("off strips legacy 1.0.0 prebuilt guard.js next to execPath when no path was recorded", () => {
+  const legacyGuard = join(dirname(process.execPath), "guard.js");
+  const userExt = "/opt/user/my-ext.js";
+  const settings = JSON.stringify({ extensions: [userExt, legacyGuard] }, null, 2);
+  const { text } = handBackSettings(settings, { addedKeyExportGuard: true });
+  assert.deepEqual(JSON.parse(text).extensions, [userExt]);
+});
+
+test("re-on from SEA after pre-owned dist guard adds SEA guard and off leaves the user guard", async () => {
+  const userGuard = "/opt/user/dist/agents/pi/guard.js";
+  const settingsPath = join(agentDir(), "settings.json");
+  writeFileSync(
+    join(agentDir(), "auth.json"),
+    JSON.stringify({ aiand: { type: "api_key", key: "sk-old", managedBy: "aiand" } }),
+  );
+  writeFileSync(
+    join(agentDir(), "models.json"),
+    JSON.stringify({ providers: { aiand: { baseUrl: "https://api.aiand.com/v1" } } }),
+  );
+  writeFileSync(
+    settingsPath,
+    JSON.stringify({ defaultProvider: "aiand", extensions: [userGuard] }, null, 2),
+  );
+  await recordAddedState("pi", {
+    addedKeyExportGuard: false,
+    wroteBaseUrl: "https://api.aiand.com/v1",
+  });
+  chmodSync(process.env.AIAND_CONFIG_DIR, 0o700);
+  await piAdapter.enable(input());
+  const seaGuard = join(process.env.AIAND_CONFIG_DIR, "pi-guard.mjs");
+  const recorded = await getAddedState("pi");
+  assert.equal(recorded?.addedKeyExportGuard, true);
+  assert.deepEqual(recorded?.wroteKeyExportGuardPaths, [seaGuard]);
+
+  await piAdapter.disable();
+  assert.deepEqual(JSON.parse(readFileSync(settingsPath, "utf8")).extensions, [userGuard]);
 });

@@ -86,6 +86,9 @@ const isProjectTable = (section: TomlSection): boolean => section.name.startsWit
 type CodexRecord = {
   path?: string;
   codexOwned?: string;
+  // Exact auth command `on` wrote, so `off` (even from another renamed standalone
+  // binary) still recognises the profile it owns.
+  authCommand?: string;
   // Codex writes `[projects."…"]` trust tables into the profile; these were there before `on`.
   userProjects?: string[];
 };
@@ -214,8 +217,11 @@ function leftover(section: TomlSection, keep?: (line: string) => boolean): strin
 type AuthPin = { profile: string | null; origin: string | null };
 
 // Other args could select another credential, so they read as someone else's profile.
-function authPin(keys: Record<string, Record<string, unknown>>): AuthPin | undefined {
-  const args = authArguments(keys[AUTH_TABLE]);
+function authPin(
+  keys: Record<string, Record<string, unknown>>,
+  recordedCommand?: string,
+): AuthPin | undefined {
+  const args = authArguments(keys[AUTH_TABLE], recordedCommand);
   if (args === undefined) return undefined;
   if (!AUTH_ARGS.every((arg, index) => args[index] === arg)) return undefined;
   const pin: AuthPin = { profile: null, origin: null };
@@ -237,22 +243,33 @@ function authPin(keys: Record<string, Record<string, unknown>>): AuthPin | undef
   return at === args.length ? pin : undefined;
 }
 
-const pinnedProfile = (keys: Record<string, Record<string, unknown>>): string | null | undefined =>
-  authPin(keys)?.profile;
+const pinnedProfile = (
+  keys: Record<string, Record<string, unknown>>,
+  recordedCommand?: string,
+): string | null | undefined => authPin(keys, recordedCommand)?.profile;
 
-const markedByUs = (keys: Record<string, Record<string, unknown>>): boolean =>
-  pinnedProfile(keys) !== undefined;
+const markedByUs = (
+  keys: Record<string, Record<string, unknown>>,
+  recordedCommand?: string,
+): boolean => pinnedProfile(keys, recordedCommand) !== undefined;
 
-function routesElsewhere(sections: TomlSection[], keys: Record<string, Record<string, unknown>>) {
-  if (markedByUs(keys)) return false;
+function routesElsewhere(
+  sections: TomlSection[],
+  keys: Record<string, Record<string, unknown>>,
+  recordedCommand?: string,
+) {
+  if (markedByUs(keys, recordedCommand)) return false;
   return (
     keys[""]?.model_provider !== undefined ||
     sections.some((section) => section.name === PROVIDER_TABLE || section.name === AUTH_TABLE)
   );
 }
 
-const routedByUs = (keys: Record<string, Record<string, unknown>>): boolean =>
-  markedByUs(keys) &&
+const routedByUs = (
+  keys: Record<string, Record<string, unknown>>,
+  recordedCommand?: string,
+): boolean =>
+  markedByUs(keys, recordedCommand) &&
   spawnableByCodex(keys[AUTH_TABLE]?.command) &&
   isRoutableBaseUrl(keys[PROVIDER_TABLE]?.base_url);
 
@@ -294,7 +311,8 @@ async function readProfile(
 async function probeDetail(): Promise<ProbeDetail> {
   const { sections } = await readProfile();
   const keys = readKeys(sections);
-  const active = routedByUs(keys);
+  const added = await getAddedState<CodexRecord>(CODEX_ID);
+  const active = routedByUs(keys, added?.authCommand);
   const model = keys[""]?.model;
   return {
     active,
@@ -330,15 +348,20 @@ export async function legacyCodexOrigin(profileName: string): Promise<string | n
 
 async function enableGuard({ force }: { force: boolean }): Promise<void> {
   const path = currentProfilePath();
-  const wired = (await getAddedState<CodexRecord>(CODEX_ID))?.path;
+  const priorRecord = await getAddedState<CodexRecord>(CODEX_ID);
+  const wired = priorRecord?.path;
   // Moving on would replace the snapshot that is the only copy of the profile at the old path.
-  if (wired && wired !== path && markedByUs(readKeys((await readProfile(wired)).sections))) {
+  if (
+    wired &&
+    wired !== path &&
+    markedByUs(readKeys((await readProfile(wired)).sections), priorRecord?.authCommand)
+  ) {
     throw new CliError(`Codex is on at ${wired}.`, {
       hint: "Run aiand codex off first, then aiand codex on.",
     });
   }
   const { sections } = await readProfile();
-  if (force || !routesElsewhere(sections, readKeys(sections))) return;
+  if (force || !routesElsewhere(sections, readKeys(sections), priorRecord?.authCommand)) return;
   throw new CliError(`${path} already routes Codex somewhere ai& does not manage.`, {
     hint: "Take it over with aiand codex on --force (aiand restore codex --force brings it back), or use aiand run-agent codex, which leaves it alone.",
   });
@@ -353,8 +376,9 @@ async function enable(input: EnableInput): Promise<EnableResult> {
   const path = currentProfilePath();
   const { raw, sections } = await readProfile();
   const keys = readKeys(sections);
-  const marked = markedByUs(keys);
-  const prior = marked ? await getAddedState<CodexRecord>(CODEX_ID) : null;
+  const storedRecord = await getAddedState<CodexRecord>(CODEX_ID);
+  const marked = markedByUs(keys, storedRecord?.authCommand);
+  const prior = marked ? storedRecord : null;
   const userProjects = marked
     ? (prior?.userProjects ?? [])
     : sections.filter(isProjectTable).map((section) => section.name);
@@ -383,6 +407,7 @@ async function enable(input: EnableInput): Promise<EnableResult> {
       `${model} publishes no reasoning levels, so ai& refuses a level set in your config.toml.`,
     );
   }
+  const authCommand = launcher?.command ?? AUTH_COMMAND;
   const tables = ownedTables({
     model,
     effort: effortFor(catalogModel, keep ? keys[""]?.model_reasoning_effort : undefined),
@@ -390,7 +415,7 @@ async function enable(input: EnableInput): Promise<EnableResult> {
     baseUrl: input.baseUrl,
     // The active profile is left unpinned, so `aiand config use` and logout carry Codex along.
     auth: {
-      command: launcher?.command ?? AUTH_COMMAND,
+      command: authCommand,
       args: [
         ...(launcher?.lead ?? []),
         ...authArgs(
@@ -427,6 +452,7 @@ async function enable(input: EnableInput): Promise<EnableResult> {
   await recordAddedState(CODEX_ID, {
     path,
     codexOwned: ownedText(foldDottedKeys(splitSections(text))),
+    authCommand,
     userProjects,
   } satisfies CodexRecord);
 
@@ -443,11 +469,11 @@ async function disable(input: DisableInput = {}): Promise<DisableResult> {
   const path = added?.path ?? currentProfilePath();
   const { sections } = await readProfile(path);
   const keys = readKeys(sections);
-  if (!markedByUs(keys)) {
+  if (!markedByUs(keys, added?.authCommand)) {
     await clearAddedState(CODEX_ID);
     return { stripped: false };
   }
-  const pinned = pinnedProfile(keys);
+  const pinned = pinnedProfile(keys, added?.authCommand);
   if (input.loggingOut && pinned && pinned !== input.loggingOut) return { stripped: false };
   const notes: string[] = [];
   const recorded = added?.codexOwned === undefined ? null : new Set(added.codexOwned.split("\n"));
