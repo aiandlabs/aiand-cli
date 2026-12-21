@@ -1,5 +1,5 @@
 import { STATUS_CODES } from "node:http";
-import { safeLine, TerminalSanitizer } from "../cli/output.js";
+import { safeLine, sanitizeForTerminal, TerminalSanitizer } from "../cli/output.js";
 import { redactSecrets } from "../cli/redact.js";
 
 /** Native clients use the delay in seconds. Do not echo arbitrary header text. */
@@ -122,6 +122,8 @@ type ResponseEvent = EventError & {
   type?: string;
   delta?: string;
   item_id?: string;
+  item?: unknown;
+  arguments?: unknown;
   output_index?: number;
   content_index?: number;
   summary_index?: number;
@@ -129,18 +131,53 @@ type ResponseEvent = EventError & {
   response?: { error?: EventError; incomplete_details?: { reason?: string } };
 };
 
-// Only the deltas Sakana displays go through the terminal sanitizer.
-// Completed items and tool arguments are replayed verbatim on later turns.
+const MAX_ITEM_CHANNELS = 64;
+
+function escapeLineSeparators(text: string): string {
+  // TerminalSanitizer maps U+2028/U+2029 to a literal LF, which is illegal
+  // inside a JSON string. Escape them as JSON sequences first so valid
+  // tool-call arguments keep parsing while raw ESC/ANSI/C0/C1/bidi go.
+  return text.replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
+}
+
+function sanitizeJsonString(text: string): string {
+  const sanitizer = new TerminalSanitizer();
+  const safe = escapeLineSeparators(text);
+  return sanitizer.push(safe) + sanitizer.flush();
+}
+
+// Keep terminal sanitizer state per channel so escape sequences split across
+// SSE chunks are stripped whole without corrupting sibling items.
 class DisplayChannel {
   private readonly sanitizer = new TerminalSanitizer();
+  private readonly jsonSafe: boolean;
   private source: ResponseEvent = {};
+
+  constructor(jsonSafe = false) {
+    this.jsonSafe = jsonSafe;
+  }
 
   render(event: ResponseEvent, line: string): string {
     if (typeof event.delta !== "string") return line;
+    this.record(event);
+    const delta = this.pushDelta(event.delta);
+    return delta === event.delta ? line : `data: ${JSON.stringify({ ...event, delta })}`;
+  }
+
+  record(event: ResponseEvent): void {
     const { type, item_id, output_index, content_index, summary_index } = event;
     this.source = { type, item_id, output_index, content_index, summary_index };
-    const delta = this.sanitizer.push(event.delta);
-    return delta === event.delta ? line : `data: ${JSON.stringify({ ...event, delta })}`;
+  }
+
+  pushDelta(delta: string): string {
+    return this.sanitizer.push(this.jsonSafe ? escapeLineSeparators(delta) : delta);
+  }
+
+  matches(itemId?: string, outputIndex?: number): boolean {
+    return (
+      (itemId !== undefined && this.source.item_id === itemId) ||
+      (outputIndex !== undefined && this.source.output_index === outputIndex)
+    );
   }
 
   // A trailing CR can still be the first half of CRLF. Emit pending text
@@ -151,16 +188,99 @@ class DisplayChannel {
   }
 }
 
+function sanitizeValue(value: unknown, jsonFields = false): { value: unknown; changed: boolean } {
+  if (typeof value === "string") {
+    const next = jsonFields ? sanitizeJsonString(value) : sanitizeForTerminal(value);
+    return { value: next, changed: next !== value };
+  }
+  if (Array.isArray(value)) {
+    let changed = false;
+    const out = value.map((entry) => {
+      const result = sanitizeValue(entry);
+      if (result.changed) changed = true;
+      return result.value;
+    });
+    return { value: changed ? out : value, changed };
+  }
+  if (typeof value === "object" && value !== null) {
+    const record = value as Record<string, unknown>;
+    const isFunctionCall = record.type === "function_call";
+    let changed = false;
+    const out: Record<string, unknown> = Object.create(null);
+    for (const key of Object.keys(record)) {
+      const safeKey = sanitizeForTerminal(key);
+      const isArgs = key === "arguments" && (isFunctionCall || jsonFields);
+      const entry = sanitizeValue(record[key], isArgs);
+      if (safeKey !== key || entry.changed) changed = true;
+      out[safeKey] = entry.value;
+    }
+    return { value: changed ? out : value, changed };
+  }
+  return { value, changed: false };
+}
+
+function sanitizeEvent(event: ResponseEvent, line: string, channel?: DisplayChannel): string {
+  const isArgsDone = event.type === "response.function_call_arguments.done";
+  const record = event as Record<string, unknown>;
+  let changed = false;
+  const out: Record<string, unknown> = Object.create(null);
+  for (const key of Object.keys(record)) {
+    const safeKey = sanitizeForTerminal(key);
+    let value: unknown;
+    if (channel && key === "delta" && typeof record.delta === "string") {
+      value = channel.pushDelta(record.delta);
+      if (value !== record.delta) changed = true;
+    } else {
+      const isArgs = key === "arguments" && isArgsDone;
+      const entry = sanitizeValue(record[key], isArgs);
+      if (entry.changed) changed = true;
+      value = entry.value;
+    }
+    if (safeKey !== key) changed = true;
+    out[safeKey] = value;
+  }
+  if (channel) channel.record(out as ResponseEvent);
+  return changed ? `data: ${JSON.stringify(out)}` : line;
+}
+
+function itemChannelKey(event: ResponseEvent): string {
+  return JSON.stringify([
+    event.type ?? "",
+    event.item_id ?? "",
+    event.output_index ?? "",
+    event.content_index ?? "",
+    event.summary_index ?? "",
+  ]);
+}
+
 function agentLine(
   line: string,
   text: DisplayChannel,
   reasoning: DisplayChannel,
+  items: Map<string, DisplayChannel>,
   keys: readonly string[],
 ): string {
+  const flushAll = (): string => {
+    let prefix = text.flush() + reasoning.flush();
+    for (const channel of items.values()) prefix += channel.flush();
+    items.clear();
+    return prefix;
+  };
+  const flushItem = (itemId?: string, outputIndex?: number): string => {
+    const safeId = itemId !== undefined ? sanitizeForTerminal(itemId) : undefined;
+    let prefix = "";
+    for (const [key, channel] of items) {
+      if (channel.matches(safeId, outputIndex)) {
+        prefix += channel.flush();
+        items.delete(key);
+      }
+    }
+    return prefix;
+  };
   const trimmed = line.trimStart();
   if (!trimmed.startsWith("data:")) return safeLine(line);
   const data = trimmed.slice(5).trim();
-  if (data === "[DONE]") return text.flush() + reasoning.flush() + line;
+  if (data === "[DONE]") return flushAll() + line;
   if (!data.startsWith("{")) return safeLine(line);
   let event: ResponseEvent;
   try {
@@ -179,13 +299,55 @@ function agentLine(
     case "response.reasoning_summary_text.delta":
       return reasoning.render(event, line);
     case "response.completed":
-      return text.flush() + reasoning.flush() + line;
+      return flushAll() + sanitizeEvent(event, line);
     case "response.incomplete":
     case "response.failed":
     case "error":
-      return text.flush() + reasoning.flush() + failureLine(event, keys);
-    default:
-      return line;
+      return flushAll() + failureLine(event, keys);
+    default: {
+      if (
+        typeof event.type === "string" &&
+        event.type.endsWith(".delta") &&
+        typeof event.delta === "string"
+      ) {
+        const key = itemChannelKey(event);
+        let channel = items.get(key);
+        let prefix = "";
+        if (!channel) {
+          if (items.size >= MAX_ITEM_CHANNELS) {
+            const oldest = items.keys().next().value;
+            if (oldest !== undefined) {
+              prefix = items.get(oldest)?.flush() ?? "";
+              items.delete(oldest);
+            }
+          }
+          channel = new DisplayChannel(event.type === "response.function_call_arguments.delta");
+          items.set(key, channel);
+        }
+        return prefix + sanitizeEvent(event, line, channel);
+      }
+      let prefix = "";
+      if (
+        event.type === "response.output_item.done" ||
+        event.type === "response.function_call_arguments.done"
+      ) {
+        const item =
+          typeof event.item === "object" && event.item !== null
+            ? (event.item as Record<string, unknown>)
+            : undefined;
+        const itemId =
+          typeof event.item_id === "string"
+            ? event.item_id
+            : typeof item?.id === "string"
+              ? item.id
+              : undefined;
+        const outputIndex = typeof event.output_index === "number" ? event.output_index : undefined;
+        if (itemId !== undefined || outputIndex !== undefined) {
+          prefix = flushItem(itemId, outputIndex);
+        }
+      }
+      return prefix + sanitizeEvent(event, line);
+    }
   }
 }
 
@@ -213,13 +375,16 @@ function failureLine(event: ResponseEvent, keys: readonly string[]): string {
 
 // Forward complete lines immediately, buffering at most one unfinished line.
 export function agentStream(body: ReadableStream<Uint8Array>, keys: readonly string[] = []) {
-  // A formatting sequence can span events. Keep the two display channels
-  // independent and preserve the original event framing.
+  // A formatting sequence can span events. Keep display and per-item delta
+  // channels independent and preserve the original event framing.
   const text = new DisplayChannel();
   const reasoning = new DisplayChannel();
+  const items = new Map<string, DisplayChannel>();
   function render(line: string): string {
-    if (line.endsWith("\r")) return `${agentLine(line.slice(0, -1), text, reasoning, keys)}\r`;
-    return agentLine(line, text, reasoning, keys);
+    if (line.endsWith("\r")) {
+      return `${agentLine(line.slice(0, -1), text, reasoning, items, keys)}\r`;
+    }
+    return agentLine(line, text, reasoning, items, keys);
   }
   let pending = "";
   const lines = new TransformStream<string, string>({
@@ -232,7 +397,9 @@ export function agentStream(body: ReadableStream<Uint8Array>, keys: readonly str
     },
     flush(controller) {
       if (pending) controller.enqueue(render(pending));
-      const tail = text.flush() + reasoning.flush();
+      let tail = text.flush() + reasoning.flush();
+      for (const channel of items.values()) tail += channel.flush();
+      items.clear();
       if (tail) controller.enqueue(pending ? `\n\n${tail}` : tail);
     },
   });

@@ -41,14 +41,23 @@ function coreWorktree(config: string): string | undefined {
   return found;
 }
 
-async function resolveWorktree(gitDir: string, config: string): Promise<string | null> {
+async function resolveWorktree(
+  gitDir: string,
+  config: string,
+  home: string,
+): Promise<string | null> {
   const declared = coreWorktree(config);
   let tree: string;
   if (declared !== undefined) {
-    tree = declared.startsWith("~/") ? join(agentHome(), declared.slice(2)) : declared;
+    tree =
+      declared === "~"
+        ? home
+        : declared.startsWith("~/")
+          ? join(home, declared.slice(2))
+          : declared;
     tree = resolve(gitDir, tree);
   } else if (existsSync(join(gitDir, "index"))) {
-    tree = agentHome();
+    tree = home;
   } else {
     return null;
   }
@@ -91,14 +100,13 @@ async function managerRepos(home: string): Promise<string[]> {
  * cloned repository can plant, and git could not be pointed at these
  * repositories without already knowing where they are.
  */
-export async function dotfilesRepoFor(real: string): Promise<string | null> {
-  const home = agentHome();
+export async function dotfilesRepoFor(real: string, home = agentHome()): Promise<string | null> {
   const inHome = await readdir(home).catch(() => [] as string[]);
   const candidates = [...inHome.map((name) => join(home, name)), ...(await managerRepos(home))];
   for (const gitDir of candidates) {
     if (!(await isGitDir(gitDir))) continue;
     const config = await readFile(join(gitDir, "config"), "utf8").catch(() => "");
-    const tree = await resolveWorktree(gitDir, config);
+    const tree = await resolveWorktree(gitDir, config, home);
     if (tree !== null && pathIsInside(tree, real)) return gitDir;
   }
   return null;

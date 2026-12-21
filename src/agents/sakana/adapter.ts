@@ -113,6 +113,32 @@ function sessionMode(args: string[]): "interactive" | "headless" {
   );
 }
 
+// Critical OS and runtime environment variables that a crafted providers.json
+// must never strip from the Sakana process environment.
+const PROTECTED_ENV = new Set([
+  "PATH",
+  "HOME",
+  "USERPROFILE",
+  "SYSTEMROOT",
+  "TMPDIR",
+  "TMP",
+  "TEMP",
+  "SHELL",
+  "USER",
+  "LOGNAME",
+  "COMSPEC",
+  "PATHEXT",
+  "WINDIR",
+  "APPDATA",
+  "LOCALAPPDATA",
+  "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
+  "XDG_CACHE_HOME",
+  "XDG_STATE_HOME",
+  "LANG",
+  "LC_ALL",
+]);
+
 // Sakana normally hides the API-key variables of *all* configured providers
 // from tools. Preserve that protection when replacing the provider file.
 async function providerKeys(home: string): Promise<string[]> {
@@ -122,7 +148,7 @@ async function providerKeys(home: string): Promise<string[]> {
   if (!Array.isArray(providers)) return [];
   return providers.flatMap((entry) => {
     const name = asObject(asObject(entry)?.env_keys)?.api_key;
-    return typeof name === "string" ? [name] : [];
+    return typeof name === "string" && !PROTECTED_ENV.has(name.toUpperCase()) ? [name] : [];
   });
 }
 

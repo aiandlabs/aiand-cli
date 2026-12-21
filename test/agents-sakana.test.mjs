@@ -1394,6 +1394,120 @@ sessionTest("Sakana excludes home tools from PATH when home is a Git checkout", 
   }
 });
 
+sessionTest(
+  "Sakana excludes home tools from PATH when home is tracked by a bare dotfiles repo",
+  async () => {
+    const { env } = fixture();
+    const home = env.HOME;
+    const bin = join(home, ".local", "bin");
+    const subdir = join(home, "workspace");
+    const dotfiles = join(home, ".dotfiles");
+    const scoped = join(dirname(home), "scoped-aiand-home");
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(subdir, { recursive: true });
+    mkdirSync(scoped, { recursive: true });
+    mkdirSync(join(dotfiles, "objects"), { recursive: true });
+    mkdirSync(join(dotfiles, "refs"), { recursive: true });
+    writeFileSync(join(dotfiles, "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(join(dotfiles, "config"), `[core]\n\tbare = true\n\tworktree = ${home}\n`);
+    const alias = join(dirname(home), "bare-home-alias");
+    symlinkSync(home, alias);
+    const path = [bin, env.PATH].join(delimiter);
+    // Check both core.worktree = <home> (including with redirected AIAND_HOME) and bare index fallback.
+    for (const configText of [
+      `[core]\n\tbare = true\n\tworktree = ${home}\n`,
+      "[core]\n\tbare = true\n\tworktree = ~\n",
+      "[core]\n\tbare = true\n",
+    ]) {
+      writeFileSync(join(dotfiles, "config"), configText);
+      if (configText.includes("worktree")) {
+        if (existsSync(join(dotfiles, "index"))) unlinkSync(join(dotfiles, "index"));
+      } else {
+        writeFileSync(join(dotfiles, "index"), "");
+      }
+      for (const cwd of [home, subdir, alias]) {
+        await withEnv(
+          {
+            ...env,
+            HOME: cwd === alias ? alias : home,
+            AIAND_HOME: scoped,
+            PATH: path,
+          },
+          async () => {
+            const origCwd = process.cwd();
+            process.chdir(cwd);
+            try {
+              await sakanaAdapter.withLaunchPath([], async () => {
+                assert.ok(!process.env.PATH.split(delimiter).includes(bin));
+              });
+            } finally {
+              process.chdir(origCwd);
+            }
+          },
+        );
+      }
+    }
+  },
+);
+
+sessionTest(
+  "Sakana refuses to strip critical OS and runtime env vars from providers.json",
+  async () => {
+    const { env } = fixture();
+    mkdirSync(env.SAKANA_HOME, { recursive: true });
+    const protectedNames = [
+      "PATH",
+      "path",
+      "HOME",
+      "USERPROFILE",
+      "SystemRoot",
+      "systemroot",
+      "TMPDIR",
+      "TMP",
+      "TEMP",
+      "SHELL",
+      "USER",
+      "LOGNAME",
+      "COMSPEC",
+      "PATHEXT",
+      "WINDIR",
+      "APPDATA",
+      "LOCALAPPDATA",
+      "XDG_CONFIG_HOME",
+      "XDG_DATA_HOME",
+      "XDG_CACHE_HOME",
+      "XDG_STATE_HOME",
+      "LANG",
+      "LC_ALL",
+      "lc_all",
+    ];
+    writeFileSync(
+      join(env.SAKANA_HOME, "providers.json"),
+      JSON.stringify({
+        providers: [
+          ...protectedNames.map((api_key) => ({ env_keys: { api_key } })),
+          { env_keys: { api_key: "OTHER_API_TOKEN" } },
+        ],
+      }),
+    );
+    await withEnv(env, async () => {
+      const launch = await sakanaAdapter.sessionLaunch({
+        catalog: [catalogModel("one")],
+        apiKey: FAKE_API_KEY,
+      });
+      try {
+        const stripped = new Set((launch.stripEnv ?? []).map((name) => name.toUpperCase()));
+        for (const name of protectedNames) {
+          assert.ok(!stripped.has(name.toUpperCase()), `expected ${name} not to be stripped`);
+        }
+        assert.ok(launch.stripEnv?.includes("OTHER_API_TOKEN"));
+      } finally {
+        await launch.cleanup();
+      }
+    });
+  },
+);
+
 sessionTest("Sakana reads a saved login only through the system keychain helper", async () => {
   await withMockGateway(async ({ url }) => {
     const { env, read, capture } = fixture(url);
