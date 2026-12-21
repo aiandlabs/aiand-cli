@@ -352,32 +352,44 @@ export async function joinSharedOverlay(
     dir,
     leave: async () => {
       removeJoinedHere(canonDir);
-      // Refuse a deleted config dir or a symlinked/missing/foreign locks dir so
-      // leave() never follows a swapped symlink or recreates a deleted config dir.
       const uid = process.getuid?.();
-      const cfgInfo = await stat(cfg).catch(() => null);
-      if (!cfgInfo?.isDirectory() || (uid !== undefined && cfgInfo.uid !== uid)) return;
-      const locksInfo = await lstat(locksDir).catch(() => null);
-      if (!locksInfo?.isDirectory() || (uid !== undefined && locksInfo.uid !== uid)) return;
-      // Only this user's own aiand runs can hold the lock. A leave that still
-      // misses it leaves the dir to a later sweep: this holder's pid is dead by then.
-      await withFileLock(
-        lockPath,
-        async () => {
-          // A marker that no longer reads, or lists no other signed live
-          // launch, keeps nothing: this launch put a key here, so it goes.
-          const rest = holdersBesidesSelf((await readMarker(dir))?.holders ?? []);
-          if (rest.length > 0) {
-            await writeSharedMarker(dir, rest);
-            return;
-          }
-          // Only a real dir of this user's is removed: never a link put in its place.
-          const info = await lstat(dir).catch(() => null);
-          if (!info?.isDirectory() || (uid !== undefined && info.uid !== uid)) return;
-          await rm(dir, { recursive: true, force: true });
-        },
-        { acquireTimeoutMs: SHARED_LOCK_TIMEOUT_MS },
-      ).catch(() => {});
+      const owned = (s: { uid: number } | null) =>
+        s !== null && (uid === undefined || s.uid === uid);
+      const release = async () => {
+        const rest = holdersBesidesSelf((await readMarker(dir))?.holders ?? []);
+        if (rest.length > 0) await writeSharedMarker(dir, rest);
+        else await removeOwnedOverlayDir(dir);
+      };
+      // Never follow a swapped symlink or recreate a deleted config dir, yet still drop the key.
+      const [cfgLink, cfgInfo, locksInfo] = await Promise.all([
+        lstat(cfg).catch(() => null),
+        stat(cfg).catch(() => null),
+        lstat(locksDir).catch(() => null),
+      ]);
+      const canLock =
+        owned(cfgLink) &&
+        cfgInfo?.isDirectory() &&
+        owned(cfgInfo) &&
+        locksInfo?.isDirectory() &&
+        owned(locksInfo);
+      if (!canLock) {
+        await release().catch(() => {});
+        return;
+      }
+      let locked = false;
+      try {
+        await withFileLock(
+          lockPath,
+          async () => {
+            locked = true;
+            await release();
+          },
+          { acquireTimeoutMs: SHARED_LOCK_TIMEOUT_MS },
+        );
+      } catch (error) {
+        if (!locked && (error as NodeJS.ErrnoException).code !== FILE_LOCK_TIMEOUT)
+          await release().catch(() => {});
+      }
     },
   };
 }

@@ -647,13 +647,19 @@ describe("claude --settings overlay on resume", () => {
   });
 
   // #280
-  test("leave() does not follow a symlinked locks dir or recreate a deleted config dir", {
+  test("leave() avoids symlinked/deleted/read-only locks while still removing the overlay and key", {
     skip: !POSIX,
   }, async () => {
     const cfg = mkdtempSync(join(process.env.AIAND_HOME, "cfg-leave-sym-"));
     const foreignLocks = mkdtempSync(join(process.env.AIAND_HOME, "foreign-locks-"));
     let overlayDir;
+    let secondDir;
+    let roDir;
+    let sharedDir;
+    const cfgRo = mkdtempSync(join(process.env.AIAND_HOME, "cfg-leave-ro-"));
+    const cfgShared = join(process.env.AIAND_HOME, "cfg-leave-shared");
     try {
+      // 1. Symlinked cfg/locks: foreign file untouched AND overlay removed.
       let session;
       await withEnv({ AIAND_CONFIG_DIR: cfg }, async () => {
         session = await launch();
@@ -667,22 +673,62 @@ describe("claude --settings overlay on resume", () => {
 
       await session.cleanup();
       assert.equal(existsSync(victim), true, "foreign lock file was not unlinked through symlink");
+      assert.equal(existsSync(overlayDir), false, "overlay and key were removed on leave");
 
-      // Deleting cfg before leave() must not recreate cfg/locks.
+      // 2. Deleted cfg before leave(): cfg is NOT recreated AND overlay IS removed.
       const cfgGone = join(process.env.AIAND_HOME, "cfg-leave-gone");
       let second;
       await withEnv({ AIAND_CONFIG_DIR: cfgGone }, async () => {
         second = await launch();
       });
-      const secondDir = dirname(second.args[1]);
+      secondDir = dirname(second.args[1]);
       rmSync(cfgGone, { recursive: true, force: true });
       await second.cleanup();
       assert.equal(existsSync(cfgGone), false, "deleted config dir was not recreated");
       assert.equal(existsSync(join(cfgGone, "locks")), false);
-      rmSync(secondDir, { recursive: true, force: true });
+      assert.equal(existsSync(secondDir), false, "overlay and key were removed when cfg was gone");
+
+      // 3. Read-only cfg/locks (0o500): overlay IS removed instead of leaked.
+      if (process.getuid?.() !== 0) {
+        let roSession;
+        await withEnv({ AIAND_CONFIG_DIR: cfgRo }, async () => {
+          roSession = await launch();
+        });
+        roDir = dirname(roSession.args[1]);
+        chmodSync(join(cfgRo, "locks"), 0o500);
+        try {
+          await roSession.cleanup();
+          assert.equal(existsSync(roDir), false, "overlay removed despite read-only locks dir");
+        } finally {
+          chmodSync(join(cfgRo, "locks"), 0o700);
+        }
+      }
+
+      // 4. Two live sessions sharing dir, cfg deleted before first leaves:
+      // first shrinks marker keeping dir alive for second; second removes dir.
+      let firstShared;
+      let secondShared;
+      await withEnv({ AIAND_CONFIG_DIR: cfgShared }, async () => {
+        firstShared = await launch();
+        secondShared = await launch();
+      });
+      sharedDir = dirname(firstShared.args[1]);
+      assert.equal(dirname(secondShared.args[1]), sharedDir);
+      assert.equal(markerOf(sharedDir).holders.length, 2);
+      rmSync(cfgShared, { recursive: true, force: true });
+      await firstShared.cleanup();
+      assert.equal(existsSync(cfgShared), false, "deleted config dir was not recreated");
+      assert.equal(existsSync(sharedDir), true, "overlay stays alive for second holder");
+      assert.equal(markerOf(sharedDir).holders.length, 1);
+      await secondShared.cleanup();
+      assert.equal(existsSync(sharedDir), false, "second holder removes overlay");
     } finally {
-      if (overlayDir) rmSync(overlayDir, { recursive: true, force: true });
+      for (const d of [overlayDir, secondDir, roDir, sharedDir]) {
+        if (d) rmSync(d, { recursive: true, force: true });
+      }
       rmSync(cfg, { recursive: true, force: true });
+      rmSync(cfgRo, { recursive: true, force: true });
+      rmSync(cfgShared, { recursive: true, force: true });
       rmSync(foreignLocks, { recursive: true, force: true });
     }
   });
