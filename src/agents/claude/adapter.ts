@@ -1,6 +1,6 @@
 import { watch } from "node:fs";
-import { chmod, mkdir, realpath, rm, stat, unlink, writeFile } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { chmod, mkdir, realpath, stat, unlink } from "node:fs/promises";
+import { basename, dirname } from "node:path";
 import { CliError } from "../../cli/errors.js";
 import { printNotes } from "../../cli/output.js";
 import { writeFileAtomic } from "../../config.js";
@@ -15,7 +15,6 @@ import {
   readTextIfExists,
   writeKeyFile,
 } from "../managed-file.js";
-import { makeOverlayDir } from "../overlays.js";
 import {
   clearAddedState,
   fileCreatedByUs,
@@ -86,6 +85,7 @@ import {
   TOKEN_KEY,
   WEBFETCH_PREFLIGHT_KEY,
 } from "./settings.js";
+import { settingsOverlay } from "./settings-overlay.js";
 
 const CLAUDE_BIN = "claude";
 
@@ -579,24 +579,21 @@ export const claudeAdapter: AgentAdapter = {
     } catch {
       userEnv = undefined;
     }
-    const dir = await makeOverlayDir("aiand-claude-");
-    const file = join(dir, "settings.json");
-    try {
-      const settings = buildClaudeSettings({
-        apiKey: input.apiKey,
-        baseUrl: claudeBaseUrl(input.baseUrl),
-        main,
-        fast: fastModel(input.catalog, main, { chosen, fast: input.fastModel ?? sticky.fast }),
-        startup,
-        catalog: input.catalog,
-        settingsPath: file,
-        keepTraffic: userEnv?.[NONESSENTIAL_TRAFFIC_KEY] === "",
-      });
-      await writeFile(file, JSON.stringify(settings), { mode: PRIVATE_FILE_MODE, flag: "wx" });
-    } catch (error) {
-      await rm(dir, { recursive: true, force: true });
-      throw error;
-    }
+    const fast = fastModel(input.catalog, main, { chosen, fast: input.fastModel ?? sticky.fast });
+    const settingsText = (settingsPath: string): string =>
+      JSON.stringify(
+        buildClaudeSettings({
+          apiKey: input.apiKey,
+          baseUrl: claudeBaseUrl(input.baseUrl),
+          main,
+          fast,
+          startup,
+          catalog: input.catalog,
+          settingsPath,
+          keepTraffic: userEnv?.[NONESSENTIAL_TRAFFIC_KEY] === "",
+        }),
+      );
+    const { file, leave } = await settingsOverlay(settingsText);
     const user: UserDefault | null = await readTextIfExists(userPath)
       .then((raw) => launchDefault(parseSettings(userPath, raw), input.catalog))
       .catch(() => null);
@@ -630,7 +627,7 @@ export const claudeAdapter: AgentAdapter = {
       args: ["--settings", file],
       cleanup: async () => {
         watcher?.close();
-        await rm(dir, { recursive: true, force: true });
+        await leave();
         await putBack();
         // Claude Code owns the terminal until it exits. Both ids can carry
         // bytes the user did not type (a catalog id from the server, a model
