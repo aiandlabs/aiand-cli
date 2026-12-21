@@ -215,12 +215,14 @@ describe("the --version probe", { skip: !posix }, () => {
 
     const root = join(box.dir, "version-cache-logout");
     const home = join(root, "home");
-    const cfg = join(root, "cfg");
+    const cfg = join(home, "cfg");
     const bin = join(root, "bin");
     mkdirSync(home, { recursive: true });
     plantStub(bin, "opencode", 'echo "opencode v2.3.0"');
 
     const env = cliEnv({
+      HOME: home,
+      USERPROFILE: home,
       AIAND_HOME: home,
       AIAND_CONFIG_DIR: cfg,
       AIAND_API_KEY: undefined,
