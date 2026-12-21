@@ -17,6 +17,7 @@ withTestEnv("aiand-factory-sec-overlay-holder-", (dir) => {
 });
 
 const { claudeAdapter } = await import("../dist/agents/claude/adapter.js");
+const { sweepOverlays } = await import("../dist/agents/overlays.js");
 
 const MAIN = "meta/muse-spark-open";
 /** A launch whose cleanup runs once, and runs anyway if the test fails before it. */
@@ -107,4 +108,20 @@ test("a launch joining an overlay drops a holder added by hand", async (t) => {
   assert.equal(existsSync(dir), true, "the second launch still holds it");
   await second.cleanup();
   assert.equal(existsSync(dir), false);
+});
+
+test("a holder added to the marker by hand does not keep a crashed overlay during sweepOverlays", async (t) => {
+  const session = await launch(t);
+  const dir = dirname(session.args[1]);
+  t.after(() => cleanUp(dir));
+  const markerPath = join(dir, ".aiand-overlay");
+  const fake = { pid: await liveStranger(t), since: Date.now(), id: "added-by-hand" };
+  writeFileSync(
+    markerPath,
+    JSON.stringify({ pid: fake.pid, createdAt: fake.since, holders: [fake] }),
+  );
+
+  const swept = await sweepOverlays();
+  assert.ok(swept.removed.includes(dir), JSON.stringify(swept));
+  assert.equal(existsSync(dir), false, "unsigned hand-added holder did not block sweep");
 });

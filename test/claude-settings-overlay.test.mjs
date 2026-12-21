@@ -317,14 +317,32 @@ describe("claude --settings overlay on resume", () => {
     assert.equal(existsSync(dir), true);
     assert.equal(swept.removed.includes(dir), false);
 
-    // Held by another live process: in use.
-    const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], {
-      stdio: "ignore",
-    });
+    // Held by another live aiand process: in use.
+    const child = spawn(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        [
+          'import { joinSharedOverlay } from "./dist/agents/overlays.js";',
+          'const joined = await joinSharedOverlay("claude-sweeptest", Buffer.alloc(32, 7), async () => {});',
+          "if (!joined) process.exit(2);",
+          'console.log("JOINED");',
+          "setTimeout(() => {}, 60000);",
+        ].join("\n"),
+      ],
+      { stdio: ["ignore", "pipe", "pipe"], env: process.env },
+    );
     try {
-      const marker = markerOf(dir);
-      marker.holders = [{ pid: child.pid, since: Date.now(), id: "live" }];
-      writeFileSync(join(dir, ".aiand-overlay"), JSON.stringify(marker));
+      await new Promise((resolve, reject) => {
+        let out = "";
+        child.stdout.on("data", (chunk) => {
+          out += chunk.toString();
+          if (out.includes("JOINED")) resolve();
+        });
+        child.once("exit", (code) => reject(new Error(`child exited early: ${code}`)));
+      });
+      await joined.leave();
       swept = await sweepOverlays();
       assert.deepEqual(
         swept.inUse.filter((d) => d === dir),

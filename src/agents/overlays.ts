@@ -37,9 +37,11 @@ const SHARED_LOCK_TIMEOUT_MS = 10_000;
 /**
  * One live launch using a shared overlay; `id` tells two launches of one
  * process apart. `tag` proves the entry was written by a launch that holds the
- * overlay's secret, so an entry added by hand keeps nothing alive.
+ * overlay's secret, and `sweepTag` proves it was written by this user's aiand
+ * (keyed from the private config dir and bound to the overlay name), so an
+ * entry added by hand keeps nothing alive on leave or sweep.
  */
-type OverlayHolder = { pid: number; since: number; id: string; tag?: string };
+type OverlayHolder = { pid: number; since: number; id: string; tag?: string; sweepTag?: string };
 
 /**
  * `pid` and `createdAt` are the launch that made a private overlay. A shared
@@ -90,7 +92,8 @@ async function readMarker(dir: string): Promise<OverlayMarker | null> {
             typeof holder?.pid === "number" &&
             typeof holder.since === "number" &&
             typeof holder.id === "string" &&
-            (holder.tag === undefined || typeof holder.tag === "string"),
+            (holder.tag === undefined || typeof holder.tag === "string") &&
+            (holder.sweepTag === undefined || typeof holder.sweepTag === "string"),
         );
       if (!valid) return null;
       marker.holders = parsed.holders as OverlayHolder[];
@@ -102,7 +105,7 @@ async function readMarker(dir: string): Promise<OverlayMarker | null> {
 }
 
 const isLive = (holder: OverlayHolder, now: number): boolean =>
-  holderAlive(holder.pid) && now - holder.since < ABANDONED_MS;
+  Number.isFinite(holder.since) && holderAlive(holder.pid) && now - holder.since < ABANDONED_MS;
 
 const holderTag = (secret: Buffer, holder: OverlayHolder): string =>
   createHmac("sha256", secret)
@@ -114,6 +117,56 @@ function isSigned(secret: Buffer, holder: OverlayHolder): boolean {
   if (typeof holder.tag !== "string") return false;
   const want = Buffer.from(holderTag(secret, holder), "hex");
   const got = Buffer.from(holder.tag, "hex");
+  return got.length === want.length && timingSafeEqual(got, want);
+}
+
+const SWEEP_KEY_BYTES = 32;
+const sweepKeyPath = (): string => join(configDir(), "locks", "overlay-key");
+
+async function readSweepKey(): Promise<Buffer | null> {
+  const path = sweepKeyPath();
+  const uid = process.getuid?.();
+  try {
+    const info = await lstat(path);
+    if (!info.isFile() || (uid !== undefined && (info.uid !== uid || (info.mode & 0o077) !== 0))) {
+      return null;
+    }
+    const raw = await readFile(path);
+    return raw.length >= SWEEP_KEY_BYTES ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+async function ensureSweepKey(): Promise<Buffer> {
+  const existing = await readSweepKey();
+  if (existing) return existing;
+  const locksDir = join(configDir(), "locks");
+  await mkdir(locksDir, { recursive: true, mode: PRIVATE_DIR_MODE });
+  const path = sweepKeyPath();
+  const fresh = randomBytes(SWEEP_KEY_BYTES);
+  try {
+    await writeFile(path, fresh, { mode: PRIVATE_FILE_MODE, flag: "wx" });
+    await restrictToOwner(path, { dir: false });
+    return fresh;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+      const raced = await readSweepKey();
+      if (raced) return raced;
+    }
+    throw error;
+  }
+}
+
+const holderSweepTag = (key: Buffer, dir: string, holder: OverlayHolder): string =>
+  createHmac("sha256", key)
+    .update(`aiand overlay sweep\0${basename(dir)}\0${holder.pid}\0${holder.since}\0${holder.id}`)
+    .digest("hex");
+
+function isSweepSigned(key: Buffer | null, dir: string, holder: OverlayHolder): boolean {
+  if (key === null || typeof holder.sweepTag !== "string") return false;
+  const want = Buffer.from(holderSweepTag(key, dir, holder), "hex");
+  const got = Buffer.from(holder.sweepTag, "hex");
   return got.length === want.length && timingSafeEqual(got, want);
 }
 
@@ -208,6 +261,11 @@ export async function joinSharedOverlay(
     id: randomBytes(8).toString("hex"),
   };
   self.tag = holderTag(secret, self);
+  try {
+    self.sweepTag = holderSweepTag(await ensureSweepKey(), dir, self);
+  } catch {
+    return null;
+  }
   /** The other launches that can keep the overlay: signed with `secret`, and still running. */
   const holdersBesidesSelf = (holders: OverlayHolder[]): OverlayHolder[] => {
     const now = Date.now();
@@ -278,12 +336,28 @@ async function sweepShared(dir: string, result: OverlaySweep): Promise<void> {
       async () => {
         const marker = await readMarker(dir);
         if (marker === null) return "gone";
-        const holders = marker.holders ?? [];
+        const now = Date.now();
+        if (marker.holders === undefined) {
+          if (marker.pid === process.pid) return "own";
+          if (holderAlive(marker.pid) && now - marker.createdAt < ABANDONED_MS) return "inUse";
+          if (!(await restoreShimsFromOverlay(dir))) return "hermesHeld";
+          await rm(dir, { recursive: true, force: true });
+          return "removed";
+        }
+        const holders = marker.holders;
         const mine = joinedHere.get(dir);
         if (holders.some((h) => h.pid === process.pid && mine?.has(h.id))) return "own";
-        // Any other entry naming this pid was not written by this process: it keeps nothing.
-        const now = Date.now();
-        if (holders.some((h) => h.pid !== process.pid && isLive(h, now))) return "inUse";
+        // Only holders signed with this config dir's sweep key can keep a crashed
+        // overlay on disk: a hand-added or cross-overlay entry keeps nothing alive.
+        const sweepKey = await readSweepKey();
+        if (
+          holders.some(
+            (h) => h.pid !== process.pid && isSweepSigned(sweepKey, dir, h) && isLive(h, now),
+          )
+        ) {
+          return "inUse";
+        }
+        if (!(await restoreShimsFromOverlay(dir))) return "hermesHeld";
         await rm(dir, { recursive: true, force: true });
         return "removed";
       },
@@ -291,6 +365,7 @@ async function sweepShared(dir: string, result: OverlaySweep): Promise<void> {
     );
     if (outcome === "inUse") result.inUse.push(dir);
     else if (outcome === "removed") result.removed.push(dir);
+    else if (outcome === "hermesHeld") result.failed.push({ dir, reason: HERMES_SHIM_HELD });
   } catch (error) {
     // A lock held this long belongs to one of this user's launches, joining or leaving.
     if ((error as NodeJS.ErrnoException).code === FILE_LOCK_TIMEOUT) result.inUse.push(dir);

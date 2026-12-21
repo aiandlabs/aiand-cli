@@ -48,6 +48,7 @@ export const FILE_LOCK_TIMEOUT = "ERR_FILE_LOCK_TIMEOUT";
 
 /** Whether a process with this pid is running (EPERM: it is, as another user). */
 export function holderAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
     return true;
