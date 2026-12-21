@@ -1,14 +1,102 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { constants } from "node:os";
 import { CliError, EXIT } from "../cli/errors.js";
+import { safeLine } from "../cli/output.js";
 import { confirm, isInteractive } from "../cli/prompt.js";
+import { agentPathEnv, childEnv, MASTER_KEY_VAR, scrubAgentEnv } from "../cli/spawn-env.js";
 import { resolveWindowsCommand } from "../cli/win-spawn.js";
+import { withStoreTrust } from "./ca-trust.js";
+import { findOnPath } from "./detect.js";
 import type { AgentAdapter } from "./types.js";
+
+/**
+ * Take the values of `flags` out of an agent's args, in both `--flag value`
+ * and `--flag=value` forms, the way run-agent strips owned flags: a value is
+ * only taken when it is not itself a flag. `keep` leaves a value (and its
+ * flag) in the args.
+ */
+export function takeFlagValues(
+  args: readonly string[],
+  flags: readonly string[],
+  keep: (value: string) => boolean = () => false,
+): { values: string[]; rest: string[] } {
+  const values: string[] = [];
+  const rest: string[] = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const token = args[i]!;
+    const next = args[i + 1];
+    if (flags.includes(token) && next !== undefined && !next.startsWith("-")) {
+      if (keep(next)) rest.push(token, next);
+      else values.push(next);
+      i += 1;
+      continue;
+    }
+    const flag = flags.find((name) => token.startsWith(`${name}=`));
+    const value = flag === undefined ? undefined : token.slice(flag.length + 1);
+    if (value) {
+      if (keep(value)) rest.push(token);
+      else values.push(value);
+      continue;
+    }
+    rest.push(token);
+  }
+  return { values, rest };
+}
 
 export function notInstalledError(adapter: AgentAdapter): CliError {
   return new CliError(`${adapter.label} is not installed.`, {
     exitCode: EXIT.NOT_FOUND,
     hint: `Install it with: ${adapter.install.command}\nSee: ${adapter.install.url}`,
+  });
+}
+
+/**
+ * What to try when `npm install -g` fails on a locked-down machine. npm reads
+ * its registry from the npm config, so a company mirror set there is already
+ * the one used; without admin rights a global install also needs a prefix the
+ * user owns (Windows' default prefix, under %APPDATA%, already is).
+ */
+export function npmInstallHelp(platform: NodeJS.Platform = process.platform): string[] {
+  const help = [
+    "npm installs from the registry in your npm config (npm config get registry). Where only a company npm mirror is reachable, set it first: npm config set registry <mirror-url>",
+  ];
+  if (platform !== "win32") {
+    help.push(
+      'Without admin rights, give npm a folder you own for global installs first: npm config set prefix "$HOME/.local" (agents then land in ~/.local/bin, next to aiand).',
+    );
+  }
+  return help;
+}
+
+/** Where an administrator finds what to allow for aiand and each agent. */
+export const WINDOWS_ADMIN_GUIDE =
+  "https://github.com/aiandlabs/aiand-cli/blob/main/docs/it-admin-windows.md";
+
+/**
+ * The plain error for an agent Windows would not start, or null for any other
+ * failure. Application control (AppLocker, App Control for Business, Software
+ * Restriction Policies) refuses with ERROR_ACCESS_DISABLED_BY_POLICY (1260) or
+ * an App Control violation (4551); libuv has no name for either and Node
+ * reports `UNKNOWN`. EACCES and EPERM are an ACL or a policy refusing the
+ * file. An agent behind an npm `.cmd` shim never gets here: cmd.exe starts,
+ * prints Windows' own refusal, and exits 1.
+ */
+export function startRefusedError(
+  adapter: Pick<AgentAdapter, "label">,
+  error: unknown,
+  platform: NodeJS.Platform = process.platform,
+): CliError | null {
+  if (platform !== "win32") return null;
+  const { code, path } = error as NodeJS.ErrnoException;
+  if (code !== "UNKNOWN" && code !== "EACCES" && code !== "EPERM") return null;
+  // The path is a file name from PATH or a repo, so it may carry escapes.
+  const where = path ? ` (${safeLine(path)})` : "";
+  return new CliError(`Windows would not start ${adapter.label}${where}.`, {
+    hint: [
+      "On a managed PC this is usually application control (AppLocker, App Control for Business,",
+      "or a Software Restriction Policy) refusing programs in that folder. Ask IT to allow it.",
+      `What aiand and each agent need: ${WINDOWS_ADMIN_GUIDE}`,
+    ].join("\n"),
   });
 }
 
@@ -25,11 +113,10 @@ export async function installIfMissing(adapter: AgentAdapter): Promise<void> {
   const failed = (reason: string): CliError =>
     new CliError(`Installing ${adapter.label} failed: ${reason}.`, {
       exitCode: EXIT.NOT_FOUND,
-      hint: `Install it yourself with: ${command}\nSee: ${url}`,
+      hint: [`Install it yourself with: ${command}`, ...npmInstallHelp(), `See: ${url}`].join("\n"),
     });
   // Install scripts run third-party code: never hand them the session key.
-  const env = { ...process.env };
-  delete env.AIAND_API_KEY;
+  const env = await withStoreTrust(scrubAgentEnv(process.env));
   const npm = await spawnChild(bin, args, { stdio: "inherit", env }).catch((error: Error) => ({
     error,
   }));
@@ -43,12 +130,29 @@ export async function installIfMissing(adapter: AgentAdapter): Promise<void> {
   }
 }
 
+/**
+ * What an agent's child environment starts from: ours without the secrets the
+ * adapter's own injection replaces. Codex alone keeps the store master key,
+ * because the `aiand key export` it runs for each key fetch must decrypt the
+ * file tier with it.
+ */
+export function agentBaseEnv(
+  adapter: AgentAdapter,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): NodeJS.ProcessEnv {
+  return scrubAgentEnv(env, platform, { keep: adapter.id === "codex" ? [MASTER_KEY_VAR] : [] });
+}
+
 export async function runAgentBinary(
   adapter: AgentAdapter,
   args: string[],
   env: NodeJS.ProcessEnv,
   cleanup?: () => Promise<void>,
 ): Promise<void> {
+  // Ready before the signal handlers go in, so a termination during the
+  // bundle write cannot be recorded as late and then start the agent anyway.
+  const childEnv = await withStoreTrust(env, { agent: adapter.id });
   // Ctrl+C also reaches the agent through the terminal, and agents use it in-session.
   let child: ChildProcess | undefined;
   let lateSignal: NodeJS.Signals | undefined;
@@ -66,7 +170,7 @@ export async function runAgentBinary(
     const { status, signal } = await spawnChild(
       adapter.bin,
       args,
-      { env, stdio: "inherit" },
+      { env: childEnv, stdio: "inherit" },
       (c) => {
         child = c;
       },
@@ -75,7 +179,7 @@ export async function runAgentBinary(
       typeof status === "number" ? status : signal ? 128 + (constants.signals[signal] ?? 0) : 0;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") throw notInstalledError(adapter);
-    throw error;
+    throw startRefusedError(adapter, error) ?? error;
   } finally {
     try {
       await cleanup?.();
@@ -99,18 +203,27 @@ function spawnChild(
     signal: NodeJS.Signals | null;
   }>();
   let child: ChildProcess;
+  const env = agentPathEnv(childEnv(options.env ?? process.env));
   if (process.platform === "win32") {
-    const resolved = resolveWindowsCommand(binary, args, options.env ?? process.env);
+    const resolved = resolveWindowsCommand(binary, args, env);
     if (!resolved) {
       reject(Object.assign(new Error(`spawn ${binary} ENOENT`), { code: "ENOENT" }));
       return promise;
     }
     child = spawn(resolved.command, resolved.args, {
       ...options,
+      env: resolved.env ?? env,
       windowsVerbatimArguments: resolved.verbatim,
     });
   } else {
-    child = spawn(binary, args, options);
+    // The path detection accepted, not the bare name: execvp would also walk
+    // an empty or `.` PATH entry into the current directory.
+    const resolved = findOnPath(binary);
+    if (!resolved) {
+      reject(Object.assign(new Error(`spawn ${binary} ENOENT`), { code: "ENOENT" }));
+      return promise;
+    }
+    child = spawn(resolved, args, { argv0: binary, ...options, env });
   }
   onSpawn?.(child);
   child.once("error", reject);

@@ -35,7 +35,8 @@ import {
   appendConnection,
   findByUrl,
   findOurs,
-  keyFingerprint,
+  hashKey,
+  matchesAnyKeyHash,
   removeConnection,
   replaceKey,
   sameUrl,
@@ -55,19 +56,20 @@ const OPENWEBUI_ID = "openwebui";
 /**
  * What `on` recorded. The connection editor rebuilds each connection's
  * settings from scratch on save, so an in-band marker would not survive:
- * ownership is the recorded base URL plus the SHA-256 of the key `on` baked.
- * The key itself is never recorded.
+ * ownership is the recorded base URL plus salted scrypt hashes of the key
+ * `on` baked (both old and new hashes stay recorded while a write is in
+ * flight). The key itself is never recorded.
  */
 type OpenWebUIRecord = {
   instanceUrl: string;
   baseUrl: string;
-  keySha256: string;
+  keyHashes: string[];
   /** `on` turned ENABLE_OPENAI_API on; `off` hands that back. */
   enabledApi?: boolean;
   /**
-   * The connection URLs (never keys) when `on` turned the API on. `off`
-   * turns it back off only while no connection outside this list exists:
-   * one the user added since would go dark with it.
+   * The connection URLs (never keys, credentials redacted) when `on` turned
+   * the API on. `off` turns it back off only while no connection outside this
+   * list exists: one the user added since would go dark with it.
    */
   previousUrls?: string[];
 };
@@ -86,10 +88,13 @@ type OpenWebUISnapshot = {
 function asRecord(value: unknown): OpenWebUIRecord | null {
   if (!value || typeof value !== "object") return null;
   const raw = value as Record<string, unknown>;
+  const keyHashes = Array.isArray(raw.keyHashes)
+    ? raw.keyHashes.filter((item): item is string => typeof item === "string")
+    : [];
   if (
     typeof raw.instanceUrl !== "string" ||
     typeof raw.baseUrl !== "string" ||
-    typeof raw.keySha256 !== "string" ||
+    keyHashes.length === 0 ||
     !isRoutableBaseUrl(raw.baseUrl)
   ) {
     return null;
@@ -98,7 +103,7 @@ function asRecord(value: unknown): OpenWebUIRecord | null {
     // A hand-edited record must not point the admin key at plain http.
     instanceUrl: normalizeInstanceUrl(raw.instanceUrl),
     baseUrl: raw.baseUrl,
-    keySha256: raw.keySha256,
+    keyHashes,
     enabledApi: raw.enabledApi === true,
     ...(Array.isArray(raw.previousUrls) && raw.previousUrls.every((url) => typeof url === "string")
       ? { previousUrls: raw.previousUrls as string[] }
@@ -147,7 +152,7 @@ async function probe(): Promise<ProbeResult> {
     });
   }
   const config = await readOpenAIConfig(record.instanceUrl, key);
-  const ours = findOurs(config, record.baseUrl, record.keySha256);
+  const ours = findOurs(config, record.baseUrl, record.keyHashes);
   // Routing needs the OpenAI API on and our connection enabled: an admin
   // can switch either off in Admin › Settings › Connections.
   const live =
@@ -169,7 +174,8 @@ async function snapshotRemote(): Promise<OpenWebUISnapshot> {
   return {
     instanceUrl: instance,
     enable: config.ENABLE_OPENAI_API,
-    urls: config.OPENAI_API_BASE_URLS,
+    // Never write credentials (user:pass@ or ?token=) from other connections to disk.
+    urls: config.OPENAI_API_BASE_URLS.map(displayUrl),
     keyed: config.OPENAI_API_KEYS.map((value) => value !== ""),
     configs,
   };
@@ -184,7 +190,7 @@ async function enable(input: EnableInput): Promise<EnableResult> {
 
   // Re-`on` while ours is there replaces its key (and URL, after a profile
   // switch) in place: position and the user's settings for it are kept.
-  const ours = record ? findOurs(current, record.baseUrl, record.keySha256) : -1;
+  const ours = record ? findOurs(current, record.baseUrl, record.keyHashes) : -1;
   const foreign = findByUrl(current, baseUrl).filter((index) => index !== ours);
   if (foreign.length > 0) {
     throw new CliError(`Open WebUI at ${instance} already has a connection to ${baseUrl}.`, {
@@ -213,26 +219,36 @@ async function enable(input: EnableInput): Promise<EnableResult> {
     enabledApi = true;
     // The connections that were there before, never ours: a later one to
     // the same URL is the user's.
-    previousUrls = current.OPENAI_API_BASE_URLS.filter((_, index) => index !== ours);
+    previousUrls = current.OPENAI_API_BASE_URLS.filter((_, index) => index !== ours).map(
+      displayUrl,
+    );
   }
 
-  // Recorded before the write: a write the instance applies but whose
-  // response is lost must still leave off able to find the connection. A
-  // record of a write that never landed matches nothing and clears itself.
-  const keySha256 = keyFingerprint(input.apiKey);
-  await recordAddedState(OPENWEBUI_ID, {
+  // Keep both the previous and new hashes while the write is in flight: if a
+  // re-`on` fails before applying, `off` still finds the old key; if the
+  // instance commits before the response drops, `off` still finds the new one.
+  const newHash = hashKey(input.apiKey);
+  const pendingHashes = ours !== -1 && record ? [...record.keyHashes, newHash] : [newHash];
+  const baseRecord = {
     instanceUrl: instance,
     baseUrl,
-    keySha256,
     enabledApi,
     ...(previousUrls ? { previousUrls } : {}),
+  };
+  await recordAddedState(OPENWEBUI_ID, {
+    ...baseRecord,
+    keyHashes: pendingHashes,
   } satisfies OpenWebUIRecord);
   const stored = await writeOpenAIConfig(instance, key, next);
-  if (findOurs(stored, baseUrl, keySha256) === -1) {
+  if (findOurs(stored, baseUrl, [newHash]) === -1) {
     throw new CliError(`Open WebUI at ${instance} did not keep the ai& connection.`, {
       hint: "Check Admin › Settings › Connections, then run `aiand openwebui on` again.",
     });
   }
+  await recordAddedState(OPENWEBUI_ID, {
+    ...baseRecord,
+    keyHashes: [newHash],
+  } satisfies OpenWebUIRecord);
 
   return {
     // Informational: Open WebUI picks the model per chat.
@@ -279,7 +295,7 @@ async function disable(input?: DisableInput): Promise<DisableResult> {
       ],
     };
   }
-  const ours = findOurs(current, record.baseUrl, record.keySha256);
+  const ours = findOurs(current, record.baseUrl, record.keyHashes);
   if (ours === -1) {
     await clearAddedState(OPENWEBUI_ID);
     // Same URL, another key: the user edited our connection, so it is theirs.
@@ -299,7 +315,7 @@ async function disable(input?: DisableInput): Promise<DisableResult> {
   if (record.enabledApi && next.ENABLE_OPENAI_API) {
     const before = record.previousUrls ?? [];
     const added = next.OPENAI_API_BASE_URLS.filter(
-      (url) => !before.some((old) => sameUrl(old, url)),
+      (url) => !before.some((old) => sameUrl(old, displayUrl(url))),
     );
     if (added.length === 0) next = { ...next, ENABLE_OPENAI_API: false };
     else
@@ -313,13 +329,12 @@ async function disable(input?: DisableInput): Promise<DisableResult> {
 async function refreshKey(input: { apiKey: string; previousKey?: string }): Promise<boolean> {
   const record = await loadRecord();
   if (!record) return false;
-  const fresh = keyFingerprint(input.apiKey);
-  // A rotation swaps only the key it replaced; the fingerprint answers that
-  // without the network.
+  const alreadyOurs = matchesAnyKeyHash(input.apiKey, record.keyHashes);
+  // A rotation swaps only the key it replaced; the hash answers that without the network.
   if (
     input.previousKey !== undefined &&
-    keyFingerprint(input.previousKey) !== record.keySha256 &&
-    fresh !== record.keySha256
+    !matchesAnyKeyHash(input.previousKey, record.keyHashes) &&
+    !alreadyOurs
   ) {
     return false;
   }
@@ -330,11 +345,19 @@ async function refreshKey(input: { apiKey: string; previousKey?: string }): Prom
     );
   }
   const current = await readOpenAIConfig(record.instanceUrl, key);
-  const ours = findOurs(current, record.baseUrl, record.keySha256);
+  const ours = findOurs(current, record.baseUrl, record.keyHashes);
   if (ours === -1) return false;
-  if (fresh === record.keySha256) return true;
+  if (current.OPENAI_API_KEYS[ours] === input.apiKey) return true;
+  const fresh = hashKey(input.apiKey);
+  await recordAddedState(OPENWEBUI_ID, {
+    ...record,
+    keyHashes: [...record.keyHashes, fresh],
+  } satisfies OpenWebUIRecord);
   await writeOpenAIConfig(record.instanceUrl, key, replaceKey(current, ours, input.apiKey));
-  await recordAddedState(OPENWEBUI_ID, { ...record, keySha256: fresh } satisfies OpenWebUIRecord);
+  await recordAddedState(OPENWEBUI_ID, {
+    ...record,
+    keyHashes: [fresh],
+  } satisfies OpenWebUIRecord);
   return true;
 }
 
@@ -374,22 +397,37 @@ async function restore(value: object): Promise<string[]> {
   const record = await loadRecord();
   const ours =
     record && record.instanceUrl === snapshot.instanceUrl
-      ? findOurs(live, record.baseUrl, record.keySha256)
+      ? findOurs(live, record.baseUrl, record.keyHashes)
       : -1;
 
-  const used = new Set<number>([ours]);
+  const used = new Set<number>(ours === -1 ? [] : [ours]);
+  const urls: string[] = [];
   const keys: string[] = [];
   const configs: Record<string, ConnectionConfig> = {};
   const warnings: string[] = [];
+  const seenUrls = new Set<string>();
+  const duplicateUrls = new Set<string>();
+  for (const url of snapshot.urls) {
+    const norm = trimSlash(url);
+    if (seenUrls.has(norm)) duplicateUrls.add(norm);
+    seenUrls.add(norm);
+  }
+  if (duplicateUrls.size > 0) {
+    warnings.push(
+      "Multiple pre-on connections shared a URL; their keys were matched in list order. Check Admin › Settings › Connections.",
+    );
+  }
   snapshot.urls.forEach((url, index) => {
     const match = live.OPENAI_API_BASE_URLS.findIndex(
-      (liveUrl, at) => !used.has(at) && sameUrl(liveUrl, url),
+      (liveUrl, at) => !used.has(at) && sameUrl(displayUrl(liveUrl), url),
     );
     if (match !== -1) used.add(match);
+    // Keep the live URL so any userinfo/query never had to sit on disk.
+    urls.push(match === -1 ? url : (live.OPENAI_API_BASE_URLS[match] as string));
     const liveKey = match === -1 ? "" : (live.OPENAI_API_KEYS[match] ?? "");
     if (liveKey === "" && snapshot.keyed[index]) {
       warnings.push(
-        `Open WebUI no longer holds a key for ${url}: add it in Admin › Settings › Connections.`,
+        `Open WebUI no longer holds a key for ${displayUrl(url)}: add it in Admin › Settings › Connections.`,
       );
     }
     keys.push(liveKey);
@@ -402,9 +440,28 @@ async function restore(value: object): Promise<string[]> {
     }
   });
 
+  // Preserve connections added after `on` (never ours) so restoring on a
+  // shared instance does not delete another admin's entries.
+  let keptNewer = 0;
+  live.OPENAI_API_BASE_URLS.forEach((liveUrl, at) => {
+    if (used.has(at)) return;
+    const outIndex = urls.length;
+    urls.push(liveUrl);
+    keys.push(live.OPENAI_API_KEYS[at] ?? "");
+    const liveSettings = live.OPENAI_API_CONFIGS[String(at)];
+    if (liveSettings) configs[String(outIndex)] = liveSettings;
+    keptNewer += 1;
+  });
+  const enable = snapshot.enable || (keptNewer > 0 && live.ENABLE_OPENAI_API);
+  if (keptNewer > 0) {
+    warnings.push(
+      `Kept ${keptNewer} connection(s) added after aiand was turned on${!snapshot.enable && enable ? " and left the OpenAI API enabled" : ""}.`,
+    );
+  }
+
   await writeOpenAIConfig(snapshot.instanceUrl, key, {
-    ENABLE_OPENAI_API: snapshot.enable,
-    OPENAI_API_BASE_URLS: snapshot.urls,
+    ENABLE_OPENAI_API: enable,
+    OPENAI_API_BASE_URLS: urls,
     OPENAI_API_KEYS: keys,
     OPENAI_API_CONFIGS: configs,
   });
@@ -489,6 +546,7 @@ export const openwebuiAdapter: AgentAdapter = {
     return [];
   },
   probe,
+  bakedBaseUrl: async () => (await loadRecord())?.baseUrl,
   enable,
   disable,
   refreshKey,

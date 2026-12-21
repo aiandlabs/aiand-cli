@@ -1,7 +1,10 @@
-import { rebakeAgentKeys } from "../agents/rebake.js";
+import { printRebakeNotes, rebakeForBinding } from "../agents/rebake.js";
+import { wiredFor } from "../agents/wired.js";
 import { bool, type Parsed, parse, str } from "../cli/args.js";
 import { CliError } from "../cli/errors.js";
-import { err, fields, json, out, style } from "../cli/output.js";
+import { isJa, msg, parseStrictLocale } from "../cli/i18n.js";
+import { err, fields, json, out, style, styled } from "../cli/output.js";
+import { parseVerbosity } from "../cli/verbosity.js";
 import {
   activeProfileName,
   assertHttpsBaseUrl,
@@ -9,12 +12,18 @@ import {
   assertSafeProfileName,
   configPath,
   credentialsPath,
+  issuerBinding,
   loadConfig,
   loadCredential,
+  normalizeBaseUrl,
+  redactUrl,
   resolveProfile,
   saveConfig,
+  unprovenIssuer,
   updateProfile,
 } from "../config.js";
+import { applyManagedBaseUrl } from "../endpoint-policy.js";
+import { type LoadedPolicy, readManagedPolicy } from "../policy.js";
 import { routedAgents } from "./agent.js";
 
 export const help = `${style.bold("aiand config")} -- inspect and change stored settings
@@ -26,19 +35,62 @@ Usage
   aiand config profiles            list profiles and which are signed in
   aiand config use <profile>       make a profile the default
 
+Options
+  --profile <name>    use a stored profile
+  --base-url <url>    point at a different API endpoint
+  --json              produce machine-readable output
+  -h, --help          show this help
+
 Settable keys
-  api-url   base URL for inference, catalog, logs, and usage
-  auth-url  base URL for sign-in and account
-  model     default model for run, chat, run-agent, and <agent> on
+  api-url    base URL for inference, catalog, logs, and usage
+  auth-url   base URL for sign-in and account
+  model      default model for run, chat, run-agent, and <agent> on
+  verbosity  policy and drift notice verbosity (quiet, normal, verbose)
+  language   display language (en, ja)
 
 Environment variables override stored settings: AIAND_API_KEY, AIAND_BASE_URL,
-AIAND_AUTH_URL, AIAND_PROFILE, AIAND_CONFIG_DIR.`;
+AIAND_AUTH_URL, AIAND_PROFILE, AIAND_CONFIG_DIR, AIAND_VERBOSITY, AIAND_LANG.`;
 
-export async function run(argv: string[]): Promise<void> {
+export function configHelp(): string {
+  if (!isJa()) return help;
+  return `${style.bold("aiand config")} -- 保存済み設定の確認・変更
+
+使い方
+  aiand config                     解決済みの設定を表示
+  aiand config path                設定ファイルの保存先パスを表示
+  aiand config set <key> <value>   アクティブなプロファイルの設定を変更
+  aiand config profiles            プロファイル一覧とサインイン状態を表示
+  aiand config use <profile>       デフォルトのプロファイルを切り替え
+
+オプション
+  --profile <name>    使用するプロファイルを指定
+  --base-url <url>    接続先の API エンドポイントを指定
+  --lang <en|ja>      表示言語を指定（en または ja）
+  --json              機械可読な JSON 出力
+  -h, --help          ヘルプを表示
+
+設定可能なキー
+  api-url    推論・カタログ・ログ・使用量のベース URL
+  auth-url   サインイン・アカウント用のベース URL
+  model      run / chat / run-agent / <agent> on のデフォルトモデル
+  verbosity  ポリシー・設定変更通知の詳細度（quiet, normal, verbose）
+  language   表示言語（en, ja）
+
+環境変数は保存済み設定より優先されます: AIAND_API_KEY, AIAND_BASE_URL,
+AIAND_AUTH_URL, AIAND_PROFILE, AIAND_CONFIG_DIR, AIAND_VERBOSITY, AIAND_LANG。`;
+}
+
+export async function run(
+  argv: string[],
+  readPolicy: () => Promise<LoadedPolicy> = readManagedPolicy,
+): Promise<void> {
   const parsed = parse(argv);
-  if (bool(parsed, "help")) return out(help);
+  if (bool(parsed, "help")) return out(configHelp());
 
   const [subcommand, ...rest] = parsed.positionals;
+  if (subcommand === undefined || subcommand === "set" || subcommand === "use") {
+    applyManagedBaseUrl(await readPolicy());
+  }
 
   switch (subcommand) {
     case undefined:
@@ -63,21 +115,41 @@ async function show(parsed: Parsed): Promise<void> {
   const signedIn = Boolean(await loadCredential(profile.name));
 
   if (bool(parsed, "json")) {
-    return json({ ...profile, signed_in: signedIn, config_path: configPath() });
+    return json({
+      version: 1,
+      name: profile.name,
+      apiUrl: profile.apiUrl,
+      authUrl: profile.authUrl,
+      model: profile.model ?? null,
+      signed_in: signedIn,
+      config_path: configPath(),
+    });
   }
 
   fields([
-    ["profile", profile.name],
-    ["api url", profile.apiUrl],
-    ["auth url", profile.authUrl],
-    ["model", profile.model ?? style.dim("catalog preferred")],
-    ["signed in", signedIn ? style.green("yes") : style.dim("no")],
+    [msg("profile", "プロファイル"), profile.name],
+    [msg("api url", "API URL"), profile.apiUrl],
+    [msg("auth url", "認証 URL"), profile.authUrl],
+    [
+      msg("model", "モデル"),
+      profile.model ?? styled(style.dim, msg("catalog preferred", "カタログ推奨")),
+    ],
+    ...(profile.verbosity
+      ? ([[msg("verbosity", "詳細度"), profile.verbosity]] as [string, string][])
+      : []),
+    ...(profile.language
+      ? ([[msg("language", "表示言語"), profile.language]] as [string, string][])
+      : []),
+    [
+      msg("signed in", "サインイン"),
+      signedIn ? styled(style.green, msg("yes", "はい")) : styled(style.dim, msg("no", "いいえ")),
+    ],
   ]);
 }
 
 function paths(parsed: Parsed): void {
   if (bool(parsed, "json")) {
-    json({ config: configPath(), credentials: credentialsPath() });
+    json({ version: 1, config: configPath(), credentials: credentialsPath() });
     return;
   }
   fields([
@@ -91,7 +163,7 @@ async function set(args: string[], parsed: Parsed): Promise<void> {
   const value = valueParts.join(" ");
   if (!key || !value) {
     throw new CliError("Both a key and a value are required.", {
-      hint: "For example: aiand config set model zai-org/glm-5.3",
+      hint: "For example: aiand config set model amazon-fmr/ergo",
     });
   }
 
@@ -104,6 +176,7 @@ async function set(args: string[], parsed: Parsed): Promise<void> {
       assertHttpsBaseUrl(value);
       assertNoV1Suffix(value);
       await updateProfile(name, { apiUrl: value });
+      await warnWiredElsewhere(name, value);
       break;
     case "auth-url":
       assertHttpsBaseUrl(value);
@@ -113,16 +186,61 @@ async function set(args: string[], parsed: Parsed): Promise<void> {
     case "model":
       await updateProfile(name, { model: value });
       break;
+    case "verbosity":
+      await updateProfile(name, { verbosity: parseVerbosity(value, "config set verbosity") });
+      break;
+    case "language": {
+      const parsedLang = parseStrictLocale(value);
+      if (!parsedLang) {
+        throw new CliError(
+          msg(
+            `Invalid config set language value "${value}".`,
+            `config set language の値 "${value}" は無効です。`,
+          ),
+          {
+            hint: msg("Use one of: en, ja.", "en または ja を指定してください。"),
+          },
+        );
+      }
+      await updateProfile(name, { language: parsedLang });
+      break;
+    }
     default:
-      throw new CliError(`"${key}" is not a settable key.`, {
-        hint: "Settable keys: api-url, auth-url, model.",
-      });
+      throw new CliError(
+        msg(`"${key}" is not a settable key.`, `"${key}" は設定可能なキーではありません。`),
+        {
+          hint: msg(
+            "Settable keys: api-url, auth-url, model, verbosity, language.",
+            "設定可能なキー: api-url, auth-url, model, verbosity, language",
+          ),
+        },
+      );
   }
 
   if (bool(parsed, "json")) {
-    return json({ profile: name, key, value });
+    return json({ version: 1, profile: name, key, value });
   }
-  out(style.green(`Set ${key} = ${value} on profile "${name}".`));
+  out(
+    style.green(
+      msg(
+        `Set ${key} = ${value} on profile "${name}".`,
+        `プロファイル "${name}" の ${key} を ${value} に設定しました。`,
+      ),
+    ),
+  );
+}
+
+/** Agents wired for the old endpoint keep sending there, and keep their key. */
+async function warnWiredElsewhere(profile: string, apiUrl: string): Promise<void> {
+  const target = normalizeBaseUrl(apiUrl);
+  for (const { agent, apiUrl: wired } of await wiredFor(profile)) {
+    if (normalizeBaseUrl(wired) === target) continue;
+    err(
+      style.dim(
+        `[${agent}] Still wired to ${redactUrl(wired)}, which is where its key goes; this change does not move it. Sign in for ${redactUrl(target)} (\`aiand login --profile ${profile}\`), then run \`aiand --profile ${profile} ${agent} on\` to rewire it.`,
+      ),
+    );
+  }
 }
 
 async function profiles(parsed: Parsed): Promise<void> {
@@ -136,7 +254,7 @@ async function profiles(parsed: Parsed): Promise<void> {
     });
   }
 
-  if (bool(parsed, "json")) return json(rows);
+  if (bool(parsed, "json")) return json({ version: 1, profiles: rows });
 
   for (const row of rows) {
     const marker = row.active ? style.green("*") : " ";
@@ -158,14 +276,18 @@ async function use(name: string | undefined, parsed: Parsed): Promise<void> {
   await saveConfig(config);
 
   // Agents hold the key baked at `on`, so switching profiles rebakes the
-  // target's key, or warns when agents are on and it has none. While the env
-  // key is set it is the session, so nothing is swapped.
+  // target's key, or warns when agents are on and it has none. A key is only
+  // baked where the agent was wired for the credential's own API origin;
+  // any other agent keeps what it has, with a note. While the env key is set
+  // it is the session, so nothing is swapped.
   if (!process.env.AIAND_API_KEY?.trim()) {
     const credential = await loadCredential(name);
     if (credential) {
-      const notes = await rebakeAgentKeys(credential.access_token);
-      for (const note of notes) {
-        err(style.dim(`[${note.agent}] ${note.note}`));
+      const binding = await issuerBinding(name, credential);
+      if (binding) {
+        printRebakeNotes(await rebakeForBinding(credential.access_token, name, binding));
+      } else {
+        err(style.dim(unprovenIssuer(name, "its key was not baked into agent configs").message));
       }
     } else if ((await routedAgents("exclude")).length > 0) {
       err(
@@ -177,7 +299,7 @@ async function use(name: string | undefined, parsed: Parsed): Promise<void> {
   }
 
   if (bool(parsed, "json")) {
-    return json({ profile: name });
+    return json({ version: 1, profile: name });
   }
   out(style.green(`Using profile "${name}".`));
 }

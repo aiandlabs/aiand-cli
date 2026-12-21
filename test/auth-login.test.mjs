@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import test, { beforeEach, describe } from "node:test";
+import { recordWired } from "../dist/agents/wired.js";
 import { KEY } from "../dist/cli/select.js";
 import {
   baseUrl,
@@ -11,14 +12,14 @@ import {
   fastSleep,
   MINTED_ACCESS_TOKEN,
   MINTED_REFRESH_TOKEN,
-  pickSecondRow,
   registerAuthStub,
   STUB_USER_EMAIL,
   state,
+  stubBinding,
   stubTTY,
   TWO_ORGS,
 } from "./auth-stub.mjs";
-import { FakeInput, FakeOutput, waitForListener, withEnv, withOpener } from "./helpers.mjs";
+import { FakeInput, FakeOutput, withEnv, withOpener } from "./helpers.mjs";
 
 // Behavioral tests through the real src/auth modules (dist build), against
 // the localhost stub server in ./auth-stub.mjs.
@@ -75,6 +76,7 @@ describe("auth login integration (serial)", { concurrency: 1 }, () => {
         const parsed = JSON.parse(stdout);
         assert.equal(parsed.profile, "default");
         assert.equal(parsed.user.email, STUB_USER_EMAIL);
+        assert.equal(parsed.org, null, "the empty-org fixture reports null");
         assert.ok(!stdout.includes("Your code"), "no code block on stdout");
         assert.ok(!stdout.includes("Approve at"), "no URL block on stdout");
         const stderr = captured.log.err.join("");
@@ -84,6 +86,23 @@ describe("auth login integration (serial)", { concurrency: 1 }, () => {
         const cred = await config.loadCredential("default");
         assert.equal(cred.origin, "device");
         assert.equal(cred.access_token, MINTED_ACCESS_TOKEN);
+      } finally {
+        captured.restore();
+      }
+    });
+
+    test("device json escapes C1 and bidi controls in server-provided fields", async () => {
+      const orgName = "Example\u009b\u202e Org";
+      state.tokenOrg = { id: "org_2", name: orgName };
+      const captured = captureOutput();
+      try {
+        await authLogin.deviceLogin({ sleep: fastSleep, profile: "default", json: true });
+        const stdout = cliStdout(captured);
+        assert.equal(stdout.includes("\u009b"), false);
+        assert.equal(stdout.includes("\u202e"), false);
+        assert.ok(stdout.includes("\\u009b"));
+        assert.ok(stdout.includes("\\u202e"));
+        assert.equal(JSON.parse(stdout).org.name, orgName);
       } finally {
         captured.restore();
       }
@@ -203,12 +222,15 @@ describe("auth login integration (serial)", { concurrency: 1 }, () => {
         `${JSON.stringify({
           provider: {
             aiand: {
-              options: { baseURL: "https://api.aiand.com/v1", apiKey: "sk-old", "x-aiand": true },
+              options: { baseURL: `${baseUrl}/v1`, apiKey: "sk-old", "x-aiand": true },
             },
           },
           model: "aiand/m-default",
         })}\n`,
       );
+
+      // The stub is this run's endpoint, so that is where the agent was wired.
+      await recordWired("opencode", "default", baseUrl);
 
       const captured = captureOutput();
       try {
@@ -220,6 +242,22 @@ describe("auth login integration (serial)", { concurrency: 1 }, () => {
         const cfg = JSON.parse(readFileSync(configPath, "utf8"));
         assert.equal(cfg.provider.aiand.options.apiKey, "sk-abc123");
         assert.ok(captured.log.out.join("").includes('"source": "pasted-key"'));
+      } finally {
+        captured.restore();
+      }
+    });
+
+    test("paste json escapes C1 and bidi controls in the profile name", async () => {
+      const profile = "paste\u009b\u202e-profile";
+      const captured = captureOutput();
+      try {
+        await authLogin.pasteLogin({ profile, key: "sk-abc123", json: true });
+        const stdout = cliStdout(captured);
+        assert.equal(stdout.includes("\u009b"), false);
+        assert.equal(stdout.includes("\u202e"), false);
+        assert.ok(stdout.includes("\\u009b"));
+        assert.ok(stdout.includes("\\u202e"));
+        assert.equal(JSON.parse(stdout).profile, profile);
       } finally {
         captured.restore();
       }
@@ -266,82 +304,65 @@ describe("auth login integration (serial)", { concurrency: 1 }, () => {
       }
     });
 
-    test("(b) two orgs without a minted org picks the row chosen interactively", async () => {
+    // A minted key is scoped to one org too, so
+    // when the token response names none, /api/orgs' first row is the key's
+    // own and nothing is offered.
+    test("(b) two orgs without a minted org records the key's own org, with no picker", async () => {
       state.orgs = [...TWO_ORGS];
       const restoreTTY = stubTTY();
       const input = new FakeInput();
       const output = new FakeOutput();
       const captured = captureOutput();
       try {
-        const login = authLogin.deviceLogin({
-          sleep: fastSleep,
-          profile: "default",
-          input,
-          output,
-        });
-        await pickSecondRow(input);
-        await login;
-        const cred = await config.loadCredential("default");
-        assert.equal(cred.org.id, "org_2");
+        await authLogin.deviceLogin({ sleep: fastSleep, profile: "default", input, output });
+        assert.equal(input.listenerCount("data"), 0, "no picker was shown");
+        assert.equal((await config.loadCredential("default")).org.id, "org_1");
+        assert.doesNotMatch(captured.log.err.join(""), /multiple organizations/);
       } finally {
         captured.restore();
         restoreTTY();
       }
     });
 
-    test("(c) two orgs non-interactively keeps orgs[0] with a stderr note", async () => {
+    test("(c) the same holds non-interactively and for --json", async () => {
       state.orgs = [...TWO_ORGS];
+      const captured = captureOutput();
+      try {
+        await authLogin.deviceLogin({ sleep: fastSleep, profile: "default", json: true });
+        assert.equal((await config.loadCredential("default")).org.id, "org_1");
+        assert.equal(JSON.parse(captured.log.out.join("")).org.id, "org_1");
+        assert.doesNotMatch(captured.log.err.join(""), /multiple organizations/);
+      } finally {
+        captured.restore();
+      }
+    });
+
+    test("(c2) a minted org in the token response wins over the first listed org", async () => {
+      state.orgs = [...TWO_ORGS];
+      state.tokenOrg = { id: "org_2", name: "Second" };
       const captured = captureOutput();
       try {
         await authLogin.deviceLogin({ sleep: fastSleep, profile: "default" });
-        const cred = await config.loadCredential("default");
-        assert.equal(cred.org.id, "org_1");
-        assert.match(captured.log.err.join(""), /multiple organizations/);
+        assert.equal((await config.loadCredential("default")).org.id, "org_2");
       } finally {
         captured.restore();
       }
     });
 
-    test("(cancel-device) Esc at the org picker throws 130 and stores no Credential", async () => {
+    // A pasted key is already scoped to
+    // one org; a picker let the user record another, so status/whoami named
+    // the wrong billing org. /api/orgs lists the key's own org first.
+    test("(paste-org) a multi-org paste stores the key's org, with no picker", async () => {
       state.orgs = [...TWO_ORGS];
       const restoreTTY = stubTTY();
       const input = new FakeInput();
       const output = new FakeOutput();
       const captured = captureOutput();
       try {
-        const login = authLogin.deviceLogin({
-          sleep: fastSleep,
-          profile: "default",
-          input,
-          output,
-        });
-        await waitForListener(input);
-        input.send(KEY.ESC);
-        await assert.rejects(login, /Login cancelled/);
-        assert.equal(await config.loadCredential("default"), null);
-      } finally {
-        captured.restore();
-        restoreTTY();
-      }
-    });
-
-    test("(cancel-paste) Esc at the org picker stores no Credential on the paste path", async () => {
-      state.orgs = [...TWO_ORGS];
-      const restoreTTY = stubTTY();
-      const input = new FakeInput();
-      const output = new FakeOutput();
-      const captured = captureOutput();
-      try {
-        const login = authLogin.pasteLogin({
-          profile: "default",
-          key: "sk-abc123",
-          input,
-          output,
-        });
-        await waitForListener(input);
-        input.send(KEY.ESC);
-        await assert.rejects(login, /Login cancelled/);
-        assert.equal(await config.loadCredential("default"), null);
+        await authLogin.pasteLogin({ profile: "default", key: "sk-abc123", input, output });
+        assert.equal(input.listenerCount("data"), 0, "no picker was shown");
+        const stored = await config.loadCredential("default");
+        assert.deepEqual(stored.org, TWO_ORGS[0]);
       } finally {
         captured.restore();
         restoreTTY();
@@ -363,6 +384,38 @@ describe("auth login integration (serial)", { concurrency: 1 }, () => {
         assert.ok(captured.log.out.join("").includes("Signed in."));
         assert.equal(cred.access_token, MINTED_ACCESS_TOKEN);
         assert.equal(cred.origin, "device");
+        assert.equal(cred.org.name, "Second");
+      } finally {
+        captured.restore();
+      }
+    });
+
+    test("json: browser sign-in emits the same minted-key report", async () => {
+      const captured = captureOutput();
+      try {
+        await authLogin.browserLogin({
+          profile: "default",
+          json: true,
+          open: browserOpener(),
+          timeoutMs: CALLBACK_WAIT_MS,
+        });
+
+        const parsed = JSON.parse(cliStdout(captured));
+        assert.equal(parsed.profile, "default");
+        assert.equal(parsed.user.id, "u1");
+        assert.equal(parsed.user.email, STUB_USER_EMAIL);
+        assert.equal(parsed.org.id, "org_2");
+        assert.equal(parsed.org.name, "Second");
+        assert.equal(parsed.key, "sk-***");
+        assert.equal(Object.hasOwn(parsed, "source"), false);
+
+        const cred = await config.loadCredential("default");
+        assert.equal(cred.access_token, MINTED_ACCESS_TOKEN);
+        assert.equal(cred.refresh_token, MINTED_REFRESH_TOKEN);
+        assert.equal(cred.origin, "device");
+        assert.equal(cred.user.id, "u1");
+        assert.equal(cred.user.email, STUB_USER_EMAIL);
+        assert.equal(cred.org.id, "org_2");
         assert.equal(cred.org.name, "Second");
       } finally {
         captured.restore();
@@ -451,6 +504,7 @@ describe("auth login integration (serial)", { concurrency: 1 }, () => {
       await config.saveCredential("default", {
         access_token: MINTED_ACCESS_TOKEN,
         refresh_token: MINTED_REFRESH_TOKEN,
+        bound_to: stubBinding(),
         expires_at: Math.floor(Date.now() / 1000) + 2592000,
         origin: "device",
         storage: "plaintext",

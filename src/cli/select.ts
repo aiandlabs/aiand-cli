@@ -1,7 +1,8 @@
 import process from "node:process";
 import { CliError } from "../cli/errors.js";
 import { cancelled } from "./errors.js";
-import { clipToWidth, style } from "./output.js";
+import { msg } from "./i18n.js";
+import { clipToWidth, safeLine, style } from "./output.js";
 
 /**
  * Interactive prompt primitive: a space-to-toggle checkbox that drives a
@@ -132,9 +133,15 @@ async function runPrompt<T>({
   onKey: (seq: string) => { done: true; value: T } | undefined;
 }): Promise<T> {
   if (!input.isTTY) {
-    throw new CliError("This prompt needs an interactive terminal.", {
-      hint: "Pipe non-interactive input through flags or a config instead.",
-    });
+    throw new CliError(
+      msg("This prompt needs an interactive terminal.", "このプロンプトには対話型端末が必要です。"),
+      {
+        hint: msg(
+          "Pipe non-interactive input through flags or a config instead.",
+          "非対話環境ではフラグまたは設定ファイルで指定してください。",
+        ),
+      },
+    );
   }
 
   input.setRawMode(true);
@@ -286,19 +293,27 @@ function renderRows<T>({
   const { start, end } = windowFor(items, index, pageSize);
   const rows: string[] = [];
   if (start > 0) {
-    rows.push(style.dim(`  ↑ ${start} more`));
+    rows.push(style.dim(msg(`  ↑ ${start} more`, `  ↑ 他 ${start} 件`)));
   }
   for (let i = start; i < end; i += 1) {
     rows.push(renderRow(items[i] as T, i === index, i));
   }
   if (end < items.length) {
-    rows.push(style.dim(`  ↓ ${items.length - end} more`));
+    rows.push(style.dim(msg(`  ↓ ${items.length - end} more`, `  ↓ 他 ${items.length - end} 件`)));
   }
   return rows;
 }
 
 function summaryLine(output: PromptOutput, message: string, answer: string): void {
-  output.write(`${style.cyan(OK)} ${message} ${style.bold(answer)}\n`);
+  output.write(`${style.cyan(OK)} ${message} ${style.bold(safeLine(answer))}\n`);
+}
+
+/** Labels and hints can be server text (org names); keep them one plain line. */
+function choiceText(choice: Choice): { label: string; hint: string } {
+  return {
+    label: safeLine(choice.label),
+    hint: choice.hint ? ` ${style.dim(safeLine(choice.hint))}` : "",
+  };
 }
 
 /**
@@ -340,13 +355,18 @@ export async function promptCheckbox({
         pageSize,
         renderRow: (choice, active, i) => {
           const box = checked[i] ? style.cyan(`[${OK}]`) : style.dim("[ ]");
-          const hint = choice.hint ? ` ${style.dim(choice.hint)}` : "";
+          const { label, hint } = choiceText(choice);
           return active
-            ? `${style.cyan(POINTER)} ${box} ${choice.label}${hint}`
-            : `  ${box} ${choice.label}${hint}`;
+            ? `${style.cyan(POINTER)} ${box} ${label}${hint}`
+            : `  ${box} ${label}${hint}`;
         },
       }),
-      style.dim("Space toggle · Enter confirm · Esc cancel"),
+      style.dim(
+        msg(
+          "Space toggle · Enter confirm · Esc cancel",
+          "Space 選択切替 · Enter 決定 · Esc キャンセル",
+        ),
+      ),
     ],
     onKey: (seq) => {
       if (seq === KEY.UP) {
@@ -410,13 +430,11 @@ export async function promptSelect({
         index,
         pageSize,
         renderRow: (choice, active) => {
-          const hint = choice.hint ? ` ${style.dim(choice.hint)}` : "";
-          return active
-            ? `${style.cyan(POINTER)} ${choice.label}${hint}`
-            : `  ${choice.label}${hint}`;
+          const { label, hint } = choiceText(choice);
+          return active ? `${style.cyan(POINTER)} ${label}${hint}` : `  ${label}${hint}`;
         },
       }),
-      style.dim("Enter confirm · Esc cancel"),
+      style.dim(msg("Enter confirm · Esc cancel", "Enter 決定 · Esc キャンセル")),
     ],
     onKey: (seq) => {
       if (seq === KEY.UP) {

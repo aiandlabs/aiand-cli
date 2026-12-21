@@ -1,18 +1,21 @@
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import type { Model } from "../../api/models.js";
 import { CliError } from "../../cli/errors.js";
 import { agentHome, isRoutableBaseUrl, writeFileAtomic } from "../../config.js";
 import { DEFAULT_FILE_MODE, existingFileMode, PRIVATE_FILE_MODE } from "../../fsutil.js";
 import { resolveDefault } from "../catalog.js";
 import { detectBinary } from "../detect.js";
+import { keyFingerprint, knownKeys } from "../known-keys.js";
 import {
   asObject,
   createSessionOverlay,
   jsoncDelete,
   jsoncSet,
-  parseWrittenObject,
   readJsoncObject,
   readTextIfExists,
+  writeKeyFile,
   writeStrippedJsonc,
 } from "../managed-file.js";
 import {
@@ -27,9 +30,19 @@ import type {
   DisableResult,
   EnableInput,
   EnableResult,
+  ProbeDetail,
   ProbeResult,
+  RefreshModelsInput,
   SessionLaunchInput,
 } from "../types.js";
+import {
+  aiandRow,
+  type CopilotRecord,
+  handBackSelection,
+  isOurRow,
+  keyedRowWeWrote,
+  withoutRowKey,
+} from "./ownership.js";
 import {
   buildCopilotModelEntries,
   buildCopilotProvider,
@@ -40,33 +53,10 @@ import {
 
 const COPILOT_ID = "copilot";
 const COPILOT_BIN = "copilot";
+const KEY_EXPORT_DENY_ARG = "--deny-tool=shell(aiand key export)";
 
 /** Recovery hint for a Copilot config file that cannot be parsed or edited. */
 const INVALID_CONFIG_HINT = "Fix it by hand, or delete it and run aiand copilot on again.";
-
-/**
- * What enable() recorded so off can tell its values from the user's. The
- * baked key never appears here: only selections, the baseUrl we wrote,
- * previous values, modes, and the paths we wrote (not secrets; the
- * snapshot manifest already stores them).
- */
-type CopilotRecord = {
-  /** settings.json's `model` before on overwrote it (undefined = absent). */
-  previousModelSelection?: string;
-  /** The `aiand/<id>` selection this on wrote; off hands back or removes it. */
-  wroteModelSelection?: string;
-  /**
-   * The provider row's baseUrl this on wrote — names only, never
-   * the key: off/refresh-key prove the row ours by it.
-   */
-  wroteBaseUrl?: string;
-  /** File mode before `on` wrote it, per file off rewrites. */
-  previousProvidersMode?: number;
-  previousSettingsMode?: number;
-  /** Where `on` actually wrote the files; off strips them if the dir moved. */
-  providersPath?: string;
-  settingsPath?: string;
-};
 
 /** The CLI's config dir: ~/.copilot/, or $COPILOT_HOME when set. */
 function copilotHomeDir(): string {
@@ -88,34 +78,7 @@ export function copilotSettingsPath(): string {
   return join(copilotHomeDir(), "settings.json");
 }
 
-/** The `aiand` provider row in providers.json `providers[]`, when shaped like one. */
-function aiandRow(providers: Record<string, unknown>): Record<string, unknown> | undefined {
-  const rows = Array.isArray(providers.providers) ? providers.providers : [];
-  return rows.map(asObject).find((row) => row?.name === COPILOT_PROVIDER_NAME);
-}
-
-/**
- * Ownership proof, mirroring the shared stamp-or-record gating: the
- * provider name alone is not proof — the CLI ignores unknown provider
- * fields (neither errors on nor preserves them), so a marker field would
- * not survive as durable proof, and a routable `aiand` row can be the
- * user's own hand write. With
- * a live record the row is ours only while its baseUrl still names where
- * `on` wrote it (a repointed row is the user's, key inside); without a
- * record (state dir wiped) only the baked shape for `expectedBaseUrl`
- * (default profile's URL, probe's case), key included, is ours.
- */
-function isOurRow(
-  row: Record<string, unknown> | undefined,
-  added: CopilotRecord | null,
-  expectedBaseUrl: string = copilotBaseUrl(),
-): boolean {
-  if (row === undefined || !isRoutableBaseUrl(row.baseUrl)) return false;
-  if (added?.wroteBaseUrl !== undefined) return row.baseUrl === added.wroteBaseUrl;
-  return row.baseUrl === expectedBaseUrl && typeof row.apiKey === "string";
-}
-
-async function probe(): Promise<ProbeResult> {
+async function probeDetail(): Promise<ProbeDetail> {
   let providers: Record<string, unknown>;
   let settings: Record<string, unknown>;
   try {
@@ -125,8 +88,7 @@ async function probe(): Promise<ProbeResult> {
     // A file mid-edit must not wedge `copilot status`.
     return { active: false, model: null };
   }
-  // Ownership proof, not routability alone: a repointed or
-  // foreign `aiand` row reads inactive; so does a removed key.
+  // A repointed/foreign row or removed key reads inactive: routability alone is not ownership.
   const added = await getAddedState<CopilotRecord>(COPILOT_ID);
   const row = aiandRow(providers);
   if (!isOurRow(row, added) || typeof row?.apiKey !== "string") {
@@ -137,7 +99,52 @@ async function probe(): Promise<ProbeResult> {
     typeof selection === "string" && selection.startsWith(COPILOT_SELECTION_PREFIX)
       ? selection.slice(COPILOT_SELECTION_PREFIX.length)
       : null;
-  return { active: true, model };
+  return {
+    active: true,
+    model,
+    ...(typeof row.baseUrl === "string" ? { baseUrl: row.baseUrl } : {}),
+  };
+}
+
+async function probe(): Promise<ProbeResult> {
+  const { active, model } = await probeDetail();
+  return { active, model };
+}
+
+async function pickerOperation(allowedCatalog: readonly Model[], refresh = false) {
+  try {
+    const path = copilotProvidersPath();
+    const raw = await readTextIfExists(path);
+    const providers = await readJsoncObject(path, INVALID_CONFIG_HINT);
+    const added = await getAddedState<CopilotRecord>(COPILOT_ID);
+    const row = aiandRow(providers);
+    const models = providers.models;
+    const rows = Array.isArray(models)
+      ? models.filter((entry) => asObject(entry)?.provider === COPILOT_PROVIDER_NAME)
+      : [];
+    if (
+      !isOurRow(row, added) ||
+      typeof row?.apiKey !== "string" ||
+      !Array.isArray(models) ||
+      rows.some((model) => typeof model.id !== "string" || !model.id.trim())
+    )
+      return;
+    const allowed = new Set(allowedCatalog.map((model) => model.id));
+    const desired = buildCopilotModelEntries([...allowedCatalog]);
+    const disallowedModels = rows.map((model) => String(model.id)).filter((id) => !allowed.has(id));
+    const stale = !isDeepStrictEqual(rows, desired);
+    if (refresh && stale) {
+      const foreign = models.filter((entry) => asObject(entry)?.provider !== COPILOT_PROVIDER_NAME);
+      const text = jsoncSet(raw, ["models"], [...foreign, ...desired]);
+      await writeKeyFile(path, text, { mode: PRIVATE_FILE_MODE, agentId: COPILOT_ID });
+    }
+    return { disallowedModels, stale };
+  } catch {}
+  return undefined;
+}
+const inspectPicker = (allowedCatalog: readonly Model[]) => pickerOperation(allowedCatalog);
+async function refreshModels(input?: RefreshModelsInput): Promise<string[]> {
+  return input?.catalog ? pickerOperation(input.catalog, true).then(() => []) : [];
 }
 
 async function enable(input: EnableInput): Promise<EnableResult> {
@@ -149,11 +156,7 @@ async function enable(input: EnableInput): Promise<EnableResult> {
   const providersFile = await readJsoncObject(paths.providers, INVALID_CONFIG_HINT);
   const settingsFile = await readJsoncObject(paths.settings, INVALID_CONFIG_HINT);
 
-  // A foreign provider merely named `aiand` is never ours to
-  // overwrite: an unroutable row, or a routable one no live
-  // record proves (wroteBaseUrl must still name the baseUrl this
-  // on writes). A baked-shaped no-record row is
-  // indistinguishable from our own prior write, so on re-claims it.
+  // Overwrite only a row proven ours; a baked-shaped no-record row may be reclaimed.
   const added = await getAddedState<CopilotRecord>(COPILOT_ID);
   const expectedBaseUrl = copilotBaseUrl(input.baseUrl);
   const row = aiandRow(providersFile);
@@ -164,19 +167,12 @@ async function enable(input: EnableInput): Promise<EnableResult> {
     });
   }
 
-  // The prior on's record is live only while our row is present and ours;
-  // after an `off` or a hand edit it is stale and must not be carried
-  // forward.
+  // The prior record is live only while our row is present.
   const prior = ours ? added : null;
   const warnings: string[] = [];
   const isNative = input.model === "native";
 
-  // providers.json: one `aiand` provider row, and one models[] row per
-  // catalog model, appended after the user's foreign rows and replacing
-  // every prior row of ours. Keys outside the two arrays are
-  // byte-preserved, but the `providers`/`models` arrays themselves are
-  // re-serialised, so in-array comments/formatting of foreign rows do
-  // NOT survive.
+  // Append our provider/models after foreign rows; unrelated keys keep their bytes.
   const foreignProviders = (
     Array.isArray(providersFile.providers) ? providersFile.providers : []
   ).filter((entry) => asObject(entry)?.name !== COPILOT_PROVIDER_NAME);
@@ -197,10 +193,7 @@ async function enable(input: EnableInput): Promise<EnableResult> {
     [...foreignModels, ...buildCopilotModelEntries(input.catalog)],
   );
 
-  // settings.json: the BYOK default selection. Copilot has no built-in
-  // BYOK default — a bare `copilot` launch without a routable `model`
-  // errors "No supported model available" — so on pins it, and off hands
-  // back what the user had.
+  // Pin a BYOK default; off restores the user's selection.
   const userSelection = typeof settingsFile.model === "string" ? settingsFile.model : undefined;
   const userOwnsSelection =
     userSelection !== undefined && !userSelection.startsWith(COPILOT_SELECTION_PREFIX);
@@ -212,8 +205,7 @@ async function enable(input: EnableInput): Promise<EnableResult> {
   let previousModelSelection =
     prior?.previousModelSelection ?? (userOwnsSelection ? userSelection : undefined);
   if (isNative) {
-    // Leave settings.json untouched: BYOK has no default, so `native`
-    // means "whatever its settings already name" — worth saying so.
+    // Native leaves settings untouched and uses whatever model they name.
     warnings.push(
       "Copilot CLI has no built-in BYOK default: it uses whatever model its settings already name.",
     );
@@ -239,10 +231,7 @@ async function enable(input: EnableInput): Promise<EnableResult> {
       warnings.push(`Set aside your model (${userSelection}); aiand copilot off puts it back.`);
     }
   }
-  // A re-`on` finds each file at its first-on recorded mode; the first
-  // capture stays authoritative. providers.json holds the plaintext
-  // session key: 0600 for as long as it lives there. A file on created
-  // stays private — a stray file must never open 0644.
+  // Preserve first-on modes; providers.json stays 0600, including when on creates it.
   const createdProviders = !existsSync(paths.providers);
   const createdSettings = !existsSync(paths.settings);
   const previousProvidersMode =
@@ -256,7 +245,10 @@ async function enable(input: EnableInput): Promise<EnableResult> {
       ? DEFAULT_FILE_MODE
       : ((await existingFileMode(paths.settings)) ?? DEFAULT_FILE_MODE));
 
-  await writeFileAtomic(paths.providers, providersText, { mode: PRIVATE_FILE_MODE });
+  await writeKeyFile(paths.providers, providersText, {
+    mode: PRIVATE_FILE_MODE,
+    agentId: COPILOT_ID,
+  });
   // native and a kept pick never edit settingsText; an unchanged
   // file is not rewritten, so a missing settings.json is never
   // created empty (the CLI could not parse it and off's
@@ -270,6 +262,7 @@ async function enable(input: EnableInput): Promise<EnableResult> {
     previousModelSelection,
     wroteModelSelection,
     wroteBaseUrl: expectedBaseUrl,
+    wroteKeyHash: keyFingerprint(input.apiKey),
     previousProvidersMode,
     previousSettingsMode,
     providersPath: paths.providers,
@@ -291,33 +284,31 @@ async function enable(input: EnableInput): Promise<EnableResult> {
 }
 
 /**
- * The settings.json selection hand-back off performs on one file, current
- * dir or moved: an `aiand/`-prefixed `model` is ours to undo (off just
- * deleted every row that could serve it, so leaving it dangles a dead
- * model); the user's own value stays, with a note.
+ * Refuse to wire a second Copilot dir while the recorded one still holds
+ * our row: one record cannot hand back two dirs, so the old key would
+ * outlive `off`, and the new snapshot would copy it. Runs before the
+ * snapshot.
  */
-function handBackSelection(
-  text: string,
-  added: CopilotRecord | null,
-): { text: string; notes: string[] } {
-  const notes: string[] = [];
-  const model = text.trim() ? parseWrittenObject(text).model : undefined;
-  const isOurSelection = typeof model === "string" && model.startsWith(COPILOT_SELECTION_PREFIX);
-  let out = text;
-  if (isOurSelection) {
-    out =
-      added?.previousModelSelection !== undefined
-        ? jsoncSet(out, ["model"], added.previousModelSelection)
-        : jsoncDelete(out, ["model"]);
-  } else if (added?.wroteModelSelection !== undefined && model !== undefined) {
-    notes.push("left model because you edited it");
+async function enableGuard(): Promise<void> {
+  const added = await getAddedState<CopilotRecord>(COPILOT_ID);
+  const wired = added?.providersPath;
+  if (!wired || resolve(wired) === resolve(copilotProvidersPath())) return;
+  let providers: Record<string, unknown>;
+  try {
+    providers = await readJsoncObject(wired, INVALID_CONFIG_HINT);
+  } catch {
+    return;
   }
-  return { text: out, notes };
+  if (!isOurRow(aiandRow(providers), added)) return;
+  throw new CliError(`The Copilot CLI is already wired through ${wired}.`, {
+    hint: "Run aiand copilot off first, then aiand copilot on for the new COPILOT_HOME.",
+  });
 }
 
 async function disable(): Promise<DisableResult> {
   const paths = { providers: copilotProvidersPath(), settings: copilotSettingsPath() };
   const added = await getAddedState<CopilotRecord>(COPILOT_ID);
+  const known = await knownKeys();
   const raw = {
     providers: await readTextIfExists(paths.providers),
     settings: await readTextIfExists(paths.settings),
@@ -376,9 +367,22 @@ async function disable(): Promise<DisableResult> {
       providersText,
       added?.previousProvidersMode ?? PRIVATE_FILE_MODE,
     );
+  } else if (keyedRowWeWrote(row, added, known)) {
+    // Repointed with a live record: the row is the user's now, but the key
+    // in it is still ours. Leaving it would keep the key on disk with
+    // nothing left to remove it (the record clears below).
+    await writeStrippedJsonc(
+      COPILOT_ID,
+      paths.providers,
+      raw.providers,
+      withoutRowKey(raw.providers, providersFile),
+      added?.previousProvidersMode ?? PRIVATE_FILE_MODE,
+    );
+    stripped = true;
+    notes.push("left the aiand provider because you edited it, minus its ai& key");
   } else if (row !== undefined && isRoutableBaseUrl(row.baseUrl)) {
-    // Ours by name and routability, but not by proof (repointed with
-    // a live record, or foreign with none): the user's key stays.
+    // Ours by name and routability, but no record says we wrote it:
+    // the user's key stays.
     notes.push("left the aiand provider because you edited it");
   }
 
@@ -429,26 +433,34 @@ async function disable(): Promise<DisableResult> {
       // record names the baseUrl of is the user's and stays.
       const staleRow = aiandRow(stale);
       if (!isOurRow(staleRow, added)) {
-        if (staleRow !== undefined && isRoutableBaseUrl(staleRow.baseUrl)) {
-          notes.push("left the aiand provider because you edited it");
+        if (keyedRowWeWrote(staleRow, added, known)) {
+          staleText = withoutRowKey(rawStale, stale);
+          notes.push(
+            `left the aiand provider in ${stalePath} because you edited it, minus its ai& key`,
+          );
+        } else {
+          if (staleRow !== undefined && isRoutableBaseUrl(staleRow.baseUrl)) {
+            notes.push("left the aiand provider because you edited it");
+          }
+          continue;
         }
-        continue;
-      }
-      const leftProviders = (Array.isArray(stale.providers) ? stale.providers : []).filter(
-        (entry) => asObject(entry)?.name !== COPILOT_PROVIDER_NAME,
-      );
-      const leftModels = (Array.isArray(stale.models) ? stale.models : []).filter(
-        (entry) => asObject(entry)?.provider !== COPILOT_PROVIDER_NAME,
-      );
-      if (leftProviders.length > 0) {
-        staleText = jsoncSet(staleText, ["providers"], leftProviders);
-      } else if (stale.providers !== undefined) {
-        staleText = jsoncDelete(staleText, ["providers"]);
-      }
-      if (leftModels.length > 0) {
-        staleText = jsoncSet(staleText, ["models"], leftModels);
-      } else if (stale.models !== undefined) {
-        staleText = jsoncDelete(staleText, ["models"]);
+      } else {
+        const leftProviders = (Array.isArray(stale.providers) ? stale.providers : []).filter(
+          (entry) => asObject(entry)?.name !== COPILOT_PROVIDER_NAME,
+        );
+        const leftModels = (Array.isArray(stale.models) ? stale.models : []).filter(
+          (entry) => asObject(entry)?.provider !== COPILOT_PROVIDER_NAME,
+        );
+        if (leftProviders.length > 0) {
+          staleText = jsoncSet(staleText, ["providers"], leftProviders);
+        } else if (stale.providers !== undefined) {
+          staleText = jsoncDelete(staleText, ["providers"]);
+        }
+        if (leftModels.length > 0) {
+          staleText = jsoncSet(staleText, ["models"], leftModels);
+        } else if (stale.models !== undefined) {
+          staleText = jsoncDelete(staleText, ["models"]);
+        }
       }
     } else {
       // settings.json: the same selection hand-back as the current dir,
@@ -488,7 +500,9 @@ async function disable(): Promise<DisableResult> {
 export const COPILOT_VERSION = "1.0.89";
 
 const COPILOT_INSTALL = {
-  command: `npm install -g @github/copilot@${COPILOT_VERSION}`,
+  // No scripts field in the package, so --ignore-scripts is free (ci.yml
+  // installs it the same way).
+  command: `npm install -g --ignore-scripts @github/copilot@${COPILOT_VERSION}`,
   // The features/ai page 404s; the quickstart doc is the canonical install
   // surface for the CLI.
   url: "https://docs.github.com/en/copilot/get-started/cli-quickstart",
@@ -499,6 +513,7 @@ export const copilotAdapter: AgentAdapter = {
   label: "GitHub Copilot",
   bin: COPILOT_BIN,
   install: COPILOT_INSTALL,
+  launchModelFlags: ["--model"],
   detect(): DetectResult {
     return detectBinary(COPILOT_BIN);
   },
@@ -513,8 +528,15 @@ export const copilotAdapter: AgentAdapter = {
     return files;
   },
   probe,
+  inspectPicker,
+  bakedBaseUrl: async () => (await probeDetail()).baseUrl,
+  enableGuard,
   enable,
+  refreshModels,
   disable,
+  async openExtras(): Promise<{ args: string[] }> {
+    return { args: [KEY_EXPORT_DENY_ARG] };
+  },
   // Inherited env names that would repoint a launcher session off
   // ai&: the 1.0.89 payload's single-provider BYOK
   // surface `COPILOT_PROVIDER_*` — grepped from
@@ -562,8 +584,9 @@ export const copilotAdapter: AgentAdapter = {
     const updated = rows.map((entry, at) =>
       at === index ? { ...(entry as Record<string, unknown>), apiKey: input.apiKey } : entry,
     );
-    await writeFileAtomic(path, jsoncSet(raw, ["providers"], updated), {
+    await writeKeyFile(path, jsoncSet(raw, ["providers"], updated), {
       mode: PRIVATE_FILE_MODE,
+      agentId: COPILOT_ID,
     });
     return true;
   },
@@ -615,10 +638,11 @@ export const copilotAdapter: AgentAdapter = {
         COPILOT_OFFLINE: "true",
       },
       // --no-auto-update: a mid-session upgrade must not churn the pinned
-      // release. --model is stripped because a CLI flag outranks the
-      // env pin (see the precedence above), so the injected routing would
-      // otherwise be overridable (run-agent's owned-flag filter).
-      args: ["--no-auto-update"],
+      // release. The deny rule blocks direct key-export shell commands.
+      // --model is stripped because a CLI flag outranks the env pin (see the
+      // precedence above), so the injected routing would otherwise be
+      // overridable (run-agent's owned-flag filter).
+      args: ["--no-auto-update", KEY_EXPORT_DENY_ARG],
       stripPassthroughFlags: ["--model"],
       cleanup: overlay.cleanup,
     };

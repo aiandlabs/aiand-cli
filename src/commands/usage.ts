@@ -6,8 +6,9 @@ import {
 } from "../api/analytics.js";
 import { openSession } from "../api/client.js";
 import { bool, oneOf, parse, str } from "../cli/args.js";
-import { delta, json, num, out, sparkline, style, table } from "../cli/output.js";
-import { resolveProfile } from "../config.js";
+import { CliError } from "../cli/errors.js";
+import { delta, json, num, out, safeLine, sparkline, style, styled, table } from "../cli/output.js";
+import { resolveProfileWithPolicy } from "../endpoint-policy.js";
 
 export const help = `${style.bold("aiand usage")} -- request and token usage for your org
 
@@ -29,18 +30,24 @@ export async function run(argv: string[]): Promise<void> {
     metrics: { type: "boolean", default: false },
   });
   if (bool(parsed, "help")) return out(help);
+  if (parsed.positionals.length > 0) {
+    throw new CliError(`Unknown argument "${parsed.positionals[0]}".`, {
+      hint: "Run `aiand usage --help` to see its flags.",
+    });
+  }
 
-  const session = await openSession(resolveProfile(str(parsed, "profile")));
+  const profile = await resolveProfileWithPolicy(str(parsed, "profile"));
+  const session = await openSession(profile);
   const range = oneOf(parsed, "range", ANALYTICS_RANGES, "7days");
 
   if (bool(parsed, "metrics")) {
     const metrics = await getMetrics(session, range);
-    if (bool(parsed, "json")) return json(metrics);
+    if (bool(parsed, "json")) return json({ version: 1, metrics });
     return printMetrics(metrics, range);
   }
 
   const summary = await getSummary(session, range);
-  if (bool(parsed, "json")) return json(summary);
+  if (bool(parsed, "json")) return json({ ...summary, version: 1 });
 
   const { current, previous } = summary;
   const totalTokens = current.input_tokens + current.output_tokens;
@@ -56,10 +63,10 @@ export async function run(argv: string[]): Promise<void> {
   out(style.bold(`Last ${range}`));
   out();
   table(rows, [
-    { header: "", value: (r) => style.dim(r.label) },
+    { header: "", value: (r) => styled(style.dim, r.label) },
     { header: "", value: (r) => num(r.current), align: "right" },
     { header: "", value: (r) => delta(r.current, r.previous), align: "right" },
-    { header: "", value: (r) => style.dim(`was ${num(r.previous)}`) },
+    { header: "", value: (r) => styled(style.dim, `was ${num(r.previous)}`) },
   ]);
 
   if (summary.timeseries.length > 1) {
@@ -69,7 +76,7 @@ export async function run(argv: string[]): Promise<void> {
     const last = summary.timeseries[summary.timeseries.length - 1]!;
     out(
       style.dim(
-        `        ${first.timestamp.replace("T", " ")}  to  ${last.timestamp.replace("T", " ")}`,
+        `        ${safeLine(first.timestamp.replace("T", " "))}  to  ${safeLine(last.timestamp.replace("T", " "))}`,
       ),
     );
   }
@@ -93,7 +100,10 @@ function printMetrics(metrics: AnalyticsMetric[], range: string): void {
       },
       align: "right",
     },
-    { header: "unit", value: (m) => style.dim(m.unit) },
-    { header: "trend", value: (m) => style.cyan(sparkline(m.timeseries.map((p) => p.value))) },
+    { header: "unit", value: (m) => styled(style.dim, m.unit) },
+    {
+      header: "trend",
+      value: (m) => styled(style.cyan, sparkline(m.timeseries.map((p) => p.value))),
+    },
   ]);
 }

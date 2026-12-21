@@ -4,7 +4,6 @@
 // index-keyed per-connection settings, keys padded/truncated to the URL
 // count, settings outside the URL range dropped.
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdtempSync,
@@ -33,14 +32,14 @@ const K1 = "sk-test-aiand-one";
 const K2 = "sk-test-aiand-two";
 // AIAND_BASE_URL is CLOSED_URL, so the connection `on` writes is its /v1.
 const OURS_URL = `${CLOSED_URL}/v1`;
-const sha = (value) => createHash("sha256").update(value).digest("hex");
 
 const box = withTestEnv("aiand-openwebui-test-", () => {});
 
 const connections = await import("../dist/agents/openwebui/connections.js");
+const { rebakeForBinding } = await import("../dist/agents/rebake.js");
 
 /** The double's state; tests seed and inspect it directly. */
-const owui = { config: null, requests: [], dropNextUpdateResponse: false };
+const owui = { config: null, requests: [], dropNextUpdateResponse: false, failNextUpdate: false };
 let owuiUrl;
 let server;
 
@@ -88,6 +87,10 @@ before(async () => {
       }
       if (req.method === "GET" && req.url === "/openai/config") return send(200, owui.config);
       if (req.method === "POST" && req.url === "/openai/config/update") {
+        if (owui.failNextUpdate) {
+          owui.failNextUpdate = false;
+          return send(500, { detail: "boom" });
+        }
         const applied = applyUpdate(JSON.parse(body));
         if (owui.dropNextUpdateResponse) {
           // Applied, but the answer never arrives (a proxy timeout, a reset).
@@ -108,7 +111,8 @@ after(() => new Promise((resolve) => server.close(resolve)));
 function freshState() {
   const dir = mkdtempSync(join(box.dir, "state-"));
   const cfg = join(dir, "cfg");
-  seedCatalogCache(cfg);
+  seedCatalogCache(cfg, { apiKey: K1 });
+  seedCatalogCache(cfg, { apiKey: K2 });
   return { home: join(dir, "home"), cfg };
 }
 
@@ -119,6 +123,7 @@ function envFor(state, overrides = {}) {
     AIAND_CONFIG_DIR: state.cfg,
     AIAND_API_KEY: K1,
     AIAND_BASE_URL: CLOSED_URL,
+    AIAND_ALLOW_KEY_TO: CLOSED_URL,
     OPENWEBUI_URL: owuiUrl,
     OPENWEBUI_API_KEY: ADMIN,
     PATH: hermeticPath(dirname(process.execPath)),
@@ -196,7 +201,8 @@ describe("aiand openwebui on", () => {
     const record = added(state);
     assert.equal(record.instanceUrl, owuiUrl);
     assert.equal(record.baseUrl, OURS_URL);
-    assert.equal(record.keySha256, sha(K1));
+    assert.equal(connections.matchesAnyKeyHash(K1, record.keyHashes), true);
+    assert.equal(record.keyHashes.length, 1);
     assert.equal(record.enabledApi, true);
     const onDisk = readFileSync(addedPath(state), "utf8");
     assert.ok(!onDisk.includes(K1) && !onDisk.includes(ADMIN), "no key literal recorded");
@@ -244,7 +250,8 @@ describe("aiand openwebui on", () => {
     ]);
     assert.deepEqual(owui.config.OPENAI_API_KEYS, ["sk-user-a", "", K2, "sk-user-c"]);
     assert.deepEqual(owui.config.OPENAI_API_CONFIGS["3"], { enable: true, prefix_id: "c" });
-    assert.equal(added(state).keySha256, sha(K2));
+    assert.equal(connections.matchesAnyKeyHash(K2, added(state).keyHashes), true);
+    assert.equal(added(state).keyHashes.length, 1);
     assert.equal(added(state).enabledApi, false, "the API was already on");
     assert.deepEqual(capture(), firstSnapshot, "the first capture stays authoritative");
   });
@@ -420,7 +427,11 @@ describe("aiand openwebui off", () => {
     assert.match(stderr, /OPENWEBUI_API_KEY is not set, so aiand cannot remove the ai& key/);
     assert.match(stderr, /aiand openwebui off --force/);
     assert.equal(owui.requests.length, 0);
-    assert.equal(added(state).keySha256, sha(K1), "the record stays for a later off");
+    assert.equal(
+      connections.matchesAnyKeyHash(K1, added(state).keyHashes),
+      true,
+      "the record stays for a later off",
+    );
     assert.equal(owui.config.OPENAI_API_KEYS[2], K1);
 
     // With the key, the recorded instance is reached even without OPENWEBUI_URL.
@@ -545,7 +556,8 @@ describe("rebake and logout", () => {
     const note = notes.find((n) => n.agent === "openwebui");
     assert.equal(note?.state, "refreshed", JSON.stringify(notes));
     assert.deepEqual(owui.config.OPENAI_API_KEYS, ["sk-user-a", "", K2]);
-    assert.equal(added(state).keySha256, sha(K2));
+    assert.equal(connections.matchesAnyKeyHash(K2, added(state).keyHashes), true);
+    assert.equal(added(state).keyHashes.length, 1);
 
     // A rotation of some other key leaves ours alone, with no network call.
     owui.requests = [];
@@ -569,6 +581,31 @@ describe("rebake and logout", () => {
     const note = notes.find((n) => n.agent === "openwebui");
     assert.equal(note?.state, "failed");
     assert.match(note.note, /aiand openwebui on/);
+    assert.equal(owui.config.OPENAI_API_KEYS[2], K1);
+  });
+
+  test("lost-response refreshKey keeps both hashes so off still removes the new key", async () => {
+    const state = freshState();
+    seedTwoUserConnections();
+    assert.equal((await cli(["openwebui", "on"], state)).code, 0);
+    owui.dropNextUpdateResponse = true;
+    const notes = await inState(state, {}, () => quietly(() => rebakeAgentKeys(K2)));
+    assert.equal(notes.find((n) => n.agent === "openwebui")?.state, "failed");
+    assert.equal(owui.config.OPENAI_API_KEYS[2], K2);
+    const off = await cli(["openwebui", "off"], state);
+    assert.equal(off.code, 0, off.stderr);
+    assert.deepEqual(owui.config.OPENAI_API_BASE_URLS, [USER_A, USER_B]);
+  });
+
+  test("rebakeForBinding skips openwebui when record.baseUrl targets another origin", async () => {
+    const state = freshState();
+    seedTwoUserConnections();
+    assert.equal((await cli(["openwebui", "on"], state)).code, 0);
+    owui.requests = [];
+    const notes = await inState(state, {}, () =>
+      quietly(() => rebakeForBinding(K2, "default", { api_url: "https://other.example.com" })),
+    );
+    assert.equal(notes.find((n) => n.agent === "openwebui")?.state, "skipped");
     assert.equal(owui.config.OPENAI_API_KEYS[2], K1);
   });
 
@@ -721,7 +758,11 @@ describe("review follow-ups", () => {
     const on = await cli(["openwebui", "on"], state);
     assert.notEqual(on.code, 0, "the lost response is an error");
     assert.deepEqual(owui.config.OPENAI_API_BASE_URLS, [USER_A, USER_B, OURS_URL], "but it landed");
-    assert.equal(added(state).keySha256, sha(K1), "and the record names it");
+    assert.equal(
+      connections.matchesAnyKeyHash(K1, added(state).keyHashes),
+      true,
+      "and the record names it",
+    );
     const off = await cli(["openwebui", "off"], state);
     assert.equal(off.code, 0, off.stderr);
     assert.deepEqual(owui.config.OPENAI_API_BASE_URLS, [USER_A, USER_B]);
@@ -798,5 +839,46 @@ describe("review follow-ups", () => {
       JSON.parse(readFileSync(join(snapshotDir(state), "latest.json"), "utf8")).remote.instanceUrl,
       other,
     );
+  });
+
+  test("failed re-on keeps old and new hashes so off still removes the old key", async () => {
+    const state = freshState();
+    seedTwoUserConnections();
+    assert.equal((await cli(["openwebui", "on"], state)).code, 0);
+    owui.failNextUpdate = true;
+    const failed = await cli(["openwebui", "on"], state, { AIAND_API_KEY: K2 });
+    assert.notEqual(failed.code, 0);
+    assert.equal(owui.config.OPENAI_API_KEYS[2], K1);
+    const hashes = added(state).keyHashes;
+    assert.equal(connections.matchesAnyKeyHash(K1, hashes), true);
+    assert.equal(connections.matchesAnyKeyHash(K2, hashes), true);
+    const off = await cli(["openwebui", "off"], state);
+    assert.equal(off.code, 0, off.stderr);
+    assert.deepEqual(owui.config.OPENAI_API_BASE_URLS, [USER_A, USER_B]);
+  });
+
+  test("snapshot redacts URL credentials on disk and restore keeps newer and live URLs", async () => {
+    const state = freshState();
+    const credUrl = "https://user:hunter2@api.example-a.com/v1?api_key=sk-query-secret";
+    const addedUrl = "https://added-later.example.com/v1";
+    seed({
+      enable: false,
+      urls: [credUrl, USER_B],
+      keys: ["sk-user-a", ""],
+      configs: { 0: CONFIG_A, 1: CONFIG_B },
+    });
+    assert.equal((await cli(["openwebui", "on"], state)).code, 0);
+    const manifestText = readFileSync(join(snapshotDir(state), "latest.json"), "utf8");
+    assert.doesNotMatch(manifestText, /hunter2|sk-query-secret|user:/);
+
+    owui.config.OPENAI_API_BASE_URLS.push(addedUrl);
+    owui.config.OPENAI_API_KEYS.push("sk-added-later");
+    owui.config.OPENAI_API_CONFIGS["3"] = { enable: true, prefix_id: "later" };
+
+    const { code, stderr } = await cli(["restore", "openwebui", "--force"], state);
+    assert.equal(code, 0, stderr);
+    assert.deepEqual(owui.config.OPENAI_API_BASE_URLS, [credUrl, USER_B, addedUrl]);
+    assert.deepEqual(owui.config.OPENAI_API_KEYS, ["sk-user-a", "", "sk-added-later"]);
+    assert.equal(owui.config.ENABLE_OPENAI_API, true, "kept enabled for the newer connection");
   });
 });

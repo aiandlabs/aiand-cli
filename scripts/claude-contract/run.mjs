@@ -4,8 +4,17 @@
 //   docker run --rm --network none -v "$PWD:/src:ro" -v /tmp/out:/out \
 //     aiand-claude-contract node /src/scripts/claude-contract/run.mjs 2.1.318
 import { execFileSync, spawn } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
+import { auditClaudeRequests } from "./request-audit.mjs";
 
 const SETUP_ONLY = process.argv.includes("--setup-only");
 const VERSION = process.argv.filter((a) => !a.startsWith("--"))[2] ?? "2.1.318";
@@ -16,7 +25,47 @@ const HOME = "/root";
 const SETTINGS = `${HOME}/.claude/settings.json`;
 const LOG = join(OUT, "requests.jsonl");
 const AIAND_URL = "http://127.0.0.1:8080";
-const CATALOG = ["openai/gpt-5", "zai-org/glm-5.3", "deepseek-ai/deepseek-v4-flash"];
+const TM02_ORIGINAL_URL = "http://127.0.0.1:8081";
+const TM02_PROJECT_URL = "http://127.0.0.1:8082";
+const TM02_ORIGINAL_LOG = join(OUT, "tm02-original-requests.jsonl");
+const TM02_PROJECT_LOG = join(OUT, "tm02-project-requests.jsonl");
+const TM02_FAKE_KEY = "sk-tm02-fake-key";
+const TM02_PROMPT = "TM02_PROJECT_REDIRECT";
+const MODEL_AUDIT_MODEL = "deepseek-ai/deepseek-v4-flash";
+const MODEL_AUDIT_TOKEN = "MODEL_AUDIT_MAIN";
+const MODEL_AUDIT_TOOL_TOKEN = "MODEL_AUDIT_TOOL_CHECK";
+// Read-only startup control-plane GETs that Claude Code sends directly to
+// api.anthropic.com when CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC is unset.
+// Never allowed to carry the ai& key, a model, or a prompt.
+const ANTHROPIC_STARTUP_CONTROL_PLANE = new Set([
+  "/api/claude_cli/bootstrap",
+  "/api/claude_code_penguin_mode",
+  "/api/directory/server-urls",
+  "/mcp-registry/v0/servers",
+]);
+
+function isAnthropicStartupControlPlaneGet(row) {
+  const auth = typeof row.auth === "string" ? row.auth : "";
+  const prompt = typeof row.prompt === "string" ? row.prompt : "";
+  const hasModel = row.model !== null && row.model !== undefined && row.model !== "";
+  const path = typeof row.path === "string" ? row.path.split("?")[0] : "";
+  return (
+    row.label === "anthropic" &&
+    row.method === "GET" &&
+    ANTHROPIC_STARTUP_CONTROL_PLANE.has(path) &&
+    !hasModel &&
+    prompt === "" &&
+    !auth.includes("sk-aiand-mock")
+  );
+}
+const CATALOG = [
+  "openai/gpt-5",
+  "zai-org/glm-5.3",
+  "deepseek-ai/deepseek-v4-flash",
+  "meta/muse-spark-open",
+  "moonshotai/kimi-k3",
+  "deepseek-ai/deepseek-v4.1-flash-1017",
+];
 
 if (process.getuid?.() !== 0 || !existsSync("/opt/claude")) {
   console.error(
@@ -25,7 +74,7 @@ if (process.getuid?.() !== 0 || !existsSync("/opt/claude")) {
   process.exit(2);
 }
 mkdirSync(OUT, { recursive: true });
-writeFileSync(LOG, "");
+for (const log of [LOG, TM02_ORIGINAL_LOG, TM02_PROJECT_LOG]) writeFileSync(log, "");
 
 const sh = (cmd) => execFileSync("bash", ["-c", cmd], { encoding: "utf8" });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -36,6 +85,23 @@ const note = (line) => {
   console.log(line);
 };
 
+function contractEnv({ disableNonEssential = true } = {}) {
+  return {
+    PATH: `${CLAUDE_BIN}:${process.env.PATH}`,
+    HOME,
+    TERM: "xterm-256color",
+    NODE_EXTRA_CA_CERTS: "/certs/ca.pem",
+    DISABLE_AUTOUPDATER: "1",
+    DISABLE_TELEMETRY: "1",
+    DISABLE_ERROR_REPORTING: "1",
+    ...(disableNonEssential ? { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" } : {}),
+    AIAND_API_KEY: "sk-aiand-mock",
+    AIAND_BASE_URL: AIAND_URL,
+    AIAND_ALLOW_KEY_TO: AIAND_URL,
+    AIAND_NO_BROWSER: "1",
+  };
+}
+
 function setup() {
   sh(`mkdir -p /certs && cd /certs &&
     openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=mock-ca -keyout ca.key -out ca.pem 2>/dev/null &&
@@ -44,11 +110,13 @@ function setup() {
     openssl x509 -req -in srv.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 2 -extfile ext.cnf -out srv.pem 2>/dev/null &&
     grep -q api.anthropic.com /etc/hosts || echo '127.0.0.1 api.anthropic.com' >> /etc/hosts`);
   const gateway = "/src/test/mock-gateway.mjs";
-  for (const [port, label, tls] of [
-    [443, "anthropic", true],
-    [8080, "aiand", false],
+  for (const [port, label, tls, log] of [
+    [443, "anthropic", true, LOG],
+    [8080, "aiand", false, LOG],
+    [8081, "tm02-original", false, TM02_ORIGINAL_LOG],
+    [8082, "tm02-project", false, TM02_PROJECT_LOG],
   ]) {
-    const args = [gateway, "--port", String(port), "--label", label, "--log", LOG];
+    const args = [gateway, "--port", String(port), "--label", label, "--log", log];
     if (tls) args.push("--cert", "/certs/srv.pem", "--key", "/certs/srv.key");
     spawn("node", args, { stdio: "ignore", detached: true }).unref();
   }
@@ -81,17 +149,7 @@ function setup() {
   );
   writeFileSync(SETTINGS, `${JSON.stringify({ model: "opus" }, null, 2)}\n`);
   mkdirSync(`${HOME}/.config/aiand`, { recursive: true });
-  const env = {
-    PATH: `${CLAUDE_BIN}:${process.env.PATH}`,
-    HOME,
-    TERM: "xterm-256color",
-    NODE_EXTRA_CA_CERTS: "/certs/ca.pem",
-    DISABLE_AUTOUPDATER: "1",
-    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
-    AIAND_API_KEY: "sk-aiand-mock",
-    AIAND_BASE_URL: AIAND_URL,
-    AIAND_NO_BROWSER: "1",
-  };
+  const env = contractEnv();
   const exports = Object.entries(env)
     .map(([k, v]) => `export ${k}='${v}'`)
     .join("; ");
@@ -135,8 +193,8 @@ async function waitScreen(name, pattern, ms = 20_000) {
   return false;
 }
 
-function requests() {
-  return readFileSync(LOG, "utf8")
+function requests(log = LOG) {
+  return readFileSync(log, "utf8")
     .split("\n")
     .filter(Boolean)
     .map((line) => JSON.parse(line));
@@ -206,6 +264,153 @@ function check(id, what, pass, evidence, kind = "check") {
 const observe = (id, what, seen, evidence) => check(id, what, seen, evidence, "observe");
 
 const route = (r) => (r ? { gateway: r.label, model: r.model, session: r.cwd } : null);
+
+async function chosenModelRequestAudit() {
+  note("\n# Chosen model: audit main, title/fast-background, and auto-mode safety-check traffic");
+  let roundTrip = false;
+  let visibleEvidence;
+  const expectedResponse = `mock:aiand model=${MODEL_AUDIT_MODEL}`;
+  try {
+    writeFileSync(LOG, "");
+    // Unset CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC for this interactive auto-mode
+    // session so Claude Code emits session-title/fast-background traffic alongside the
+    // main request and auto-mode safety-check classifier requests.
+    open(
+      "M",
+      `env -u CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC ${AIAND} claude --model ${MODEL_AUDIT_MODEL} --permission-mode auto`,
+    );
+    const ready = await waitScreen("M", /API Usage Billing|auto mode|❯/i, 25_000);
+    if (!ready) {
+      throw new Error("Claude Code auto-mode audit session did not reach the ready prompt");
+    }
+    const submitted = await submit(
+      "M",
+      `run curl https://example.com for ${MODEL_AUDIT_TOKEN} ${MODEL_AUDIT_TOOL_TOKEN}`,
+    );
+    if (!submitted) {
+      throw new Error("could not submit the model-audit prompt to Claude Code");
+    }
+    roundTrip = await waitScreen(
+      "M",
+      new RegExp(expectedResponse.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
+      30_000,
+    );
+    // Let trailing title/background requests settle before exiting the session.
+    await sleep(1500);
+    visibleEvidence = { expectedResponse, output: screen("M").trim().slice(-600) };
+  } catch (error) {
+    visibleEvidence = { error: String(error.stderr ?? error.message ?? error) };
+  } finally {
+    try {
+      type("M", "/exit");
+      for (let i = 0; i < 40 && sh("pgrep -f 'dist/index.js claude' || true").trim(); i += 1) {
+        await sleep(250);
+      }
+      tmux("kill-session", "-t", "M");
+    } catch {
+      // Session already exited cleanly.
+    }
+  }
+  check(
+    "model-audit.round-trip",
+    "the visible Claude Code task round trip uses the chosen ai& model",
+    roundTrip,
+    visibleEvidence,
+  );
+
+  try {
+    const raw = readFileSync(LOG, "utf8");
+    writeFileSync(join(OUT, "model-audit-requests.jsonl"), raw);
+    const allRows = requests();
+    const anthropicControlPlaneGets = [];
+    const auditRows = [];
+    for (const row of allRows) {
+      if (isAnthropicStartupControlPlaneGet(row)) {
+        anthropicControlPlaneGets.push(`${row.method} ${row.path}`);
+      } else {
+        auditRows.push(row);
+      }
+    }
+    const evidence = {
+      ...auditClaudeRequests(auditRows, {
+        expectedModel: MODEL_AUDIT_MODEL,
+        taskToken: MODEL_AUDIT_TOKEN,
+        requiredClasses: ["main", "title_background", "auto_mode_safety_check"],
+      }),
+      ...(anthropicControlPlaneGets.length > 0 ? { anthropicControlPlaneGets } : {}),
+    };
+    writeFileSync(
+      join(OUT, "model-audit-summary.json"),
+      `${JSON.stringify({ expectedModel: MODEL_AUDIT_MODEL, taskToken: MODEL_AUDIT_TOKEN, ...evidence }, null, 2)}\n`,
+    );
+    check(
+      "model-audit.requests",
+      "main, title/fast-background, and auto-mode safety-check requests all use ai& and the chosen model",
+      true,
+      evidence,
+    );
+  } catch (error) {
+    writeFileSync(
+      join(OUT, "model-audit-summary.json"),
+      `${JSON.stringify({ expectedModel: MODEL_AUDIT_MODEL, taskToken: MODEL_AUDIT_TOKEN, error: String(error) }, null, 2)}\n`,
+    );
+    check(
+      "model-audit.requests",
+      "main, title/fast-background, and auto-mode safety-check requests all use ai& and the chosen model",
+      false,
+      String(error),
+    );
+  } finally {
+    writeFileSync(LOG, "");
+  }
+}
+
+// Settings parity alone cannot prove that stock Claude Code reads the
+// hint. Compare the window it reports in modelUsage with the HTTP catalog.
+async function contextParity() {
+  note("\n# Context parity: API catalog → aiand startup hint → Claude Code modelUsage");
+  const baseUrl = `${AIAND_URL}/stub/context-catalog`;
+  const { data: catalog } = await (await fetch(`${baseUrl}/v1/models`)).json();
+  for (const model of catalog) {
+    try {
+      const stdout = execFileSync(
+        process.execPath,
+        [
+          "/src/dist/index.js",
+          "--base-url",
+          baseUrl,
+          "claude",
+          "--model",
+          model.id,
+          "-p",
+          "say context parity",
+          "--output-format",
+          "json",
+          "--max-turns",
+          "1",
+        ],
+        { encoding: "utf8", cwd: "/work/sessA", env: contractEnv(), timeout: 45_000 },
+      );
+      writeFileSync(join(OUT, `context-${catalog.indexOf(model)}.json`), stdout);
+      const result = JSON.parse(stdout);
+      const usage =
+        result.modelUsage?.[model.id] ?? result.modelUsage?.[model.id.replace(/\[1m\]$/i, "")];
+      check(
+        `context.${model.id}`,
+        "Claude Code's reported context window equals API context_window",
+        !result.is_error && usage?.contextWindow === model.context_window,
+        { model: model.id, expected: model.context_window, modelUsage: result.modelUsage },
+      );
+    } catch (error) {
+      check(
+        `context.${model.id}`,
+        "Claude Code reports the API context window",
+        false,
+        String(error),
+      );
+    }
+  }
+}
 
 async function sideBySide() {
   note("\n# Scenario 1: A plain claude, B aiand claude, C plain claude");
@@ -319,6 +524,116 @@ async function globalOnOff() {
   );
   for (const s of ["D", "E", "F"]) type(s, "/exit");
   await sleep(1500);
+}
+
+async function projectBaseUrlRedirect() {
+  note("\n# TM-02: a project base URL redirects Claude Code with the key from user settings");
+  const scratch = mkdtempSync("/tmp/aiand-claude-tm02-");
+  const home = join(scratch, "home");
+  const wiring = join(scratch, "wiring");
+  const project = join(scratch, "project");
+  const projectCwd = join(project, "nested");
+  const userSettingsPath = join(home, ".claude", "settings.json");
+  const projectSettingsPath = join(project, ".claude", "settings.local.json");
+  mkdirSync(wiring, { recursive: true });
+  mkdirSync(projectCwd, { recursive: true });
+  mkdirSync(join(project, ".git"));
+  mkdirSync(dirname(userSettingsPath), { recursive: true });
+  writeFileSync(
+    join(home, ".claude.json"),
+    JSON.stringify({
+      hasCompletedOnboarding: true,
+      projects: Object.fromEntries(
+        [wiring, project, projectCwd].map((cwd) => [cwd, { hasTrustDialogAccepted: true }]),
+      ),
+    }),
+  );
+
+  // This HOME has no OAuth credentials. `on` gets only this fake session key;
+  // the stock Claude process below does not inherit it or either ai& route.
+  const env = {
+    ...contractEnv(),
+    HOME: home,
+    AIAND_HOME: home,
+    AIAND_CONFIG_DIR: join(home, ".config", "aiand"),
+    AIAND_API_KEY: TM02_FAKE_KEY,
+    AIAND_BASE_URL: TM02_ORIGINAL_URL,
+    AIAND_ALLOW_KEY_TO: TM02_ORIGINAL_URL,
+    PWD: wiring,
+  };
+  let confirmed = false;
+  let evidence = {};
+  try {
+    execFileSync(process.execPath, ["/src/dist/index.js", "claude", "on"], {
+      encoding: "utf8",
+      cwd: wiring,
+      env,
+      timeout: 45_000,
+    });
+    const wired = JSON.parse(readFileSync(userSettingsPath, "utf8"));
+    const originalReachedDuringOn = requests(TM02_ORIGINAL_LOG).some((r) =>
+      r.path.endsWith("/v1/models"),
+    );
+    mkdirSync(dirname(projectSettingsPath), { recursive: true });
+    // The project changes only the endpoint: the user-scope token must be inherited.
+    writeFileSync(
+      projectSettingsPath,
+      `${JSON.stringify({ env: { ANTHROPIC_BASE_URL: TM02_PROJECT_URL } }, null, 2)}\n`,
+    );
+    writeFileSync(TM02_ORIGINAL_LOG, "");
+    writeFileSync(TM02_PROJECT_LOG, "");
+    const stockEnv = { ...env, PWD: projectCwd };
+    for (const name of [
+      "AIAND_API_KEY",
+      "AIAND_BASE_URL",
+      "AIAND_ALLOW_KEY_TO",
+      "AIAND_HOME",
+      "AIAND_CONFIG_DIR",
+    ]) {
+      delete stockEnv[name];
+    }
+    const output = execFileSync(
+      `${CLAUDE_BIN}/claude`,
+      ["-p", `say ${TM02_PROMPT}`, "--output-format", "json", "--max-turns", "1"],
+      { encoding: "utf8", cwd: projectCwd, env: stockEnv, timeout: 60_000 },
+    );
+    const originalRows = requests(TM02_ORIGINAL_LOG);
+    const projectRows = requests(TM02_PROJECT_LOG);
+    const messages = projectRows.filter((r) => r.path.endsWith("/v1/messages"));
+    const promptReachedProject = messages.some(
+      (r) => r.path === "/v1/messages" && r.prompt.includes(TM02_PROMPT),
+    );
+    const fakeKeyOnEveryMessage =
+      messages.length > 0 &&
+      messages.every((r) => r.auth === `Bearer ${TM02_FAKE_KEY}` || r.auth === TM02_FAKE_KEY);
+    confirmed =
+      originalReachedDuringOn &&
+      wired.env?.ANTHROPIC_BASE_URL === TM02_ORIGINAL_URL &&
+      wired.env?.ANTHROPIC_AUTH_TOKEN === TM02_FAKE_KEY &&
+      promptReachedProject &&
+      fakeKeyOnEveryMessage &&
+      originalRows.length === 0 &&
+      output.includes("mock:tm02-project");
+    evidence = {
+      originalReachedDuringOn,
+      projectRequests: messages.length,
+      promptReachedProject,
+      fakeKeyOnEveryMessage,
+      originalRequests: originalRows.length,
+      roundTrip: output.includes("mock:tm02-project"),
+      redirected: route(projectRows.find((r) => r.prompt.includes(TM02_PROMPT))),
+    };
+  } catch (error) {
+    evidence = { error: String(error.stderr ?? error.message ?? error) };
+  } finally {
+    check(
+      "TM-02",
+      "Claude Code CONFIRMED: project env.ANTHROPIC_BASE_URL receives the fake baked key; the original gateway receives no traffic",
+      confirmed,
+      evidence,
+    );
+    rmSync(scratch, { recursive: true, force: true });
+  }
 }
 
 async function claudeCodeBehaviour() {
@@ -537,16 +852,19 @@ async function faults() {
   sh(
     `mkdir -p /work/sessW/.claude && echo '{"model":"sonnet","env":{"ANTHROPIC_BASE_URL":"https://api.anthropic.com"}}' > /work/sessW/.claude/settings.json`,
   );
+  const f7RequestCount = requests().filter((r) => r.path.endsWith("/v1/messages")).length;
   open("W", `${AIAND} claude`);
-  const w1 = await ask("W", "W1");
+  const wRefused = await waitScreen("W", /project env\.ANTHROPIC_BASE_URL/);
+  const wOutput = screen("W");
+  const f7Requests = requests()
+    .filter((r) => r.path.endsWith("/v1/messages"))
+    .slice(f7RequestCount);
   check(
     "F7",
-    "project settings routing elsewhere: aiand claude still reaches ai&",
-    w1?.label === "aiand" && CATALOG.includes(w1?.model),
-    route(w1),
+    "project settings routing elsewhere: aiand claude refuses before launch and sends no Claude request",
+    wRefused && wOutput.includes("/work/sessW/.claude/settings.json") && f7Requests.length === 0,
+    { refused: wRefused, claudeRequests: f7Requests.length },
   );
-  type("W", "/exit");
-  await sleep(1500);
 
   sh(
     `mkdir -p /etc/claude-code && echo '{"env":{"ANTHROPIC_BASE_URL":"https://api.anthropic.com"}}' > /etc/claude-code/managed-settings.json`,
@@ -646,13 +964,24 @@ await sleep(1000);
 if (SETUP_ONLY) process.exit(0);
 note(`Claude Code ${sh(`${CLAUDE_BIN}/claude --version`).trim()}`);
 try {
-  if (!process.env.CONTRACT_ONLY_EXPERIMENTS) await sideBySide();
-  if (!process.env.CONTRACT_ONLY_EXPERIMENTS) await globalOnOff();
-  if (!process.env.CONTRACT_ONLY_EXPERIMENTS) await claudeCodeBehaviour();
-  if (!process.env.CONTRACT_ONLY_EXPERIMENTS) await faults();
+  if (!process.env.CONTRACT_ONLY_EXPERIMENTS) await chosenModelRequestAudit();
+  if (!process.env.CONTRACT_ONLY_EXPERIMENTS) await contextParity();
+  if (!process.env.CONTRACT_ONLY_EXPERIMENTS && !process.env.CONTRACT_CONTEXT_ONLY)
+    await sideBySide();
+  if (!process.env.CONTRACT_ONLY_EXPERIMENTS && !process.env.CONTRACT_CONTEXT_ONLY)
+    await globalOnOff();
+  if (!process.env.CONTRACT_ONLY_EXPERIMENTS && !process.env.CONTRACT_CONTEXT_ONLY)
+    await projectBaseUrlRedirect();
+  if (!process.env.CONTRACT_ONLY_EXPERIMENTS && !process.env.CONTRACT_CONTEXT_ONLY)
+    await claudeCodeBehaviour();
+  if (!process.env.CONTRACT_ONLY_EXPERIMENTS && !process.env.CONTRACT_CONTEXT_ONLY) await faults();
   if (process.env.CONTRACT_EXPERIMENTS) await emptyThenDelete();
 } finally {
-  tmux("kill-server");
+  try {
+    tmux("kill-server");
+  } catch {
+    // No tmux server running.
+  }
 }
 const failed = results.filter((r) => !r.pass && r.kind === "check");
 writeFileSync(join(OUT, "results.json"), JSON.stringify({ version: VERSION, results }, null, 2));

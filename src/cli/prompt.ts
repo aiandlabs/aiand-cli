@@ -1,11 +1,12 @@
 import { stderr, stdin, stdout } from "node:process";
 import { createInterface } from "node:readline/promises";
 import { CliError, cancelled, EXIT } from "./errors.js";
+import { msg } from "./i18n.js";
 import { KEY, type PromptInput, type PromptOutput } from "./select.js";
 
 /**
  * Read a single line of visible (echoed) input from stdin. Used by `readSecret`
- * on the non-TTY / Windows path. Prompt chrome goes to stderr so `--json`
+ * on the non-TTY / no-raw-mode path. Prompt chrome goes to stderr so `--json`
  * stdout stays pure.
  */
 export async function readLineVisible(
@@ -15,12 +16,30 @@ export async function readLineVisible(
   // Unchecked casts: FakeInput tests satisfy the readline shape but not the
   // full stream surface. try/finally: a leaked interface keeps stdin open
   // after a paste login and hangs the process.
+  const input = options.input ?? stdin;
+  const output = options.output ?? stderr;
   const rl = createInterface({
-    input: (options.input ?? stdin) as unknown as NodeJS.ReadableStream,
-    output: (options.output ?? stderr) as unknown as NodeJS.WritableStream,
+    input: input as unknown as NodeJS.ReadableStream,
+    output: output as unknown as NodeJS.WritableStream,
   });
   try {
-    return await rl.question(prompt);
+    return await new Promise<string>((resolve, reject) => {
+      // readline leaves question() pending when stdin ends before a newline.
+      // Treat that as empty input so required prompts can report a usage error
+      // instead of letting an otherwise idle process exit successfully.
+      const onEnd = () => resolve("");
+      input.on("end", onEnd);
+      rl.question(prompt).then(
+        (answer) => {
+          input.removeListener("end", onEnd);
+          resolve(answer);
+        },
+        (error) => {
+          input.removeListener("end", onEnd);
+          reject(error);
+        },
+      );
+    });
   } catch (error) {
     if ((error as Error).name === "AbortError") throw cancelled();
     throw error;
@@ -29,11 +48,25 @@ export async function readLineVisible(
   }
 }
 
+/** Raw mode, or false where the terminal cannot give it (no setRawMode, or it throws). */
+function enterRawMode(input: PromptInput): boolean {
+  if (typeof input.setRawMode !== "function") return false;
+  try {
+    input.setRawMode(true);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Read a secret from stdin, echoing a `*` mask per character on Unix TTYs so a
+ * Read a secret from stdin, echoing a `*` mask per character on a TTY so a
  * paste is visible (and a backspace erases one mask char) without revealing the
- * key. Non-TTY/Windows falls back to ordinary visible input. Ctrl-C exits 130.
- * Prompt and mask go to stderr so `--json` stdout stays pure.
+ * key. Windows consoles take the same raw path: Enter arrives as `\r`,
+ * Backspace as `\b`, Ctrl+C as `\x03`, and a Ctrl+V or right-click paste as
+ * one burst of characters. Only a non-TTY, or a terminal with no raw mode,
+ * falls back to visible input. Ctrl-C exits 130. Prompt and mask go to
+ * stderr so `--json` stdout stays pure.
  */
 export async function readSecret(
   prompt: string,
@@ -47,18 +80,25 @@ export async function readSecret(
 ): Promise<string> {
   const { allowEmpty = false, output = stderr } = options;
   const input: PromptInput = options.input ?? stdin;
-  if (!input.isTTY || process.platform === "win32") {
-    if (input.isTTY && process.platform === "win32") {
-      output.write("Note: input is visible on Windows.\n");
+  if (!input.isTTY || !enterRawMode(input)) {
+    if (input.isTTY) {
+      output.write(
+        `Note: input is visible ${process.platform === "win32" ? "on Windows" : "on this terminal"}.\n`,
+      );
     }
     const line = (await readLineVisible(prompt, { input, output })).trim();
     if (!allowEmpty && !line)
-      throw new CliError("Input required.", { exitCode: EXIT.NOT_SIGNED_IN });
+      throw new CliError(msg("Input required.", "入力が必要です。"), {
+        exitCode: EXIT.ERROR,
+        hint: msg(
+          "Provide a key at the prompt, or set AIAND_API_KEY for scripts and CI.",
+          "プロンプトでキーを入力するか、スクリプトや CI では AIAND_API_KEY を設定してください。",
+        ),
+      });
     return line;
   }
 
   output.write(prompt);
-  input.setRawMode(true);
   input.resume();
   input.setEncoding("utf8");
 
@@ -140,13 +180,20 @@ export async function readSecret(
       input.on("end", onEnd);
     });
   } finally {
-    input.setRawMode(false);
+    try {
+      input.setRawMode(false);
+    } catch {
+      // Raw mode was already gone (a console that closed under us): the result or the Ctrl-C exit code stands.
+    }
     output.write("\n");
   }
 
   const trimmed = value.trim();
   if (!allowEmpty && !trimmed)
-    throw new CliError("Input required.", { exitCode: EXIT.NOT_SIGNED_IN });
+    throw new CliError("Input required.", {
+      exitCode: EXIT.ERROR,
+      hint: "Provide a key at the prompt, or set AIAND_API_KEY for scripts and CI.",
+    });
   return trimmed;
 }
 
@@ -178,7 +225,10 @@ export async function confirm(
   if (!interactive) return fallback;
 
   const hint = fallback ? "[Y/n] " : "[y/N] ";
-  const answer = (await readLineVisible(`${message} ${hint}`, options)).trim().toLowerCase();
+  const answer = (await readLineVisible(`${message} ${hint}`, options))
+    .normalize("NFKC")
+    .trim()
+    .toLowerCase();
   if (answer === "") return fallback;
   return answer === "y" || answer === "yes";
 }

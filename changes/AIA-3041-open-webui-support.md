@@ -1,0 +1,4 @@
+### Added
+
+- Open WebUI support (`aiand openwebui on|off|status`, `aiand openwebui`, and `aiand restore openwebui --force`). Wires a running Open WebUI instance through its admin API (`GET /openai/config` and `POST /openai/config/update`), keeping other connections and settings intact. `OPENWEBUI_URL` selects the instance (HTTPS, or HTTP on loopback) and `OPENWEBUI_API_KEY` is read per command and never stored. Ownership uses the recorded base URL plus salted scrypt key hashes instead of storing any key literal (and both old and new hashes remain recognized while a remote write is in flight). `bakedBaseUrl` guards key rotation against cross-endpoint writes, remote snapshots redact credentials from URLs and secret-like settings, and `restore --force` preserves connections added after `on`.
+- `aiand status` reports `unknown` with the reason when an agent probe fails, instead of aborting the whole command.

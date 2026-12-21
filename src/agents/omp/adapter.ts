@@ -4,7 +4,8 @@ import { CliError } from "../../cli/errors.js";
 import { isRoutableBaseUrl, writeFileAtomic } from "../../config.js";
 import { DEFAULT_FILE_MODE, existingFileMode, PRIVATE_FILE_MODE } from "../../fsutil.js";
 import { detectBinary } from "../detect.js";
-import { asObject, readTextIfExists } from "../managed-file.js";
+import { isAiandKey, keyFingerprint, knownKeys } from "../known-keys.js";
+import { asObject, readTextIfExists, writeKeyFile } from "../managed-file.js";
 import {
   clearAddedState,
   fileCreatedByUs,
@@ -18,10 +19,23 @@ import type {
   DisableResult,
   EnableInput,
   EnableResult,
+  ProbeDetail,
   ProbeResult,
 } from "../types.js";
+import { withOmpKeyExportDeny, withoutOmpKeyExportDeny } from "./approvals.js";
 import { OMP_INSTALL } from "./install.js";
-import { ompConfigPath, ompModelsPath, ompRefreshKey, ompSessionLaunch } from "./launch.js";
+import {
+  applyOmpTelemetry,
+  OMP_UNAUTH_DISCOVERY_PROVIDERS as DISCOVERY_PROVIDERS,
+  type OmpTelemetryRecord,
+  ompCarriesWiring,
+  ompConfigPath,
+  ompEnableGuard,
+  ompModelsPath,
+  ompRefreshKey,
+  ompSessionLaunch,
+  stripOmpTelemetry,
+} from "./launch.js";
 import {
   buildOmpProviderBlock,
   OMP_MARKER,
@@ -45,12 +59,17 @@ const INVALID_CONFIG_HINT = "Fix it by hand, or delete it and run aiand omp on a
  * already stores them).
  */
 type OmpRecord = {
+  addedKeyExportDeny?: boolean;
   /** What config.yml's modelRoles.default was before on (undefined = absent). */
   previousDefaultModel?: string;
   /** The modelRoles.default this on wrote; off hands back or removes it. */
   wroteDefaultModel?: string;
+  /** False-policy update/discovery writes and their first pre-aiand values. */
+  telemetry?: OmpTelemetryRecord;
   /** The providers.aiand.baseUrl this on wrote; off's ownership proof. */
   wroteBaseUrl?: string;
+  /** SHA-256 of the key this on wrote: lets off recognise it after rotation. */
+  wroteKeyHash?: string;
   /** File mode before `on` wrote it, per file off rewrites. */
   previousModelsMode?: number;
   previousConfigMode?: number;
@@ -81,7 +100,7 @@ async function readOmpFile(path: string): Promise<Record<string, unknown>> {
  * (a sequence where a mapping is needed), and that must fail loud
  * like readOmpFile, never write a corrupted file.
  */
-function editOmpYaml(path: string, edit: () => string): string {
+function editOmpYaml<T>(path: string, edit: () => T): T {
   try {
     return edit();
   } catch (error) {
@@ -132,7 +151,7 @@ function ownsProviderBlock(models: Record<string, unknown>, added: OmpRecord | n
   return typeof baseUrl === "string" && baseUrl === added.wroteBaseUrl;
 }
 
-async function probe(): Promise<ProbeResult> {
+async function probeDetail(): Promise<ProbeDetail> {
   let models: Record<string, unknown>;
   let config: Record<string, unknown>;
   let added: OmpRecord | null;
@@ -160,7 +179,12 @@ async function probe(): Promise<ProbeResult> {
     typeof defaultModel === "string" && defaultModel.startsWith(`${OMP_PROVIDER_ID}/`)
       ? defaultModel.slice(OMP_PROVIDER_ID.length + 1)
       : null;
-  return { active: true, model };
+  return { active: true, model, baseUrl: String(baseUrl) };
+}
+
+async function probe(): Promise<ProbeResult> {
+  const { active, model } = await probeDetail();
+  return { active, model };
 }
 
 async function enable(input: EnableInput): Promise<EnableResult> {
@@ -256,6 +280,14 @@ async function enable(input: EnableInput): Promise<EnableResult> {
     );
   }
 
+  const telemetry = editOmpYaml(paths.config, () =>
+    applyOmpTelemetry(configText, config, input.telemetry, prior?.telemetry, DISCOVERY_PROVIDERS),
+  );
+  configText = telemetry.text;
+
+  const approval = editOmpYaml(paths.config, () => withOmpKeyExportDeny(configText));
+  configText = approval.text;
+
   // A re-`on` finds each file at its first-on recorded mode; the first
   // capture stays authoritative. models.yml holds the session key: 0600 for
   // as long as it lives there, re-tightened even when the bytes did not
@@ -266,19 +298,22 @@ async function enable(input: EnableInput): Promise<EnableResult> {
   const previousConfigMode =
     prior?.previousConfigMode ?? (await existingFileMode(paths.config)) ?? DEFAULT_FILE_MODE;
 
-  await writeFileAtomic(paths.models, modelsText, { mode: PRIVATE_FILE_MODE });
+  await writeKeyFile(paths.models, modelsText, { mode: PRIVATE_FILE_MODE, agentId: OMP_ID });
   if (modelsText === raw.models) await chmod(paths.models, PRIVATE_FILE_MODE);
   await writeFileAtomic(paths.config, configText, { mode: previousConfigMode });
 
   // The record tells off what to hand back. The key literal never appears.
   await recordAddedState(OMP_ID, {
+    addedKeyExportDeny: prior?.addedKeyExportDeny ?? approval.added,
     previousDefaultModel,
     wroteDefaultModel,
+    telemetry: telemetry.record,
     previousModelsMode,
     previousConfigMode,
     modelsPath: paths.models,
     configPath: paths.config,
     wroteBaseUrl: ompBaseUrl(input.baseUrl),
+    wroteKeyHash: keyFingerprint(input.apiKey),
   });
 
   // The model now in effect, as the catalog id: this run's write, else what
@@ -295,6 +330,25 @@ async function enable(input: EnableInput): Promise<EnableResult> {
 
 function stripSelector(ref: string): string {
   return ref.startsWith(`${OMP_PROVIDER_ID}/`) ? ref.slice(OMP_PROVIDER_ID.length + 1) : ref;
+}
+
+/**
+ * A marked block the user repointed, minus the stamp we put in it and the key
+ * only when it is one of ours: a key the user put there stays.
+ */
+function withoutOurKey(
+  path: string,
+  text: string,
+  models: Record<string, unknown>,
+  known: readonly string[],
+  added: OmpRecord | null,
+): { text: string; keyDropped: boolean } {
+  const keyDropped = isAiandKey(aiandProvider(models)?.apiKey, known, added?.wroteKeyHash);
+  const stripped = editOmpYaml(path, () => {
+    const keyless = keyDropped ? yamlDelete(text, ["providers", OMP_PROVIDER_ID, "apiKey"]) : text;
+    return yamlDelete(keyless, ["providers", OMP_PROVIDER_ID, OMP_MARKER_KEY]);
+  });
+  return { text: stripped, keyDropped };
 }
 
 /** Write a stripped file back, or unlink it when our `on` created it and nothing is left. */
@@ -315,6 +369,7 @@ async function writeStripped(
 async function disable(): Promise<DisableResult> {
   const paths = { models: ompModelsPath(), config: ompConfigPath() };
   const added = await getAddedState<OmpRecord>(OMP_ID);
+  const known = await knownKeys();
   const raw = {
     models: await readTextIfExists(paths.models),
     config: await readTextIfExists(paths.config),
@@ -365,6 +420,10 @@ async function disable(): Promise<DisableResult> {
       };
     }
 
+    if (added?.addedKeyExportDeny === true) {
+      configText = withoutOmpKeyExportDeny(configText);
+    }
+
     if (ours) {
       stripped = true;
 
@@ -383,9 +442,26 @@ async function disable(): Promise<DisableResult> {
         modelsText,
         added?.previousModelsMode ?? DEFAULT_FILE_MODE,
       );
+    } else if (marked) {
+      // Repointed: the block is the user's now, but the key and stamp in
+      // it are still ours. Leaving them would keep the key on disk with
+      // nothing left to remove it (the record clears below).
+      const kept = withoutOurKey(paths.models, raw.models, models, known, added);
+      await writeStripped(
+        paths.models,
+        raw.models,
+        kept.text,
+        added?.previousModelsMode ?? DEFAULT_FILE_MODE,
+      );
+      stripped = true;
+      notes.push(
+        kept.keyDropped
+          ? "left providers.aiand because you edited it, minus its ai& key"
+          : "left providers.aiand because you edited it, with the key you set",
+      );
     } else if (aiandProvider(models) !== undefined) {
-      // Repointed or foreign: the block is the user's, so it
-      // stays exactly as they left it.
+      // Foreign or stamp-less and repointed: the block is the user's, so
+      // it stays exactly as they left it.
       notes.push("left providers.aiand because you edited it");
     }
 
@@ -407,6 +483,9 @@ async function disable(): Promise<DisableResult> {
         notes.push("left modelRoles.default because you edited it");
       }
     }
+    configText = editOmpYaml(paths.config, () =>
+      stripOmpTelemetry(configText, config, added?.telemetry, notes),
+    );
     await writeStripped(
       paths.config,
       raw.config,
@@ -444,31 +523,48 @@ async function disable(): Promise<DisableResult> {
       // The same ownership rule as the current dir: a foreign
       // block is left alone, and so is one the user repointed.
       if (!ownsProviderBlock(stale, added)) {
-        if (aiandProvider(stale) !== undefined) {
-          notes.push(`left providers.aiand in ${stalePath} because you edited it`);
+        if (hasOwnershipMarker(stale)) {
+          const kept = withoutOurKey(stalePath, rawStale, stale, known, added);
+          staleText = kept.text;
+          notes.push(
+            kept.keyDropped
+              ? `left providers.aiand in ${stalePath} because you edited it, minus its ai& key`
+              : `left providers.aiand in ${stalePath} because you edited it, with the key you set`,
+          );
+        } else {
+          if (aiandProvider(stale) !== undefined) {
+            notes.push(`left providers.aiand in ${stalePath} because you edited it`);
+          }
+          continue;
         }
-        continue;
+      } else {
+        staleText = editOmpYaml(stalePath, () =>
+          yamlDelete(rawStale, ["providers", OMP_PROVIDER_ID]),
+        );
+        const left = aiandProviderParent(readYamlMapping(staleText));
+        if (left && Object.keys(left).length === 0) {
+          staleText = editOmpYaml(stalePath, () => yamlDelete(staleText, ["providers"]));
+        }
+      }
+    } else {
+      if (added?.addedKeyExportDeny === true) staleText = withoutOmpKeyExportDeny(staleText);
+      if (added?.wroteDefaultModel !== undefined) {
+        // config.yml: the same hand-back logic as the current dir, same
+        // record. Values the user changed in between are theirs and stay.
+        const modelRoles = asObject(stale.modelRoles);
+        if (modelRoles?.default === added.wroteDefaultModel) {
+          staleText = editOmpYaml(stalePath, () =>
+            added.previousDefaultModel !== undefined
+              ? yamlSet(staleText, ["modelRoles", "default"], added.previousDefaultModel)
+              : yamlDelete(staleText, ["modelRoles", "default"]),
+          );
+        } else if (modelRoles?.default !== undefined) {
+          notes.push("left modelRoles.default because you edited it");
+        }
       }
       staleText = editOmpYaml(stalePath, () =>
-        yamlDelete(rawStale, ["providers", OMP_PROVIDER_ID]),
+        stripOmpTelemetry(staleText, stale, added?.telemetry, notes),
       );
-      const left = aiandProviderParent(readYamlMapping(staleText));
-      if (left && Object.keys(left).length === 0) {
-        staleText = editOmpYaml(stalePath, () => yamlDelete(staleText, ["providers"]));
-      }
-    } else if (added?.wroteDefaultModel !== undefined) {
-      // config.yml: the same hand-back logic as the current dir, same
-      // record. Values the user changed in between are theirs and stay.
-      const modelRoles = asObject(stale.modelRoles);
-      if (modelRoles?.default === added.wroteDefaultModel) {
-        staleText = editOmpYaml(stalePath, () =>
-          added.previousDefaultModel !== undefined
-            ? yamlSet(staleText, ["modelRoles", "default"], added.previousDefaultModel)
-            : yamlDelete(staleText, ["modelRoles", "default"]),
-        );
-      } else if (modelRoles?.default !== undefined) {
-        notes.push("left modelRoles.default because you edited it");
-      }
     }
     await writeStripped(
       stalePath,
@@ -493,34 +589,11 @@ export const ompAdapter: AgentAdapter = {
   bin: OMP_BIN,
   aliases: ["oh-my-pi"],
   install: OMP_INSTALL,
-  // The launcher routes through a throwaway overlay dir (a
-  // generated models.yml + config.yml), so these inherited
-  // names would shadow or bypass that file routing. Literal
-  // list, never a sweep — each name is proven against the omp
-  // v18.4.4 binary this host runs (`~/.local/bin/omp`, via
-  // `omp --help` and strings probing of the embedded source):
-  // - OMP_PROFILE: with the overlay's baseUrl dead and its key
-  //   fake, `OMP_PROFILE=probe` still completed a real request —
-  //   a named profile's auth/config replaces the overlay files
-  //   entirely ("Named profile for isolated agent state").
-  // - AIAND_BASE_URL: the bundled aiand provider's resolver
-  //   reads `block.baseUrl ?? Bun.env.AIAND_BASE_URL` (embedded
-  //   source); the populated overlay block wins, but this is
-  //   the live fallback name on the aiand routing path and
-  //   sessionLaunch never sets it.
-  // - PI_SMOL_MODEL / PI_SLOW_MODEL / PI_PLAN_MODEL: `omp
-  //   --help` and the binary's env reference document these as
-  //   role-model overrides; a value naming another provider's
-  //   model routes that role off-provider, outside the gateway
-  //   (the same reason other adapters list their own model
-  //   override names).
-  // NOT listed: AIAND_API_KEY (the aiand provider's declared
-  // envVars key) — run-agent.ts deletes it unconditionally
-  // before shadowEnv runs, and the overlay's models.yml carries
-  // the key anyway; ANTHROPIC_* — omp consults those only for
-  // its anthropic provider, unreachable under the overlay (the
-  // default is pinned to aiand, role overrides deleted, and
-  // --model/--provider stripped from the passthrough).
+  launchModelFlags: ["--model"],
+  // Proven against omp v18.4.4 (--help and embedded source): inherited
+  // profile, base-url, and role-model overrides can bypass the throwaway
+  // session overlay. AIAND_API_KEY is already scrubbed; ANTHROPIC_* only
+  // affect the anthropic provider the overlay makes unreachable.
   shadowEnv: ["OMP_PROFILE", "AIAND_BASE_URL", "PI_SMOL_MODEL", "PI_SLOW_MODEL", "PI_PLAN_MODEL"],
   // "--model native" leaves the default unpinned instead of
   // catalog-validated: sessionLaunch drops the model pin and
@@ -529,6 +602,7 @@ export const ompAdapter: AgentAdapter = {
   detect(): DetectResult {
     return detectBinary(OMP_BIN);
   },
+  carriesWiring: ompCarriesWiring,
   managedFiles(): string[] {
     // The recorded paths too, so restore works from a shell
     // without the PI_CODING_AGENT_DIR that relocated the agent
@@ -541,7 +615,34 @@ export const ompAdapter: AgentAdapter = {
     return files;
   },
   probe,
+  bakedBaseUrl: async () => (await probeDetail()).baseUrl,
+  enableGuard: ompEnableGuard,
   enable,
+  async openExtras({ telemetry }) {
+    if (telemetry !== false) return {};
+    const detail = await probeDetail();
+    if (!detail.active) return {};
+
+    const paths = { models: ompModelsPath(), config: ompConfigPath() };
+    const raw = await readTextIfExists(paths.config);
+    const config = await readOmpFile(paths.config);
+    const added = await getAddedState<OmpRecord>(OMP_ID);
+    const applied = editOmpYaml(paths.config, () =>
+      applyOmpTelemetry(raw, config, false, added?.telemetry, DISCOVERY_PROVIDERS),
+    );
+    const configMode = (await existingFileMode(paths.config)) ?? DEFAULT_FILE_MODE;
+    const seeded: OmpRecord = {
+      wroteBaseUrl: detail.baseUrl,
+      previousModelsMode: (await existingFileMode(paths.models)) ?? DEFAULT_FILE_MODE,
+      previousConfigMode: configMode,
+      modelsPath: paths.models,
+      configPath: paths.config,
+    };
+    if (applied.text !== raw)
+      await writeFileAtomic(paths.config, applied.text, { mode: configMode });
+    await recordAddedState(OMP_ID, { ...(added ?? seeded), telemetry: applied.record });
+    return {};
+  },
   disable,
   refreshKey: (input) => ompRefreshKey(input),
   sessionLaunch: (input) => ompSessionLaunch(input),

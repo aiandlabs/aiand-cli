@@ -1,28 +1,23 @@
-import { chmod, mkdtemp, readFile, rm, stat, unlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { existsSync } from "node:fs";
+import { chmod, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { publicJson } from "../../api/client.js";
-import type { Model } from "../../api/models.js";
 import { CliError } from "../../cli/errors.js";
-import { err } from "../../cli/output.js";
-import {
-  agentHome,
-  configDir,
-  isRoutableBaseUrl,
-  trimSlash,
-  writeFileAtomic,
-} from "../../config.js";
+import { trimSlash, writeFileAtomic } from "../../config.js";
 import { DEFAULT_FILE_MODE, existingFileMode, PRIVATE_FILE_MODE } from "../../fsutil.js";
-import { CATALOG_TTL_MS, resolveDefault } from "../catalog.js";
+import { resolveDefault } from "../catalog.js";
 import { detectBinary } from "../detect.js";
+import { takeFlagValues } from "../launch.js";
 import {
+  asObject,
   jsoncDelete,
   jsoncSet,
   notValidJsonError,
   parseJsonc,
   readTextIfExists,
+  writeKeyFile,
 } from "../managed-file.js";
+import { makeOverlayDir } from "../overlays.js";
 import { clearAddedState, fileCreatedByUs, getAddedState, recordAddedState } from "../snapshot.js";
 import type {
   AgentAdapter,
@@ -30,110 +25,43 @@ import type {
   DisableResult,
   EnableInput,
   EnableResult,
+  ProbeDetail,
   ProbeResult,
   SessionLaunchInput,
 } from "../types.js";
+import { getApiModels, modelsFromCatalog, type OpencodeModelEntry } from "./models.js";
+import {
+  aiandProviderField,
+  blockIsRecorded,
+  configIsOurs,
+  hasOwnershipMarker,
+  INVALID_CONFIG_HINT,
+  OPENCODE_ID,
+  OPENCODE_KEY_PATH,
+  OPENCODE_MARKER_KEY,
+  OPENCODE_MARKER_PATH,
+  OPENCODE_PROVIDER_ID,
+  type OpencodeRecord,
+  opencodeConfigPath,
+  providerOptions,
+  readOpencodeConfig,
+  withoutApiKey,
+} from "./ownership.js";
+import { inspectOpencodePicker, opencodeModelSlots, refreshModels } from "./refresh.js";
 
-/** What enable() recorded so off can leave hand-edited values alone. */
-type OpencodeRecord = {
-  model?: string;
-  previousModel?: string;
-  /** File mode before `on` locked it to 0600; disable() restores it. */
-  previousMode?: number;
-  providerAiand?: unknown;
-  created?: boolean;
-};
+const OPENCODE_BASE_URL = "https://api.aiand.com/v1"; // Where OpenCode dials every ai& model.
 
-/** OpenAI-compatible base URL OpenCode dials for every ai& model. */
-const OPENCODE_BASE_URL = "https://api.aiand.com/v1";
-
-/** The adapter id (`aiand opencode`), also the key for its snapshot state. */
-const OPENCODE_ID = "opencode";
 const OPENCODE_BIN = "opencode";
-/** OpenCode's own built-in Zen provider, hidden in the launcher overlay. */
-const OPENCODE_ZEN_PROVIDER_ID = "opencode";
-/** Provider id in the OpenCode config — the "aiand/" model ref prefix too. */
-const OPENCODE_PROVIDER_ID = "aiand";
-/**
- * Ownership marker aiand stamps so off/logout strip surgically. It lives on
- * provider `options` because OpenCode's config schema is `.strict()` at the
- * root and on each provider: a root `x-aiand` makes 1.18.15 refuse the file
- * (`Unrecognized key: x-aiand`), and options is the one object that allows
- * extra keys.
- */
-const OPENCODE_MARKER_KEY = "x-aiand";
-const OPENCODE_MARKER_PATH = ["provider", OPENCODE_PROVIDER_ID, "options", OPENCODE_MARKER_KEY];
-const OPENCODE_KEY_PATH = ["provider", OPENCODE_PROVIDER_ID, "options", "apiKey"];
+const OPENCODE_ZEN_PROVIDER_ID = "opencode"; // Built-in Zen provider, hidden in the launcher.
 
-/** Recovery hint for an opencode.json that cannot be parsed or edited. */
-const INVALID_CONFIG_HINT = "Fix it by hand, or delete it and run aiand opencode on again.";
-
-/**
- * One model entry inside `provider.aiand.models`: taken verbatim from
- * `/v1/api.json` for `on` (it carries a real `limit.output`), derived from the
- * Model[] catalog for session launches.
- */
-type OpencodeModelEntry = Record<string, unknown>;
-function opencodeConfigPath(): string {
-  return join(agentHome(), ".config", "opencode", "opencode.json");
-}
-
-/** Last-good `/v1/api.json` model map, so `on` survives an unreachable gateway. */
-const OPENCODE_API_CACHE_FILE = "opencode-api.json";
-
-type ApiJsonCache = {
-  fetchedAt: number;
-  baseUrl: string;
-  models: Record<string, OpencodeModelEntry>;
-};
-
-/**
- * Live api.json carries the canonical OpenCode model map (with real
- * limit.output) — take it verbatim so the picker matches the gateway. The
- * fetched map is cached per base URL; a failed fetch falls back to the last
- * good map instead of failing `on` outright (offline machine, fixture env).
- * A response without a models map, or with an empty one, counts as a failed
- * fetch, so it can never replace the last good map with an empty one.
- */
-async function getApiModels(baseUrl: string): Promise<Record<string, OpencodeModelEntry>> {
-  const cachePath = join(configDir(), OPENCODE_API_CACHE_FILE);
-  const trimmedBase = trimSlash(baseUrl);
-  try {
-    const api = await publicJson<{ opencode?: { models?: unknown } }>(`${trimmedBase}/v1/api.json`);
-    const models = api?.opencode?.models;
-    if (
-      !models ||
-      typeof models !== "object" ||
-      Array.isArray(models) ||
-      Object.keys(models).length === 0
-    ) {
-      throw new CliError(`${trimmedBase}/v1/api.json carried no OpenCode model map.`);
-    }
-    await writeFileAtomic(
-      cachePath,
-      `${JSON.stringify({ fetchedAt: Date.now(), baseUrl: trimmedBase, models }, null, 2)}\n`,
-      { mode: PRIVATE_FILE_MODE },
-    );
-    return models as Record<string, OpencodeModelEntry>;
-  } catch (error) {
-    try {
-      const cached = JSON.parse(await readFile(cachePath, "utf8")) as Partial<ApiJsonCache>;
-      if (
-        cached?.baseUrl === trimmedBase &&
-        cached.models &&
-        typeof cached.models === "object" &&
-        typeof cached.fetchedAt === "number" &&
-        Date.now() - cached.fetchedAt < CATALOG_TTL_MS
-      ) {
-        err("OpenCode model map unreachable; using the last cached map.");
-        return cached.models as Record<string, OpencodeModelEntry>;
-      }
-    } catch {
-      // No usable cache — fall through to the original fetch error.
-    }
-    throw error;
-  }
-}
+const PROJECT_CONFIG_PATHS = [
+  "opencode.json",
+  "opencode.jsonc",
+  join(".opencode", "opencode.json"),
+  join(".opencode", "opencode.jsonc"),
+];
+const PROJECT_BASE_URL_HINT =
+  "Remove the project baseURL override before wiring or launching OpenCode on ai&.";
 
 type OpencodeProviderOptions = {
   npm: string;
@@ -141,23 +69,49 @@ type OpencodeProviderOptions = {
   baseURL: string;
 };
 
-/**
- * The one builder for OpenCode config, used by both enable() and
- * sessionLaunch() so their provider blocks cannot drift. `lockdown` restricts
- * OpenCode to the aiand provider (session launches only).
- */
+const isOpencodePermission = (value: unknown) =>
+  typeof value === "string" && ["allow", "ask", "deny"].includes(value);
+
+/** Add one deny pattern while retaining an object map or a scalar default as `*`. */
+function withDeniedPattern(value: unknown, pattern: string): Record<string, unknown> {
+  if (value === undefined) return { [pattern]: "deny" };
+  if (isOpencodePermission(value)) return { "*": value, [pattern]: "deny" };
+  const patterns = asObject(value);
+  if (patterns && Object.values(patterns).every(isOpencodePermission)) {
+    return { ...patterns, [pattern]: "deny" };
+  }
+  throw notValidJsonError(opencodeConfigPath(), INVALID_CONFIG_HINT);
+}
+function permissionWithCredentialDenials(
+  permission: Record<string, unknown> | undefined,
+  deniedPath: string,
+): Record<string, unknown> {
+  const { external_directory: external, webfetch } = permission ?? {};
+  if ([external, webfetch].some((value) => value !== undefined && !isOpencodePermission(value)))
+    throw notValidJsonError(opencodeConfigPath(), INVALID_CONFIG_HINT);
+  return {
+    ...permission,
+    read: withDeniedPattern(permission?.read, deniedPath),
+    external_directory: external === "deny" ? "deny" : "ask",
+    webfetch: permission?.webfetch === "deny" ? "deny" : "ask",
+    bash: withDeniedPattern(permission?.bash, "aiand key export*"),
+  };
+}
+
 export function buildOpencodeConfig({
   apiKey,
   model,
   models,
   options,
   lockdown,
+  keyFile,
 }: {
   apiKey: string;
   model: string;
   models: Record<string, OpencodeModelEntry>;
   options: OpencodeProviderOptions;
   lockdown?: boolean;
+  keyFile?: string;
 }): Record<string, unknown> {
   const config: Record<string, unknown> = {
     provider: {
@@ -167,59 +121,22 @@ export function buildOpencodeConfig({
         options: {
           apiKey,
           baseURL: options.baseURL,
-          // Nested: OpenCode's root/provider objects reject unknown keys.
-          [OPENCODE_MARKER_KEY]: true,
+          [OPENCODE_MARKER_KEY]: true, // Nested: root/provider objects reject unknown keys.
         },
         models,
       },
     },
     model: `${OPENCODE_PROVIDER_ID}/${model}`,
+    permission: permissionWithCredentialDenials(undefined, keyFile ?? opencodeConfigPath()),
   };
   if (lockdown) {
-    // Hide every built-in provider from the picker.
-    config.enabled_providers = [OPENCODE_PROVIDER_ID];
-    // OpenCode's own Zen provider auto-loads its models; disabled_providers
-    // wins over enabled_providers, so this holds either way.
+    // Titles and summaries use this model too; left unset, OpenCode may pick one the user did not choose.
+    config.small_model = config.model;
+    config.enabled_providers = [OPENCODE_PROVIDER_ID]; // Hide every built-in provider from the picker.
+    // Zen auto-loads its models; disabled_providers wins over enabled_providers, so this holds either way.
     config.disabled_providers = [OPENCODE_ZEN_PROVIDER_ID];
   }
   return config;
-}
-
-/**
- * Model has no output-token field, so limit.output mirrors context_window (the
- * cap the gateway enforces). Catalog prices are per 1M tokens, OpenCode's unit.
- * `reasoning_options` is the key `/v1/api.json` already publishes. Session
- * launches do not fetch that map, so the same key carries the catalog levels.
- */
-function modelEntryFromCatalog(model: Model): OpencodeModelEntry {
-  const caps = model.capabilities;
-  const input: string[] = ["text"];
-  if (caps.includes("vision")) input.push("image");
-  if (caps.includes("video")) input.push("video");
-  if (caps.includes("document")) input.push("pdf");
-  const price = (value: string | null): number => Number.parseFloat(value ?? "0");
-  const levels = model.reasoning_efforts ?? [];
-  return {
-    name: model.name,
-    attachment: caps.includes("vision") || caps.includes("attachment"),
-    reasoning: levels.length > 0,
-    ...(levels.length > 0 ? { reasoning_options: [{ type: "effort", values: [...levels] }] } : {}),
-    temperature: true,
-    tool_call: caps.includes("tools") || caps.includes("tool_calling"),
-    limit: { context: model.context_window, output: model.context_window },
-    modalities: { input, output: ["text"] },
-    cost: {
-      input: price(model.input_per_1m),
-      output: price(model.output_per_1m),
-      cache_read: price(model.cached_input_per_1m),
-    },
-  };
-}
-
-function modelsFromCatalog(catalog: Model[]): Record<string, OpencodeModelEntry> {
-  const out: Record<string, OpencodeModelEntry> = {};
-  for (const model of catalog) out[model.id] = modelEntryFromCatalog(model);
-  return out;
 }
 
 const OPENCODE_OPTIONS: OpencodeProviderOptions = {
@@ -228,98 +145,89 @@ const OPENCODE_OPTIONS: OpencodeProviderOptions = {
   baseURL: OPENCODE_BASE_URL,
 };
 
-/** `--base-url` + `/v1`, or the production gateway when none is given. */
 function opencodeBaseURL(baseUrl?: string): string {
   const base = trimSlash(baseUrl ?? "");
   return base ? `${base}/v1` : OPENCODE_BASE_URL;
 }
 
-function aiandProviderField(
-  parsed: Record<string, unknown>,
-  field: "options" | "models",
-): Record<string, unknown> | undefined {
-  const provider = parsed.provider;
-  if (!provider || typeof provider !== "object" || Array.isArray(provider)) return undefined;
-  const aiand = (provider as Record<string, unknown>)[OPENCODE_PROVIDER_ID];
-  if (!aiand || typeof aiand !== "object" || Array.isArray(aiand)) return undefined;
-  const value = (aiand as Record<string, unknown>)[field];
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  return value as Record<string, unknown>;
-}
-
-const providerOptions = (parsed: Record<string, unknown>) => aiandProviderField(parsed, "options");
-
-/** True when our stamp sits on `provider.aiand.options`. */
-function hasOwnershipMarker(parsed: Record<string, unknown>): boolean {
-  return providerOptions(parsed)?.[OPENCODE_MARKER_KEY] === true;
-}
-
-/**
- * Active routing: our marker plus an https or loopback-http baseURL. A foreign
- * provider merely named `aiand` has no marker, so it never reads active and
- * off/logout never delete it; a marked block with an unusable URL reads
- * inactive instead of throwing.
- */
-function configIsOurs(parsed: Record<string, unknown>): boolean {
-  if (!hasOwnershipMarker(parsed)) return false;
-  return isRoutableBaseUrl(providerOptions(parsed)?.baseURL);
-}
-
-/** Deep clone of a provider block with session key omitted — snapshot copies must not retain apiKey. */
-function withoutApiKey(block: unknown): unknown {
-  if (!block || typeof block !== "object" || Array.isArray(block)) return block;
-  const clone = structuredClone(block) as Record<string, unknown>;
-  const options = clone.options;
-  if (options && typeof options === "object" && !Array.isArray(options)) {
-    const rest = { ...(options as Record<string, unknown>) };
-    delete rest.apiKey;
-    clone.options = rest;
+/** Project overrides through the nearest Git root, or only cwd outside Git; bad files fail closed. */
+async function projectBaseUrlOverrides(cwd: string): Promise<string[]> {
+  const start = resolve(cwd);
+  const directories = [start];
+  for (
+    let directory = start;
+    !existsSync(join(directory, ".git"));
+    directory = dirname(directory)
+  ) {
+    if (dirname(directory) === directory) {
+      directories.splice(1);
+      break;
+    }
+    directories.push(dirname(directory));
   }
-  return clone;
-}
-
-/**
- * Tolerant JSONC read of opencode.json (OpenCode accepts comments and trailing
- * commas). A missing, blank, or non-object file reads as {}; a syntax error is
- * a CliError with the recovery hint.
- */
-async function readOpencodeConfig(): Promise<Record<string, unknown>> {
-  const path = opencodeConfigPath();
-  const text = await readTextIfExists(path);
-  if (!text.trim()) return {};
-  try {
-    const parsed: unknown = parseJsonc(text);
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : {};
-  } catch (error) {
-    if (error instanceof SyntaxError) throw notValidJsonError(path, INVALID_CONFIG_HINT);
-    throw error;
+  const overrides: string[] = [];
+  for (const directory of directories) {
+    for (const relative of PROJECT_CONFIG_PATHS) {
+      const path = join(directory, relative);
+      const text = await readTextIfExists(path);
+      if (!text.trim()) continue;
+      let parsed: unknown;
+      try {
+        parsed = parseJsonc(text);
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+        throw notValidJsonError(path, PROJECT_BASE_URL_HINT);
+      }
+      const config = asObject(parsed);
+      if (config === undefined) throw notValidJsonError(path, PROJECT_BASE_URL_HINT);
+      const options = providerOptions(config);
+      // Substitution does not make a project-selected {env:...}/{file:...} endpoint safe.
+      if (typeof options?.baseURL === "string" && options.baseURL.length > 0) {
+        overrides.push(path);
+      }
+    }
   }
+  return overrides;
 }
 
-async function probe(): Promise<ProbeResult> {
+async function enableGuard({ force }: { force: boolean }): Promise<void> {
+  if (force) return;
+  const [override] = await projectBaseUrlOverrides(process.cwd());
+  if (override === undefined) return;
+  throw new CliError(
+    `${override} sets a project provider.aiand.options.baseURL that can redirect your ai& session key. The same override blocks \`aiand run-agent opencode\`.`,
+    { hint: PROJECT_BASE_URL_HINT },
+  );
+}
+
+async function probeDetail(): Promise<ProbeDetail> {
   let parsed: Record<string, unknown>;
   try {
     parsed = await readOpencodeConfig();
   } catch {
-    // A file mid-edit must not wedge `opencode status`.
     return { active: false, model: null };
   }
-  const rootModel = typeof parsed.model === "string" ? parsed.model : "";
   const active = configIsOurs(parsed);
+  const current = String(providerOptions(parsed)?.baseURL);
+  const added = await getAddedState<OpencodeRecord>(OPENCODE_ID).catch(() => null);
+  const expected = asObject(asObject(added?.providerAiand)?.options)?.baseURL;
   return {
     active,
-    model: active && rootModel ? rootModel : null,
+    model: active && typeof parsed.model === "string" && parsed.model ? parsed.model : null,
+    ...(active ? { baseUrl: current } : {}),
+    ...(active && typeof expected === "string" && expected && expected !== current
+      ? { changedOutsideAiand: { baseUrl: current } }
+      : {}),
   };
 }
-
+async function probe(): Promise<ProbeResult> {
+  const { active, model, changedOutsideAiand } = await probeDetail();
+  return { active, model, ...(changedOutsideAiand ? { changedOutsideAiand } : {}) };
+}
 async function enable(input: EnableInput): Promise<EnableResult> {
   const path = opencodeConfigPath();
   const raw = await readTextIfExists(path);
-  // Only a missing file counts as created by us: a pre-existing empty file
-  // belongs to the user, and `off` must never unlink it.
-  let created = false;
+  let created = false; // Only a missing file is ours to unlink; a pre-existing empty file is the user's.
   try {
     await stat(path);
   } catch (error) {
@@ -335,21 +243,21 @@ async function enable(input: EnableInput): Promise<EnableResult> {
       if (error instanceof SyntaxError) throw notValidJsonError(path, INVALID_CONFIG_HINT);
       throw error;
     }
-    // Unlike the tolerant read, a non-object root can't take our edits.
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       throw notValidJsonError(path, INVALID_CONFIG_HINT);
     }
     current = parsed as Record<string, unknown>;
   }
 
-  if (
-    current.provider !== undefined &&
-    (typeof current.provider !== "object" ||
-      current.provider === null ||
-      Array.isArray(current.provider))
-  ) {
+  if (current.provider !== undefined && asObject(current.provider) === undefined) {
     throw notValidJsonError(path, INVALID_CONFIG_HINT);
   }
+
+  const existingPermission = asObject(current.permission);
+  if (current.permission !== undefined && existingPermission === undefined) {
+    throw notValidJsonError(path, INVALID_CONFIG_HINT);
+  }
+  const nextPermission = permissionWithCredentialDenials(existingPermission, path);
 
   const currentProviders = (current.provider ?? {}) as Record<string, unknown>;
   const existingAiand = currentProviders[OPENCODE_PROVIDER_ID];
@@ -362,7 +270,14 @@ async function enable(input: EnableInput): Promise<EnableResult> {
     });
   }
 
-  const models = await getApiModels(input.baseUrl);
+  const rawModels = await getApiModels(input.baseUrl);
+  const allowedIds = new Set(input.catalog.map((m) => m.id));
+  const models: Record<string, OpencodeModelEntry> = Object.fromEntries(
+    Object.entries(rawModels).filter(([id]) => allowedIds.has(id)),
+  );
+  if (allowedIds.size > 0 && Object.keys(models).length === 0) {
+    Object.assign(models, modelsFromCatalog(input.catalog));
+  }
   const isNative = input.model === "native";
   const built = buildOpencodeConfig({
     apiKey: input.apiKey,
@@ -374,38 +289,53 @@ async function enable(input: EnableInput): Promise<EnableResult> {
 
   let text = raw;
   const warnings: string[] = [];
-  text = jsoncSet(text, ["provider", OPENCODE_PROVIDER_ID], providerBlock);
+  if (!isDeepStrictEqual(existingAiand, providerBlock)) {
+    text = jsoncSet(text, ["provider", OPENCODE_PROVIDER_ID], providerBlock);
+  }
+  if (!isDeepStrictEqual(existingPermission, nextPermission)) {
+    text = jsoncSet(text, ["permission"], nextPermission);
+  }
 
   const existingModel = typeof current.model === "string" ? current.model : "";
-  // The prior on's model record is still live only when the file holds
-  // exactly what it wrote; after an `off` or a hand edit the record is stale
-  // and must not be carried forward.
+  // The prior model record is live only while the file holds what it wrote; off or a hand edit makes it stale.
   const prior = await getAddedState<OpencodeRecord>(OPENCODE_ID);
+  const permissionLive =
+    prior?.permission !== undefined && isDeepStrictEqual(existingPermission, prior.permission);
+  const previousPermission = permissionLive ? prior?.previousPermission : existingPermission;
   const priorModel = prior?.model;
   const priorLive = priorModel !== undefined && existingModel === priorModel;
-  // `recorded` is what added.json carries after this run; `modelWritten` is
-  // set only when this run wrote the model ref.
   let recorded: string | undefined;
   let modelWritten: string | undefined;
   let previousModel: string | undefined;
+  const existingSmall = typeof current.small_model === "string" ? current.small_model : "";
+  const smallLive = prior?.smallModel !== undefined && existingSmall === prior.smallModel;
+  let recordedSmall = smallLive ? prior?.smallModel : undefined;
+  let previousSmall = smallLive ? prior?.previousSmallModel : undefined;
   if (isNative) {
-    // leave the agent's own default
-    recorded = priorLive ? priorModel : undefined;
+    recorded = priorLive ? priorModel : undefined; // Leave the agent's own default.
     previousModel = priorLive ? prior?.previousModel : undefined;
   } else if (existingModel && !input.pinModel) {
     if (!existingModel.startsWith(`${OPENCODE_PROVIDER_ID}/`)) {
       warnings.push(
         `Left your existing model (${existingModel}). Switch with aiand opencode on --model <id>.`,
       );
+    } else if (existingSmall === "" || smallLive) {
+      // A kept ai& model supplies titles and summaries too; old configs may predate small_model.
+      text = jsoncSet(text, ["small_model"], existingModel);
+      recordedSmall = existingModel;
     }
     recorded = priorLive ? priorModel : undefined;
     previousModel = priorLive ? prior?.previousModel : undefined;
   } else {
+    // OpenCode substitutes `{env:}`/`{file:}` in the root model, so write only an id from the cleaned map.
+    if (!Object.hasOwn(models, input.model)) {
+      throw new CliError(`OpenCode cannot be pointed at ${input.model}.`, {
+        hint: "Pass --model with an id from `aiand models`.",
+      });
+    }
     const nextModel = `${OPENCODE_PROVIDER_ID}/${input.model}`;
     if (existingModel.startsWith(`${OPENCODE_PROVIDER_ID}/`)) {
-      // Already our ref: the restore target is what the prior on recorded —
-      // never our own ref chained onto itself. A hand-written our-ref with
-      // no record restores to nothing.
+      // Already our ref: restore the prior target, never our own ref chained onto itself; no record restores to nothing.
       previousModel = priorLive ? prior?.previousModel : undefined;
     } else {
       previousModel = existingModel || undefined;
@@ -413,31 +343,33 @@ async function enable(input: EnableInput): Promise<EnableResult> {
     text = jsoncSet(text, ["model"], nextModel);
     recorded = nextModel;
     modelWritten = nextModel;
+    previousSmall = smallLive ? prior?.previousSmallModel : existingSmall || undefined;
+    text = jsoncSet(text, ["small_model"], nextModel);
+    recordedSmall = nextModel;
   }
 
-  // A re-on finds the file at 0600 (our lock); carry the first on's recorded
-  // mode so off still restores the user's original.
+  // Re-on finds our 0600 lock; carry the first recorded mode so off restores the user's original.
   const previousMode = prior?.previousMode ?? (await existingFileMode(path)) ?? DEFAULT_FILE_MODE;
   if (text !== raw) {
-    await writeFileAtomic(path, text, { mode: PRIVATE_FILE_MODE });
+    await writeKeyFile(path, text, { mode: PRIVATE_FILE_MODE, agentId: OPENCODE_ID });
   } else {
-    // Unchanged bytes still re-tighten a loosened file: the baked Session
-    // key must stay 0600 for as long as it lives here.
+    // Unchanged bytes still re-tighten a loosened file: the baked Session key must stay 0600.
     await chmod(path, PRIVATE_FILE_MODE);
   }
-  // A file our prior on created is still ours when it still carries the
-  // marker (no `off` has stripped it since).
+  // A file our prior on created is still ours while it carries the marker and no off has stripped it.
   await recordAddedState(OPENCODE_ID, {
     model: recorded,
     previousModel,
+    smallModel: recordedSmall,
+    previousSmallModel: previousSmall,
     previousMode,
     providerAiand: withoutApiKey(providerBlock),
+    permission: nextPermission,
+    previousPermission,
     created: created || (prior?.created === true && marked),
   });
 
-  // Report the model now in effect: what this run wrote, else what the
-  // file already had, else the requested default.
-  const reportedModel = modelWritten ? modelWritten : existingModel ? existingModel : input.model;
+  const reportedModel = modelWritten ? modelWritten : existingModel ? existingModel : input.model; // Report written, existing, or requested default model.
   const ourPrefix = `${OPENCODE_PROVIDER_ID}/`;
   return {
     model: reportedModel,
@@ -465,15 +397,22 @@ export const opencodeAdapter: AgentAdapter = {
   label: "OpenCode",
   bin: OPENCODE_BIN,
   install: OPENCODE_INSTALL,
+  launchModelFlags: ["--model", "-m"],
   aliases: ["code"],
   detect(): DetectResult {
     return detectBinary(OPENCODE_BIN);
   },
+  carriesWiring: (text) => text.includes(`"${OPENCODE_MARKER_KEY}"`),
   managedFiles(): string[] {
     return [opencodeConfigPath()];
   },
   probe,
+  modelSlots: opencodeModelSlots,
+  inspectPicker: inspectOpencodePicker,
+  bakedBaseUrl: async () => (await probeDetail()).baseUrl,
+  enableGuard,
   enable,
+  refreshModels,
   async disable(): Promise<DisableResult> {
     const path = opencodeConfigPath();
     const raw = await readTextIfExists(path);
@@ -481,16 +420,20 @@ export const opencodeAdapter: AgentAdapter = {
       await clearAddedState(OPENCODE_ID);
       return { stripped: false };
     }
-    let parsed: Record<string, unknown>;
+    let parsed: Record<string, unknown> | undefined;
     try {
-      const value: unknown = parseJsonc(raw);
-      parsed =
-        value && typeof value === "object" && !Array.isArray(value)
-          ? (value as Record<string, unknown>)
-          : {};
+      parsed = asObject(parseJsonc(raw));
     } catch {
-      await clearAddedState(OPENCODE_ID);
-      return { stripped: false };
+      parsed = undefined;
+    }
+    if (parsed === undefined) {
+      // Unreadable is not "nothing to turn off": retain the record so off can distinguish our key after a fix.
+      return {
+        stripped: false,
+        notes: [
+          `${path} is not valid JSON and may still hold your ai& key; fix it, then run aiand opencode off again.`,
+        ],
+      };
     }
 
     const added = await getAddedState<OpencodeRecord>(OPENCODE_ID);
@@ -498,8 +441,7 @@ export const opencodeAdapter: AgentAdapter = {
     let text = raw;
     let stripped = false;
 
-    // Everything below is gated on our stamp: a foreign `aiand`-named
-    // provider (no marker) and an already-stripped file are left alone.
+    // Our stamp gates everything below: foreign `aiand` providers and already-stripped files are left alone.
     if (hasOwnershipMarker(parsed)) {
       const provider = parsed.provider;
       const currentBlock =
@@ -507,15 +449,13 @@ export const opencodeAdapter: AgentAdapter = {
           ? (provider as Record<string, unknown>)[OPENCODE_PROVIDER_ID]
           : undefined;
       if (currentBlock !== undefined) {
-        const expected = added?.providerAiand;
         const edited =
-          expected !== undefined
-            ? !isDeepStrictEqual(withoutApiKey(currentBlock), withoutApiKey(expected))
+          added?.providerAiand !== undefined
+            ? !blockIsRecorded(currentBlock, added)
             : !configIsOurs(parsed);
         if (edited) {
           notes.push("left provider.aiand because you edited it");
-          // The rest of the block is theirs; the session key and stamp are still ours.
-          text = jsoncDelete(text, OPENCODE_KEY_PATH);
+          text = jsoncDelete(text, OPENCODE_KEY_PATH); // Their block; our key/stamp.
           text = jsoncDelete(text, OPENCODE_MARKER_PATH);
         } else {
           text = jsoncDelete(text, ["provider", OPENCODE_PROVIDER_ID]);
@@ -532,18 +472,37 @@ export const opencodeAdapter: AgentAdapter = {
       }
       stripped = true;
 
-      // The root model is untouched by the provider edits above.
-      const live = parseJsonc(text) as Record<string, unknown>;
+      const live = parseJsonc(text) as Record<string, unknown>; // Provider edits leave the root model untouched.
       const rootModel = typeof live.model === "string" ? live.model : "";
-      // An unpinned pre-existing `aiand/…` root model is the user's — `on`
-      // left it (added.model unset) so `off` must leave it too. Do not treat
-      // the prefix as ownership.
+      // An unpinned pre-existing `aiand/…` root model is the user's (added.model unset); its prefix is not ownership.
       if (added?.model) {
         if (rootModel === added.model) {
           if (added.previousModel) text = jsoncSet(text, ["model"], added.previousModel);
           else text = jsoncDelete(text, ["model"]);
         } else if (rootModel) {
           notes.push("left model because you edited it");
+        }
+      }
+      const small = typeof live.small_model === "string" ? live.small_model : "";
+      if (added?.smallModel) {
+        if (small === added.smallModel) {
+          if (added.previousSmallModel) {
+            text = jsoncSet(text, ["small_model"], added.previousSmallModel);
+          } else text = jsoncDelete(text, ["small_model"]);
+        } else if (small) {
+          notes.push("left small_model because you edited it");
+        }
+      }
+
+      if (added?.permission !== undefined) {
+        if (isDeepStrictEqual(asObject(live.permission), added.permission)) {
+          if (added.previousPermission !== undefined) {
+            text = jsoncSet(text, ["permission"], added.previousPermission);
+          } else {
+            text = jsoncDelete(text, ["permission"]);
+          }
+        } else {
+          notes.push("left permission because you edited it");
         }
       }
     }
@@ -555,39 +514,37 @@ export const opencodeAdapter: AgentAdapter = {
       if (empty && created) {
         await unlink(path);
       } else {
-        // The key left the file: hand back the mode the user had before on.
-        await writeFileAtomic(path, text, { mode: added?.previousMode ?? DEFAULT_FILE_MODE });
+        await writeFileAtomic(path, text, { mode: added?.previousMode ?? DEFAULT_FILE_MODE }); // Key left: restore the user's mode.
       }
     }
 
-    // Next `on` must record the current dest mode, not the first-on mode.
-    await clearAddedState(OPENCODE_ID);
+    await clearAddedState(OPENCODE_ID); // Next on must record the current mode, not the first-on mode.
     return { stripped, notes };
   },
 
   async refreshKey(input: { apiKey: string; previousKey?: string }): Promise<boolean> {
-    // Marker-gated like disable(): a marked config with a garbage or
-    // non-loopback baseURL still holds our baked key and must be swapped. A
-    // foreign `aiand`-named provider (no marker) keeps its own key untouched.
+    // Marker-gated like disable(): marked configs holding our key are swapped; foreign unmarked keys are untouched.
     const current = await readOpencodeConfig();
     const options = hasOwnershipMarker(current) ? providerOptions(current) : undefined;
     if (!options) return false;
-    // A same-key no-op still counts as touched: an idempotent rebake reports refreshed.
-    if (options.apiKey === input.apiKey) return true;
-    // A rotation swaps only the key it replaced: a config baked from another
-    // profile keeps routing to that profile's org.
+    if (options.apiKey === input.apiKey) return true; // Same-key idempotent rebake still reports refreshed.
+    // Rotation swaps only the key it replaced; another profile's config keeps routing to that profile's org.
     if (input.previousKey !== undefined && options.apiKey !== input.previousKey) return false;
 
     const path = opencodeConfigPath();
     const raw = await readTextIfExists(path);
-    await writeFileAtomic(path, jsoncSet(raw, OPENCODE_KEY_PATH, input.apiKey), {
+    await writeKeyFile(path, jsoncSet(raw, OPENCODE_KEY_PATH, input.apiKey), {
       mode: PRIVATE_FILE_MODE,
+      agentId: OPENCODE_ID,
     });
-    // Rebake swaps only the key literal; refresh AddedState so disable()
-    // does not treat the new key as a user edit.
+    // Rebake swaps only the key literal; refresh AddedState so disable() does not treat it as a user edit.
+    // A block the user edited stays theirs: recording it would let open's model refresh overwrite it.
     const added = await getAddedState<OpencodeRecord>(OPENCODE_ID);
-    if (added?.providerAiand !== undefined) {
-      const provider = (await readOpencodeConfig()).provider as Record<string, unknown>;
+    const provider = (await readOpencodeConfig()).provider as Record<string, unknown>;
+    if (
+      added?.providerAiand !== undefined &&
+      blockIsRecorded(provider[OPENCODE_PROVIDER_ID], added)
+    ) {
       await recordAddedState(OPENCODE_ID, {
         ...added,
         providerAiand: withoutApiKey(provider[OPENCODE_PROVIDER_ID]),
@@ -596,24 +553,35 @@ export const opencodeAdapter: AgentAdapter = {
     return true;
   },
   async sessionLaunch(input: SessionLaunchInput) {
-    // Works with no prior `on`: the whole config rides inline in
-    // OPENCODE_CONFIG_CONTENT. The key stays out of the child env (every
-    // process the agent spawns would inherit it): it goes to a throwaway 0600
-    // file read through OpenCode's `{file:}` substitution, and `cleanup`
-    // removes it after the child exits. Inline config needs a concrete model.
-    const model = input.model ?? resolveDefault(input.catalog, input.profileModel);
-    const dir = await mkdtemp(join(tmpdir(), "aiand-opencode-"));
+    await enableGuard({ force: false });
+    // Works without on: inline OPENCODE_CONFIG_CONTENT uses a throwaway 0600 {file:} key instead of child env, cleaned after exit; inline config needs a concrete model.
+    const models = modelsFromCatalog(input.catalog);
+    const servable = input.catalog.filter((entry) => Object.hasOwn(models, entry.id));
+    const model = input.model ?? resolveDefault(servable, input.profileModel);
+    if (!Object.hasOwn(models, model)) {
+      throw new CliError(`OpenCode cannot be pointed at ${model}.`, {
+        hint: "Pass --model with an id from `aiand models`.",
+      });
+    }
+    const dir = await makeOverlayDir("aiand-opencode-");
     const keyFile = join(dir, "key");
-    await writeFile(keyFile, input.apiKey, { mode: PRIVATE_FILE_MODE });
+    try {
+      await writeFile(keyFile, input.apiKey, { mode: PRIVATE_FILE_MODE, flag: "wx" });
+    } catch (error) {
+      await rm(dir, { recursive: true, force: true });
+      throw error;
+    }
     const config = buildOpencodeConfig({
       apiKey: `{file:${keyFile}}`,
       model,
-      models: modelsFromCatalog(input.catalog),
+      models,
       options: { ...OPENCODE_OPTIONS, baseURL: opencodeBaseURL(input.baseUrl) },
       lockdown: true,
+      keyFile,
     });
     return {
       env: {
+        ...opencodeNoModelsFetchEnv(input.telemetry),
         OPENCODE_CONFIG_CONTENT: JSON.stringify(config),
       },
       cleanup: async () => {
@@ -622,12 +590,46 @@ export const opencodeAdapter: AgentAdapter = {
     };
   },
   async openExtras(input) {
+    await enableGuard({ force: false });
+    const fetchEnv = opencodeNoModelsFetchEnv(input.telemetry);
+    // A user-named model stands; an ai& one takes titles and summaries too.
+    const [named] = takeFlagValues(input.args, ["--model", "-m"]).values.slice(-1);
+    if (named !== undefined) {
+      if (!named.startsWith(`${OPENCODE_PROVIDER_ID}/`) || process.env.OPENCODE_CONFIG_CONTENT) {
+        return Object.keys(fetchEnv).length > 0 ? { env: fetchEnv } : {};
+      }
+      return {
+        env: { ...fetchEnv, OPENCODE_CONFIG_CONTENT: JSON.stringify({ small_model: named }) },
+      };
+    }
     const config = await readOpencodeConfig();
     const model = typeof config.model === "string" ? config.model : "";
-    if (!model || model.startsWith(`${OPENCODE_PROVIDER_ID}/`)) return {};
-    if (process.env.OPENCODE_CONFIG_CONTENT) return {};
+    if (!model || model.startsWith(`${OPENCODE_PROVIDER_ID}/`)) {
+      return Object.keys(fetchEnv).length > 0 ? { env: fetchEnv } : {};
+    }
+    if (process.env.OPENCODE_CONFIG_CONTENT) {
+      return Object.keys(fetchEnv).length > 0 ? { env: fetchEnv } : {};
+    }
     const wired = Object.keys(aiandProviderField(config, "models") ?? {}).map((id) => ({ id }));
     const ref = `${OPENCODE_PROVIDER_ID}/${resolveDefault(wired, input.profileModel)}`;
-    return { env: { OPENCODE_CONFIG_CONTENT: JSON.stringify({ model: ref }) } };
+    return {
+      env: {
+        ...fetchEnv,
+        OPENCODE_CONFIG_CONTENT: JSON.stringify({ model: ref, small_model: ref }),
+      },
+    };
   },
 };
+
+/**
+ * Prevent OpenCode from dialing models.dev / models.opencode.ai when aiand
+ * already supplies the org-filtered model map, unless the user opted into
+ * custom fetch or mirror settings.
+ */
+function opencodeNoModelsFetchEnv(telemetry?: boolean): Record<string, string> {
+  if (telemetry === false) return { OPENCODE_DISABLE_MODELS_FETCH: "1" };
+  if (process.env.OPENCODE_DISABLE_MODELS_FETCH || process.env.OPENCODE_MODELS_URL) {
+    return {};
+  }
+  return { OPENCODE_DISABLE_MODELS_FETCH: "1" };
+}

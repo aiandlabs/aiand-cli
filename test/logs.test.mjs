@@ -77,6 +77,7 @@ function childEnv() {
     AIAND_CONFIG_DIR: box.dir,
     AIAND_HOME: join(box.dir, "home"),
     AIAND_API_KEY: FAKE_API_KEY,
+    AIAND_ALLOW_KEY_TO: new URL(baseUrl).origin,
     AIAND_BASE_URL: baseUrl,
     NO_COLOR: "1",
     CI: "1",
@@ -129,17 +130,190 @@ describe("logs footer and paging", () => {
     });
     const { code, stdout } = await cli(["logs", "--limit", "2", "--json"]);
     assert.equal(code, 0);
-    assert.equal(JSON.parse(stdout).length, 2);
+    const document = JSON.parse(stdout);
+    assert.deepEqual(document, { version: 1, logs: ROWS.slice(0, 2) });
+    assert.equal(document.logs.length, 2);
 
     const table = await cli(["logs", "--limit", "2"]);
     assert.equal(table.code, 0);
     assert.match(table.stdout, /showing 2 requests in the last 24h/);
     assert.equal(table.stdout.split("test/model").length - 1, 2);
   });
+
+  test("logs --json returns versioned empty and populated documents", async () => {
+    const populated = [
+      entry("log-json-1", {
+        model: "contract/model-a",
+        api_key: "sk-contract-a",
+        status_code: 201,
+        ttft_ms: 12,
+        latency_ms: 345,
+        input_tokens: 11,
+        output_tokens: 22,
+        cached_tokens: 3,
+        cost: "0.0042",
+        currency: "usd",
+        created_at: "2026-09-19T12:00:01.000Z",
+      }),
+      entry("log-json-2", {
+        model: "contract/model-b",
+        api_key: "sk-contract-b",
+        status_code: 503,
+        ttft_ms: null,
+        latency_ms: null,
+        input_tokens: null,
+        output_tokens: null,
+        cached_tokens: null,
+        cost: null,
+        currency: null,
+        created_at: "2026-09-19T12:00:02.000Z",
+      }),
+    ];
+    let calls = 0;
+    handler = () => {
+      calls += 1;
+      return {
+        data: calls === 1 ? [] : populated,
+        has_more: false,
+        next_after: null,
+        next_after_id: null,
+      };
+    };
+
+    const empty = await cli(["logs", "--json"]);
+    assert.equal(empty.code, 0, empty.stderr);
+    assert.deepEqual(JSON.parse(empty.stdout), { version: 1, logs: [] });
+
+    const result = await cli(["logs", "--json"]);
+    assert.equal(result.code, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), { version: 1, logs: populated });
+  });
+});
+
+describe("logs with hostile or malformed fields", () => {
+  const BAD = "\x1b]52;c;Y3VybA==\x07\x1b[2J";
+  const hostile = () =>
+    entry("log-h", {
+      model: `m/x${BAD}`,
+      input_tokens: `5${BAD}`,
+      output_tokens: { evil: BAD },
+      latency_ms: `100${BAD}ms`,
+      ttft_ms: "NaN",
+      status_code: `200${BAD}`,
+      cost: `0.1${BAD}`,
+      api_key: `sk${BAD}`,
+      // An hour ago, so the "when" cell never grows a number the assertions below could match.
+      created_at: new Date(Date.now() - 3_600_000).toISOString(),
+    });
+
+  test("the table prints - for a numeric field that is not a finite number", async () => {
+    handler = () => ({ data: [hostile()], has_more: false, next_after: null, next_after_id: null });
+    const { code, stdout } = await cli(["logs"]);
+    assert.equal(code, 0);
+    assert.ok(!stdout.includes("\x1b") && !stdout.includes("\x07"), JSON.stringify(stdout));
+    assert.ok(!stdout.includes("Y3VybA=="), stdout);
+    const row = stdout.split("\n").find((line) => line.includes("m/x"));
+    assert.ok(row, stdout);
+    assert.doesNotMatch(row, /evil|NaN|100ms/);
+  });
+
+  test("--follow prints a hostile row as plain text with - for bad numbers", async () => {
+    let calls = 0;
+    handler = () => {
+      calls += 1;
+      return {
+        data: calls === 1 ? [] : [hostile()],
+        has_more: false,
+        next_after: null,
+        next_after_id: null,
+      };
+    };
+    const child = spawn(process.execPath, [BIN, "logs", "--follow", "--interval", "1"], {
+      env: childEnv(),
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.resume();
+    const closed = new Promise((resolve) => child.once("close", resolve));
+    try {
+      await waitFor(() => stdout.includes("\n"));
+      child.kill("SIGINT");
+      await closed;
+    } finally {
+      child.kill("SIGKILL");
+    }
+    assert.ok(!stdout.includes("\x1b") && !stdout.includes("\x07"), JSON.stringify(stdout));
+    assert.match(stdout, /m\/x/);
+    assert.match(stdout, /-\/- tok/);
+    assert.doesNotMatch(stdout, /evil|NaN/);
+  });
 });
 
 describe("logs --follow", () => {
-  test("exits promptly on SIGINT instead of waiting out --interval", async () => {
+  test("--follow --json prints versioned NDJSON without replaying the seed", {
+    skip:
+      process.platform === "win32" &&
+      "Windows has no SIGINT to send a child: kill() ends it outright",
+  }, async () => {
+    const fresh = entry("log-fresh", {
+      model: "contract/follow-model",
+      api_key: "sk-contract-follow",
+      status_code: 202,
+      ttft_ms: 8,
+      latency_ms: 91,
+      input_tokens: 13,
+      output_tokens: 21,
+      cached_tokens: null,
+      cost: null,
+      currency: null,
+      created_at: "2026-09-19T12:00:03.000Z",
+    });
+    let calls = 0;
+    handler = () => {
+      calls += 1;
+      return {
+        data: calls === 1 ? [] : [fresh],
+        has_more: false,
+        next_after: null,
+        next_after_id: null,
+      };
+    };
+    const child = spawn(process.execPath, [BIN, "logs", "--follow", "--json", "--interval", "1"], {
+      env: childEnv(),
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    const closed = new Promise((resolve) => child.once("close", resolve));
+    let code;
+    try {
+      await waitFor(() => stdout.includes("\n"));
+      child.kill("SIGINT");
+      code = await closed;
+    } finally {
+      child.kill("SIGKILL");
+    }
+    assert.equal(code, 0);
+    assert.equal(stderr, "");
+    const lines = stdout.trimEnd().split(/\r?\n/);
+    assert.equal(lines.length, 1, "the empty seed produces no NDJSON record");
+    assert.deepEqual(JSON.parse(lines[0]), { ...fresh, version: 1 });
+  });
+
+  test("exits promptly on SIGINT instead of waiting out --interval", {
+    skip:
+      process.platform === "win32" &&
+      "Windows has no SIGINT to send a child: kill() ends it outright",
+  }, async () => {
     requests.length = 0;
     handler = () => ({ data: [], has_more: false, next_after: null, next_after_id: null });
     const seen = requests.length;
@@ -177,14 +351,21 @@ describe("logs --follow", () => {
     handler = () => ({ data: [], has_more: false, next_after: null, next_after_id: null });
     const seen = requests.length;
     const before = process.listeners("SIGINT");
-    await withEnv({ AIAND_API_KEY: FAKE_API_KEY, AIAND_BASE_URL: baseUrl }, async () => {
-      const running = run(["--follow", "--interval", "30"]);
-      await waitFor(() => requests.length > seen);
-      const added = process.listeners("SIGINT").filter((l) => !before.includes(l));
-      assert.equal(added.length, 1);
-      added[0](); // simulate Ctrl-C without touching the runner's own listeners
-      await running;
-      assert.deepEqual(process.listeners("SIGINT"), before);
-    });
+    await withEnv(
+      {
+        AIAND_API_KEY: FAKE_API_KEY,
+        AIAND_ALLOW_KEY_TO: new URL(baseUrl).origin,
+        AIAND_BASE_URL: baseUrl,
+      },
+      async () => {
+        const running = run(["--follow", "--interval", "30"]);
+        await waitFor(() => requests.length > seen);
+        const added = process.listeners("SIGINT").filter((l) => !before.includes(l));
+        assert.equal(added.length, 1);
+        added[0](); // simulate Ctrl-C without touching the runner's own listeners
+        await running;
+        assert.deepEqual(process.listeners("SIGINT"), before);
+      },
+    );
   });
 });

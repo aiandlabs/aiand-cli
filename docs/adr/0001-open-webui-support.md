@@ -2,8 +2,6 @@
 
 - Status: proposed
 - Date: 2026-11-17
-- Linear: AIA-2064 (provider listing), AIA-2215 (setup guide), AIA-2081 (model
-  metadata), AIA-2821 (one-click deploy)
 
 ## Context
 
@@ -20,16 +18,14 @@ What ai& has decided around Open WebUI:
 
 - ai& is positioned as a **model provider** for Open WebUI, not as a front
   end. A hosted or managed Open WebUI from ai& was decided against on
-  2026-10-26 (AIA-2064), because it would compete with ai& Chat.
+  2026-10-26, because it would compete with ai& Chat.
 - The plain integration comes first: an admin adds `https://api.aiand.com/v1`
-  with their key. The guide (AIA-2215) and Open WebUI's partner page describe
-  it. David made this a condition of the one-click deploy (AIA-2821).
-- Deployment belongs to Build. The "Deploy with Build" button (AIA-2821) runs
-  Open WebUI and injects the connection through `OPENAI_API_BASE_URL` and
+  with their key. The setup guide and Open WebUI's partner page describe it.
+- Deployment belongs to Build. The "Deploy with Build" button runs Open WebUI
+  and injects the connection through `OPENAI_API_BASE_URL` and
   `OPENAI_API_KEY`. The guide ships a Docker Compose example.
 - Model metadata (vision, context, reasoning) is being fixed upstream through
-  feature requests (AIA-2081, AIA-2090). It is not something a client-side
-  tool can patch.
+  feature requests. It is not something a client-side tool can patch.
 
 ## Options considered
 
@@ -112,8 +108,8 @@ the admin API.
 - Passing the key as a container environment variable exposes it through
   `docker inspect` and the process table.
 - Running and updating the server is deployment work. That belongs to Build
-  (AIA-2821) and the guide's Compose example (AIA-2215). A CLI-run instance
-  would also edge toward the ai&-run Open WebUI that AIA-2064 decided against.
+  and the guide's Compose example. A CLI-run instance would also edge toward
+  an ai&-run Open WebUI.
 - The image is several gigabytes. The CLI's install offer runs only npm
   installs (see "open" in CONTEXT.md).
 
@@ -126,5 +122,5 @@ the admin API.
 - The adapter is the first one whose managed config is remote, so it adds an
   optional `restore()` hook to the adapter type. `restore --force` uses the
   hook when an adapter has no local files to restore.
-- Model metadata defaults stay with AIA-2081. The CLI writes no per-model
+- Model metadata defaults stay upstream. The CLI writes no per-model
   overrides into Open WebUI.

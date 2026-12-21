@@ -10,13 +10,28 @@
 // - FakeInput / FakeOutput / waitForListener / waitFor: prompt and polling.
 // - startMockGateway / withMockGateway: test/mock-gateway.mjs as its own
 //   process, file-wide or scoped to one callback.
+
+import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { randomBytes, scryptSync } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { after, before } from "node:test";
 import { fileURLToPath } from "node:url";
+import { STUB_PRELUDE } from "./win-stub-launcher.mjs";
 
 /** The built CLI entry point every subprocess test runs. */
 export const BIN = fileURLToPath(new URL("../dist/index.js", import.meta.url));
@@ -97,16 +112,18 @@ export function catalogModel(
 }
 
 /**
- * Start test/mock-gateway.mjs as its own process; resolves
+ * Start test/mock-gateway.mjs as its own process (`args`: its own flags,
+ * e.g. `--log <file>`); resolves
  * { port, url, kill, stop } once it listens. `stop()` kills it and awaits
  * its exit. A separate process — not an in-test-process server — because
  * specs drive the CLI via child processes, which a blocked parent event loop
  * could never answer. Use it directly for a file-wide gateway (before/after);
  * withMockGateway scopes one to a single callback.
  */
-export async function startMockGateway() {
+export async function startMockGateway({ args = [] } = {}) {
+  const previousAllowKeyTo = process.env.AIAND_ALLOW_KEY_TO;
   const gateway = fileURLToPath(new URL("./mock-gateway.mjs", import.meta.url));
-  const child = spawn(process.execPath, [gateway, "--port", "0"], {
+  const child = spawn(process.execPath, [gateway, "--port", "0", ...args], {
     stdio: ["ignore", "pipe", "inherit"],
   });
   // 'close' fires after stdio drains even when spawn emits only 'error'
@@ -118,6 +135,8 @@ export async function startMockGateway() {
   const stop = async () => {
     kill();
     await closed;
+    if (previousAllowKeyTo === undefined) delete process.env.AIAND_ALLOW_KEY_TO;
+    else process.env.AIAND_ALLOW_KEY_TO = previousAllowKeyTo;
   };
   try {
     const port = await new Promise((resolve, reject) => {
@@ -147,7 +166,12 @@ export async function startMockGateway() {
         }
       });
     });
-    return { port, url: `http://127.0.0.1:${port}`, kill, stop };
+    const scheme = args.includes("--cert") ? "https" : "http";
+    const hostIndex = args.indexOf("--host");
+    const host = hostIndex === -1 ? "127.0.0.1" : args[hostIndex + 1];
+    const url = `${scheme}://${host}:${port}`;
+    process.env.AIAND_ALLOW_KEY_TO = url;
+    return { port, url, kill, stop };
   } catch (error) {
     await stop();
     throw error;
@@ -227,11 +251,20 @@ export function hermeticPath(...dirs) {
 
 /**
  * The test/setup.mjs isolation vars (network guard, no browser, keychain
- * stubs) to carry into a child whose env is built from scratch instead of
+ * stubs, the run's own temp dir) to carry into a child whose env is built from scratch instead of
  * from process.env.
  */
 export function harnessEnv() {
-  const keys = ["NODE_OPTIONS", "AIAND_NO_BROWSER", "AIAND_TEST_STUB_BIN"];
+  const keys = [
+    "NODE_OPTIONS",
+    "AIAND_NO_BROWSER",
+    "AIAND_TEST_STUB_BIN",
+    "AIAND_TEST_TMPDIR",
+    "TMPDIR",
+    "TMP",
+    "TEMP",
+    "SystemRoot",
+  ];
   return Object.fromEntries(
     keys.filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]]),
   );
@@ -247,49 +280,266 @@ export function cliEnv(overrides = {}) {
 }
 
 /**
+ * Assert a file's POSIX permission bits. Windows has no such bits (stat reports
+ * 0666 or 0444 whatever was written); its owner-only guarantee is an ACL,
+ * which scripts/windows-secrets-smoke.mjs checks against real icacls.
+ */
+export function assertMode(path, expected, message) {
+  if (ON_WINDOWS) return;
+  assert.equal(statSync(path).mode & 0o777, expected, message);
+}
+
+/** Create a symlink fixture, skipping only when native Windows denies the privilege. */
+export function symlinkOrSkip(t, target, path, type) {
+  try {
+    symlinkSync(target, path, type);
+    return true;
+  } catch (error) {
+    if (process.platform === "win32" && (error.code === "EPERM" || error.code === "EACCES")) {
+      t.skip("creating a symlink requires a privilege on Windows");
+      return false;
+    }
+    throw error;
+  }
+}
+
+/** The CLI ends its lines with os.EOL, CRLF on Windows; tests compare against LF. */
+export const lf = (text) => text.replaceAll("\r\n", "\n");
+
+/**
  * Run the built CLI and resolve { code, stdout, stderr } — never rejects on
  * a nonzero exit. `env` is the child's whole environment (build it with
  * cliEnv). stdin is an async pipe, the shape a Node parent hands over: it is
  * written with `input` (if any) and then closed. `stdin: "ignore"` or a file
- * descriptor replaces the pipe.
+ * descriptor replaces the pipe. With `timeoutMs`, expiry kills the child and
+ * rejects only after its stdio has closed.
  */
-export function runCli(args, { env = process.env, input, stdin = "pipe" } = {}) {
+export function runCli(args, { env = process.env, cwd, input, stdin = "pipe", timeoutMs } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [BIN, ...args], { env, stdio: [stdin, "pipe", "pipe"] });
+    const child = spawn(process.execPath, [BIN, ...args], {
+      env,
+      cwd,
+      stdio: [stdin, "pipe", "pipe"],
+    });
     let stdout = "";
     let stderr = "";
+    let timer;
+    let timedOut = false;
+    let settled = false;
+    const settle = (callback, value) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      callback(value);
+    };
     child.stdout.on("data", (chunk) => (stdout += chunk));
     child.stderr.on("data", (chunk) => (stderr += chunk));
-    child.on("error", reject);
-    child.on("close", (code) => resolve({ code: code ?? 1, stdout, stderr }));
+    child.on("error", (error) => {
+      if (!timedOut) settle(reject, error);
+    });
+    child.on("close", (code) => {
+      if (timedOut) {
+        settle(reject, new Error(`CLI timed out after ${timeoutMs} ms; child process terminated`));
+        return;
+      }
+      settle(resolve, { code: code ?? 1, stdout: lf(stdout), stderr: lf(stderr) });
+    });
+    if (timeoutMs !== undefined) {
+      timer = setTimeout(() => {
+        timedOut = true;
+        child.kill();
+      }, timeoutMs);
+    }
     if (stdin === "pipe") child.stdin.end(input);
   });
 }
 
-/** Write an executable POSIX-sh stub `name` into `dir`; returns its path. */
+// Read once at load: asWin32 below makes process.platform lie for a while, and
+// stubs are written for the OS the tests actually run on.
+const ON_WINDOWS = process.platform === "win32";
+
+/**
+ * Env that makes a node child see `root` as its SystemRoot. Node cannot start on
+ * Windows with a fake one, so there the value rides in
+ * AIAND_TEST_FAKE_SYSTEMROOT and test/fake-systemroot.mjs applies it once the
+ * child is up.
+ */
+export const systemRootEnv = (root) =>
+  ON_WINDOWS ? { AIAND_TEST_FAKE_SYSTEMROOT: root } : { SystemRoot: root };
+
+/** The `sh` Git for Windows ships: Windows has no other POSIX shell to run a stub script. */
+function windowsSh() {
+  const roots = [
+    process.env.ProgramFiles,
+    process.env["ProgramFiles(x86)"],
+    process.env.ProgramW6432,
+  ];
+  for (const root of roots) {
+    const sh = root && join(root, "Git", "bin", "sh.exe");
+    if (sh && existsSync(sh)) return sh;
+  }
+  throw new Error("these tests need Git for Windows' sh.exe to run their POSIX stubs");
+}
+
+/**
+ * Write an executable POSIX-sh stub `name` into `dir`; returns its path. On
+ * Windows spawn only finds PATHEXT names, so a `name.cmd` beside it hands the
+ * script to Git's sh.
+ */
 export function plantStub(dir, name, script = "exit 0") {
   mkdirSync(dir, { recursive: true });
   const path = join(dir, name);
   writeFileSync(path, `#!/bin/sh\n${script}\n`);
   chmodSync(path, 0o755);
+  if (ON_WINDOWS) {
+    writeFileSync(
+      `${path}.cmd`,
+      `@echo off\r\n"${windowsSh()}" "%~dp0${name}" %*\r\nexit /b %ERRORLEVEL%\r\n`,
+    );
+  }
   return path;
+}
+
+/**
+ * A file-backed stand-in for the OS keychain in `bin`, speaking `security`
+ * on macOS and `secret-tool` elsewhere, with each tool's own exit codes for a
+ * missing item (`security`: 44; `secret-tool`: lookup 1, clear 0). Items live
+ * in AIAND_TEST_KEYCHAIN_DIR. AIAND_TEST_KEYCHAIN_FAIL=delete makes every
+ * delete fail while reads still work; =locked makes every call fail.
+ */
+export function plantKeychainStub(bin) {
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "keychain.mjs"), KEYCHAIN_STUB);
+  return plantStub(
+    bin,
+    process.platform === "darwin" ? "security" : "secret-tool",
+    `exec "${process.execPath}" "${join(bin, "keychain.mjs")}" "$@"`,
+  );
+}
+
+const KEYCHAIN_STUB = `
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const store = process.env.AIAND_TEST_KEYCHAIN_DIR;
+const fail = process.env.AIAND_TEST_KEYCHAIN_FAIL ?? "";
+const darwin = process.platform === "darwin";
+mkdirSync(store, { recursive: true });
+const file = (account) => join(store, Buffer.from(account).toString("hex"));
+const argv = process.argv.slice(2);
+const stdin = () => readFileSync(0, "utf8");
+const unquote = (token) => token.replace(/^'|'$/g, "").replaceAll("'\\\\''", "'");
+// errSecInteractionNotAllowed: a locked keychain with no way to ask.
+if (fail === "locked") {
+  process.stderr.write(darwin ? "security: User interaction is not allowed.\\n" : "secret-tool: the collection is locked\\n");
+  process.exit(darwin ? 36 : 1);
+}
+const account = () =>
+  argv[0] === "lookup" || argv[0] === "clear" ? argv[4] : argv[argv.indexOf("-a") + 1];
+if (argv[0] === "-i") {
+  const m = /^add-generic-password -s aiand -a ('(?:[^']|'\\\\'')*') -U -w ('(?:[^']|'\\\\'')*')\\n$/.exec(stdin());
+  if (m) writeFileSync(file(unquote(m[1])), unquote(m[2]));
+} else if (argv[0] === "find-generic-password" || argv[0] === "lookup") {
+  if (!existsSync(file(account()))) process.exit(darwin ? 44 : 1);
+  process.stdout.write(readFileSync(file(account()), "utf8") + "\\n");
+} else if (argv[0] === "store") {
+  writeFileSync(file(argv[argv.length - 1]), stdin());
+} else if (argv[0] === "delete-generic-password" || argv[0] === "clear") {
+  if (fail === "delete") process.exit(darwin ? 36 : 1);
+  if (!existsSync(file(account()))) process.exit(darwin ? 44 : 0);
+  rmSync(file(account()));
+}
+`;
+
+/** Remove a stub plantStub wrote, with the `.cmd` that goes with it on Windows. */
+export function removeStub(dir, name) {
+  rmSync(join(dir, name), { force: true });
+  rmSync(join(dir, `${name}.cmd`), { force: true });
+}
+
+/**
+ * A fake %SystemRoot% for the Windows tools the CLI spawns by absolute path
+ * (whoami, icacls, powershell). Each entry of `tools` maps a path under the
+ * root (e.g. "System32/icacls.exe") to the body of a Node ESM script; the
+ * stub runs it with the real argv. Point SystemRoot at the returned root.
+ * On Windows each stub is a copy of the launcher test/setup.mjs compiled (a
+ * shebang file is not an executable there), with the script and the node to
+ * run it beside it.
+ */
+export function plantWindowsTools(root, tools) {
+  const launcher = process.env.AIAND_TEST_EXE_LAUNCHER;
+  if (ON_WINDOWS && !launcher) {
+    throw new Error(
+      "the Windows stub launcher did not compile (is the .NET Framework's csc.exe there?)",
+    );
+  }
+  for (const [rel, body] of Object.entries(tools)) {
+    const path = join(root, ...rel.split("/"));
+    mkdirSync(dirname(path), { recursive: true });
+    if (ON_WINDOWS) {
+      writeFileSync(`${path}.mjs`, STUB_PRELUDE + body);
+      copyFileSync(launcher, path);
+      writeFileSync(`${path}.node`, `${process.execPath}\n${process.env.SystemRoot}\n`);
+      continue;
+    }
+    writeFileSync(`${path}.mjs`, body);
+    writeFileSync(path, `#!/bin/sh\nexec "${process.execPath}" "${path}.mjs" "$@"\n`);
+    chmodSync(path, 0o755);
+  }
+  return root;
+}
+
+/** Run `fn` with process.platform reporting win32, restored afterwards. */
+export async function asWin32(fn) {
+  const real = Object.getOwnPropertyDescriptor(process, "platform");
+  Object.defineProperty(process, "platform", { ...real, value: "win32" });
+  try {
+    return await fn();
+  } finally {
+    Object.defineProperty(process, "platform", real);
+  }
 }
 
 /**
  * Seed the catalog caches `on` reads so it never needs the network:
  * model-catalog.json and opencode-api.json, both keyed to `baseUrl`.
  */
+const SCOPE_MEMO = new Map();
+
+function scopedKey(apiKey) {
+  let cached = SCOPE_MEMO.get(apiKey);
+  if (cached === undefined) {
+    cached = `key:${scryptSync(apiKey, "aiand-catalog-scope-v1", 8).toString("hex")}`;
+    SCOPE_MEMO.set(apiKey, cached);
+  }
+  return cached;
+}
+
 export function seedCatalogCache(
   cfg,
   {
     baseUrl = CLOSED_URL,
     models = [catalogModel("zai-org/glm-5.3"), catalogModel("other/model")],
     opencodeModels = { "zai-org/glm-5.3": { id: "zai-org/glm-5.3", name: "GLM 5.3" } },
+    apiKey = FAKE_API_KEY,
+    policyRestricted = false,
+    skipScoped = false,
   } = {},
 ) {
   mkdirSync(cfg, { recursive: true });
   const fetchedAt = Date.now();
   writeFileSync(join(cfg, "model-catalog.json"), JSON.stringify({ fetchedAt, baseUrl, models }));
+  if (!skipScoped && apiKey) {
+    const scope = scopedKey(apiKey);
+    const scopedPath = join(cfg, "model-catalog-scoped.json");
+    let existing = {};
+    try {
+      existing = JSON.parse(readFileSync(scopedPath, "utf8"));
+    } catch {
+      existing = {};
+    }
+    existing[`${scope}|${baseUrl}`] = { fetchedAt, baseUrl, models, policyRestricted };
+    writeFileSync(scopedPath, JSON.stringify(existing));
+  }
   writeFileSync(
     join(cfg, "opencode-api.json"),
     JSON.stringify({ fetchedAt, baseUrl, models: opencodeModels }),
@@ -433,7 +683,7 @@ export function captureStdio({ mute = false } = {}) {
     (stream) =>
     (chunk, ...rest) => {
       if (isRunnerFrame(chunk)) return real[stream](chunk, ...rest);
-      if (!mute) log[stream].push(chunk);
+      if (!mute) log[stream].push(typeof chunk === "string" ? lf(chunk) : chunk);
       return true;
     };
   process.stdout.write = tap("out");
@@ -445,4 +695,22 @@ export function captureStdio({ mute = false } = {}) {
       process.stderr.write = real.err;
     },
   };
+}
+
+/**
+ * What a sign-in leaves in aiand's config dir besides the credential, so
+ * `logout --all` will delete from it: a marker that names the install with an
+ * id, and a `config.json` recording the same id. An empty marker is not one,
+ * and sign-in files need the `config.json` (see `mayMarkConfigDir`).
+ */
+export function writeConfigMarker(dir) {
+  const id = randomBytes(16).toString("hex");
+  writeFileSync(
+    join(dir, ".aiand-config"),
+    `This directory belongs to the ai& CLI (aiand).\nid: ${id}\n`,
+  );
+  writeFileSync(
+    join(dir, "config.json"),
+    `${JSON.stringify({ profile: "default", profiles: { default: {} }, config_id: id })}\n`,
+  );
 }
