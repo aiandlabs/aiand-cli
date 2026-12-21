@@ -202,6 +202,47 @@ describe("copilot adapter", () => {
     }
   });
 
+  test("buildCopilotModelEntries: malformed gateway capabilities and reasoning_efforts fail safe", () => {
+    const rows = buildCopilotModelEntries([
+      catalogModel("untrusted/missing-caps", {
+        capabilities: undefined,
+        reasoning_efforts: "high",
+      }),
+      catalogModel("untrusted/string-caps", {
+        capabilities: "no-vision",
+        reasoning_efforts: { high: true },
+      }),
+      catalogModel("untrusted/dup-and-hostile", {
+        name: "Evil\x1b[31mName\nLine",
+        capabilities: ["vision", 42, null],
+        reasoning_efforts: [
+          "high",
+          "low",
+          "high",
+          "__proto__",
+          "toString",
+          "low\n",
+          42,
+          null,
+          "max",
+        ],
+      }),
+      catalogModel("untrusted/non-string-name", {
+        name: null,
+        capabilities: null,
+        reasoning_efforts: null,
+      }),
+    ]);
+    assert.equal(rows[0].capabilities, undefined);
+    assert.equal(rows[1].capabilities, undefined, "string capabilities must not match substring");
+    assert.equal(rows[2].name, "EvilName Line");
+    assert.deepEqual(rows[2].capabilities, {
+      supports: { reasoning_effort: ["high", "low", "max"], vision: true },
+    });
+    assert.equal(rows[3].name, "untrusted/non-string-name");
+    assert.equal(rows[3].capabilities, undefined);
+  });
+
   test("bakedBaseUrl(): reads back the URL `on` baked, and nothing once off", async () => {
     seedUserFiles();
     assert.equal(await copilotAdapter.bakedBaseUrl(), undefined, "nothing wired yet");

@@ -1,4 +1,5 @@
 import type { Model } from "../../api/models.js";
+import { safeLine } from "../../cli/output.js";
 import { DEFAULT_BASE_URL, trimSlash } from "../../config.js";
 
 /** Provider name in providers.json and the qualifier in every model selection. */
@@ -62,10 +63,17 @@ const COPILOT_REASONING_LEVELS = new Set([
  */
 export function buildCopilotModelEntries(catalog: Model[]): Record<string, unknown>[] {
   return catalog.map((model) => {
-    const levels = (model.reasoning_efforts ?? []).filter((level) =>
-      COPILOT_REASONING_LEVELS.has(level),
-    );
-    const vision = model.capabilities.includes("vision");
+    const levels = Array.isArray(model.reasoning_efforts)
+      ? [
+          ...new Set(
+            model.reasoning_efforts.filter(
+              (level): level is string =>
+                typeof level === "string" && COPILOT_REASONING_LEVELS.has(level),
+            ),
+          ),
+        ]
+      : [];
+    const vision = Array.isArray(model.capabilities) && model.capabilities.includes("vision");
     const supports = {
       ...(levels.length > 0 ? { reasoning_effort: levels } : {}),
       ...(vision ? { vision: true } : {}),
@@ -74,7 +82,7 @@ export function buildCopilotModelEntries(catalog: Model[]): Record<string, unkno
       id: model.id,
       provider: COPILOT_PROVIDER_NAME,
       wireModel: model.id,
-      name: model.name,
+      name: typeof model.name === "string" ? safeLine(model.name) : model.id,
       maxPromptTokens: model.context_window,
       maxContextWindowTokens: model.context_window,
       ...(Object.keys(supports).length > 0 ? { capabilities: { supports } } : {}),

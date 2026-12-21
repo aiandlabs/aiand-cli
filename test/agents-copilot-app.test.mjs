@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import {
   chmodSync,
   existsSync,
+  linkSync,
   mkdirSync,
   readFileSync,
   rmSync,
@@ -57,6 +58,7 @@ const {
 const { saveCredential } = await import("../dist/config.js");
 const { resetOwnerRestriction } = await import("../dist/fsutil.js");
 const { hardenCopilotDbPermissions } = await import("../dist/agents/copilot-app/sqlite.js");
+const { KeyRefreshDeferredError } = await import("../dist/agents/types.js");
 
 const dbPath = () => join(process.env.COPILOT_HOME, "data.db");
 // Windows asks `tasklist.exe` under SystemRoot, not a PATH stub: a fake root whose tasklist lists the app.
@@ -785,6 +787,159 @@ describe("copilot-app adapter", () => {
       writeFileSync(credsPath, `${JSON.stringify(creds, null, 2)}\n`);
       assert.equal(await finishPendingAppKey(), undefined);
       assert.equal(bearer(), "Bearer sk-enable-1");
+    } finally {
+      process.env.PATH = originalPath;
+      delete process.env.AIAND_KEY_STORAGE;
+    }
+  });
+
+  test("refreshKey() while open refuses unsafe db paths, missing profile deferral, non-routable origins, and missing dbPath pins", async () => {
+    createAppDb();
+    await copilotAppAdapter.enable(enableInput());
+    const stubBin = join(process.env.AIAND_HOME, "stub-bin-defer-guards");
+    plantStub(stubBin, "pgrep", `printf '%s\\n' "/opt/GitHub Copilot/GitHub Copilot"\nexit 0`);
+    plantStub(stubBin, "tasklist", `printf '%s\\n' "github.exe"\nexit 0`);
+    const addedPath = join(process.env.AIAND_CONFIG_DIR, "snapshots", "copilot-app", "added.json");
+    const bearer = () =>
+      JSON.parse(JSON.parse(ourProviders()[0].settings_json).headersJson).Authorization;
+    const originalPath = process.env.PATH;
+    process.env.AIAND_KEY_STORAGE = "plaintext";
+    try {
+      process.env.PATH = [stubBin, originalPath].join(delimiter);
+
+      // Missing profile while open must not claim a deferred auto-update or record pendingKey.
+      await assert.rejects(
+        copilotAppAdapter.refreshKey({ apiKey: "sk-no-profile" }),
+        (error) =>
+          !(error instanceof KeyRefreshDeferredError) &&
+          error.message.includes("The GitHub Copilot app is open") &&
+          !error.message.includes("the next aiand command you run updates the key"),
+      );
+      assert.doesNotMatch(readFileSync(addedPath, "utf8"), /pendingKey/);
+
+      // Invalid key shape is refused before recording or writing.
+      assert.equal(
+        await copilotAppAdapter.refreshKey({ apiKey: "sk-bad\r\nheader", profile: "default" }),
+        false,
+      );
+      assert.doesNotMatch(readFileSync(addedPath, "utf8"), /pendingKey/);
+
+      // Git work tree while open must fail closed without recording pendingKey.
+      const gitMarker = join(process.env.COPILOT_HOME, ".git");
+      mkdirSync(gitMarker, { recursive: true });
+      await assert.rejects(
+        copilotAppAdapter.refreshKey({
+          apiKey: "sk-r1",
+          previousKey: "sk-enable-1",
+          profile: "default",
+        }),
+        /inside a git work tree/,
+      );
+      assert.doesNotMatch(readFileSync(addedPath, "utf8"), /pendingKey/);
+      rmSync(gitMarker, { recursive: true, force: true });
+
+      // Symlinked and hardlinked data.db while open must fail closed without recording pendingKey.
+      if (process.platform !== "win32") {
+        const realTarget = join(process.env.AIAND_HOME, "symlink-open-data.db");
+        writeFileSync(realTarget, readFileSync(dbPath()));
+        rmSync(dbPath());
+        symlinkSync(realTarget, dbPath());
+        await assert.rejects(
+          copilotAppAdapter.refreshKey({
+            apiKey: "sk-r1",
+            previousKey: "sk-enable-1",
+            profile: "default",
+          }),
+          /not a regular file/,
+        );
+        assert.doesNotMatch(readFileSync(addedPath, "utf8"), /pendingKey/);
+        rmSync(dbPath());
+        writeFileSync(dbPath(), readFileSync(realTarget));
+        rmSync(realTarget, { force: true });
+
+        const hardlink = join(process.env.AIAND_HOME, "hardlink-open-data.db");
+        linkSync(dbPath(), hardlink);
+        await assert.rejects(
+          copilotAppAdapter.refreshKey({
+            apiKey: "sk-r1",
+            previousKey: "sk-enable-1",
+            profile: "default",
+          }),
+          /not a regular file/,
+        );
+        assert.doesNotMatch(readFileSync(addedPath, "utf8"), /pendingKey/);
+        rmSync(hardlink, { force: true });
+      }
+
+      // Record a valid pending rotation, then verify stripping dbPath drops it instead of bypassing pin.
+      await assert.rejects(
+        copilotAppAdapter.refreshKey({
+          apiKey: "sk-r1",
+          previousKey: "sk-enable-1",
+          profile: "default",
+        }),
+        (error) => error instanceof KeyRefreshDeferredError,
+      );
+      process.env.PATH = originalPath;
+      await saveCredential("default", {
+        access_token: "sk-r1",
+        bound_to: { auth_url: "https://api.aiand.com", api_url: "https://api.aiand.com" },
+      });
+
+      const tampered = JSON.parse(readFileSync(addedPath, "utf8"));
+      assert.equal(typeof tampered.pendingKey.dbPath, "string");
+      delete tampered.pendingKey.dbPath;
+      writeFileSync(addedPath, `${JSON.stringify(tampered, null, 2)}\n`);
+      // Missing dbPath cannot chain previousKey or finish the swap.
+      assert.equal(
+        await copilotAppAdapter.refreshKey({
+          apiKey: "sk-r2",
+          previousKey: "sk-r1",
+          profile: "default",
+        }),
+        false,
+      );
+      assert.equal(await finishPendingAppKey(), undefined);
+      assert.equal(bearer(), "Bearer sk-enable-1");
+      assert.doesNotMatch(readFileSync(addedPath, "utf8"), /pendingKey/);
+
+      // Non-routable or credentialed baseUrl in data.db is refused both open and closed.
+      const providerId = ourProviders()[0].id;
+      for (const badUrl of [
+        "http://attacker.example/v1",
+        "https://user:pass@api.aiand.com/v1",
+        "https://api.aiand.com/v1?leak=1",
+      ]) {
+        const db = new DatabaseSync(dbPath());
+        const settings = JSON.parse(ourProviders()[0].settings_json);
+        settings.baseUrl = badUrl;
+        db.prepare("UPDATE model_providers SET settings_json = ? WHERE id = ?").run(
+          JSON.stringify(settings),
+          providerId,
+        );
+        db.close();
+        process.env.PATH = [stubBin, originalPath].join(delimiter);
+        assert.equal(
+          await copilotAppAdapter.refreshKey({
+            apiKey: "sk-r-bad",
+            previousKey: "sk-enable-1",
+            profile: "default",
+          }),
+          false,
+          `open app must refuse ${badUrl}`,
+        );
+        process.env.PATH = originalPath;
+        assert.equal(
+          await copilotAppAdapter.refreshKey({
+            apiKey: "sk-r-bad",
+            previousKey: "sk-enable-1",
+            profile: "default",
+          }),
+          false,
+          `closed app must refuse ${badUrl}`,
+        );
+        assert.equal(bearer(), "Bearer sk-enable-1");
+      }
     } finally {
       process.env.PATH = originalPath;
       delete process.env.AIAND_KEY_STORAGE;
