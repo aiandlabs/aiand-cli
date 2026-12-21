@@ -58,61 +58,256 @@ function isGitDirSync(dir: string): boolean {
   return isDir(join(dir, "objects")) && isDir(join(dir, "refs"));
 }
 
-/** Incremental parser for `core.worktree` across arbitrary-size git config files. */
+type ScannerState = "start" | "comment" | "section" | "key" | "keyWs" | "value";
+
+const MAX_SHORT_TOKEN_CHARS = 64;
+
+const isHorizontalSpace = (ch: string): boolean =>
+  ch === " " || ch === "\t" || ch === "\r" || ch === "\f" || ch === "\v";
+
+/**
+ * Incremental parser for `core.worktree` across arbitrary-size git config files.
+ * Whitespace, comments, and unrelated sections/keys/values are scanned in O(1)
+ * memory so overlong lines never drop `[core]` or `worktree = ...`. If a
+ * `core.worktree` value itself exceeds `MAX_CONFIG_LINE_CHARS`, the scanner
+ * fails closed (`oversized`).
+ */
 function createCoreWorktreeScanner() {
+  let state: ScannerState = "start";
   let inCore = false;
   let found: string | undefined;
-  let pending = "";
-  let discardLine = false;
+  let oversized = false;
+  let sectionBuf = "";
+  let sectionTooLong = false;
+  let sectionQuote = false;
+  let sectionEscape = false;
+  let keyBuf = "";
+  let keyTooLong = false;
+  let isWorktreeKey = false;
+  let valueBuf = "";
+  let pendingSpace = "";
+  let pendingSpaceOverflow = false;
+  let inQuote = false;
+  let escaped = false;
+  let escapedCr = false;
   const decoder = new StringDecoder("utf8");
 
-  const processLine = (rawLine: string): void => {
-    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
-    const section = /^\s*\[([^\]]*)\]/.exec(line);
-    if (section) {
-      inCore = section[1]?.trim().toLowerCase() === "core";
+  const startValue = (): void => {
+    isWorktreeKey = inCore && !keyTooLong && keyBuf.toLowerCase() === "worktree";
+    keyBuf = "";
+    keyTooLong = false;
+    valueBuf = "";
+    pendingSpace = "";
+    pendingSpaceOverflow = false;
+    inQuote = false;
+    escaped = false;
+    escapedCr = false;
+    state = "value";
+  };
+
+  const commitValue = (): void => {
+    if (isWorktreeKey) found = valueBuf;
+    isWorktreeKey = false;
+    valueBuf = "";
+    pendingSpace = "";
+    pendingSpaceOverflow = false;
+    inQuote = false;
+    escaped = false;
+    escapedCr = false;
+  };
+
+  const appendValueChar = (ch: string): void => {
+    if (!isWorktreeKey) return;
+    if (
+      pendingSpaceOverflow ||
+      valueBuf.length + pendingSpace.length + ch.length > MAX_CONFIG_LINE_CHARS
+    ) {
+      oversized = true;
       return;
     }
-    if (!inCore) return;
-    const value = /^\s*worktree\s*=\s*(.*?)\s*$/i.exec(line)?.[1];
-    if (value !== undefined) found = value.replace(/^"(.*)"$/, "$1");
+    if (pendingSpace.length > 0) {
+      valueBuf += pendingSpace;
+      pendingSpace = "";
+    }
+    valueBuf += ch;
+  };
+
+  const stepValue = (ch: string): void => {
+    if (escapedCr) {
+      escapedCr = false;
+      if (ch === "\n") return;
+    }
+    if (escaped) {
+      escaped = false;
+      if (ch === "\n") return;
+      if (ch === "\r") {
+        escapedCr = true;
+        return;
+      }
+      if (ch === "n") appendValueChar("\n");
+      else if (ch === "t") appendValueChar("\t");
+      else if (ch === "b") appendValueChar("\b");
+      else appendValueChar(ch);
+      return;
+    }
+    if (ch === "\\") {
+      escaped = true;
+      return;
+    }
+    if (ch === "\n") {
+      commitValue();
+      state = "start";
+      return;
+    }
+    if (ch === '"') {
+      if (!inQuote) appendValueChar("");
+      inQuote = !inQuote;
+      return;
+    }
+    if (!inQuote) {
+      if (ch === "#" || ch === ";") {
+        commitValue();
+        state = "comment";
+        return;
+      }
+      if (isHorizontalSpace(ch)) {
+        if (isWorktreeKey && valueBuf.length > 0 && !pendingSpaceOverflow) {
+          if (pendingSpace.length >= MAX_CONFIG_LINE_CHARS) {
+            pendingSpaceOverflow = true;
+          } else {
+            pendingSpace += ch;
+          }
+        }
+        return;
+      }
+    }
+    appendValueChar(ch);
+  };
+
+  const appendSectionChar = (ch: string): void => {
+    if (sectionTooLong) return;
+    if (sectionBuf.length >= MAX_SHORT_TOKEN_CHARS) {
+      sectionTooLong = true;
+      sectionBuf = "";
+    } else {
+      sectionBuf += ch;
+    }
+  };
+
+  const stepSection = (ch: string): void => {
+    if (ch === "\n") {
+      sectionBuf = "";
+      sectionTooLong = false;
+      sectionQuote = false;
+      sectionEscape = false;
+      state = "start";
+      return;
+    }
+    if (sectionEscape) {
+      sectionEscape = false;
+      appendSectionChar(ch);
+      return;
+    }
+    if (sectionQuote && ch === "\\") {
+      sectionEscape = true;
+      return;
+    }
+    if (ch === '"') {
+      sectionQuote = !sectionQuote;
+      appendSectionChar(ch);
+      return;
+    }
+    if (!sectionQuote && ch === "]") {
+      inCore = !sectionTooLong && sectionBuf.trim().toLowerCase() === "core";
+      sectionBuf = "";
+      sectionTooLong = false;
+      state = "start";
+      return;
+    }
+    appendSectionChar(ch);
   };
 
   const feedText = (text: string): void => {
-    let start = 0;
-    for (;;) {
-      const nl = text.indexOf("\n", start);
-      if (nl === -1) break;
-      if (!discardLine) {
-        const segment = text.slice(start, nl);
-        if (pending.length + segment.length <= MAX_CONFIG_LINE_CHARS) {
-          processLine(pending + segment);
-        }
+    for (let i = 0; i < text.length && !oversized; i++) {
+      if (state === "comment") {
+        const nl = text.indexOf("\n", i);
+        if (nl === -1) return;
+        state = "start";
+        i = nl;
+        continue;
       }
-      pending = "";
-      discardLine = false;
-      start = nl + 1;
-    }
-    if (!discardLine) {
-      const tail = text.slice(start);
-      if (pending.length + tail.length > MAX_CONFIG_LINE_CHARS) {
-        pending = "";
-        discardLine = true;
+      const ch = text[i] ?? "";
+      if (state === "start") {
+        if (ch === "\n" || ch === "\uFEFF" || isHorizontalSpace(ch)) continue;
+        if (ch === "#" || ch === ";") {
+          state = "comment";
+        } else if (ch === "[") {
+          sectionBuf = "";
+          sectionTooLong = false;
+          sectionQuote = false;
+          sectionEscape = false;
+          state = "section";
+        } else {
+          keyBuf = ch;
+          keyTooLong = false;
+          state = "key";
+        }
+      } else if (state === "section") {
+        stepSection(ch);
+      } else if (state === "key") {
+        if (ch === "=") {
+          startValue();
+        } else if (ch === "\n") {
+          keyBuf = "";
+          keyTooLong = false;
+          state = "start";
+        } else if (ch === "#" || ch === ";") {
+          keyBuf = "";
+          keyTooLong = false;
+          state = "comment";
+        } else if (isHorizontalSpace(ch)) {
+          state = "keyWs";
+        } else if (!keyTooLong) {
+          if (keyBuf.length >= MAX_SHORT_TOKEN_CHARS) {
+            keyTooLong = true;
+            keyBuf = "";
+          } else {
+            keyBuf += ch;
+          }
+        }
+      } else if (state === "keyWs") {
+        if (isHorizontalSpace(ch)) continue;
+        if (ch === "=") {
+          startValue();
+        } else if (ch === "\n") {
+          keyBuf = "";
+          keyTooLong = false;
+          state = "start";
+        } else {
+          keyBuf = "";
+          keyTooLong = false;
+          state = "comment";
+        }
       } else {
-        pending += tail;
+        stepValue(ch);
       }
     }
   };
 
   return {
-    push(chunk: Buffer): void {
+    push(chunk: Buffer): boolean {
+      if (oversized) return false;
       feedText(decoder.write(chunk));
+      return !oversized;
     },
-    finish(): string | undefined {
-      const rest = decoder.end();
-      if (rest) feedText(rest);
-      if (!discardLine && pending.length > 0) processLine(pending);
-      return found;
+    finish(): ConfigWorktreeResult {
+      if (!oversized) {
+        const rest = decoder.end();
+        if (rest) feedText(rest);
+      }
+      if (oversized) return { kind: "oversized" };
+      if (state === "value") commitValue();
+      return found === undefined ? { kind: "none" } : { kind: "found", value: found };
     },
   };
 }
@@ -120,8 +315,9 @@ function createCoreWorktreeScanner() {
 /**
  * Scan a git config through a single non-blocking open + fstat check so FIFOs
  * never hang, TOCTOU swaps cannot redirect the read, and configs over 1 MiB
- * are still parsed in bounded memory. If a regular config exceeds the scan cap,
- * fail closed so an oversized padding attack cannot hide `core.worktree`.
+ * are still parsed in bounded memory. If a regular config exceeds the scan cap
+ * or contains an oversized token, fail closed so padding cannot hide
+ * `core.worktree`.
  */
 async function readCoreWorktree(gitDir: string): Promise<ConfigWorktreeResult> {
   const configPath = join(gitDir, "config");
@@ -130,6 +326,7 @@ async function readCoreWorktree(gitDir: string): Promise<ConfigWorktreeResult> {
   try {
     const info = await handle.stat().catch(() => null);
     if (!info?.isFile()) return { kind: "none" };
+    if (info.size > MAX_CONFIG_SCAN_BYTES) return { kind: "oversized" };
     const scanner = createCoreWorktreeScanner();
     const buffer = Buffer.allocUnsafe(CONFIG_CHUNK_BYTES);
     let total = 0;
@@ -138,10 +335,9 @@ async function readCoreWorktree(gitDir: string): Promise<ConfigWorktreeResult> {
       if (bytesRead === 0) break;
       total += bytesRead;
       if (total > MAX_CONFIG_SCAN_BYTES) return { kind: "oversized" };
-      scanner.push(buffer.subarray(0, bytesRead));
+      if (!scanner.push(buffer.subarray(0, bytesRead))) return { kind: "oversized" };
     }
-    const found = scanner.finish();
-    return found === undefined ? { kind: "none" } : { kind: "found", value: found };
+    return scanner.finish();
   } catch {
     return { kind: "none" };
   } finally {
@@ -160,6 +356,7 @@ function readCoreWorktreeSync(gitDir: string): ConfigWorktreeResult {
   try {
     const info = fstatSync(fd);
     if (!info.isFile()) return { kind: "none" };
+    if (info.size > MAX_CONFIG_SCAN_BYTES) return { kind: "oversized" };
     const scanner = createCoreWorktreeScanner();
     const buffer = Buffer.allocUnsafe(CONFIG_CHUNK_BYTES);
     let total = 0;
@@ -168,10 +365,9 @@ function readCoreWorktreeSync(gitDir: string): ConfigWorktreeResult {
       if (bytesRead === 0) break;
       total += bytesRead;
       if (total > MAX_CONFIG_SCAN_BYTES) return { kind: "oversized" };
-      scanner.push(buffer.subarray(0, bytesRead));
+      if (!scanner.push(buffer.subarray(0, bytesRead))) return { kind: "oversized" };
     }
-    const found = scanner.finish();
-    return found === undefined ? { kind: "none" } : { kind: "found", value: found };
+    return scanner.finish();
   } catch {
     return { kind: "none" };
   } finally {

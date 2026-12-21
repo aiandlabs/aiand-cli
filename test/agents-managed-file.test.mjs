@@ -400,6 +400,28 @@ describe("a bare dotfiles repository in HOME (git --git-dir=~/.dotfiles --work-t
       assert.equal((await gitWorkTreeFor(join(tildeDir, "tracked.json")))?.repo, gitDir);
     });
   });
+
+  test("overlong lines, inline comments, and continuations cannot hide core.worktree from writeKeyFile", async () => {
+    // Regression for PR #249 streaming git-config scanner line-length bypass.
+    const pad = "a".repeat(70_000);
+    const cases = [
+      ["overlong-core-comment", `[core] # ${pad}\n\tworktree = ../\n`],
+      ["overlong-worktree-comment", `[core]\n\tworktree = ../ # ${pad}\n`],
+      ["same-line-core-worktree", "[core] worktree = ../\n"],
+      ["line-continuation", "[core]\n\tworktree = \\\n../\n"],
+    ];
+    for (const [name, config] of cases) {
+      const { home, gitDir, file } = bareHome(`bare-${name}`, { config });
+      await withHome(home, async () => {
+        assert.equal((await gitWorkTreeFor(file))?.repo, gitDir, name);
+        await assert.rejects(
+          () => writeKeyFile(file, '{"key":"sk-secret"}\n', { agentId: "opencode" }),
+          (error) => error instanceof CliError && error.message.includes(gitDir),
+        );
+        assert.equal(existsSync(file), false);
+      });
+    }
+  });
 });
 
 describe("a dotfiles manager's repository (yadm, vcsh)", () => {

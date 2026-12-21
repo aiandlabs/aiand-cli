@@ -17,7 +17,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { resolveAuthLauncher } from "../dist/agents/codex/adapter.js";
-import { dotfilesRepoFor } from "../dist/agents/git-tree.js";
+import { dotfilesRepoFor, dotfilesRepoForSync } from "../dist/agents/git-tree.js";
 import { PI_KEY_EXPORT_GUARD_PATH } from "../dist/agents/pi/guard.js";
 import { ensurePiKeyExportGuardPath, PI_GUARD_CONFIG_FILE } from "../dist/agents/pi/guard-path.js";
 import { updateInstallHint } from "../dist/index.js";
@@ -391,6 +391,71 @@ test("dotfilesRepoFor and dotfilesRepoForSync detect core.worktree past 1 MiB of
   } finally {
     if (savedHome === undefined) delete process.env.AIAND_HOME;
     else process.env.AIAND_HOME = savedHome;
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("dotfilesRepoFor and dotfilesRepoForSync handle overlong lines and git config syntax without failing open", {
+  skip: !POSIX,
+}, async () => {
+  const baseTmp = process.env.AIAND_TEST_TMPDIR || tmpdir();
+  const home = mkdtempSync(join(baseTmp, "home-longline-cfg-"));
+  const savedHome = process.env.AIAND_HOME;
+  const savedRealHome = process.env.HOME;
+  try {
+    process.env.AIAND_HOME = home;
+    process.env.HOME = home;
+    chmodSync(home, 0o755);
+    const gitDir = join(home, ".dotfiles");
+    mkdirSync(join(gitDir, "objects"), { recursive: true });
+    mkdirSync(join(gitDir, "refs"), { recursive: true });
+    writeFileSync(join(gitDir, "HEAD"), "ref: refs/heads/main\n");
+    const execPath = seaBinaryIn(join(home, "bin"));
+    const pad70k = "a".repeat(70_000);
+    const ws70k = " ".repeat(70_000);
+
+    const bypassConfigs = [
+      ["overlong comment on [core] header", `[core] # ${pad70k}\n\tworktree = ~/\n`],
+      ["overlong leading spaces before [core]", `${ws70k}[core]\n\tworktree = ~/\n`],
+      ["overlong leading spaces before worktree", `[core]\n${ws70k}worktree = ~/\n`],
+      ["overlong spaces before equals", `[core]\n\tworktree${ws70k}= ~/\n`],
+      ["overlong spaces after equals", `[core]\n\tworktree = ${ws70k}~/\n`],
+      ["overlong trailing comment on worktree", `[core]\n\tworktree = ~/ # ${pad70k}\n`],
+      ["overlong trailing spaces on worktree", `[core]\n\tworktree = ~/${ws70k}\n`],
+      [
+        "decoy followed by overlong worktree line",
+        `[core]\n\tworktree = /nonexistent-decoy\n\tworktree = ~/ # ${pad70k}\n`,
+      ],
+      [
+        "decoy followed by oversized worktree value fails closed",
+        `[core]\n\tworktree = /nonexistent-decoy\n\tworktree = /${pad70k}\n`,
+      ],
+      ["same-line [core] worktree", "[core] worktree = ~/\n"],
+      ["inline # comment on worktree", "[core]\n\tworktree = ~/ # dotfiles\n"],
+      ["quoted value with inline ; comment", '[core]\n\tworktree = "~/" ; dotfiles\n'],
+      ["backslash LF line continuation", "[core]\n\tworktree = \\\n~/\n"],
+      ["backslash CRLF line continuation", "[core]\r\n\tworktree = \\\r\n~/\r\n"],
+    ];
+
+    for (const [label, config] of bypassConfigs) {
+      writeFileSync(join(gitDir, "config"), config);
+      assert.equal(await dotfilesRepoFor(execPath, home), gitDir, `async: ${label}`);
+      assert.equal(dotfilesRepoForSync(execPath, home), gitDir, `sync: ${label}`);
+      assert.equal(seaLauncher(execPath), null, `seaLauncher: ${label}`);
+    }
+
+    // An unrelated overlong value/section in a plain bare repo must not false-positive.
+    writeFileSync(
+      join(gitDir, "config"),
+      `[other "${pad70k}"]\n\talias = ${pad70k}\n[core]\n\tbare = true\n`,
+    );
+    assert.equal(await dotfilesRepoFor(execPath, home), null);
+    assert.equal(dotfilesRepoForSync(execPath, home), null);
+  } finally {
+    if (savedHome === undefined) delete process.env.AIAND_HOME;
+    else process.env.AIAND_HOME = savedHome;
+    if (savedRealHome === undefined) delete process.env.HOME;
+    else process.env.HOME = savedRealHome;
     rmSync(home, { recursive: true, force: true });
   }
 });
