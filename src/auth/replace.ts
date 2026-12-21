@@ -5,8 +5,10 @@ import {
   CONSOLE_KEYS_URL,
   CREDENTIAL_ORIGIN,
   type CredentialBinding,
+  isRoutableBaseUrl,
   issuerBinding,
   type LoadedCredential,
+  loadAllCredentials,
   loadCredential,
   redactUrl,
   storedBinding,
@@ -81,17 +83,36 @@ export async function retireBeforeSave(
   let alreadyCleared = false;
   try {
     const now = await loadCredential(profile);
-    if (now) target = now;
-    else alreadyCleared = true;
+    if (now) {
+      target = now;
+    } else {
+      // loadCredential returns null both when the profile was removed and
+      // when its secret store (keychain/DPAPI) could not be read. Only an
+      // absent metadata entry proves the sign-in is gone from disk.
+      const all = await loadAllCredentials();
+      alreadyCleared = !Object.hasOwn(all, profile);
+    }
   } catch {
     // An unreadable store: the copy read when login started is the best there is.
   }
   // `--with-token` with the key already stored: revoking it would kill the key being saved.
   if (target.access_token === incoming.accessToken) return { outcome: "unchanged" };
-  const binding =
-    target.access_token === previous.access_token
-      ? replaced.binding
-      : (storedBinding(target) ?? replaced.binding);
+  const sameCredential =
+    target.access_token === previous.access_token &&
+    target.refresh_token === previous.refresh_token &&
+    storedBinding(target)?.auth_url === storedBinding(previous)?.auth_url &&
+    storedBinding(target)?.api_url === storedBinding(previous)?.api_url;
+  let binding: CredentialBinding | null;
+  if (sameCredential) {
+    binding = replaced.binding;
+  } else {
+    try {
+      binding = await issuerBinding(profile, target);
+    } catch {
+      binding = null;
+    }
+  }
+  if (binding && !isRoutableBaseUrl(binding.auth_url)) binding = null;
   const key = target.access_token;
   const stillValid = `The key "${shown}" signed in with before is still valid. Revoke it at ${CONSOLE_KEYS_URL} if you no longer need it.`;
 
@@ -103,7 +124,7 @@ export async function retireBeforeSave(
     err(style.dim(`--keep-remote: the replaced key was not revoked. ${stillValid}`));
     return { outcome: "kept", key };
   }
-  if (!target.refresh_token) {
+  if (typeof target.refresh_token !== "string" || !target.refresh_token) {
     err(
       style.yellow(
         `No refresh token was stored for the key "${shown}" signed in with before, so it cannot be revoked here.`,

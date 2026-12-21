@@ -888,6 +888,186 @@ describe("login replacing a sign-in (serial)", { concurrency: 1 }, () => {
       assert.equal(saved, "saved");
       assert.deepEqual(state.revocations, ["rt-rotated"]);
     });
+
+    test("a save failure after revoking a rotation during the question reports the revoked key", async () => {
+      await seed({
+        access_token: "sk-old",
+        refresh_token: "rt-old",
+        origin: "device",
+        bound_to: stubBinding(),
+      });
+      const error = await quiet(
+        authLogin
+          .replaceAndSave(
+            "default",
+            incoming(),
+            async () => ({
+              kind: "ask",
+              keep: keep(),
+              confirm: async () => {
+                await seed({
+                  access_token: "sk-rotated",
+                  refresh_token: "rt-rotated",
+                  origin: "device",
+                  bound_to: stubBinding(),
+                });
+                return true;
+              },
+            }),
+            async () => {
+              throw new Error("disk full with sk-test-secret-0123456789");
+            },
+          )
+          .then(
+            () => assert.fail("the save failure must surface"),
+            (e) => e,
+          ),
+      );
+      assert.match(error.message, /was revoked/);
+      assert.match(error.message, /not saved/);
+      assert.doesNotMatch(error.message, /sk-test-secret-0123456789/);
+      assert.match(error.hint, /aiand login --force/);
+      assert.deepEqual(state.revocations, ["rt-rotated", "rt-new"]);
+    });
+
+    test("a throwing beforeSave revokes the incoming key", async () => {
+      await assert.rejects(
+        quiet(
+          authLogin.replaceAndSave(
+            "default",
+            incoming(),
+            async () => {
+              throw new Error("boom in beforeSave");
+            },
+            async () => assert.fail("save must not run"),
+          ),
+        ),
+        /boom in beforeSave/,
+      );
+      assert.deepEqual(state.revocations, ["rt-new"]);
+    });
+
+    test("a partial save across issuers revokes and clears the new secret instead of pairing it with the old issuer", async () => {
+      const other = await otherIssuer();
+      try {
+        await seed({
+          access_token: "sk-old",
+          refresh_token: "rt-old",
+          origin: "device",
+          bound_to: { auth_url: other.url, api_url: other.url },
+        });
+        const original = fsp.rename;
+        fsp.rename = async (from, to, ...rest) => {
+          if (String(to).endsWith("credentials.json")) {
+            throw Object.assign(new Error("disk full on rename"), { code: "ENOSPC" });
+          }
+          return original(from, to, ...rest);
+        };
+        syncBuiltinESMExports();
+        try {
+          await assert.rejects(
+            quiet(
+              authLogin.replaceAndSave(
+                "default",
+                incoming(),
+                async () => ({ kind: "save", retired: true }),
+                () =>
+                  config.saveCredential("default", {
+                    storage: "plaintext",
+                    access_token: "sk-test-new-0123456789",
+                    refresh_token: "rt-new",
+                    origin: "device",
+                    bound_to: stubBinding(),
+                  }),
+              ),
+            ),
+            /not saved/,
+          );
+        } finally {
+          fsp.rename = original;
+          syncBuiltinESMExports();
+        }
+        assert.deepEqual(state.revocations, ["rt-new"]);
+        assert.equal(await config.loadCredential("default"), null);
+      } finally {
+        other.close();
+      }
+    });
+  });
+
+  test("retireBeforeSave does not send an unbound replacement's refresh token to the previous issuer", async () => {
+    const other = await otherIssuer();
+    try {
+      await seed({
+        access_token: "sk-old",
+        refresh_token: "rt-old",
+        origin: "device",
+        bound_to: { auth_url: other.url, api_url: other.url },
+      });
+      const replaced = await replace.noteReplacedSignIn(
+        "default",
+        await config.loadCredential("default"),
+      );
+      // Another process replaced the sign-in with an unbound credential beside an untrusted config.json.
+      await seedUnbound({
+        access_token: "sk-other",
+        refresh_token: "rt-other",
+        origin: "device",
+      });
+      writeFileSync(
+        join(dir, "config.json"),
+        `${JSON.stringify({ profile: "default", profiles: { default: { apiUrl: stubBinding().api_url, authUrl: stubBinding().auth_url } }, config_id: "0".repeat(32) })}\n`,
+      );
+      const captured = captureOutput();
+      let result;
+      try {
+        result = await replace.retireBeforeSave(replaced, {
+          accessToken: "sk-new",
+          refreshToken: "rt-new",
+          binding: stubBinding(),
+        });
+      } finally {
+        captured.restore();
+      }
+      assert.equal(result.outcome, "unrevocable");
+      assert.ok(result.failed, "must ask or keep rather than sending rt-other to the old issuer");
+      assert.deepEqual(other.revocations, [], "previous issuer must never see rt-other");
+      assert.deepEqual(state.revocations, []);
+    } finally {
+      other.close();
+    }
+  });
+
+  test("retireBeforeSave does not treat an unreadable secret store as already cleared", async () => {
+    await seed({
+      access_token: "sk-old",
+      refresh_token: "rt-old",
+      origin: "device",
+      bound_to: stubBinding(),
+    });
+    const replaced = await replace.noteReplacedSignIn(
+      "default",
+      await config.loadCredential("default"),
+    );
+    // Corrupt the secret blob while keeping credentials.json intact (simulating a locked/unreadable store).
+    writeFileSync(join(dir, "credentials.plaintext.json"), "{ not json");
+    state.rejectRefresh.push("rt-old");
+    const captured = captureOutput();
+    let result;
+    try {
+      result = await replace.retireBeforeSave(replaced, {
+        accessToken: "sk-new",
+        refreshToken: "rt-new",
+        binding: stubBinding(),
+      });
+    } finally {
+      captured.restore();
+    }
+    assert.equal(result.outcome, "failed");
+    assert.ok(
+      result.failed,
+      "a locked/unreadable secret store must not bypass the failed-revoke stop",
+    );
   });
 
   test("without --force and no terminal, an existing sign-in is refused untouched", async () => {

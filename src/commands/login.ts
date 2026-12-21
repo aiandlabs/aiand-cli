@@ -7,7 +7,7 @@ import { CliError } from "../cli/errors.js";
 import { msg } from "../cli/i18n.js";
 import { json, out, safeLine, style } from "../cli/output.js";
 import { confirm, isInteractive } from "../cli/prompt.js";
-import { loadCredential } from "../config.js";
+import { type LoadedCredential, loadAllCredentials, loadCredential } from "../config.js";
 import { resolveProfileWithPolicy } from "../endpoint-policy.js";
 import { type LoadedPolicy, readManagedPolicy } from "../policy.js";
 
@@ -137,25 +137,33 @@ export async function run(
     }
   }
 
-  const replaced: ReplacedSignIn | null = existing
+  let replaced: ReplacedSignIn | null = existing
     ? await noteReplacedSignIn(profile.name, existing)
     : null;
 
   let replacedKey: string | undefined;
   let retired = false;
-  const beforeSave: BeforeSave | undefined = replaced
-    ? async (incoming) => {
-        const r = await retireBeforeSave(replaced, incoming, {
-          keepRemote: bool(parsed, "keep-remote"),
-        });
-        replacedKey = r.key;
-        retired = r.outcome === "revoked";
-        if (!r.failed) return { kind: "save", retired };
-        const { question, keep } = r.failed;
-        if (!isInteractive()) return { kind: "keep", keep };
-        return { kind: "ask", confirm: () => confirm(question, { default: false }), keep };
+  const beforeSave: BeforeSave = async (incoming) => {
+    if (!replaced) {
+      let late: LoadedCredential | null = null;
+      try {
+        late = await loadCredential(profile.name);
+      } catch {
+        // Unreadable store during a fresh login: save will surface it if still broken.
       }
-    : undefined;
+      if (!late) return { kind: "save", retired: false };
+      replaced = await noteReplacedSignIn(profile.name, late);
+    }
+    const r = await retireBeforeSave(replaced, incoming, {
+      keepRemote: bool(parsed, "keep-remote"),
+    });
+    replacedKey = r.key;
+    retired = r.outcome === "revoked";
+    if (!r.failed) return { kind: "save", retired };
+    const { question, keep } = r.failed;
+    if (!isInteractive() || bool(parsed, "json")) return { kind: "keep", keep };
+    return { kind: "ask", confirm: () => confirm(question, { default: false }), keep };
+  };
 
   try {
     await signIn();
@@ -198,7 +206,13 @@ async function scrubReplacedKeys(
 ): Promise<void> {
   let current: string | undefined;
   try {
-    current = (await loadCredential(replaced.profile))?.access_token;
+    const loaded = await loadCredential(replaced.profile);
+    if (loaded) {
+      current = loaded.access_token;
+    } else if (!retired && Object.hasOwn(await loadAllCredentials(), replaced.profile)) {
+      // The credential entry is still present; only its secret store was unreadable.
+      return;
+    }
   } catch {
     if (!retired) return;
   }
