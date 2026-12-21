@@ -87,6 +87,7 @@ function fixtureCommand(directory, command, ...args) {
     cwd: directory,
     env: childEnvironment(),
     encoding: "utf8",
+    shell: process.platform === "win32" && command === "npm",
   });
   assert.equal(result.error, undefined, result.error?.message);
   assert.equal(

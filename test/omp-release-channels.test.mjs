@@ -353,6 +353,12 @@ test("the command reports selected release JSON and handles absent next against 
     AIAND_CONFIG_DIR: config,
     PATH: hermeticPath(dirname(process.execPath)),
   };
+  assert.equal(env.AIAND_API_KEY, undefined);
+  assert.equal(env.AIAND_PROFILE, undefined);
+  if (process.platform === "win32") {
+    assert.ok(env.SystemRoot);
+    assert.equal(env.SystemRoot, process.env.SystemRoot);
+  }
 
   const latest = await runCommand(["latest", apiBaseUrl], env);
   const assetBase = `${apiBaseUrl}/download/v${version}`;

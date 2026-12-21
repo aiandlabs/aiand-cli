@@ -554,7 +554,7 @@ describe("withFileLock", () => {
     test("reg.exe comes from System32 under SystemRoot via windowsSystemTool", async () => {
       const seen = async (root) => {
         let ran = "";
-        await withEnv({ SystemRoot: root, SYSTEMROOT: undefined }, () => {
+        await withEnv({ SystemRoot: root }, () => {
           machineIdentity({
             platform: "win32",
             run: (file) => {

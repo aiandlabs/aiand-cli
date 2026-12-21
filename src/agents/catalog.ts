@@ -19,11 +19,13 @@ export function visionLabel(model: Model): "vision" | "text-only" {
   return model.capabilities.includes("vision") ? "vision" : "text-only";
 }
 
+export function supportsToolCalling(model: Model): boolean {
+  return model.capabilities.includes("tool_calling") || model.capabilities.includes("tools");
+}
+
 /** Keep only models that coding agents can use for tool calls, in catalog order. */
 export function toolCallingCatalog(catalog: readonly Model[]): Model[] {
-  return catalog.filter(
-    (model) => model.capabilities.includes("tool_calling") || model.capabilities.includes("tools"),
-  );
+  return catalog.filter(supportsToolCalling);
 }
 
 // Curated non-Chinese fallback order, filtered through the live catalog so
@@ -170,6 +172,11 @@ export async function writeScopedCatalogCache(
 
 export function sanitizeCatalogModels(models: Model[]): Model[] {
   return withoutUnsafeIds(models);
+}
+
+/** Native pickers must be able to display the exact ID sent to the gateway. */
+export function printableModelId(id: string): boolean {
+  return !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cs}]/u.test(id);
 }
 
 async function readCache(): Promise<CatalogCache | null> {
