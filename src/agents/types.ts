@@ -1,3 +1,4 @@
+import type { RequestOptions } from "../api/client.js";
 import type { Model } from "../api/models.js";
 
 export type Verb = "on" | "off" | "status";
@@ -7,6 +8,12 @@ export type DetectResult = { installed: boolean; path: string | null };
 export type ProbeResult = {
   active: boolean; // aiand routing live, ground truth from real files
   model: string | null;
+  /** A known reason the wired agent still cannot work, for status to show. */
+  warnings?: string[];
+  /** An unreadable config is diagnostically unknown, not a clean off. */
+  statusError?: { message: string; hint: string };
+  /** The configured base URL, when it differs from the one recorded by `on`. */
+  changedOutsideAiand?: { baseUrl: string };
 };
 /** What an adapter's own read of an active config yields: the probe, plus the base URL baked into it. */
 export type ProbeDetail = ProbeResult & { baseUrl?: string };
@@ -19,11 +26,26 @@ export type EnableInput = {
   profileName: string; // the aiand profile, for adapters that ask aiand for the key themselves
   catalog: Model[]; // live /v1/models
   baseUrl: string; // API origin (api.json fetches)
+  /** Only explicit false requests nonessential-telemetry/discovery suppression.
+   * Absent or true must never relax protections the agent already applies. */
+  telemetry?: boolean;
 };
 
 export type ModelSlots = {
   slots: { key: string; label: string; model: string | null }[];
   warnings: string[];
+};
+
+type PickerInspection = {
+  /** Model ids present in the baked picker/list that are not in the allowed catalog. */
+  disallowedModels: string[];
+  /** True when the baked picker/list differs from what the allowed catalog should show. */
+  stale: boolean;
+};
+
+export type RefreshModelsInput = {
+  /** Allowed tool-calling catalog for the signed-in org intersected with managed policy. */
+  catalog?: Model[];
 };
 
 export type EnableResult = {
@@ -35,6 +57,7 @@ export type EnableResult = {
 
 export type DisableInput = {
   loggingOut?: string; // the aiand profile being logged out, when logout calls
+  lockWaitMs?: number; // give up on a busy agent lock after this long; unset uses the agent's default
 };
 
 export type DisableResult = {
@@ -45,16 +68,21 @@ export type DisableResult = {
 
 /** Everything a one-process session launcher needs to build its injection. */
 export type SessionLaunchInput = {
-  apiKey: string; // resolved session key; launchers must not put it in the child env
-  // (a throwaway file the agent reads itself is fine). The one exception:
-  // Codex asks `aiand key export` for the key, so when it came from
-  // AIAND_API_KEY the launcher hands that variable back.
+  // Keep the resolved key out of the child environment except for Codex
+  // (AIAND_API_KEY for env-key sessions).
+  apiKey: string;
+  /** Send through the signed-in session without passing refresh credentials to an adapter. */
+  gatewayRequest: (options: RequestOptions) => Promise<Response>;
   model: string | undefined; // --model, catalog-validated; undefined = adapter picks
   fastModel?: string; // --fast-model, catalog-validated (adapters with fastModelFlag)
   profileModel?: string; // the profile's default, for adapters that must bake a concrete model
   profileName: string; // the aiand profile, for adapters that ask aiand for the key themselves
-  catalog: Model[]; // live /v1/models (adapters that build model maps)
+  catalog: Model[]; // allowed tool-calling models
   baseUrl?: string; // --base-url override; adapters fall back to their default
+  /** Only explicit false requests nonessential-telemetry/discovery suppression.
+   * Absent or true must never relax protections the agent already applies. */
+  telemetry?: boolean;
+  args?: string[]; // agent passthrough after launchModelFlags are lifted (an alias --model stays)
 };
 
 type SessionLaunch = {
@@ -64,11 +92,8 @@ type SessionLaunch = {
   // and `--flag=value` forms of these are dropped so the launcher's
   // routing cannot be overridden. Everything else passes verbatim.
   stripPassthroughFlags?: string[];
-  // Builds the whole argv from the passthrough (after owned flags are
-  // dropped), for flags that must sit after a subcommand rather than before
-  // it. When set, `args` is ignored. `keepEnv: false` launches the child
-  // without `env`, for commands that must not see the adapter's injection.
-  buildLaunch?: (passthrough: string[]) => { args: string[]; keepEnv: boolean };
+  /** Inherited names read from the user's config to drop before injection. */
+  stripEnv?: string[];
   // Always run by the launcher after the child exits, success or failure:
   // remove throwaway overlays, close ephemeral servers. The launcher owns
   // this lifecycle because sessionLaunch is async — ephemeral servers can
@@ -79,7 +104,6 @@ type SessionLaunch = {
 type OpenExtras = {
   env?: Record<string, string>;
   args?: string[];
-  buildLaunch?: (passthrough: string[]) => { args: string[]; keepEnv: boolean }; // as SessionLaunch.buildLaunch
 };
 
 /** Options for the pre-write guards. */
@@ -93,6 +117,9 @@ export type AgentAdapter = {
   aliases?: string[];
   detect(): DetectResult; // which/where probe
   managedFiles(): string[]; // absolute paths this adapter touches
+  /** Absolute paths additive to managedFiles(), consumed only by logoutAll()'s post-cleanup known-key scan. */
+  // Never used for snapshot creation or restore --force.
+  keyScanFiles?(): string[];
   carriesWiring?(text: string): boolean; // a managed file's text holds our marker
   // ^ Such a file is never snapshotted: it is not a pre-aiand state. Keys are
   // checked separately, so an adapter without a marker leaves this out.
@@ -100,6 +127,8 @@ export type AgentAdapter = {
   modelSlots?(): Promise<ModelSlots | undefined>;
   // ^ Every model the wired config can send requests to, and a warning for
   // each one the user did not choose. Undefined when not wired.
+  inspectPicker?(allowedCatalog: readonly Model[]): Promise<PickerInspection | undefined>;
+  // ^ Check whether a baked picker or model map contains models not in allowedCatalog.
   fastModelFlag?: boolean; // accepts --fast-model (a separate model for background calls)
   launchModelFlags?: readonly string[];
   // ^ The agent's own flags naming its model. A session launch takes their
@@ -122,8 +151,21 @@ export type AgentAdapter = {
   allowUnpinnedModel?: boolean; // "--model native" skips catalog validation
   // ^ Adapters that read "native" as "leave the model unpinned" opt in;
   // every other adapter keeps the catalog-membership error for it.
+  withLaunchPath?(args: string[], launch: () => Promise<void>): Promise<void>;
+  // ^ Restrict PATH before binary detection and credential lookup.
+  infoFlags?: readonly string[]; // standalone native help/version flags that need no session
+  /** Check the policy-filtered catalog before starting the native program. */
+  validateSessionCatalog?(catalog: Model[]): void;
   sessionLaunch?(input: SessionLaunchInput): Promise<SessionLaunch>;
-  openExtras?(input: { args: string[]; profileModel?: string }): Promise<OpenExtras>;
+  openExtras?(input: {
+    args: string[];
+    profileModel?: string;
+    telemetry?: boolean;
+  }): Promise<OpenExtras>;
+  refreshModels?(input?: RefreshModelsInput): Promise<string[]>;
+  // ^ Bring a baked model map or picker up to the org's allowed catalog,
+  // touching nothing else and leaving a user-edited block alone. Never throws;
+  // resolves notes to print (empty when nothing needed saying).
   disable(input?: DisableInput): Promise<undefined | DisableResult>;
   // ^ Subtract marked aiand writes; never a snapshot rewind.
   bakedBaseUrl?(): Promise<string | undefined>;
@@ -143,4 +185,14 @@ export type AgentAdapter = {
   launcherOnly?: boolean; // adapters with session-only routing: on/off unsupported
   configOnly?: boolean; // adapters whose agent is a GUI app: open wires but never spawns
   openLaunchesSession?: boolean; // bare `aiand <id>` runs one session (run-agent), never `on`
+  surfaces?(): Array<{ name: string; path: string | null }>;
+  // ^ The programs that read this adapter's wiring, when there is more than
+  // one (OpenCode: the terminal program and the desktop app). `status`
+  // lists each with where it is installed.
+  appOnlyOpen?(): string | undefined;
+  // ^ A message when only the adapter's desktop app is installed: `open`
+  // wires, prints it, and spawns nothing.
+  helpScope?: string;
+  // ^ A paragraph for `aiand <id> --help` saying which program each command
+  // affects, when the agent ships as more than one.
 };

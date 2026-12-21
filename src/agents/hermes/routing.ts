@@ -1,4 +1,5 @@
 import { CliError } from "../../cli/errors.js";
+import { withHermesKeyExportDeny } from "./approvals.js";
 import { HERMES_PROVIDER_API_KEY_ENV, renderHermesEnv } from "./env.js";
 import { buildHermesProviderFiles, HERMES_PROVIDER_ID } from "./plugin.js";
 import {
@@ -57,17 +58,13 @@ export const FOREIGN_LIST_HINT =
   "Remove or rename the foreign entry by hand, then run aiand hermes on again.";
 
 /**
- * The one content builder for Hermes routing, used by both enable() and
- * sessionLaunch() so persistent wiring and the throwaway overlay cannot
- * drift. `envText`/`configText` are the existing file bytes ("" when the
- * file is missing); `model` is the pinned model, or undefined for native
- * (the provider block stays model-free). The top-level `model:` pin stays
- * with the caller — the overlay pins unconditionally through
- * pinHermesModel, while enable() applies its keep/set-aside policy there —
- * so this builder covers the provider block, the `.env`, and the plugin.
- * `reasoningLevels` rides the plugin so Hermes clamps user picks onto the
- * levels each model publishes rather than letting the engine default decide.
- * `setAside` is how shadowing `.env` entries leave play (see renderHermesEnv).
+ * The one content builder for enable() and sessionLaunch(), keeping persistent
+ * wiring and throwaway overlays in step. `model` is undefined for native (the
+ * provider block stays model-free). The caller owns the top-level `model:` pin
+ * and its keep/set-aside policy; this builder covers the provider block,
+ * `approvals.deny`, `.env`, and plugin. `reasoningLevels` rides the plugin so
+ * Hermes clamps user picks onto published levels; `setAside` controls how
+ * shadowing `.env` entries leave play (see renderHermesEnv).
  */
 export function buildHermesWrites({
   apiKey,
@@ -91,12 +88,15 @@ export function buildHermesWrites({
   initPy: string;
   pluginYaml: string;
   droppedEnvLines: string[];
+  addedKeyExportDeny: boolean;
 } {
   const rendered = renderHermesEnv(envText, { apiKey, baseUrl }, { setAside });
+  const approval = withHermesKeyExportDeny(pinHermesProvider(configText, baseUrl, model));
   return {
     env: rendered.text,
     droppedEnvLines: rendered.droppedUserLines,
-    config: pinHermesProvider(configText, baseUrl, model),
+    config: approval.text,
+    addedKeyExportDeny: approval.added,
     ...buildHermesProviderFiles({ baseUrl, model, reasoningLevels }),
   };
 }
@@ -579,13 +579,10 @@ export function restoreHermesModelLine(
   const { lines, trailingNewline, eol } = splitYamlLines(text);
   throwOnInlineSection(lines, "model");
   const section = modelSection(lines);
-  // A raw line is the legacy string form: it keeps the old positional
-  // heuristics, so callers that never captured a spot still restore.
+  // Legacy string spots keep their old positional restore heuristics.
   const recorded = typeof spot === "string" ? undefined : spot;
   const line = typeof spot === "string" ? spot : recorded?.line;
-  // No section left to restore into: a base_url-only body is emptied by the
-  // default and provider restores first, so the header is gone by the time
-  // the last line comes back (bug #1) — recreate it rather than lose the line.
+  // Recreate a section emptied before base_url restoration (bug #1) rather than lose its line.
   if (!section) {
     if (line === undefined) return text;
     return joinYamlLines(["model:", line, ...lines], trailingNewline, eol);
@@ -618,8 +615,7 @@ export function restoreHermesModelLine(
     // line takes that slot, never a second key beside it.
     body.splice(at, 1);
   }
-  // The drop and the pins shifted the body, so the recorded index is a
-  // position to clamp, never an identity to trust.
+  // The pins shifted the body: clamp the recorded index, never trust it as an identity.
   const anchor =
     recorded === undefined ? undefined : Math.min(Math.max(recorded.at, 0), body.length);
   if (recorded !== undefined && anchor !== undefined) {

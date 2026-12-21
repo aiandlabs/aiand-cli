@@ -1,8 +1,9 @@
 import { type AccountOrg, listOrgs } from "../api/account.js";
 import { openSession } from "../api/client.js";
 import { bool, parse, str } from "../cli/args.js";
+import { CliError } from "../cli/errors.js";
 import { json, out, style, styled, table } from "../cli/output.js";
-import { resolveProfile } from "../config.js";
+import { resolveProfileWithPolicy } from "../endpoint-policy.js";
 
 export const help = `${style.bold("aiand orgs")} -- list your organizations
 
@@ -19,8 +20,13 @@ To work in a different org, change your default org in the console and run
 export async function run(argv: string[]): Promise<void> {
   const parsed = parse(argv);
   if (bool(parsed, "help")) return out(help);
+  if (parsed.positionals.length > 0) {
+    throw new CliError(`Unknown argument "${parsed.positionals[0]}".`, {
+      hint: "Run `aiand orgs --help` to see its flags.",
+    });
+  }
 
-  const profile = resolveProfile(str(parsed, "profile"));
+  const profile = await resolveProfileWithPolicy(str(parsed, "profile"));
   const session = await openSession(profile);
   const orgs = await listOrgs(session);
   const storedOrgId = session.credential?.org?.id;

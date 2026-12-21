@@ -1,0 +1,6 @@
+# s2.en: Drift case 3: the org blocked two auxiliary Claude Code slots; review the details, update, launch.
+
+$ aiand claude
+Claude Code has wired models blocked by your organization's model policy (Settings → Models): subagent (CLAUDE_CODE_SUBAGENT_MODEL=moonshotai/kimi-k3), fast (haiku) (ANTHROPIC_DEFAULT_HAIKU_MODEL=deepseek-ai/deepseek-v4.1-flash-1017).
+Run `aiand sync --model amazon-fmr/ergo` or `aiand claude on --model amazon-fmr/ergo` to update.
+[exit 1]

@@ -30,6 +30,19 @@ const box = withTestEnv("aiand-managed-file-test-", (dir) => {
   process.env.AIAND_HOME = join(dir, "home-default");
 });
 
+function symlinkOrSkip(t, target, path, type) {
+  try {
+    symlinkSync(target, path, type);
+    return true;
+  } catch (error) {
+    if (process.platform === "win32" && (error.code === "EPERM" || error.code === "EACCES")) {
+      t.skip("creating a symlink requires a privilege on Windows");
+      return false;
+    }
+    throw error;
+  }
+}
+
 describe("managed-file read side", () => {
   test("readTextIfExists returns empty string for a missing file and text otherwise", async () => {
     const missing = join(box.dir, "nope.txt");
@@ -246,7 +259,7 @@ describe("jsoncSet layout", () => {
 
 describe("writeKeyFile refuses a git work tree", () => {
   /** A stow-style layout: a dotfiles repo plus a home dir linking into it. */
-  function stowLayout(name) {
+  function stowLayout(t, name) {
     const root = join(box.dir, name);
     const repo = join(root, "dotfiles");
     const target = join(repo, "opencode", ".config", "opencode", "opencode.json");
@@ -255,12 +268,14 @@ describe("writeKeyFile refuses a git work tree", () => {
     mkdirSync(join(repo, "opencode", ".config", "opencode"), { recursive: true });
     writeFileSync(target, "{}\n");
     const link = join(root, "home", ".config", "opencode", "opencode.json");
-    symlinkSync(target, link);
+    if (!symlinkOrSkip(t, target, link, "file")) return null;
     return { repo, target, link };
   }
 
-  test("a key file symlinked into a dotfiles repo is refused, untouched", async () => {
-    const { repo, target, link } = stowLayout("stow");
+  test("a key file symlinked into a dotfiles repo is refused, untouched", async (t) => {
+    const layout = stowLayout(t, "stow");
+    if (layout === null) return;
+    const { repo, target, link } = layout;
     await assert.rejects(
       () => writeKeyFile(link, '{"key":"sk-secret"}\n', { agentId: "pi" }),
       (error) =>
@@ -273,13 +288,13 @@ describe("writeKeyFile refuses a git work tree", () => {
     assert.equal(lstatSync(link).isSymbolicLink(), true);
   });
 
-  test("a directory symlinked into the repo (stow folding) is refused too", async () => {
+  test("a directory symlinked into the repo (stow folding) is refused too", async (t) => {
     const root = join(box.dir, "folded");
     const repo = join(root, "dotfiles");
     mkdirSync(join(repo, "pi"), { recursive: true });
     writeFileSync(join(repo, ".git"), "gitdir: elsewhere\n");
     mkdirSync(join(root, "home"), { recursive: true });
-    symlinkSync(join(repo, "pi"), join(root, "home", "agent"));
+    if (!symlinkOrSkip(t, join(repo, "pi"), join(root, "home", "agent"), "dir")) return;
     const file = join(root, "home", "agent", "auth.json");
     await assert.rejects(
       () => writeKeyFile(file, "{}\n", { agentId: "pi" }),
@@ -288,8 +303,10 @@ describe("writeKeyFile refuses a git work tree", () => {
     assert.equal(existsSync(join(repo, "pi", "auth.json")), false);
   });
 
-  test("the opt-in env writes through the link", async () => {
-    const { target, link } = stowLayout("opt-in");
+  test("the opt-in env writes through the link", async (t) => {
+    const layout = stowLayout(t, "opt-in");
+    if (layout === null) return;
+    const { target, link } = layout;
     process.env[ALLOW_GIT_TRACKED_ENV] = "1";
     try {
       await writeKeyFile(link, '{"key":"sk-secret"}\n', { agentId: "pi" });
@@ -367,6 +384,20 @@ describe("a bare dotfiles repository in HOME (git --git-dir=~/.dotfiles --work-t
     });
     await withHome(home, async () => {
       assert.equal(await gitWorkTreeFor(file), null);
+    });
+  });
+
+  test("core.worktree = ~ is resolved relative to gitDir, not expanded to HOME", async () => {
+    // Git does not tilde-expand core.worktree: a literal `~` names `<gitDir>/~`.
+    const { home, gitDir, file } = bareHome("bare-literal-tilde", {
+      config: "[core]\n\tbare = false\n\tworktree = ~\n",
+      index: true,
+    });
+    const tildeDir = join(gitDir, "~");
+    mkdirSync(tildeDir, { recursive: true });
+    await withHome(home, async () => {
+      assert.equal(await gitWorkTreeFor(file), null);
+      assert.equal((await gitWorkTreeFor(join(tildeDir, "tracked.json")))?.repo, gitDir);
     });
   });
 });

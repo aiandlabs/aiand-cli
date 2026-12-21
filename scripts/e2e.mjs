@@ -216,9 +216,7 @@ async function tmpEnv() {
     const stub = join(bin, name);
     writeFileSync(
       stub,
-      // Guarded: an in-process `opencode --version` probe runs this stub with no
-      // AIAND_CAPTURE, and must not dump the env into the cwd.
-      '#!/bin/sh\n[ -n "$AIAND_CAPTURE" ] || exit 42\nenv > "$AIAND_CAPTURE.env"\nprintf \'%s\\n\' "$@" > "$AIAND_CAPTURE.args"\nexit 42\n',
+      '#!/bin/sh\nenv > "$AIAND_CAPTURE.env"\nprintf \'%s\\n\' "$@" > "$AIAND_CAPTURE.args"\nexit 42\n',
     );
     chmodSync(stub, 0o755);
 
@@ -230,7 +228,6 @@ async function tmpEnv() {
         [
           "const fs = require('fs');",
           "const c = process.env.AIAND_CAPTURE;",
-          "if (!c) process.exit(42);",
           "fs.writeFileSync(c + '.env', Object.entries(process.env).map(([k, v]) => k + '=' + v).join('\\n'));",
           "fs.writeFileSync(c + '.args', process.argv.slice(2).join('\\n') + '\\n');",
           "process.exit(42);",
@@ -276,6 +273,7 @@ async function tmpEnv() {
   env.AIAND_CONFIG_DIR = cfg;
   env.AIAND_API_KEY = "sk-e2e-test-key-0000000000000000000000";
   env.AIAND_BASE_URL = baseUrl;
+  env.AIAND_ALLOW_KEY_TO = baseUrl;
   env.PATH = `${bin}${delimiter}${process.env.PATH ?? ""}`;
   // Launches and logout sweep finished aiand overlays out of the temp dir;
   // the sandbox's CLI runs only ever see their own.
@@ -560,6 +558,30 @@ try {
   );
   const piStatus2 = JSON.parse(cli("pi status --json"));
   check("pi status: off after teardown", piStatus2.state === "off", JSON.stringify(piStatus2));
+
+  cli("pi on --json");
+  const piModelsBeforeLockFailure = readFileSync(piModelsPath);
+  const piAuthBeforeLockFailure = readFileSync(piAuthPath);
+  const piSettingsBeforeLockFailure = readFileSync(piSettingsPath);
+  rmSync(join(cfg, "locks"), { recursive: true, force: true });
+  writeFileSync(join(cfg, "locks"), "occupied\n");
+  const piOffWithFileLockDir = cliOrNull("pi off --json");
+  check(
+    "pi off reports its lock path clearly when locks is a file",
+    !piOffWithFileLockDir.ok &&
+      /Cannot take the Pi config lock: .*locks is not a directory/.test(piOffWithFileLockDir.err) &&
+      !piOffWithFileLockDir.err.includes("EEXIST"),
+    piOffWithFileLockDir.err,
+  );
+  check(
+    "pi off leaves its config files alone when its lock directory cannot be created",
+    piModelsBeforeLockFailure.equals(readFileSync(piModelsPath)) &&
+      piAuthBeforeLockFailure.equals(readFileSync(piAuthPath)) &&
+      piSettingsBeforeLockFailure.equals(readFileSync(piSettingsPath)),
+  );
+  rmSync(join(cfg, "locks"), { force: true });
+  cli("pi off --json");
+
   // A foreign providers.aiand block (no managedBy marker in
   // auth.json) is never ours to overwrite: `on` refuses and leaves
   // the file untouched. Unlike codex there is no --force takeover;
@@ -1038,6 +1060,35 @@ INSERT INTO model_providers (id, name, type, settings_json) VALUES ('user-1', 'm
     "run-agent claude removes the throwaway settings file",
     Boolean(claudeArgs[1]) && !existsSync(claudeArgs[1]),
   );
+  // Claude Code writes the --settings path into its sandbox rules, so
+  // a resumed session must get the same path or the prompt changes.
+  // The first launch's capture goes first, so only the second launch can satisfy this.
+  rmSync(`${claudeCapture}.args`, { force: true });
+  rmSync(`${claudeCapture}.env`, { force: true });
+  let claudeResumeCode = 42;
+  try {
+    execFileSync(process.execPath, [DIST, "run-agent", "claude", "--", "--version"], {
+      env: { ...env, AIAND_CAPTURE: claudeCapture },
+      encoding: "utf8",
+    });
+    claudeResumeCode = 0;
+  } catch (error) {
+    claudeResumeCode = error.status ?? -1;
+  }
+  check(
+    "run-agent claude exits with the child code on resume",
+    claudeResumeCode === 42,
+    `code=${claudeResumeCode}`,
+  );
+  check("run-agent claude captures the resumed launch", existsSync(`${claudeCapture}.args`));
+  const claudeResumeArgs = existsSync(`${claudeCapture}.args`)
+    ? readFileSync(`${claudeCapture}.args`, "utf8").split(/\r?\n/)
+    : [];
+  check(
+    "run-agent claude passes the same --settings path to a resumed session",
+    Boolean(claudeArgs[1]) && claudeResumeArgs[1] === claudeArgs[1],
+    `${claudeArgs[1]} then ${claudeResumeArgs[1]}`,
+  );
   const claudeChildEnv = existsSync(`${claudeCapture}.env`)
     ? readFileSync(`${claudeCapture}.env`, "utf8")
     : "";
@@ -1154,7 +1205,7 @@ INSERT INTO model_providers (id, name, type, settings_json) VALUES ('user-1', 'm
     const hermesLinger = join(bin, "hermes-linger");
     writeFileSync(
       hermesLinger,
-      '#!/bin/sh\nif [ "$1" = "--version" ]; then exit 1; fi\n[ -n "$AIAND_CAPTURE" ] || exit 42\nenv > "$AIAND_CAPTURE.env"\nprintf \'%s\\n\' "$@" > "$AIAND_CAPTURE.args"\nwhile [ ! -f "$AIAND_DONE" ]; do sleep 0.1; done\nexit 42\n',
+      '#!/bin/sh\nenv > "$AIAND_CAPTURE.env"\nprintf \'%s\\n\' "$@" > "$AIAND_CAPTURE.args"\nwhile [ ! -f "$AIAND_DONE" ]; do sleep 0.1; done\nexit 42\n',
     );
     chmodSync(hermesLinger, 0o755);
     const hermesLingerCapture = join(S, "capture-hermes-linger");
@@ -1691,7 +1742,7 @@ INSERT INTO model_providers (id, name, type, settings_json) VALUES ('user-1', 'm
   const { AGENTS } = await import(pathToFileURL(join(ROOT, "dist", "agents", "registry.js")).href);
   const agentIds = AGENTS.map((row) => row.id).sort();
   check(
-    "registry ships exactly claude, codex, copilot, copilot-app, hermes, jouzu, omp, opencode and pi",
+    "registry ships exactly claude, codex, copilot, copilot-app, hermes, jouzu, omp, opencode, pi and sakana",
     JSON.stringify(agentIds) ===
       JSON.stringify([
         "claude",
@@ -1703,15 +1754,26 @@ INSERT INTO model_providers (id, name, type, settings_json) VALUES ('user-1', 'm
         "omp",
         "opencode",
         "pi",
+        "sakana",
       ]),
     JSON.stringify(agentIds),
   );
   const launcherOnly = AGENTS.filter((row) => row.launcherOnly).map((row) => row.id);
   check(
-    "no shipped adapter is launcher-only",
-    JSON.stringify(launcherOnly) === JSON.stringify([]),
+    "Sakana Code runs one session at a time",
+    JSON.stringify(launcherOnly) === JSON.stringify(["sakana"]),
     JSON.stringify(launcherOnly),
   );
+  if (process.platform === "win32") {
+    for (const command of ["sakana", "run-agent sakana"]) {
+      const result = cliOrNull(`--lang en ${command}`);
+      check(
+        `${command} reports the supported platforms on native Windows`,
+        !result.ok && result.err.includes("Sakana Code requires macOS or Linux"),
+        result.err.trim(),
+      );
+    }
+  }
 
   // --- uninstall (offline: fake launcher + fake checkout) ---------------------
   if (process.platform !== "win32") {
@@ -2417,6 +2479,18 @@ INSERT INTO model_providers (id, name, type, settings_json) VALUES ('user-1', 'm
       "install.ps1 uninstall --purge through the real CLI removes the config directory, checkout and launcher",
       !existsSync(aiandConfigDir) && !existsSync(winCheckout) && !existsSync(winCmd),
       aiandConfigDir,
+    );
+  }
+
+  if (process.platform === "win32") {
+    execFileSync(
+      process.execPath,
+      ["--import", "./test/setup.mjs", "--test", "test/windows-policy-rollout.test.mjs"],
+      {
+        cwd: ROOT,
+        stdio: "inherit",
+        env: { ...process.env, AIAND_TEST_WINDOWS_POLICY_ROLLOUT: "1" },
+      },
     );
   }
 

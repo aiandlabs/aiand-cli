@@ -1,6 +1,7 @@
 import { openSession, type Session } from "../api/client.js";
 import { getLogs, getLogsPaged, LOG_PAGE_MAX, LOG_RANGES, type LogEntry } from "../api/logs.js";
 import { bool, int, oneOf, parse, str } from "../cli/args.js";
+import { CliError } from "../cli/errors.js";
 import {
   type CellValue,
   currencySymbol,
@@ -15,7 +16,7 @@ import {
   styled,
   table,
 } from "../cli/output.js";
-import { resolveProfile } from "../config.js";
+import { resolveProfileWithPolicy } from "../endpoint-policy.js";
 import { SECOND_MS } from "../time.js";
 
 const DEFAULT_LIMIT = 20;
@@ -45,8 +46,14 @@ export async function run(argv: string[]): Promise<void> {
     interval: { type: "string" },
   });
   if (bool(parsed, "help")) return out(help);
+  if (parsed.positionals.length > 0) {
+    throw new CliError(`Unknown argument "${parsed.positionals[0]}".`, {
+      hint: "Run `aiand logs --help` to see its flags.",
+    });
+  }
 
-  const session = await openSession(resolveProfile(str(parsed, "profile")));
+  const profile = await resolveProfileWithPolicy(str(parsed, "profile"));
+  const session = await openSession(profile);
   const range = oneOf(parsed, "range", LOG_RANGES, "24h");
   const errorsOnly = bool(parsed, "errors");
 
@@ -65,7 +72,7 @@ export async function run(argv: string[]): Promise<void> {
     limit: Math.max(1, int(parsed, "limit") ?? DEFAULT_LIMIT),
   });
 
-  if (bool(parsed, "json")) return json(entries);
+  if (bool(parsed, "json")) return json({ version: 1, logs: entries });
 
   if (entries.length === 0) {
     out(style.dim(`No ${errorsOnly ? "failed " : ""}requests in the last ${range}.`));
@@ -174,7 +181,7 @@ async function follow(
       if (fresh.length === 0) continue;
 
       for (const entry of fresh) {
-        out(options.asJson ? JSON.stringify(entry) : followRow(entry));
+        out(options.asJson ? JSON.stringify({ ...entry, version: 1 }) : followRow(entry));
       }
     }
   } finally {

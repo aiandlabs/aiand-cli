@@ -17,11 +17,17 @@ const ROOTS = [
   "README.md",
   "README.ja.md",
   "docs",
+  "site",
+  "packaging",
   "CHANGELOG.md",
   "AGENTS.md",
   "CONTEXT.md",
   "CONTRIBUTING.md",
+  "GOVERNANCE.md",
+  "GOVERNANCE.ja.md",
   "SECURITY.md",
+  "SUPPORT.md",
+  "SUPPORT.ja.md",
   "THANKS.md",
   ".env.example",
   "package.json",
@@ -35,13 +41,25 @@ const SCAN_EXT = new Set([
   ".cjs",
   ".json",
   ".md",
+  ".html",
   ".yml",
   ".yaml",
   ".sh",
   ".ps1",
+  ".xml",
+  ".wxs",
+  ".admx",
+  ".adml",
+  ".plist",
+  ".mobileconfig",
 ]);
 
-const PUBLIC_HOSTS = new Set(["api.aiand.com", "console.aiand.com", "docs.aiand.com"]);
+const PUBLIC_HOSTS = new Set([
+  "api.aiand.com",
+  "code.aiand.com",
+  "console.aiand.com",
+  "docs.aiand.com",
+]);
 
 const RULES = [
   {
@@ -105,6 +123,7 @@ const RULES = [
         m === "sk-your-key-here" ||
         m.startsWith("sk-test-") ||
         m.startsWith("sk-e2e-") ||
+        m === "sk-demo-aiand-00000000000000000000000000000" ||
         m.startsWith("sk-smoke-") ||
         m.startsWith("sk-key-") ||
         m.startsWith("sk-browser") ||
@@ -225,6 +244,7 @@ if (findings.length > 0) {
     "https://internal.api.aiand.com/v1",
     "https://staging.console.aiand.com/",
     "https://secret-gateway.docs.aiand.com/x",
+    "https://internal.code.aiand.com/",
   ]) {
     const matches = verdicts(line);
     assert.ok(
@@ -248,6 +268,22 @@ if (findings.length > 0) {
     "RFC-9110, SHA-256, UTF-8, ISO-8601, CVE-2024-3094",
   ]) {
     assert.ok(!flags(line), `must not flag ${line}`);
+  }
+  const secretRule = RULES.find((rule) => rule.name === "credential-shaped string");
+  const secretFlags = (line) => {
+    secretRule.pattern.lastIndex = 0;
+    return [...line.matchAll(secretRule.pattern)].some((m) => !secretRule.allow?.(m[0]));
+  };
+  assert.ok(
+    !secretFlags("sk-demo-aiand-00000000000000000000000000000"),
+    "must allow the exact fake demo placeholder key",
+  );
+  for (const fakeLeak of [
+    "sk-demo-9f2c8e1a7b4d60351289abcd",
+    "sk-demo-aiand-9f2c8e1a7b4d60351289abcd",
+    "sk-demo-aiand-00000000000000000000000000001",
+  ]) {
+    assert.ok(secretFlags(fakeLeak), `must flag ${fakeLeak}`);
   }
   // walk() must resolve entries under a directory whose name contains a
   // space (ROOT must not stay percent-encoded).

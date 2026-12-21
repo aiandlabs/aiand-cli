@@ -46,7 +46,7 @@ test("models sends the stored login when AIAND_API_KEY is only whitespace", asyn
     join(cfg, "credentials-plaintext.json"),
     `${JSON.stringify({ default: JSON.stringify({ access_token: "sk-stored" }) })}\n`,
   );
-  const { code, stderr } = await runCli(["models", "--json"], {
+  const { code, stdout, stderr } = await runCli(["models", "--json"], {
     env: cliEnv({
       AIAND_CONFIG_DIR: cfg,
       AIAND_HOME: join(cfg, "home"),
@@ -57,6 +57,7 @@ test("models sends the stored login when AIAND_API_KEY is only whitespace", asyn
     }),
   });
   assert.equal(code, 0, stderr);
+  assert.deepEqual(JSON.parse(stdout), { version: 1, models: [] });
   assert.ok(
     seen.some((r) => r.authorization === "Bearer sk-stored"),
     `no request carried the stored key: ${JSON.stringify(seen)}`,

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -14,16 +15,24 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, relative, win32 } from "node:path";
+import { hostname, tmpdir } from "node:os";
+import { dirname, join, relative, win32 } from "node:path";
 import test, { after, before, describe } from "node:test";
 import { fileURLToPath } from "node:url";
-
+import { settingsOverlay } from "../dist/agents/claude/settings-overlay.js";
 import { createSessionOverlay } from "../dist/agents/managed-file.js";
-import { makeOverlayDir } from "../dist/agents/overlays.js";
-import { stealLock, withFileLock } from "../dist/filelock.js";
+import { ensureOverlayKey, makeOverlayDir } from "../dist/agents/overlays.js";
+import {
+  FILE_LOCK_TIMEOUT,
+  lockHost,
+  machineIdentity,
+  pidIsLocal,
+  stealLock,
+  withFileLock,
+} from "../dist/filelock.js";
 import {
   configDir,
+  decodeWindowsToolOutput,
   makePrivateTempDir,
   ownerRestrictionFailedFor,
   PRIVATE_FILE_MODE,
@@ -45,6 +54,19 @@ after(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+function symlinkOrSkip(t, target, path, type) {
+  try {
+    symlinkSync(target, path, type);
+    return true;
+  } catch (error) {
+    if (process.platform === "win32" && (error.code === "EPERM" || error.code === "EACCES")) {
+      t.skip("creating a symlink requires a privilege on Windows");
+      return false;
+    }
+    throw error;
+  }
+}
+
 describe("writeFileAtomic", () => {
   test("a file where a directory belongs is a CliError, not a raw errno", async () => {
     const sandbox = mkdtempSync(join(dir, "squat-"));
@@ -60,12 +82,12 @@ describe("writeFileAtomic", () => {
     assert.equal(readFileSync(blocker, "utf8"), "in the way\n");
   });
 
-  test("writes through a symlink instead of replacing the link", async () => {
+  test("writes through a symlink instead of replacing the link", async (t) => {
     const sandbox = mkdtempSync(join(dir, "link-"));
     const real = join(sandbox, "real.json");
     const link = join(sandbox, "link.json");
     writeFileSync(real, '{"old":true}\n');
-    symlinkSync(real, link);
+    if (!symlinkOrSkip(t, real, link, "file")) return;
 
     const next = '{"new":true}\n';
     await writeFileAtomic(link, next, { mode: 0o600 });
@@ -95,17 +117,60 @@ describe("writeFileAtomic", () => {
     );
   });
 
-  test("writes through a relative symlink", async () => {
+  test("writes through a relative symlink", async (t) => {
     const sandbox = mkdtempSync(join(dir, "rel-"));
     const real = join(sandbox, "real.json");
     const link = join(sandbox, "link.json");
     writeFileSync(real, '{"old":true}\n');
-    symlinkSync("real.json", link);
+    if (!symlinkOrSkip(t, "real.json", link, "file")) return;
 
     const next = '{"new":true}\n';
     await writeFileAtomic(link, next, { mode: 0o600 });
     assert.equal(lstatSync(link).isSymbolicLink(), true);
     assert.equal(readFileSync(real, "utf8"), next);
+  });
+
+  test("refuses file and parent-directory symlinks from outside configDir into the credential store", async (t) => {
+    mkdirSync(configDir(), { recursive: true });
+    for (const shape of ["file", "parent-directory"]) {
+      const sandbox = mkdtempSync(join(dir, `credential-link-${shape}-`));
+      const credential = join(configDir(), `credentials-${shape}.json`);
+      const before = `{"sentinel":"keep ${shape} credential bytes"}\n`;
+      writeFileSync(credential, before);
+      const requested =
+        shape === "file"
+          ? join(sandbox, "opencode.json")
+          : join(sandbox, "linked-parent", `credentials-${shape}.json`);
+      const link = shape === "file" ? requested : dirname(requested);
+      if (
+        !symlinkOrSkip(
+          t,
+          shape === "file" ? credential : configDir(),
+          link,
+          shape === "file" ? "file" : "dir",
+        )
+      ) {
+        return;
+      }
+
+      await assert.rejects(
+        () => writeFileAtomic(requested, '{"overwritten":true}\n'),
+        (error) => {
+          assert.equal(error.name, "CliError");
+          assert.ok(error.message.includes(requested), error.message);
+          assert.match(error.message, /link resolves into aiand's credential directory/);
+          assert.ok(!error.message.includes(before), "the refusal does not print file contents");
+          return true;
+        },
+      );
+      assert.equal(lstatSync(link).isSymbolicLink(), true);
+      assert.equal(readFileSync(credential, "utf8"), before);
+      assert.deepEqual(
+        readdirSync(configDir()).filter((name) => name.endsWith(".tmp")),
+        [],
+        `${shape}: no temporary file was created`,
+      );
+    }
   });
 
   test("does not chmod third-party parent directories", async () => {
@@ -115,6 +180,15 @@ describe("writeFileAtomic", () => {
     await writeFileAtomic(target, '{"ok":true}\n', { mode: 0o600 });
     assertMode(thirdParty, 0o755);
     assert.equal(readFileSync(target, "utf8"), '{"ok":true}\n');
+  });
+
+  test("pathIsInside holds for a config dir on a network share (UNC)", () => {
+    // A redirected or roaming profile can put the config dir on \\server\share.
+    const root = "\\\\files01\\home$\\u\\.config\\aiand";
+    assert.equal(pathIsInside(root, `${root}\\credentials.json`, win32), true);
+    assert.equal(pathIsInside(root, "\\\\files01\\home$\\u\\.config\\other", win32), false);
+    assert.equal(pathIsInside(root, "\\\\files02\\home$\\u\\.config\\aiand\\x", win32), false);
+    assert.equal(pathIsInside(root, "C:\\Users\\u\\.config\\aiand", win32), false);
   });
 
   test("pathIsInside rejects absolute relative results (win32 cross-drive)", () => {
@@ -143,28 +217,23 @@ describe("writeFileAtomic", () => {
     assert.equal(readFileSync(target, "utf8"), '{"ok":true}\n');
   });
 
-  test("does not chmod symlinked-outside parent directories under configDir", async () => {
-    if (process.platform === "win32") return;
+  test("does not chmod symlinked-outside parent directories under configDir", async (t) => {
     const cfgRoot = configDir();
     mkdirSync(cfgRoot, { recursive: true });
     const outside = mkdtempSync(join(dir, "outside-"));
     chmodSync(outside, 0o755);
     const linkPath = join(cfgRoot, "outside-link");
-    try {
-      symlinkSync(outside, linkPath);
-    } catch {
-      return;
-    }
+    if (!symlinkOrSkip(t, outside, linkPath, "dir")) return;
     const target = join(linkPath, "nested", "config.json");
     await writeFileAtomic(target, '{"ok":true}\n', { mode: 0o600 });
     assertMode(outside, 0o755);
     assert.equal(readFileSync(target, "utf8"), '{"ok":true}\n');
   });
 
-  test("replaces a broken symlink with a regular file", async () => {
+  test("replaces a broken symlink with a regular file", async (t) => {
     const sandbox = mkdtempSync(join(dir, "broken-"));
     const link = join(sandbox, "link.json");
-    symlinkSync(join(sandbox, "missing.json"), link);
+    if (!symlinkOrSkip(t, join(sandbox, "missing.json"), link, "file")) return;
 
     const next = '{"new":true}\n';
     await writeFileAtomic(link, next, { mode: 0o600 });
@@ -190,12 +259,16 @@ describe("withFileLock", () => {
     assert.equal(await withFileLock(lock, async () => "ran", { unreadableGraceMs: 100 }), "ran");
   });
 
-  test("replaces a fresh lock whose holder was killed", async () => {
+  test("replaces a fresh lock whose holder was killed", {
+    skip:
+      !lockHost().startsWith("m:") &&
+      "no readable machine id here: every lock waits out its heartbeat",
+  }, async () => {
     const lock = join(dir, "locks", "dead");
     const dead = spawnSync(process.execPath, ["-e", "process.stdout.write(String(process.pid))"], {
       encoding: "utf8",
     }).stdout;
-    writeFileSync(lock, dead);
+    writeFileSync(lock, `${dead} 0123456789abcdef ${lockHost()}`);
     const started = Date.now();
     assert.equal(await withFileLock(lock, async () => "ran"), "ran");
     assert.ok(Date.now() - started < 5_000, "did not wait out the stale age");
@@ -273,22 +346,24 @@ describe("withFileLock", () => {
     assert.ok(waited >= 2_900, `stole after ${waited} ms: the stop counted as silence`);
   });
 
-  test("a lock from before the nonce, which names a pid alone, is still judged by that pid", async () => {
-    const lock = join(dir, "locks", "legacy-pid");
+  test("a lock from before the host was recorded is judged by its heartbeat, even with a dead pid", async () => {
+    // An older aiand on another PC sharing the folder writes these, and its
+    // pid says nothing here. A stale one costs one wait of the hung limit.
     const dead = spawnSync(process.execPath, ["-e", "process.stdout.write(String(process.pid))"], {
       encoding: "utf8",
     }).stdout;
-    writeFileSync(lock, dead);
-    assert.equal(await withFileLock(lock, async () => "ran"), "ran");
-    writeFileSync(lock, String(process.pid));
-    let ran = false;
-    const pending = withFileLock(lock, async () => {
-      ran = true;
-    });
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    assert.equal(ran, false, "stole the lock of a live pid");
-    rmSync(lock);
-    await pending;
+    for (const [name, text] of [
+      ["legacy-pid", dead],
+      ["legacy-nonce", `${dead} 0123456789abcdef`],
+    ]) {
+      const lock = join(dir, "locks", name);
+      writeFileSync(lock, text);
+      const started = Date.now();
+      assert.equal(await withFileLock(lock, async () => "ran", { hungMs: 400 }), "ran");
+      const waited = Date.now() - started;
+      assert.ok(waited >= 400, `${name}: stole an old-format lock by its pid after ${waited} ms`);
+      assert.ok(waited < 5_000, `${name}: waited ${waited} ms, past the hung limit`);
+    }
   });
 
   test("a holder writes its pid and a nonce, and a second run gets a different nonce", async () => {
@@ -299,8 +374,217 @@ describe("withFileLock", () => {
         seen.push(readFileSync(lock, "utf8"));
       });
     }
-    for (const text of seen) assert.match(text, new RegExp(`^${process.pid} [0-9a-f]{16}$`));
+    const host = lockHost().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    for (const text of seen)
+      assert.match(text, new RegExp(`^${process.pid} [0-9a-f]{16} ${host}$`));
     assert.notEqual(seen[0], seen[1]);
+  });
+
+  test("a lock another machine holds is judged by its heartbeat, not by its pid", async () => {
+    // A config folder on a network share used from two PCs: the other PC's
+    // pid is not running here, which proves nothing about its holder.
+    const lock = join(dir, "locks", "other-host");
+    const dead = spawnSync(process.execPath, ["-e", "process.stdout.write(String(process.pid))"], {
+      encoding: "utf8",
+    }).stdout;
+    writeFileSync(lock, `${dead} 0123456789abcdef m:0123456789abcdef0123456789abcdef`);
+    const started = Date.now();
+    assert.equal(await withFileLock(lock, async () => "ran", { hungMs: 400 }), "ran");
+    const waited = Date.now() - started;
+    assert.ok(waited >= 400, `stole another machine's lock after ${waited} ms, by its pid`);
+
+    // Every CI host has a machine id; without one, the next test covers it.
+    if (lockHost().startsWith("m:")) {
+      writeFileSync(lock, `${dead} 0123456789abcdef ${lockHost()}`);
+      const again = Date.now();
+      assert.equal(await withFileLock(lock, async () => "ran", { hungMs: 4_000 }), "ran");
+      assert.ok(Date.now() - again < 2_000, "this machine's dead holder was not stolen at once");
+    }
+  });
+
+  test("only a lock naming this PC's machine id has a pid checked here", () => {
+    const id = "m:0123456789abcdef0123456789abcdef";
+    assert.equal(pidIsLocal("123", id), false);
+    assert.equal(pidIsLocal("123 abc", id), false);
+    assert.equal(pidIsLocal(`123 abc ${id}`, id), true);
+    assert.equal(pidIsLocal("123 abc m:ffffffffffffffffffffffffffffffff", id), false);
+    assert.equal(pidIsLocal("123 abc h:PC01", "h:PC01"), false);
+    assert.equal(pidIsLocal("123 - h:PC01", "h:PC01"), false);
+  });
+
+  test("a lock named by a host name alone is judged by its heartbeat, even this PC's name", async () => {
+    // Two PCs with no readable machine id and one host name would each read
+    // the other's pid as dead.
+    const lock = join(dir, "locks", "host-name-only");
+    const dead = spawnSync(process.execPath, ["-e", "process.stdout.write(String(process.pid))"], {
+      encoding: "utf8",
+    }).stdout;
+    const fallback = machineIdentity({ platform: "linux", read: () => "", host: hostname });
+    assert.match(fallback, /^h:/);
+    writeFileSync(lock, `${dead} 0123456789abcdef ${fallback}`);
+    const started = Date.now();
+    assert.equal(await withFileLock(lock, async () => "ran", { hungMs: 400 }), "ran");
+    assert.ok(Date.now() - started >= 400, "judged a host-name lock by its pid");
+  });
+
+  test("a lock from a PC with the same host name but another machine id is not local", async () => {
+    // PCs built from one disk image often share a host name; their machine
+    // ids differ, and the lock names this PC by its id.
+    const lock = join(dir, "locks", "same-name");
+    const dead = spawnSync(process.execPath, ["-e", "process.stdout.write(String(process.pid))"], {
+      encoding: "utf8",
+    }).stdout;
+    const other = machineIdentity({
+      platform: "linux",
+      read: () => "f".repeat(32),
+      host: hostname,
+    });
+    assert.notEqual(other, lockHost());
+    writeFileSync(lock, `${dead} 0123456789abcdef ${other}`);
+    const started = Date.now();
+    assert.equal(await withFileLock(lock, async () => "ran", { hungMs: 400 }), "ran");
+    assert.ok(Date.now() - started >= 400, "judged the other PC's lock by its pid");
+  });
+
+  describe("machineIdentity", () => {
+    const GUID = "4C4C4544-0042-3510-8051-B4C04F4E4B31";
+    const recorded = (id, host = hostname()) =>
+      `m:${createHash("sha256").update(`aiand-lock:${id}:${host}`).digest("hex").slice(0, 32)}`;
+    const fail = () => {
+      throw Object.assign(new Error("not here"), { code: "ENOENT" });
+    };
+
+    test("Windows: MachineGuid from reg.exe in System32", () => {
+      const calls = [];
+      const id = machineIdentity({
+        platform: "win32",
+        run: (file, args) => {
+          calls.push([file, args]);
+          return `\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Cryptography\r\n    MachineGuid    REG_SZ    ${GUID}\r\n\r\n`;
+        },
+        host: () => "PC01",
+      });
+      assert.equal(id, recorded(GUID.toLowerCase(), "PC01"));
+      assert.match(calls[0][0], /System32[\\/]reg\.exe$/);
+      assert.deepEqual(calls[0][1], [
+        "query",
+        "HKLM\\SOFTWARE\\Microsoft\\Cryptography",
+        "/v",
+        "MachineGuid",
+      ]);
+    });
+
+    test("macOS: IOPlatformUUID from ioreg", () => {
+      const id = machineIdentity({
+        platform: "darwin",
+        run: (file) => {
+          assert.equal(file, "/usr/sbin/ioreg");
+          return `+-o J316sAP  <class IOPlatformExpertDevice>\n    "IOPlatformUUID" = "${GUID}"\n`;
+        },
+        host: () => "mac",
+      });
+      assert.equal(id, recorded(GUID.toLowerCase(), "mac"));
+    });
+
+    test("Linux: /etc/machine-id, then D-Bus's copy", () => {
+      const id = "0123456789abcdef0123456789abcdef";
+      assert.equal(
+        machineIdentity({
+          platform: "linux",
+          read: (p) => (p === "/etc/machine-id" ? `${id}\n` : fail()),
+        }),
+        recorded(id),
+      );
+      assert.equal(
+        machineIdentity({
+          platform: "linux",
+          read: (p) => (p === "/var/lib/dbus/machine-id" ? id : fail()),
+        }),
+        recorded(id),
+      );
+    });
+
+    test("falls back to the host name, encoded, when no id is readable", () => {
+      for (const deps of [
+        { platform: "win32", run: fail },
+        {
+          platform: "win32",
+          run: () => "ERROR: The system was unable to find the specified registry key or value.",
+        },
+        { platform: "darwin", run: () => "nothing useful" },
+        { platform: "linux", read: fail },
+        { platform: "linux", read: () => "not-an-id" },
+      ]) {
+        assert.equal(machineIdentity({ ...deps, host: () => "Build PC 01" }), "h:Build%20PC%2001");
+      }
+      const host = (name) => machineIdentity({ platform: "linux", read: fail, host: () => name });
+      assert.notEqual(host("a b"), host("ab"));
+      assert.notEqual(host("ab"), host("AB"));
+      assert.equal(host(""), "h:?");
+      assert.doesNotMatch(host("x y\tz"), /\s/);
+    });
+
+    test("an id and a host name never match each other", () => {
+      const id = "0123456789abcdef0123456789abcdef";
+      assert.notEqual(
+        machineIdentity({ platform: "linux", read: () => id }),
+        machineIdentity({ platform: "linux", read: fail, host: () => id }),
+      );
+    });
+
+    test("the id file's contents never reach the lock, only a hash of them", () => {
+      // A lock on a share is readable by anyone who can read the share.
+      const content = "a".repeat(64);
+      const id = machineIdentity({ platform: "linux", read: () => content });
+      assert.doesNotMatch(id, new RegExp(content));
+      assert.match(id, /^m:[0-9a-f]{32}$/);
+      assert.equal(id, machineIdentity({ platform: "linux", read: () => content }));
+      assert.notEqual(id, machineIdentity({ platform: "linux", read: () => "b".repeat(64) }));
+    });
+
+    test("clones with one machine id still differ by host name, and collide only on both", () => {
+      // An image deployed without resetting /etc/machine-id: every copy has the same id.
+      const cloned = "0123456789abcdef0123456789abcdef";
+      const as = (host) =>
+        machineIdentity({ platform: "linux", read: () => cloned, host: () => host });
+      assert.notEqual(as("build-01"), as("build-02"));
+      assert.equal(as("build-01"), as("build-01"));
+      assert.match(as("build-01"), /^m:[0-9a-f]{32}$/);
+    });
+
+    test("reg.exe comes from System32 under SystemRoot via windowsSystemTool", async () => {
+      const seen = async (root) => {
+        let ran = "";
+        await withEnv({ SystemRoot: root }, () => {
+          machineIdentity({
+            platform: "win32",
+            run: (file) => {
+              ran = file;
+              return "";
+            },
+            host: () => "PC01",
+          });
+        });
+        return ran;
+      };
+      assert.equal(await seen("C:\\Windows"), "C:\\Windows\\System32\\reg.exe");
+      assert.equal(await seen("D:\\Win\\"), "D:\\Win\\System32\\reg.exe");
+      for (const root of [
+        "",
+        ".",
+        "Windows",
+        "C:Windows",
+        "\\\\srv\\share\\Windows",
+        "C:\\Windows\\..\\Users",
+      ]) {
+        assert.equal(await seen(root), "C:\\Windows\\System32\\reg.exe", root);
+      }
+    });
+
+    test("this process names itself by the same identity every time", () => {
+      assert.equal(lockHost(), lockHost());
+      assert.match(lockHost(), /^[mh]:\S+$/);
+    });
   });
 
   test("a release never deletes a lock a recycled pid with another nonce holds", async () => {
@@ -344,12 +628,16 @@ describe("withFileLock", () => {
     assert.equal(ran, true);
   });
 
-  test("waiters stealing the same dead lock never run together", async () => {
+  test("waiters stealing the same dead lock never run together", {
+    skip:
+      !lockHost().startsWith("m:") &&
+      "no readable machine id here: every lock waits out its heartbeat",
+  }, async () => {
     const lock = join(dir, "locks", "steal-race");
     const dead = spawnSync(process.execPath, ["-e", "process.stdout.write(String(process.pid))"], {
       encoding: "utf8",
     }).stdout;
-    writeFileSync(lock, dead);
+    writeFileSync(lock, `${dead} 0123456789abcdef ${lockHost()}`);
     let active = 0;
     let overlapped = false;
     await Promise.all(
@@ -370,29 +658,35 @@ describe("withFileLock", () => {
     );
   });
 
-  test("a steal guard left by a dead stealer does not block the next steal", async () => {
+  test("a steal guard left by a dead stealer does not block the next steal", {
+    skip:
+      !lockHost().startsWith("m:") &&
+      "no readable machine id here: every lock waits out its heartbeat",
+  }, async () => {
     const lock = join(dir, "locks", "dead-guard");
     const dead = spawnSync(process.execPath, ["-e", "process.stdout.write(String(process.pid))"], {
       encoding: "utf8",
     }).stdout;
-    writeFileSync(lock, dead);
-    writeFileSync(`${lock}.steal`, dead);
+    writeFileSync(lock, `${dead} 0123456789abcdef ${lockHost()}`);
+    writeFileSync(`${lock}.steal`, `${dead} - ${lockHost()}`);
     assert.equal(await withFileLock(lock, async () => "ran"), "ran");
     assert.equal(existsSync(`${lock}.steal`), false);
   });
 
-  test("a lock that vanishes between the open and the read is retried, never judged stale", {
-    skip: process.platform === "win32" && "creating a symlink needs a privilege on Windows",
-  }, async () => {
+  test("a lock that vanishes between the open and the read is retried, never judged stale", async (t) => {
     // A dangling symlink answers the exclusive open with EEXIST and every read
-    // with ENOENT, which is what a lock released mid-check looks like.
+    // with ENOENT, which is what a lock released mid-check looks like. The
+    // waiter removes the link itself, since aiand never makes one, and must
+    // never touch what it named.
     const lock = join(dir, "locks", "vanished");
+    const nowhere = join(dir, "nowhere");
     mkdirSync(join(dir, "locks"), { recursive: true });
-    symlinkSync(join(dir, "nowhere"), lock);
+    if (!symlinkOrSkip(t, nowhere, lock, "file")) return;
     const pending = withFileLock(lock, async () => "ran");
     await new Promise((resolve) => setTimeout(resolve, 100));
-    rmSync(lock);
+    rmSync(lock, { force: true });
     assert.equal(await pending, "ran");
+    assert.equal(existsSync(nowhere), false);
   });
 
   describe("the steal re-check", () => {
@@ -433,6 +727,79 @@ describe("withFileLock", () => {
       assert.equal(existsSync(`${lock}.steal`), false);
     });
 
+    test("a stale lock it cannot remove is not stolen", async () => {
+      // As with another user's lock in a shared tmp (EPERM on unlink): a
+      // steal reported as done would send the waiter straight back round,
+      // spinning past its deadline instead of timing out.
+      const lock = join(dir, "locks", "recheck-unremovable");
+      writeFileSync(lock, staleText);
+      const stole = await stealLock(lock, staleText, () => {
+        // Swapped, after the re-read, for something unlink refuses.
+        rmSync(lock);
+        mkdirSync(join(lock, "inside"), { recursive: true });
+        return true;
+      });
+      assert.equal(stole, false);
+      assert.equal(existsSync(`${lock}.steal`), false, "left its guard behind");
+      rmSync(lock, { recursive: true, force: true });
+    });
+
+    test("withFileLock times out on an unremovable stale lock instead of spinning", {
+      skip: process.platform === "win32" || process.getuid?.() === 0,
+    }, async () => {
+      const lockDir = mkdtempSync(join(dir, "locked-stale-"));
+      const lock = join(lockDir, "stale");
+      writeFileSync(lock, staleText);
+      chmodSync(lockDir, 0o555);
+      try {
+        await assert.rejects(
+          withFileLock(lock, async () => "unreachable", { acquireTimeoutMs: 150, hungMs: 1000 }),
+          (error) => error.code === FILE_LOCK_TIMEOUT,
+        );
+      } finally {
+        chmodSync(lockDir, 0o700);
+        rmSync(lockDir, { recursive: true, force: true });
+      }
+    });
+
+    test("writes this process's pid and machine identity into the steal guard", async () => {
+      const lock = join(dir, "locks", "recheck-guard-content");
+      writeFileSync(lock, staleText);
+      let guardText = "";
+      const stole = await stealLock(lock, staleText, () => {
+        guardText = readFileSync(`${lock}.steal`, "utf8");
+        return true;
+      });
+      assert.equal(stole, true);
+      assert.equal(guardText, `${process.pid} - ${lockHost()}`);
+      assert.equal(existsSync(`${lock}.steal`), false);
+    });
+
+    test("clears a dead stealer's guard on this machine, never another machine's", async () => {
+      const dead = spawnSync(
+        process.execPath,
+        ["-e", "process.stdout.write(String(process.pid))"],
+        {
+          encoding: "utf8",
+        },
+      ).stdout;
+      const lock = join(dir, "locks", "guard-host");
+      writeFileSync(lock, staleText);
+      writeFileSync(`${lock}.steal`, `${dead} - other-pc`);
+      assert.equal(await stealLock(lock, staleText, () => true), false);
+      assert.equal(existsSync(`${lock}.steal`), true, "removed a guard another machine holds");
+      writeFileSync(`${lock}.steal`, `${dead} - h:${encodeURIComponent(hostname())}`);
+      assert.equal(await stealLock(lock, staleText, () => true), false);
+      assert.equal(existsSync(`${lock}.steal`), true, "removed a host-name guard by its pid");
+      if (lockHost().startsWith("m:")) {
+        writeFileSync(`${lock}.steal`, `${dead} - ${lockHost()}`);
+        assert.equal(await stealLock(lock, staleText, () => true), false);
+        assert.equal(existsSync(`${lock}.steal`), false, "kept a dead local stealer's guard");
+        assert.equal(await stealLock(lock, staleText, () => true), true);
+      }
+      rmSync(lock, { force: true });
+    });
+
     test("two waiters that judged the same lock stale take it one after the other", async () => {
       // The slow one arrives after the fast one has already put its own lock
       // in place: only the first steal may remove anything.
@@ -453,6 +820,48 @@ describe("withFileLock", () => {
     });
     assert.equal(readFileSync(lock, "utf8"), "999999999");
     rmSync(lock);
+  });
+});
+
+describe("decodeWindowsToolOutput", () => {
+  test("decodes CP932 whoami and icacls bytes split inside multibyte characters", () => {
+    // CP932: "host\田中太郎","S-1-5-21-111-222-333-1001"\r\n. The first
+    // chunk ends after the first byte of 田.
+    const whoami = [
+      "22686f73745c93",
+      "63928691be9859222c22532d312d352d32312d3131312d3232322d3333332d31303031220d0a",
+    ].map((hex) => Buffer.from(hex, "hex"));
+    // CP932: C:\Users\田中太郎\aiand-秘密-キー plus an owner and another
+    // principal. It, too, is split between the two bytes of its first 田.
+    const icacls = [
+      "433a5c55736572735c93",
+      "63928691be98595c6169616e642d94e996a72d834c815b20484f53545c9363928691be98593a284f4929284349292846290d0a202020204255494c54494e5c55736572733a284f4929284349292846290d0a0d0a5375636365737366756c6c792070726f63657373656420312066696c65733b204661696c65642070726f63657373696e6720302066696c65730d0a",
+    ].map((hex) => Buffer.from(hex, "hex"));
+
+    const whoamiText = decodeWindowsToolOutput(whoami);
+    const icaclsText = decodeWindowsToolOutput(icacls);
+    assert.equal(whoamiText, '"host\\田中太郎","S-1-5-21-111-222-333-1001"\r\n');
+    assert.equal(
+      icaclsText,
+      "C:\\Users\\田中太郎\\aiand-秘密-キー HOST\\田中太郎:(OI)(CI)(F)\r\n" +
+        "    BUILTIN\\Users:(OI)(CI)(F)\r\n\r\n" +
+        "Successfully processed 1 files; Failed processing 0 files\r\n",
+    );
+    assert.ok(!whoamiText.includes("\uFFFD"));
+    assert.ok(!icaclsText.includes("\uFFFD"));
+  });
+
+  test("preserves valid UTF-8 and ASCII tool output", () => {
+    const utf8 = Buffer.from('"host\\太郎","S-1-5-32-545"\r\nC:\\Users\\田中\\カギ\r\n');
+    const split = utf8.indexOf(Buffer.from("田")) + 1;
+    assert.equal(
+      decodeWindowsToolOutput([utf8.subarray(0, split), utf8.subarray(split)]),
+      utf8.toString("utf8"),
+    );
+    assert.equal(
+      decodeWindowsToolOutput([Buffer.from("host\\me\r\n"), Buffer.from("plain ASCII")]),
+      "host\\me\r\nplain ASCII",
+    );
   });
 });
 
@@ -546,6 +955,55 @@ process.exit(path.includes("icacls-fails") || (path.includes("remove-fails") && 
       "/remove",
       "*S-1-5-32-545",
     ]);
+  });
+
+  test("accepts a CP932 owner and non-ASCII path without removing the owner", async () => {
+    const windowsPath = "C:\\Users\\田中太郎\\aiand-秘密-キー";
+    const principal = "host\\田中太郎";
+    const cp932Root = mkdtempSync(join(dir, "sysroot-cp932-"));
+    const cp932Log = join(cp932Root, "calls.log");
+    const readCalls = () =>
+      readFileSync(cp932Log, "utf8")
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+    const emit = (hex, split) => `
+const bytes = Buffer.from(${JSON.stringify(hex)}, "hex");
+process.stdout.write(bytes.subarray(0, ${split}));
+setImmediate(() => process.stdout.write(bytes.subarray(${split})));
+`;
+    plantWindowsTools(cp932Root, {
+      "System32/whoami.exe": `
+import { appendFileSync } from "node:fs";
+appendFileSync(process.env.AIAND_TEST_TOOL_LOG, JSON.stringify({ tool: "whoami", argv: process.argv.slice(2) }) + "\\n");
+${emit("22686f73745c9363928691be9859222c22532d312d352d32312d3131312d3232322d3333332d31303031220d0a", 7)}
+`,
+      "System32/icacls.exe": `
+import { appendFileSync } from "node:fs";
+const argv = process.argv.slice(2);
+appendFileSync(process.env.AIAND_TEST_TOOL_LOG, JSON.stringify({ tool: "icacls", argv }) + "\\n");
+if (argv.length === 1) {
+${emit("433a5c55736572735c9363928691be98595c6169616e642d94e996a72d834c815b20484f53545c9363928691be98593a284f4929284349292846290d0a202020204255494c54494e5c55736572733a284f4929284349292846290d0a0d0a5375636365737366756c6c792070726f63657373656420312066696c65733b204661696c65642070726f63657373696e6720302066696c65730d0a", 10)}
+}
+`,
+    });
+
+    const result = await withEnv({ SystemRoot: cp932Root, AIAND_TEST_TOOL_LOG: cp932Log }, () =>
+      asWin32(async () => {
+        resetOwnerRestriction();
+        const ok = await restrictToOwner(windowsPath, { dir: true });
+        return { ok, failed: ownerRestrictionFailedFor([windowsPath]) };
+      }),
+    );
+
+    assert.deepEqual(result, { ok: true, failed: false });
+    const seen = readCalls();
+    const grant = seen.find((call) => call.argv.includes("/grant:r"));
+    assert.deepEqual(grant.argv, [windowsPath, "/inheritance:r", "/grant:r", `*${SID}:(OI)(CI)F`]);
+    const removal = seen.find((call) => call.argv.includes("/remove"));
+    assert.deepEqual(removal.argv, [windowsPath, "/remove", "BUILTIN\\Users"]);
+    assert.ok(!removal.argv.some((arg) => arg.toLowerCase().includes(principal)));
   });
 
   test("a listing that shows the user by SID, in any case, is left alone", async () => {
@@ -691,6 +1149,87 @@ process.exit(path.includes("icacls-fails") || (path.includes("remove-fails") && 
       assert.equal(icacls.length, 2);
     } finally {
       rmSync(overlayDir, { recursive: true, force: true });
+    }
+  });
+
+  test("ensureOverlayKey and reused settingsOverlay restrict locks, empty key/temp files, and recreated dirs", async () => {
+    writeFileSync(log, "");
+    const cfg = mkdtempSync(join(dir, "acl-overlay-cfg-"));
+    const makeText = (p) => JSON.stringify({ env: { ANTHROPIC_AUTH_TOKEN: "sk-win-test" }, p });
+    try {
+      await withEnv({ AIAND_CONFIG_DIR: cfg }, () =>
+        onWindows(async () => {
+          await ensureOverlayKey();
+          const keyCalls = calls().filter(
+            (c) => c.tool === "icacls" && c.argv.includes("/inheritance:r"),
+          );
+          const locksDir = join(cfg, "locks");
+          const keyFile = join(locksDir, "overlay-key");
+          assert.equal(keyCalls[0]?.argv[0], locksDir);
+          assert.equal(keyCalls[0]?.size, "dir");
+          assert.ok(
+            keyCalls[1]?.argv[0].startsWith(`${keyFile}.`),
+            `expected temp key file under ${keyFile}, got ${keyCalls[1]?.argv[0]}`,
+          );
+          assert.equal(
+            keyCalls[1]?.size,
+            0,
+            "overlay-key temp file restricted before bytes are written",
+          );
+          assert.equal(existsSync(keyFile), true, "overlay-key atomically renamed into place");
+
+          // Launch 1 creates shared dir, launch 2 recreates it after cleanup — icacls MUST re-run.
+          const first = await settingsOverlay(makeText);
+          const sharedDir = dirname(first.file);
+          const firstTemp = calls().find(
+            (c) =>
+              c.tool === "icacls" &&
+              c.argv.includes("/inheritance:r") &&
+              c.argv[0].startsWith(`${first.file}.`),
+          );
+          assert.equal(
+            firstTemp?.size,
+            0,
+            "settings temp file restricted before bytes are written",
+          );
+          await first.leave();
+          assert.equal(existsSync(sharedDir), false);
+
+          const beforeSecond = calls().length;
+          const second = await settingsOverlay(makeText);
+          assert.equal(dirname(second.file), sharedDir);
+          const secondDirGrants = calls()
+            .slice(beforeSecond)
+            .filter(
+              (c) =>
+                c.tool === "icacls" && c.argv.includes("/inheritance:r") && c.argv[0] === sharedDir,
+            );
+          assert.equal(
+            secondDirGrants.length,
+            1,
+            "recreating a cached deterministic dir must re-apply icacls",
+          );
+          await second.leave();
+
+          // Deleting and recreating cfg/locks in the same process must re-apply icacls too.
+          rmSync(locksDir, { recursive: true, force: true });
+          const beforeRecreateLocks = calls().length;
+          await ensureOverlayKey();
+          const recreatedLocksGrants = calls()
+            .slice(beforeRecreateLocks)
+            .filter(
+              (c) =>
+                c.tool === "icacls" && c.argv.includes("/inheritance:r") && c.argv[0] === locksDir,
+            );
+          assert.equal(
+            recreatedLocksGrants.length,
+            1,
+            "recreating a cached locks dir must re-apply icacls",
+          );
+        }),
+      );
+    } finally {
+      rmSync(cfg, { recursive: true, force: true });
     }
   });
 

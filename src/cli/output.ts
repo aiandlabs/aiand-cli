@@ -43,8 +43,24 @@ export function err(line = ""): void {
   process.stderr.write(line + EOL);
 }
 
+/**
+ * Escape characters that JSON.stringify leaves literal but a terminal may act
+ * on. Unlike the sanitizer, which keeps LRM, RLM and ALM for right-to-left
+ * prose, JSON escapes them too: an escape there loses nothing.
+ */
+export function escapeJsonForTerminal(text: string): string {
+  return text.replace(
+    /[\u007f\u0080-\u009f\u061c\u200b\u200c\u200e\u200f\u2028\u2029\u202a-\u202e\u2060\u2066-\u2069\ufeff\u{e0000}-\u{e007f}]/gu,
+    (character) =>
+      Array.from(
+        { length: character.length },
+        (_, index) => `\\u${character.charCodeAt(index).toString(16).padStart(4, "0")}`,
+      ).join(""),
+  );
+}
+
 export function json(value: unknown): void {
-  process.stdout.write(JSON.stringify(value, null, 2) + EOL);
+  process.stdout.write(escapeJsonForTerminal(String(JSON.stringify(value, null, 2))) + EOL);
 }
 
 /**
@@ -64,6 +80,8 @@ const ESC_CODE = 0x1b;
 const DEL = 0x7f;
 const C1_CSI = 0x9b;
 const C1_ST = 0x9c;
+const LINE_SEP = 0x2028;
+const PARA_SEP = 0x2029;
 
 const isHighSurrogate = (code: number): boolean => code >= 0xd800 && code <= 0xdbff;
 const isLowSurrogate = (code: number): boolean => code >= 0xdc00 && code <= 0xdfff;
@@ -110,6 +128,16 @@ export class TerminalSanitizer {
 
   constructor(options: SanitizeOptions = {}) {
     this.singleLine = options.singleLine ?? false;
+  }
+
+  /** True when currently consuming an unfinished ESC/C1 control sequence. */
+  get inSequence(): boolean {
+    return this.state !== "ground";
+  }
+
+  /** True when currently consuming an ESC-introduced string sequence (OSC/DCS/SOS/PM/APC). */
+  get inStringSequence(): boolean {
+    return this.state === "string" || this.state === "stringEsc";
   }
 
   push(chunk: string): string {
@@ -223,7 +251,7 @@ export class TerminalSanitizer {
       this.pendingCr = true;
       return prefix;
     }
-    if (code === LF) return prefix + this.newline();
+    if (code === LF || code === LINE_SEP || code === PARA_SEP) return prefix + this.newline();
     if (code === TAB) return prefix + (this.singleLine ? " " : "\t");
     if (code === ESC_CODE) {
       this.state = "esc";
@@ -247,8 +275,8 @@ export class TerminalSanitizer {
 /**
  * Make server- or model-supplied text safe to print to a terminal (see
  * TerminalSanitizer for what is removed). Use for anything a person reads:
- * table cells, fields, prompt labels, error messages. `--json` output needs
- * none of this; JSON.stringify already escapes every control character.
+ * table cells, fields, prompt labels, error messages. `--json` output instead
+ * uses escapeJsonForTerminal so JSON.parse still recovers every character.
  */
 export function sanitizeForTerminal(text: string, options: SanitizeOptions = {}): string {
   const sanitizer = new TerminalSanitizer(options);
@@ -437,7 +465,7 @@ export function table<T>(rows: T[], columns: Column<T>[]): void {
 }
 
 export function fields(pairs: [string, CellValue][]): void {
-  const keyWidth = Math.max(...pairs.map(([k]) => k.length));
+  const keyWidth = Math.max(...pairs.map(([k]) => width(k)));
   for (const [k, v] of pairs) {
     out(`${style.dim(pad(k, keyWidth, "left"))}  ${renderCell(v)}`);
   }

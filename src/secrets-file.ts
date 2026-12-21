@@ -10,6 +10,7 @@ import {
   restrictToOwner,
   writeFileAtomic,
 } from "./fsutil.js";
+import { refuseGitWorkTree } from "./secrets-git.js";
 
 /** Account → secret blob, as every tier stores it. */
 export type SecretMap = Record<string, string>;
@@ -55,7 +56,7 @@ async function waitForRacedKey(keyFile: string): Promise<void> {
 }
 const STORE_FILES = `${SECRET_STORE_FILE} and ${SECRET_KEY_FILE}`;
 
-const secretsFilePath = (): string => join(configDir(), SECRET_STORE_FILE);
+export const secretsFilePath = (): string => join(configDir(), SECRET_STORE_FILE);
 
 async function getKeyMaterial(): Promise<Buffer> {
   const envKey = process.env.AIAND_SECRET_STORE_MASTER_KEY;
@@ -170,6 +171,10 @@ async function writeStore(store: SecretMap): Promise<void> {
 }
 
 export async function fileSet(account: string, secret: string): Promise<void> {
+  // The encrypted store can create its key before writing the store itself.
+  for (const path of [join(configDir(), SECRET_STORE_FILE), join(configDir(), SECRET_KEY_FILE)]) {
+    await refuseGitWorkTree(path);
+  }
   const store = await readStore();
   store[account] = secret;
   await writeStore(store);

@@ -37,14 +37,17 @@ import type {
   ProbeResult,
   SessionLaunchInput,
 } from "../types.js";
+import { CODEX_ALL_FEATURE_KEYS, codexFeatures } from "./features.js";
 import {
   logicalLines,
+  originalHeader,
   readKeys,
   renderInline,
   renderTable,
   splitSections,
   type TomlSection,
   type TomlTable,
+  unquoteKey,
 } from "./toml.js";
 
 const CODEX_ID = "codex";
@@ -59,18 +62,18 @@ const AUTH_ARGS = ["key", "export"];
 const WIRE_API = "responses";
 // ai& serves function tools only; a hosted tool fails the whole request.
 const HOSTED_OFF: TomlTable = { web_search: "disabled" };
-// The guide's `[tools] view_image` is not a Codex setting (0.152 ignores it,
-// 0.158 warns, --strict-config rejects it); the switch lives under features.
-const FEATURES: TomlTable = {
-  unified_exec: false,
-  apps: false,
-  browser_use: false,
-  browser_use_external: false,
-  computer_use: false,
-  image_generation: false,
-  multi_agent: false,
-  in_app_browser: false,
-  view_image: false,
+// Codex's built-in metrics exporter posts to ab.chatgpt.com independently of
+// statsig_gates. A custom provider must not emit OpenAI telemetry either.
+const OTEL: TomlTable = { metrics_exporter: "none" };
+// Codex's product analytics go to chatgpt.com whenever Codex also holds an
+// OpenAI sign-in, as a user's plain `codex` setup often does.
+const ANALYTICS: TomlTable = { enabled: false };
+const SHELL_ENV_FILTERS_TABLE = "shell_environment_policy.filters";
+// Keep aiand's credentials in Codex's own environment, but not in the shell/tool
+// subprocesses the model can reach. Do not widen this to Codex's pattern filters.
+const AIAND_CREDENTIAL_FILTERS: TomlTable = {
+  AIAND_API_KEY: "exclude",
+  AIAND_SECRET_STORE_MASTER_KEY: "exclude",
 };
 // Codex's /model writes these into the profile: a pick, not an edit to ai&'s settings.
 const PICK_KEYS = new Set(["model", "model_reasoning_effort", "plan_mode_reasoning_effort"]);
@@ -191,7 +194,10 @@ function ownedTables(session: Session): [string, TomlTable][] {
     ],
     [PROVIDER_TABLE, { name: "ai&", base_url: codexBaseUrl(session.baseUrl), wire_api: WIRE_API }],
     [AUTH_TABLE, session.auth],
-    ["features", FEATURES],
+    [SHELL_ENV_FILTERS_TABLE, AIAND_CREDENTIAL_FILTERS],
+    ["features", codexFeatures()],
+    ["otel", OTEL],
+    ["analytics", ANALYTICS],
   ];
 }
 
@@ -208,13 +214,17 @@ const OWNED_KEYS = new Map<string, Set<string>>([
   ],
   [PROVIDER_TABLE, new Set(["name", "base_url", "wire_api"])],
   [AUTH_TABLE, new Set(["command", "args"])],
-  ["features", new Set(Object.keys(FEATURES))],
+  [SHELL_ENV_FILTERS_TABLE, new Set(Object.keys(AIAND_CREDENTIAL_FILTERS))],
+  ["features", CODEX_ALL_FEATURE_KEYS],
+  ["otel", new Set(Object.keys(OTEL))],
+  ["analytics", new Set(Object.keys(ANALYTICS))],
 ]);
 
-const KEY_LINE = /^\s*([A-Za-z0-9_-]+)\s*=/;
+const KEY_LINE = /^\s*([A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*')\s*=/;
 
 function ownedKey(table: string, line: string): string | null {
-  const key = KEY_LINE.exec(line)?.[1];
+  const raw = KEY_LINE.exec(line)?.[1];
+  const key = raw === undefined ? undefined : unquoteKey(raw);
   return key !== undefined && OWNED_KEYS.get(table)?.has(key) ? key : null;
 }
 
@@ -245,7 +255,7 @@ const hasContent = (text: string): boolean =>
 function leftover(section: TomlSection, keep?: (line: string) => boolean): string {
   const lines = OWNED_KEYS.has(section.name) ? theirLines(section, keep) : section.text.trim();
   if (!hasContent(lines)) return "";
-  const header = OWNED_KEYS.has(section.name) && section.name ? `[${section.name}]\n` : "";
+  const header = OWNED_KEYS.has(section.name) && section.name ? originalHeader(section) : "";
   return `${header}${lines.trim()}\n`;
 }
 
@@ -443,7 +453,9 @@ async function enable(input: EnableInput): Promise<EnableResult> {
   const owned = tables.map(([name, table]) => {
     const section = byName.get(name);
     const theirs = section ? theirLines(section) : "";
-    return `${renderTable(name, table)}${theirs.trim() ? `${theirs.trim()}\n` : ""}`;
+    const header = section?.name ? originalHeader(section) : "";
+    const rendered = header ? `${header}${renderTable("", table)}` : renderTable(name, table);
+    return `${rendered}${theirs.trim() ? `${theirs.trim()}\n` : ""}`;
   });
   const kept = sections.filter((section) => !OWNED_KEYS.has(section.name));
   const text = `${HEADER}${owned.join("\n")}${kept.map((section) => `\n${section.text.trim()}\n`).join("")}`;

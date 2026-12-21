@@ -1,6 +1,7 @@
 import { stderr, stdin, stdout } from "node:process";
 import { createInterface } from "node:readline/promises";
 import { CliError, cancelled, EXIT } from "./errors.js";
+import { msg } from "./i18n.js";
 import { KEY, type PromptInput, type PromptOutput } from "./select.js";
 
 /**
@@ -15,12 +16,30 @@ export async function readLineVisible(
   // Unchecked casts: FakeInput tests satisfy the readline shape but not the
   // full stream surface. try/finally: a leaked interface keeps stdin open
   // after a paste login and hangs the process.
+  const input = options.input ?? stdin;
+  const output = options.output ?? stderr;
   const rl = createInterface({
-    input: (options.input ?? stdin) as unknown as NodeJS.ReadableStream,
-    output: (options.output ?? stderr) as unknown as NodeJS.WritableStream,
+    input: input as unknown as NodeJS.ReadableStream,
+    output: output as unknown as NodeJS.WritableStream,
   });
   try {
-    return await rl.question(prompt);
+    return await new Promise<string>((resolve, reject) => {
+      // readline leaves question() pending when stdin ends before a newline.
+      // Treat that as empty input so required prompts can report a usage error
+      // instead of letting an otherwise idle process exit successfully.
+      const onEnd = () => resolve("");
+      input.on("end", onEnd);
+      rl.question(prompt).then(
+        (answer) => {
+          input.removeListener("end", onEnd);
+          resolve(answer);
+        },
+        (error) => {
+          input.removeListener("end", onEnd);
+          reject(error);
+        },
+      );
+    });
   } catch (error) {
     if ((error as Error).name === "AbortError") throw cancelled();
     throw error;
@@ -69,7 +88,13 @@ export async function readSecret(
     }
     const line = (await readLineVisible(prompt, { input, output })).trim();
     if (!allowEmpty && !line)
-      throw new CliError("Input required.", { exitCode: EXIT.NOT_SIGNED_IN });
+      throw new CliError(msg("Input required.", "入力が必要です。"), {
+        exitCode: EXIT.ERROR,
+        hint: msg(
+          "Provide a key at the prompt, or set AIAND_API_KEY for scripts and CI.",
+          "プロンプトでキーを入力するか、スクリプトや CI では AIAND_API_KEY を設定してください。",
+        ),
+      });
     return line;
   }
 
@@ -160,12 +185,25 @@ export async function readSecret(
     } catch {
       // Raw mode was already gone (a console that closed under us): the result or the Ctrl-C exit code stands.
     }
+    // resume() above holds the event loop open; without this the command
+    // finishes but the process never exits (`aiand login --paste` on a TTY).
+    // A later reader (readline, readStdin) resumes stdin itself.
+    if (typeof input.pause === "function") {
+      try {
+        input.pause();
+      } catch {
+        // The stream may already be closed; keep the prompt result and raw-mode reset.
+      }
+    }
     output.write("\n");
   }
 
   const trimmed = value.trim();
   if (!allowEmpty && !trimmed)
-    throw new CliError("Input required.", { exitCode: EXIT.NOT_SIGNED_IN });
+    throw new CliError("Input required.", {
+      exitCode: EXIT.ERROR,
+      hint: "Provide a key at the prompt, or set AIAND_API_KEY for scripts and CI.",
+    });
   return trimmed;
 }
 
@@ -197,7 +235,10 @@ export async function confirm(
   if (!interactive) return fallback;
 
   const hint = fallback ? "[Y/n] " : "[y/N] ";
-  const answer = (await readLineVisible(`${message} ${hint}`, options)).trim().toLowerCase();
+  const answer = (await readLineVisible(`${message} ${hint}`, options))
+    .normalize("NFKC")
+    .trim()
+    .toLowerCase();
   if (answer === "") return fallback;
   return answer === "y" || answer === "yes";
 }

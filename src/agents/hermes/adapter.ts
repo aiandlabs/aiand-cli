@@ -15,6 +15,7 @@ import type {
   EnableResult,
   SessionLaunchInput,
 } from "../types.js";
+import { withoutHermesKeyExportDeny } from "./approvals.js";
 import {
   HERMES_PROVIDER_API_KEY_ENV,
   readEnvValue,
@@ -273,6 +274,7 @@ async function enable(input: EnableInput): Promise<EnableResult> {
     wroteDefault,
     wroteProvider,
     wroteBaseUrl: baseUrl,
+    addedKeyExportDeny: prior?.addedKeyExportDeny ?? writes.addedKeyExportDeny,
     previousEnvMode,
     previousConfigMode,
     createdEnv: envModeBefore === undefined,
@@ -317,6 +319,9 @@ async function disable(): Promise<DisableResult> {
 
   const notes: string[] = [];
   let configText = rawConfig;
+  if (added?.addedKeyExportDeny === true) {
+    configText = withoutHermesKeyExportDeny(configText);
+  }
   if (hasProviderAiand(configText)) {
     // Stamp-dropped but record-proved: still ours, by the shared gate —
     // unless the user repointed the block at their own origin (refreshKey's
@@ -335,13 +340,26 @@ async function disable(): Promise<DisableResult> {
   }
 
   // The model section's base_url first, while the section still holds the
-  // lines on wrote: restoring it last would run after the default and
-  // provider restores emptied the section, and the line we owe the user is
-  // stranded by the empty-section guard. A line the user wrote in between
-  // is theirs and stays, with a note.
-  if (added?.previousBaseUrlSpot !== undefined) {
+  // lines on wrote. A retained provider's original spot shows whether the
+  // routed default crossed base_url; a line the user wrote in between is
+  // theirs and stays, with a note.
+  let baseUrlSpot = added?.previousBaseUrlSpot;
+  if (
+    baseUrlSpot !== undefined &&
+    added?.wroteDefault !== undefined &&
+    added.previousProviderSpot !== undefined
+  ) {
+    const originalAt = baseUrlSpot.at;
+    const providerAt = added.previousProviderSpot.at;
+    const defaultSpot = added.previousDefaultSpot;
+    const defaultWasBefore = defaultSpot !== undefined && defaultSpot.at < originalAt;
+    const defaultIsBefore = providerAt < originalAt;
+    const shift = Number(defaultIsBefore) - Number(defaultWasBefore);
+    if (shift !== 0) baseUrlSpot = { ...baseUrlSpot, at: originalAt + shift };
+  }
+  if (baseUrlSpot !== undefined) {
     if (modelFieldLineAt(configText, "base_url") === undefined) {
-      configText = restoreHermesModelLine(configText, "base_url", added.previousBaseUrlSpot);
+      configText = restoreHermesModelLine(configText, "base_url", baseUrlSpot);
     } else {
       notes.push("left model.base_url because you edited it");
     }

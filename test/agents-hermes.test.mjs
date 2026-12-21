@@ -27,6 +27,7 @@ import {
   removeStub,
   runCli,
   seedCatalogCache,
+  symlinkOrSkip,
   withEnv,
   withMockGateway,
   withTestEnv,
@@ -481,6 +482,52 @@ describe("hermes adapter: persistent on/off", () => {
     await hermes.hermesAdapter.disable();
     assert.equal(readFileSync(envPath()).equals(seedEnv), true);
     assert.equal(readFileSync(configPath()).equals(seedConfig), true);
+  });
+
+  test("persistent and launcher configs deny aiand key export shell commands", async () => {
+    const rule = '    - "aiand key export*"';
+    const seed =
+      'theme: dark\nmodel:\n  provider: "auto"\n  default: "user-model"\n' +
+      "approvals:  # user approvals\n  mode: manual\nother:\n  key: 1\n";
+    plantPersistentHome({ config: seed });
+    await hermes.hermesAdapter.enable(enableInput());
+    let persistent = readFileSync(configPath(), "utf8");
+    assert.ok(persistent.includes(`  deny:\n${rule}\n`), "persistent deny written");
+    assert.ok(persistent.includes("approvals:  # user approvals\n  mode: manual"));
+    assert.equal(readAddedState().addedKeyExportDeny, true, "aiand owns the new rule");
+
+    await hermes.hermesAdapter.enable(enableInput({ model: "other/model", pinModel: true }));
+    persistent = readFileSync(configPath(), "utf8");
+    assert.equal(persistent.split("aiand key export*").length - 1, 1, "repeat-on adds no copy");
+    assert.equal(readAddedState().addedKeyExportDeny, true, "repeat-on retains ownership");
+    await hermes.hermesAdapter.disable();
+    assert.equal(readFileSync(configPath(), "utf8"), seed, "off removes only our scaffolding");
+
+    const userSeed =
+      'theme: dark\nmodel:\n  provider: "auto"\n  default: "user-model"\n' +
+      "approvals:\n  deny:\n    - 'aiand key export*'\n    - rm -rf *\n";
+    plantPersistentHome({ config: userSeed });
+    await hermes.hermesAdapter.enable(enableInput());
+    persistent = readFileSync(configPath(), "utf8");
+    assert.ok(persistent.includes("    - 'aiand key export*'\n    - rm -rf *"));
+    assert.equal(readAddedState().addedKeyExportDeny, false, "the user's rule stays user-owned");
+    await hermes.hermesAdapter.enable(enableInput());
+    assert.equal(readAddedState().addedKeyExportDeny, false, "repeat-on never claims it");
+    await hermes.hermesAdapter.disable();
+    assert.equal(readFileSync(configPath(), "utf8"), userSeed, "off keeps the user's rule");
+
+    plantHermesHome();
+    const before = snapshotTree(realHome());
+    const launch = await hermes.hermesAdapter.sessionLaunch(sessionInput());
+    try {
+      const throwaway = launch.env.HERMES_HOME;
+      assert.notEqual(throwaway, realHome(), "the Launcher uses a throwaway HERMES_HOME");
+      const overlay = readFileSync(join(throwaway, "config.yaml"), "utf8");
+      assert.ok(overlay.includes(`approvals:\n  deny:\n${rule}\n`), "Launcher deny written");
+      assert.equal(snapshotTree(realHome()), before, "the persistent home stays untouched");
+    } finally {
+      await launch.cleanup();
+    }
   });
 
   test("re-on keeps the set-aside env lines: off hands them back", async () => {
@@ -1255,6 +1302,7 @@ describe("hermes adapter: persistent on/off", () => {
       AIAND_HOME: home,
       AIAND_CONFIG_DIR: cfg,
       AIAND_API_KEY: "sk-test-not-real",
+      AIAND_ALLOW_KEY_TO: CLOSED_URL,
       AIAND_BASE_URL: CLOSED_URL,
       PATH: `${stubBin}${delimiter}${process.env.PATH}`,
     };
@@ -1273,6 +1321,96 @@ describe("hermes adapter: persistent on/off", () => {
     assert.equal(run.code, 0, run.stderr);
     run = await runCli(["hermes", "status", "--json"], { env: cliEnv(base) });
     assert.equal(JSON.parse(run.stdout).state, "off");
+  });
+
+  test("aiand hermes on/off preserve comments and anchors through dist/index.js", async () => {
+    const dir = mkdtempSync(join(env.dir, "hermes-cli-yaml-"));
+    const hostHome = join(dir, "home");
+    const aiandHome = join(dir, "aiand-home");
+    const configDir = join(dir, "config");
+    const hermesHome = join(dir, "hermes-home");
+    const bin = join(dir, "bin");
+    for (const path of [hostHome, aiandHome, configDir, hermesHome, bin]) {
+      mkdirSync(path, { recursive: true });
+    }
+    const selectedModel = "zai-org/glm-5.3";
+    const original = [
+      "# user preamble: providers.aiand is mentioned only in this comment",
+      "providers:  # keep the provider mapping",
+      "  openrouter: &user_provider  # keep this anchor",
+      "    name: openrouter",
+      `    base_url: "${CLOSED_URL}/user/v1#literal"  # quoted hash`,
+      "    metadata: |",
+      "      providers:",
+      "        aiand: block scalar text, not an owned block",
+      "      model: section-looking scalar text",
+      "    nested:",
+      '      aiand: "nested user data # not managed_by: aiand"',
+      "  mirror: *user_provider  # keep this alias",
+      "model:",
+      '  note: "providers: { aiand: quoted scalar } # still data"',
+      `  base_url: "${CLOSED_URL}/original/v1"  # original endpoint`,
+      '  default: "user-model"  # original model',
+      '  provider: "auto"  # original provider',
+      "preferences: &preferences",
+      '  theme: "dark # model: aiand:"',
+      "preferences_copy: *preferences",
+      "# final user comment",
+      "",
+    ].join("\r\n");
+    const config = join(hermesHome, "config.yaml");
+    const hermesEnv = join(hermesHome, ".env");
+    const originalEnv = "USER_KEY=keep\n# isolated env comment\n";
+    writeFileSync(config, original);
+    writeFileSync(hermesEnv, originalEnv);
+    plantStub(bin, "hermes");
+    seedCatalogCache(configDir, {
+      baseUrl: CLOSED_URL,
+      models: [catalogModel(selectedModel)],
+    });
+    const childEnv = cliEnv({
+      HOME: hostHome,
+      USERPROFILE: hostHome,
+      AIAND_HOME: aiandHome,
+      AIAND_CONFIG_DIR: configDir,
+      AIAND_API_KEY: FAKE_API_KEY,
+      AIAND_AUTH_URL: CLOSED_URL,
+      AIAND_BASE_URL: CLOSED_URL,
+      AIAND_ALLOW_KEY_TO: CLOSED_URL,
+      AIAND_KEY_STORAGE: "plaintext",
+      AIAND_PROFILE: undefined,
+      HERMES_HOME: hermesHome,
+      PATH: hermeticPath(bin, dirname(process.execPath), "/usr/bin"),
+    });
+    const command = async (args) => {
+      const run = await runCli(args, { env: childEnv });
+      assert.equal(run.code, 0, `${args.join(" ")}: ${run.stderr}`);
+      return run;
+    };
+
+    try {
+      await command(["hermes", "on"]);
+      const routed = readFileSync(config, "utf8");
+      assert.ok(routed.includes("  openrouter: &user_provider  # keep this anchor\r\n"));
+      assert.ok(routed.includes("  mirror: *user_provider  # keep this alias\r\n"));
+      assert.ok(routed.includes('      aiand: "nested user data # not managed_by: aiand"\r\n'));
+      assert.ok(!routed.includes(`  base_url: "${CLOSED_URL}/original/v1"`));
+      assert.equal(hermesRouting.modelBaseUrlSpot(routed), undefined);
+      assert.equal(hermesRouting.readProviderField(routed, "base_url"), `${CLOSED_URL}/v1`);
+      assert.equal(hermesRouting.hasHermesMarker(routed), true);
+
+      let status = JSON.parse((await command(["hermes", "status", "--json"])).stdout);
+      assert.equal(status.state, "on");
+      assert.equal(status.model, selectedModel);
+      await command(["hermes", "off"]);
+      status = JSON.parse((await command(["hermes", "status", "--json"])).stdout);
+      assert.equal(status.state, "off");
+      assert.equal(status.model, null);
+      assert.equal(readFileSync(config, "utf8"), original, "final YAML is byte-identical");
+      assert.equal(readFileSync(hermesEnv, "utf8"), originalEnv, "user env is byte-identical too");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   // The on→off round trip must hand back the exact bytes for every shape a
@@ -1430,6 +1568,42 @@ describe("hermes adapter: persistent on/off", () => {
     );
     assert.ok(after.includes("theme: dark") && after.includes("other:\n  key: 1"), "rest intact");
     assert.deepEqual(await hermes.hermesAdapter.probe(), { active: false, model: null });
+  });
+
+  test("already-aiand provider with an unservable default preserves field order", async () => {
+    plantPersistentHome({
+      config:
+        'model:\n  provider: aiand\n  default: "user-model"\n' +
+        `  base_url: "${CLOSED_URL}/original/v1"\nother:\n  key: 1\n`,
+    });
+    await hermes.hermesAdapter.enable(enableInput());
+    await hermes.hermesAdapter.enable(enableInput({ pinModel: true }));
+    const result = await hermes.hermesAdapter.disable();
+    assert.equal(result.stripped, true);
+    assert.equal(
+      readFileSync(configPath(), "utf8"),
+      'model:\n  default: "user-model"\n' +
+        `  base_url: "${CLOSED_URL}/original/v1"\nother:\n  key: 1\n`,
+      "off keeps default/base_url order while removing the routed provider",
+    );
+  });
+
+  test("off keeps legacy record field restoration semantics", async () => {
+    const seed =
+      "model:\n" +
+      `  base_url: "${CLOSED_URL}/original/v1"\n` +
+      '  default: "user-model"\nother:\n  key: 1\n';
+    plantPersistentHome({ config: seed });
+    await hermes.hermesAdapter.enable(enableInput());
+    const recordPath = join(cfg, "snapshots", "hermes", "added.json");
+    const record = JSON.parse(readFileSync(recordPath, "utf8"));
+    delete record.providerWasAlreadyAiand;
+    delete record.previousProviderAt;
+    writeFileSync(recordPath, JSON.stringify(record));
+
+    const result = await hermes.hermesAdapter.disable();
+    assert.equal(result.stripped, true);
+    assert.equal(readFileSync(configPath(), "utf8"), seed, "legacy off restores base_url first");
   });
 });
 
@@ -1834,7 +2008,7 @@ describe("hermes adapter: sessionLaunch overlay", () => {
     assert.ok(after.includes('  provider: "auto"'), "provider handed back");
   });
 
-  test("a symlinked real config.yaml is copied, never linked", async () => {
+  test("a symlinked real config.yaml is copied, never linked", async (t) => {
     // The copy is by NAME: Dirent.isFile() is false for a symlink, so an
     // isFile() gate would link it and the overlay edit would write through
     // to the real home.
@@ -1842,7 +2016,7 @@ describe("hermes adapter: sessionLaunch overlay", () => {
     const target = join(dir, "config.target.yaml");
     writeFileSync(target, 'theme: dark\nmodel:\n  provider: "auto"\n  default: "user-model"\n');
     rmSync(join(dir, "config.yaml"));
-    symlinkSync(target, join(dir, "config.yaml"));
+    if (!symlinkOrSkip(t, target, join(dir, "config.yaml"), "file")) return;
     const before = readFileSync(target, "utf8");
     const overlay = await hermesOverlay.buildHermesOverlay(dir, {
       apiKey: "sk-test-key-0000000000000000000000",
