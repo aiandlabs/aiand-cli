@@ -8,7 +8,8 @@
  * `aiand-cli-<version>.toolchain.sbom.cdx.json` (the build and lint
  * toolchain), and prints their names. Both come from `npm sbom
  * --package-lock-only`, so no package code runs and nothing is installed:
- * publish.yml runs this in the job that holds the publish credential.
+ * publish.yml runs this in the credential-free build job and hands the files
+ * on as an artifact.
  *
  * The runtime document must list no components. The CLI ships with zero
  * runtime dependencies (check:dist enforces it), and a release whose bill of
@@ -16,7 +17,18 @@
  * disagrees with the package.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -31,12 +43,30 @@ const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/;
  * 120 characters.
  */
 export function shown(value) {
+  // Coerce defensively: JSON values like Object.create(null) or objects with
+  // a non-callable toString throw under String(value).
+  let raw;
+  try {
+    raw = typeof value === "string" ? value : String(value);
+  } catch {
+    raw = Object.prototype.toString.call(value);
+  }
   // "::" and "##[" as release.mjs's releaseErrorValue writes them, so no
   // quoted value reads as a GitHub Actions workflow command in the log.
   // Key-shaped text is redacted first, wherever it sits (no word boundary
-  // needed): a quoted value must never carry a key into the log.
-  const text = String(value)
-    .replace(/sk-[A-Za-z0-9_-]+/g, "sk-[redacted]")
+  // needed): a quoted value must never carry a key or credential into the log.
+  const text = raw
+    .replace(/\/\/[^/@\s]+@/g, "//[redacted]@")
+    .replace(/(['"])Bearer\s[^'"\r\n]{0,200}\1/gi, "$1Bearer [redacted]$1")
+    .replace(/Bearer\s+(?!\[redacted\])[^\s"'\\,;}]+/gi, "Bearer [redacted]")
+    .replace(/Basic\s+(?!\[redacted\])[A-Za-z0-9+/=_-]+/gi, "Basic [redacted]")
+    .replace(/sk-[A-Za-z0-9_-]+/gi, "sk-[redacted]")
+    .replace(
+      /(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|npm_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10,})/g,
+      "[redacted]",
+    )
+    .replace(/eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, "[redacted]")
+    .replace(/((?:_authToken|authToken|_auth|password)\s*[=:]\s*)[^\s"'&,;]+/gi, "$1[redacted]")
     .replace(/[0-9a-fA-F]{64,}/g, "[redacted]")
     .replace(/[^\x20-\x7e]/gu, (c) => `\\u{${c.codePointAt(0).toString(16)}}`)
     .replaceAll("::", "\\u003a\\u003a")
@@ -132,7 +162,7 @@ export function npmCli(env = process.env, execPath = process.execPath, exists = 
   for (const path of candidates) {
     if (path && isAbsolute(path) && basename(path) === "npm-cli.js" && exists(path)) return path;
   }
-  throw new Error(`no npm-cli.js beside ${execPath}`);
+  throw new Error(`no npm-cli.js beside ${shown(execPath)}`);
 }
 
 function npmSbom(cwd, omitDev) {
@@ -185,20 +215,74 @@ function refuseLinks(path) {
   }
 }
 
+function samePath(a, b) {
+  return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+function assertRealDirectory(full) {
+  refuseLinks(full);
+  if (!lstatSync(full).isDirectory()) throw new Error(`${shown(full)} is not a directory`);
+  if (!samePath(realpathSync(full), full)) {
+    throw new Error(
+      `${shown(full)} resolves through a link; write the documents under a path with no links`,
+    );
+  }
+}
+
+function writeFileExclusive(filePath, contents) {
+  const flags =
+    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
+  const fd = openSync(filePath, flags, 0o644);
+  try {
+    writeFileSync(fd, contents);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /** Write both documents for the package in `cwd` into `outDir`; return their names. */
 export function writeSboms(cwd, outDir, run = npmSbom) {
-  const pkg = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8"));
+  const pkgPath = join(cwd, "package.json");
+  if (!lstatSync(pkgPath).isFile()) {
+    throw new Error("package.json is not a regular file");
+  }
+  const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
+  if (!pkg || typeof pkg !== "object" || typeof pkg.name !== "string" || pkg.name.length === 0) {
+    throw new Error("package.json names no package");
+  }
   const names = sbomNames(pkg.version);
   // publish.yml copies whatever lands here onto the release, so the
   // directory must be a real one (not a link to somewhere else) and each file
-  // is created fresh ("wx" fails on anything already there, links included).
-  refuseLinks(outDir);
-  mkdirSync(outDir, { recursive: true });
-  if (!lstatSync(outDir).isDirectory()) throw new Error(`${outDir} is not a directory`);
+  // is created fresh (O_EXCL + O_NOFOLLOW fails on anything already there,
+  // links included).
+  const full = resolve(outDir);
+  refuseLinks(full);
+  const existing = lstatSync(full, { throwIfNoEntry: false });
+  if (existing && !existing.isDirectory()) throw new Error(`${shown(full)} is not a directory`);
+  if (!existing) mkdirSync(full, { recursive: true });
+  assertRealDirectory(full);
   const runtime = finishSbom(run(cwd, true), pkg, { runtime: true });
   const toolchain = finishSbom(run(cwd, false), pkg, { runtime: false });
-  writeFileSync(join(outDir, names.runtime), runtime, { flag: "wx" });
-  writeFileSync(join(outDir, names.toolchain), toolchain, { flag: "wx" });
+  // Re-check after running npm sbom so a directory swapped for a link while
+  // it ran is still refused.
+  assertRealDirectory(full);
+  const runtimePath = join(full, names.runtime);
+  const toolchainPath = join(full, names.toolchain);
+  let runtimeWritten = false;
+  try {
+    writeFileExclusive(runtimePath, runtime);
+    runtimeWritten = true;
+    writeFileExclusive(toolchainPath, toolchain);
+  } catch (err) {
+    if (runtimeWritten) {
+      try {
+        unlinkSync(runtimePath);
+      } catch {
+        // Best-effort cleanup of the partial pair.
+      }
+    }
+    throw err;
+  }
   return [names.runtime, names.toolchain];
 }
 

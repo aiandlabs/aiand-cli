@@ -302,20 +302,122 @@ test("components that are present but not a list are refused", () => {
 
 test("key-shaped text in a quoted value is redacted", () => {
   const key = `sk-${"A1b2".repeat(8)}`;
+  const upperKey = `SK-${"C3d4".repeat(8)}`;
   const token = "ab12".repeat(16);
+  const ghToken = `ghp_${"Z9y8".repeat(6)}`;
+  const npmToken = `npm_${"Q7w6".repeat(6)}`;
+  const bearerToken = "opaqueBearerValue12345";
+  const basicToken = "dXNlcjpzZWNyZXQ=";
+  const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signatureValueHere";
   for (const value of [
     key,
+    upperKey,
     `pkg:npm/evil@${key}`,
+    `pkg:npm/evil@${upperKey}`,
     token,
     `x ${token} y`,
     `prefix${token}suffix`,
     `prefix${key}suffix`,
+    `Authorization: Bearer ${bearerToken}`,
+    `header "Bearer ${bearerToken} split"`,
+    `Authorization: Basic ${basicToken}`,
+    `https://alice:hunter2@registry.npmjs.org/`,
+    ghToken,
+    npmToken,
+    jwt,
+    `_authToken=superSecretNpmToken`,
   ]) {
     const out = shown(value);
-    assert.ok(!out.includes(key) && !out.includes(token), out);
+    for (const secret of [
+      key,
+      upperKey,
+      token,
+      ghToken,
+      npmToken,
+      bearerToken,
+      basicToken,
+      "hunter2",
+      jwt,
+      "superSecretNpmToken",
+    ]) {
+      assert.ok(!out.includes(secret), `${secret} leaked in ${out}`);
+    }
   }
   assert.throws(
     () => finishSbom(doc({ purl: `pkg:npm/evil@${key}` }), PKG, { runtime: true }),
     (err) => !err.message.includes(key),
   );
+  // Defensive coercion for null-prototype objects or throwing toString().
+  assert.equal(shown(Object.create(null)), "[object Object]");
+  assert.equal(shown({ toString: null }), "[object Object]");
+  assert.equal(shown(Symbol("s")), "Symbol(s)");
+});
+
+test("writeSboms refuses a symlinked package.json or invalid package manifest", {
+  skip:
+    process.platform === "win32" && "creating a symlink needs Developer Mode or admin on Windows",
+}, () => {
+  const dir = mkdtempSync(join(TMP, "aiand-sbom-pkg-"));
+  try {
+    writeFileSync(join(dir, "real-package.json"), JSON.stringify(PKG));
+    symlinkSync(join(dir, "real-package.json"), join(dir, "package.json"));
+    assert.throws(() => writeSboms(dir, join(dir, "out"), () => doc()), /not a regular file/);
+    assert.deepEqual(readdirSync(dir).sort(), ["package.json", "real-package.json"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  const badDir = mkdtempSync(join(TMP, "aiand-sbom-badpkg-"));
+  try {
+    writeFileSync(join(badDir, "package.json"), JSON.stringify({ version: "1.2.3" }));
+    assert.throws(() => writeSboms(badDir, join(badDir, "out"), () => doc()), /names no package/);
+  } finally {
+    rmSync(badDir, { recursive: true, force: true });
+  }
+});
+
+test("writeSboms re-checks the output directory after npm sbom runs", {
+  skip:
+    process.platform === "win32" && "creating a symlink needs Developer Mode or admin on Windows",
+}, () => {
+  const dir = mkdtempSync(join(TMP, "aiand-sbom-swap-"));
+  try {
+    const out = join(dir, "out");
+    const target = join(dir, "target");
+    writeFileSync(join(dir, "package.json"), JSON.stringify(PKG));
+    mkdirSync(target);
+    let swapped = false;
+    assert.throws(
+      () =>
+        writeSboms(dir, out, (_cwd, omitDev) => {
+          if (!swapped) {
+            swapped = true;
+            rmSync(out, { recursive: true, force: true });
+            symlinkSync(target, out);
+          }
+          return doc({ components: omitDev ? [] : [TOOL] });
+        }),
+      /is a symlink/,
+    );
+    assert.deepEqual(readdirSync(target), []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("writeSboms escapes control characters when refusing a non-directory output path", {
+  skip: process.platform === "win32" && "control characters are not valid in Windows file names",
+}, () => {
+  const dir = mkdtempSync(join(TMP, "aiand-sbom-nondir-"));
+  try {
+    writeFileSync(join(dir, "package.json"), JSON.stringify(PKG));
+    const file = join(dir, "file\u001b[2J");
+    writeFileSync(file, "x");
+    assert.throws(
+      () => writeSboms(dir, file, () => doc()),
+      (err) => /is not a directory/.test(err.message) && !err.message.includes("\u001b"),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

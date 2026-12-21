@@ -1,11 +1,10 @@
 name: Nightly deep run
 
 # The full suite daily on all three runner OSes, so a platform-only failure
-# shows up even on days nothing merges. PROP_RUNS is set ahead of its reader:
-# the seeded property-test helper (test/prop.mjs) raises its run
-# count from the per-PR default when it is set, and until that lands this is
-# the plain suite. No secret and no environment: this job reaches only
-# loopback doubles, like `npm test` on a PR.
+# shows up even on days nothing merges. PROP_RUNS raises the run count in
+# test/prop.mjs from the per-PR default (100) to 2000 for property-based
+# tests (for example test/prop-editors.test.mjs). No secret and no environment:
+# this job reaches only loopback doubles, like `npm test` on a PR.
 on:
   schedule:
     - cron: "47 17 * * *" # 02:47 JST
@@ -30,7 +29,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22.23.4
           cache: npm

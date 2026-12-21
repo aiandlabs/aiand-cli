@@ -25,6 +25,9 @@ on:
   push:
     tags: ["v*"]
     branches: [main]
+  # Dry-run of the credential-free build job only (tarball + SBOMs); every
+  # publish and packages job requires github.event_name == 'push'.
+  workflow_dispatch:
 
 permissions: {}
 
@@ -44,7 +47,7 @@ jobs:
     # Off, a push to main skips every job here. The variable is not a
     # security control: the `next` environment and npm's trusted publisher
     # are. It decides only whether main tries to publish at all.
-    if: github.ref_type == 'tag' || vars.PUBLISH_NEXT == 'true'
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref_type == 'tag' || vars.PUBLISH_NEXT == 'true'))
     runs-on: ubuntu-latest
     # A `next` build waits for CI on its commit first.
     timeout-minutes: 80
@@ -57,6 +60,10 @@ jobs:
       sha256: ${{ steps.pack.outputs.sha256 }}
       sha512: ${{ steps.pack.outputs.sha512 }}
       dist-tag: ${{ steps.check.outputs.dist-tag }}
+      runtime-sbom: ${{ steps.sbom.outputs.runtime }}
+      runtime-sbom-sha256: ${{ steps.sbom.outputs.runtime-sha256 }}
+      toolchain-sbom: ${{ steps.sbom.outputs.toolchain }}
+      toolchain-sbom-sha256: ${{ steps.sbom.outputs.toolchain-sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -72,7 +79,7 @@ jobs:
           cache: npm
       - name: Check the tag, branch, CI, and npm
         id: check
-        if: github.ref_type == 'tag'
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
@@ -130,7 +137,7 @@ jobs:
       # wait for it instead of failing: up to an hour, then give up (the next
       # merge publishes instead). A re-run of CI that passes counts.
       - name: Wait for CI on this commit
-        if: github.ref_type == 'branch'
+        if: github.event_name == 'push' && github.ref_type == 'branch'
         run: |
           set -euo pipefail
           for _ in $(seq 1 120); do
@@ -149,7 +156,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
       - name: Set the next version
-        if: github.ref_type == 'branch'
+        if: github.event_name == 'push' && github.ref_type == 'branch'
         run: |
           set -euo pipefail
           VERSION="$(node scripts/release.mjs next-version)"
@@ -182,18 +189,52 @@ jobs:
           path: ${{ runner.temp }}/build/
           if-no-files-found: error
           retention-days: 30
+      # CycloneDX bills of materials: what a user installs (no components, or
+      # the script stops the build) and the build toolchain. Generated here in
+      # the credential-free build job from package-lock.json alone, and handed
+      # to publish as a separate artifact with its digests as job outputs.
+      - name: Generate the bills of materials
+        id: sbom
+        if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/sbom"
+          rm -rf -- "$OUT"
+          LIST="$(node scripts/sbom.mjs "$OUT")"
+          mapfile -t SBOMS <<< "$LIST"
+          if [ "${#SBOMS[@]}" -ne 2 ]; then
+            echo "::error::scripts/sbom.mjs wrote ${#SBOMS[@]} files, expected 2"
+            exit 1
+          fi
+          RUNTIME="${SBOMS[0]}"
+          TOOLCHAIN="${SBOMS[1]}"
+          test -f "$OUT/$RUNTIME"
+          test -f "$OUT/$TOOLCHAIN"
+          {
+            echo "runtime=$RUNTIME"
+            echo "runtime-sha256=$(openssl dgst -sha256 -r "$OUT/$RUNTIME" | cut -d' ' -f1)"
+            echo "toolchain=$TOOLCHAIN"
+            echo "toolchain-sha256=$(openssl dgst -sha256 -r "$OUT/$TOOLCHAIN" | cut -d' ' -f1)"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+        with:
+          name: npm-sbom
+          path: ${{ runner.temp }}/sbom/
+          if-no-files-found: error
+          retention-days: 30
 
   # MSI, MSIX, macOS pkg, policy templates and winget manifests, each built
   # and install-tested; the publish job attaches them to the stable release.
   packages:
-    if: github.ref_type == 'tag'
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     permissions:
       contents: read
     uses: ./.github/workflows/packages.yml
 
   publish:
     needs: [build, packages]
-    if: github.ref_type == 'tag'
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest # trusted publishing does not support self-hosted runners
     timeout-minutes: 25
     permissions:
@@ -239,6 +280,10 @@ jobs:
           TGZ: ${{ needs.build.outputs.tarball }}
           SHA256: ${{ needs.build.outputs.sha256 }}
           SHA512: ${{ needs.build.outputs.sha512 }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-sbom
+          path: ${{ runner.temp }}/sbom
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: packages-*
@@ -368,28 +413,51 @@ jobs:
           done
           (cd "$OUT" && sha256sum "${PACKAGES[@]}" >> SHA256SUMS)
           cat "$OUT/SHA256SUMS"
-      # CycloneDX bills of materials: what a user installs (no components, or
-      # the script stops the release) and the build toolchain. Generated from
-      # package-lock.json alone, so no package code runs in this job. They go
-      # through packages.list, so the release step attaches them and refuses
-      # to publish a draft without them, like the packages.
+      # CycloneDX bills of materials: built in the credential-free build job and
+      # checked here against its names and digests before they join packages.list
+      # and SHA256SUMS, so the release step refuses to publish a draft without them.
       - name: Add the bills of materials to the release files
         run: |
           set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
           OUT="$RUNNER_TEMP/release"
-          # The names stay in a variable: no list file for a planted link to redirect.
-          LIST="$(node scripts/sbom.mjs "$RUNNER_TEMP/sbom")"
-          mapfile -t SBOMS <<< "$LIST"
-          if [ "${#SBOMS[@]}" -ne 2 ]; then
-            echo "::error::scripts/sbom.mjs wrote ${#SBOMS[@]} files, expected 2; nothing was published"
+          SBOM_DIR="$RUNNER_TEMP/sbom"
+          WANT_RUNTIME="aiand-cli-$VERSION.sbom.cdx.json"
+          WANT_TOOLCHAIN="aiand-cli-$VERSION.toolchain.sbom.cdx.json"
+          if [ "$RUNTIME_SBOM" != "$WANT_RUNTIME" ] || [ "$TOOLCHAIN_SBOM" != "$WANT_TOOLCHAIN" ]; then
+            echo "::error::the build job named unexpected SBOM files; nothing was published"
             exit 1
           fi
-          for name in "${SBOMS[@]}"; do
-            cp "$RUNNER_TEMP/sbom/$name" "$OUT/"
+          FOUND=()
+          while IFS= read -r -d '' path; do
+            FOUND+=("${path#"$SBOM_DIR"/}")
+          done < <(find "$SBOM_DIR" -mindepth 1 -print0)
+          if [ "${#FOUND[@]}" -ne 2 ]; then
+            echo "::error::the npm-sbom artifact must hold only $WANT_RUNTIME and $WANT_TOOLCHAIN; it holds ${#FOUND[@]} entries. Nothing was published"
+            exit 1
+          fi
+          for pair in "$WANT_RUNTIME:$RUNTIME_SHA256" "$WANT_TOOLCHAIN:$TOOLCHAIN_SHA256"; do
+            name="${pair%%:*}"
+            want="${pair#*:}"
+            if [ ! -f "$SBOM_DIR/$name" ] || [ -L "$SBOM_DIR/$name" ]; then
+              echo "::error::the npm-sbom artifact is missing regular file $name; nothing was published"
+              exit 1
+            fi
+            got="$(openssl dgst -sha256 -r "$SBOM_DIR/$name" | cut -d' ' -f1)"
+            if [ "$got" != "$want" ]; then
+              echo "::error::$name is not the file the build job generated (sha256 $got, expected $want). Nothing was published"
+              exit 1
+            fi
+            cp "$SBOM_DIR/$name" "$OUT/"
             printf '%s\n' "$name" >> "$RUNNER_TEMP/packages.list"
           done
-          (cd "$OUT" && sha256sum "${SBOMS[@]}" >> SHA256SUMS)
+          (cd "$OUT" && sha256sum "$WANT_RUNTIME" "$WANT_TOOLCHAIN" >> SHA256SUMS)
           cat "$OUT/SHA256SUMS"
+        env:
+          RUNTIME_SBOM: ${{ needs.build.outputs.runtime-sbom }}
+          RUNTIME_SHA256: ${{ needs.build.outputs.runtime-sbom-sha256 }}
+          TOOLCHAIN_SBOM: ${{ needs.build.outputs.toolchain-sbom }}
+          TOOLCHAIN_SHA256: ${{ needs.build.outputs.toolchain-sbom-sha256 }}
       # npm authenticates this step over OIDC, through the trusted publisher
       # bound to this repository, publish.yml and the `release` environment.
       # No token is passed on purpose. This job already waits for the
@@ -552,7 +620,7 @@ jobs:
   #     direct `npm publish` allowed, not only `npm stage publish`.
   publish-next:
     needs: build
-    if: github.ref_type == 'branch' && vars.PUBLISH_NEXT == 'true'
+    if: github.event_name == 'push' && github.ref_type == 'branch' && vars.PUBLISH_NEXT == 'true'
     runs-on: ubuntu-latest # trusted publishing does not support self-hosted runners
     timeout-minutes: 25
     # Least privilege: isolate npm OIDC publishing (which installs npm@11) from
@@ -643,7 +711,7 @@ jobs:
   # SHA256SUMS required by `install.sh --channel next`.
   publish-next-manifest:
     needs: [build, publish-next]
-    if: github.ref_type == 'branch' && needs.publish-next.outputs.skipped != '1'
+    if: github.event_name == 'push' && github.ref_type == 'branch' && needs.publish-next.outputs.skipped != '1'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
