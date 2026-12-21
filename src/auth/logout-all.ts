@@ -484,6 +484,7 @@ export async function logoutAll(opts: LogoutAllOptions = {}): Promise<void> {
       wipe = await deleteConfigDir(target, {
         keep: keepSignIn ? SIGN_IN_FILES : new Set(),
         keepSnapshots: unfinished,
+        keepOverlayKey: overlays.inUse.length > 0 || overlays.failed.length > 0,
       });
     } catch (error) {
       problems.push(`Could not delete ${target}: ${message(error)}`);

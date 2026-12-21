@@ -27,8 +27,12 @@ import {
  * `snapshots`) is emptied of aiand's entries, never removed whole.
  */
 
-/** withFileLock's files in `locks/`: one per profile's token refresh, and one per shared overlay in use. */
-const LOCK_FILE = /^(refresh|overlay)-.+$/;
+/** withFileLock's files in `locks/`: one per profile's token refresh. */
+const LOCK_FILE = /^refresh-.+$/;
+/** Shared Claude --settings overlay locks (and steal guards) in `locks/` (src/agents/overlays.ts). */
+const OVERLAY_LOCK_FILE = /^overlay-claude-[0-9a-f]{32}(\.steal)?$/;
+/** HMAC key that signs live holders in shared overlay markers (src/agents/overlays.ts). */
+const OVERLAY_SWEEP_KEY_FILE = "overlay-key";
 const AGENT_LOCK_FILE = /^agent-([a-z0-9][a-z0-9-]*)(\.steal)?$/;
 /** The timestamped capture dirs captureFiles makes inside a snapshot dir. */
 const SNAPSHOT_STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.\d{3}Z$/;
@@ -42,6 +46,8 @@ export type WipePlan = {
   keep: ReadonlySet<string>;
   /** Agents whose snapshot dir (copies, manifest, added-state) stays. */
   keepSnapshots: ReadonlySet<string>;
+  /** Keep `locks/overlay-key` while a live or un-swept shared overlay still needs it. */
+  keepOverlayKey?: boolean;
 };
 
 export type WipeResult = {
@@ -147,12 +153,30 @@ export async function wipeAgentLocks(
   }
 }
 
-/** Empty `locks/` of aiand's lock files; anything else in it is not ours. */
-async function wipeLocks(root: string): Promise<string[]> {
+/** Empty `locks/` of aiand's lock files; anything else (or a live overlay lock) is kept. */
+async function wipeLocks(root: string, keepOverlayKey = false): Promise<string[]> {
   const left: string[] = [];
   const dir = join(root, "locks");
   for (const name of await readdir(dir)) {
-    if (!LOCK_FILE.test(name) || !(await removeFile(join(dir, name)))) left.push(`locks/${name}`);
+    const path = join(dir, name);
+    if (name === OVERLAY_SWEEP_KEY_FILE) {
+      if (keepOverlayKey || !(await removeFile(path))) left.push(`locks/${name}`);
+      continue;
+    }
+    const overlayLock = OVERLAY_LOCK_FILE.exec(name);
+    if (overlayLock) {
+      const info = await lstat(path).catch(() => null);
+      if (
+        info === null ||
+        info.isFile() === false ||
+        (await shouldKeepAgentLock(path, overlayLock[1] === ".steal")) ||
+        !(await removeFile(path))
+      ) {
+        if (info !== null) left.push(`locks/${name}`);
+      }
+      continue;
+    }
+    if (!LOCK_FILE.test(name) || !(await removeFile(path))) left.push(`locks/${name}`);
   }
   await rmdir(dir).catch(() => {});
   return left;
@@ -180,7 +204,7 @@ export async function wipeConfigDir(real: string, plan: WipePlan): Promise<WipeR
       left.push(...result.left);
       kept.push(...result.kept);
     } else if (name === "locks") {
-      left.push(...(await wipeLocks(real)));
+      left.push(...(await wipeLocks(real, plan.keepOverlayKey)));
     } else {
       left.push(name);
     }

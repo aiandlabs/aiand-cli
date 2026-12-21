@@ -1174,6 +1174,48 @@ describe("logout --all only wipes a directory that proves it is aiand's (serial)
     assert.deepEqual(result.left, ["locks/agent-pi.steal"]);
   });
 
+  // #280
+  test("overlay lock cleanup leaves foreign overlay-* files, live locks, and requested sweep key", async () => {
+    await config.saveConfig({ profile: "default", profiles: { default: {} } });
+    const locksDir = join(cfg, "locks");
+    mkdirSync(locksDir, { recursive: true });
+    const foreign = join(locksDir, "overlay-notes.txt");
+    const liveDigest = "a".repeat(32);
+    const staleDigest = "b".repeat(32);
+    const live = join(locksDir, `overlay-claude-${liveDigest}`);
+    const stale = join(locksDir, `overlay-claude-${staleDigest}`);
+    const sweepKey = join(locksDir, "overlay-key");
+    writeFileSync(foreign, "user data\n");
+    writeFileSync(live, `${process.pid} 0123456789abcdef`);
+    writeFileSync(stale, `${DEAD_PID} fedcba9876543210`);
+    const old = new Date(Date.now() - 3_600_000);
+    utimesSync(stale, old, old);
+    writeFileSync(sweepKey, "k".repeat(32), { mode: 0o600 });
+
+    const { wipeConfigDir } = await import("../dist/auth/config-wipe.js");
+    const kept = await wipeConfigDir(cfg, {
+      keep: new Set(),
+      keepSnapshots: new Set(),
+      keepOverlayKey: true,
+    });
+    assert.equal(existsSync(foreign), true);
+    assert.equal(existsSync(live), true);
+    assert.equal(existsSync(stale), false);
+    assert.equal(existsSync(sweepKey), true);
+    assert.deepEqual(kept.left.sort(), [
+      `locks/overlay-claude-${liveDigest}`,
+      "locks/overlay-key",
+      "locks/overlay-notes.txt",
+    ]);
+
+    const cleared = await wipeConfigDir(cfg, { keep: new Set(), keepSnapshots: new Set() });
+    assert.equal(existsSync(sweepKey), false);
+    assert.deepEqual(cleared.left.sort(), [
+      `locks/overlay-claude-${liveDigest}`,
+      "locks/overlay-notes.txt",
+    ]);
+  });
+
   test("logout --all deletes proxy-discovery.json along with a proven config dir", async () => {
     await config.saveConfig({ profile: "default", profiles: { default: {} } });
     const cacheFile = join(cfg, "proxy-discovery.json");

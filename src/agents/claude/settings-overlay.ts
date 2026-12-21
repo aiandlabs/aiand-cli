@@ -1,8 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, open, rename, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import { PRIVATE_FILE_MODE, restrictToOwner } from "../../fsutil.js";
+import { join, resolve } from "node:path";
+import { configDir, PRIVATE_FILE_MODE, restrictToOwner } from "../../fsutil.js";
 import { joinSharedOverlay, makeOverlayDir } from "../overlays.js";
 
 const SETTINGS_FILE = "settings.json";
@@ -45,6 +45,9 @@ async function replaceSettings(file: string, text: string): Promise<void> {
   const next = `${file}.${randomBytes(6).toString("hex")}`;
   await writeFile(next, text, { mode: PRIVATE_FILE_MODE, flag: "wx" });
   try {
+    if (!(await restrictToOwner(next, { dir: false }))) {
+      throw new Error(`Could not restrict ${next} to the current user.`);
+    }
     await rename(next, file);
   } catch (error) {
     await rm(next, { force: true });
@@ -66,14 +69,23 @@ export async function settingsOverlay(
   settingsText: (settingsPath: string) => string,
 ): Promise<{ file: string; leave: () => Promise<void> }> {
   const template = settingsText(`<${SETTINGS_FILE}>`);
+  // Scope the shared overlay name and holder secret to this config dir as well
+  // as the settings: without sandbox denyRead (Windows, or Linux without bwrap),
+  // two config dirs with the same settings would otherwise share one temp dir
+  // while locking different files and signing with different sweep keys.
+  const scope = resolve(configDir());
   const digest = createHash("sha256")
     .update("aiand claude --settings\0")
+    .update(scope)
+    .update("\0")
     .update(template)
     .digest("hex")
     .slice(0, 32);
   // Signs this launch's holder entry: only a launch with the same settings (key and all) has it.
   const secret = createHash("sha256")
     .update("aiand claude --settings holder\0")
+    .update(scope)
+    .update("\0")
     .update(template)
     .digest();
   const shared = await joinSharedOverlay(`claude-${digest}`, secret, async (dir) => {

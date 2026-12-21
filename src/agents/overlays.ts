@@ -128,7 +128,11 @@ async function readSweepKey(): Promise<Buffer | null> {
   const uid = process.getuid?.();
   try {
     const info = await lstat(path);
-    if (!info.isFile() || (uid !== undefined && (info.uid !== uid || (info.mode & 0o077) !== 0))) {
+    if (
+      !info.isFile() ||
+      info.nlink !== 1 ||
+      (uid !== undefined && (info.uid !== uid || (info.mode & 0o077) !== 0))
+    ) {
       return null;
     }
     const raw = await readFile(path);
@@ -143,6 +147,8 @@ async function ensureSweepKey(): Promise<Buffer> {
   if (existing) return existing;
   const locksDir = join(configDir(), "locks");
   await mkdir(locksDir, { recursive: true, mode: PRIVATE_DIR_MODE });
+  const locksInfo = await lstat(locksDir);
+  if (!locksInfo.isDirectory()) throw new Error(`${locksDir} is not a real directory`);
   const path = sweepKeyPath();
   const fresh = randomBytes(SWEEP_KEY_BYTES);
   try {

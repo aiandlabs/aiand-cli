@@ -134,6 +134,29 @@ describe("claude --settings overlay on resume", () => {
     }
   });
 
+  // #280
+  test("different config dirs do not collide on a shared overlay even without sandbox tools", async () => {
+    const emptyBin = mkdtempSync(join(process.env.AIAND_HOME, "no-sandbox-"));
+    const otherCfg = mkdtempSync(join(process.env.AIAND_HOME, "other-cfg-"));
+    try {
+      const first = await withEnv({ PATH: emptyBin }, () => launch());
+      const second = await withEnv({ PATH: emptyBin, AIAND_CONFIG_DIR: otherCfg }, () => launch());
+      try {
+        assert.notEqual(
+          dirname(second.args[1]),
+          dirname(first.args[1]),
+          "each config dir gets its own overlay path, lock, and sweep key",
+        );
+      } finally {
+        await withEnv({ PATH: emptyBin }, () => first.cleanup());
+        await withEnv({ PATH: emptyBin, AIAND_CONFIG_DIR: otherCfg }, () => second.cleanup());
+      }
+    } finally {
+      rmSync(emptyBin, { recursive: true, force: true });
+      rmSync(otherCfg, { recursive: true, force: true });
+    }
+  });
+
   test("a path that is not provably ours is never used: a private overlay instead", {
     skip: !POSIX,
   }, async () => {
