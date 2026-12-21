@@ -117,10 +117,32 @@ const KEY_VALUE = new RegExp(
 );
 const OWN_VALUE = /^("(?:[^"\\]|\\.)*"|\[(?:"(?:[^"\\]|\\.)*"|[^\]"])*\]|true|false)\s*(?:#.*)?$/;
 
+export function originalHeader(section: TomlSection): string {
+  const rawFirst = section.text.split("\n", 1)[0]!;
+  const eol = rawFirst.endsWith("\r") ? "\r\n" : "\n";
+  const firstLine = rawFirst.replace(/\r$/, "");
+  // Keep an intact single-table header (for example quoted keys or a trailing
+  // comment); fall back to canonical `[name]` for array-of-tables (`[[...]]`)
+  // or malformed headers.
+  if (
+    !/^\s*\[[^[]/.test(firstLine) ||
+    !/\](?:\s*#.*)?\s*$/.test(firstLine) ||
+    /\]\](?:\s*#.*)?\s*$/.test(firstLine)
+  ) {
+    return `[${section.name}]${eol}`;
+  }
+  return `${firstLine}${eol}`;
+}
+
 export function readKeys(sections: TomlSection[]): Record<string, Record<string, unknown>> {
-  const keys: Record<string, Record<string, unknown>> = {};
+  const keys: Record<string, Record<string, unknown>> = Object.create(null) as Record<
+    string,
+    Record<string, unknown>
+  >;
   for (const section of sections) {
-    const table: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
+    const table: Record<string, unknown> = Object.hasOwn(keys, section.name)
+      ? keys[section.name]!
+      : (Object.create(null) as Record<string, unknown>);
     for (const line of logicalLines(section.text)) {
       const pair = KEY_VALUE.exec(line);
       if (!pair) continue;
@@ -142,7 +164,7 @@ export function readKeys(sections: TomlSection[]): Record<string, Record<string,
       }
       target[parts.at(-1)!] = value;
     }
-    keys[section.name] = { ...keys[section.name], ...table };
+    keys[section.name] = table;
   }
   return keys;
 }

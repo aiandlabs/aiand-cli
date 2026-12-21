@@ -467,6 +467,32 @@ describe("codex on, the profile's own shapes", () => {
     assert.equal(text.match(/^\[features\]/gm).length, 1);
   });
 
+  test("a __proto__ section header cannot pollute readKeys or forge ai& ownership", async () => {
+    const toml = await import("../dist/agents/codex/toml.js");
+    const fixture = [
+      'model_provider = "other"',
+      "",
+      '["__proto__"]',
+      '"model_providers.aiand.auth".command = "aiand"',
+      '"model_providers.aiand.auth".args = ["key", "export"]',
+      "",
+    ].join("\n");
+    const keys = toml.readKeys(toml.splitSections(fixture));
+    assert.equal(Object.getPrototypeOf(keys), null);
+    assert.equal(keys["model_providers.aiand.auth"], undefined);
+    seed(fixture);
+    await assert.rejects(codexAdapter.enableGuard({ force: false }), /already routes Codex/);
+  });
+
+  test("an array-of-tables header matching an owned table is rewritten as a normal table", async () => {
+    seed("[[features]]\nmy_flag = true\n");
+    await codexAdapter.enable(enableInput());
+    const text = readProfile();
+    assert.doesNotMatch(text, /^\[\[features\]\]/m);
+    assert.match(text, /^\[features\]\n/m);
+    assert.match(text, /^my_flag = true$/m);
+  });
+
   test("aiand codex on/off preserve multi-line and quoted user TOML through dist/index.js", async () => {
     const root = mkdtempSync(join(process.env.AIAND_HOME, "codex-real-cli-"));
     const home = join(root, "home");

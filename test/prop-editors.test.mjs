@@ -765,9 +765,9 @@ function makeCodexCase(random, iteration) {
     });
   }
 
-  const expected = {};
+  const expected = Object.create(null);
   for (const pair of pairs) {
-    expected[pair.table] ??= {};
+    expected[pair.table] ??= Object.create(null);
     referenceSet(expected[pair.table], pair.path, pair.value);
   }
   const blocks = [root.join(""), ...sections.map((section) => section.lines.join(""))];

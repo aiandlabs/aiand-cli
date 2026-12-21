@@ -40,6 +40,7 @@ import type {
 import { CODEX_ALL_FEATURE_KEYS, codexFeatures } from "./features.js";
 import {
   logicalLines,
+  originalHeader,
   readKeys,
   renderInline,
   renderTable,
@@ -233,11 +234,6 @@ function theirLines(section: TomlSection, keep: (line: string) => boolean = () =
     .filter((line) => line !== HEADER && (ownedKey(section.name, line) === null || keep(line)))
     .join("")
     .replace(/\s+$/, "");
-}
-
-function originalHeader(section: TomlSection): string {
-  const header = logicalLines(section.text)[0]!;
-  return header.endsWith("\n") ? header : `${header}\n`;
 }
 
 function ownedText(sections: TomlSection[]): string {
