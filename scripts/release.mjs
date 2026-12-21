@@ -35,6 +35,7 @@ import {
 } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { sbomNames } from "./sbom.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const CHANGELOG = join(ROOT, "CHANGELOG.md");
@@ -172,6 +173,7 @@ export function prebuiltReleaseManifest(directory, version, { requirePrebuilts =
     `aiand-${version}-darwin.pkg`,
     `aiand-policy-templates-${version}.zip`,
     `aiand-winget-${version}.zip`,
+    ...Object.values(sbomNames(version)),
   ];
   const allowed = new Set([...coreInputs, ...prebuiltNames, ...packageNames, "SHA256SUMS"]);
   const root = resolve(directory);
