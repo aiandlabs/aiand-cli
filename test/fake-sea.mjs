@@ -26,7 +26,7 @@ if (process.env.AIAND_TEST_SEA_EXEC !== undefined) {
       fileURLToPath(new URL("../package.json", import.meta.url)),
       "utf8",
     );
-    const piGuard = readFileSync(
+    const piGuard = fs.readFileSync(
       fileURLToPath(new URL("../dist/agents/pi/guard.js", import.meta.url)),
       "utf8",
     );

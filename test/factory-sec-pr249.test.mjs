@@ -369,3 +369,85 @@ test("dotfilesRepoFor keeps its async Promise contract", async () => {
   assert.ok(pending instanceof Promise);
   assert.equal(await pending, null);
 });
+
+test("dotfilesRepoFor and dotfilesRepoForSync detect core.worktree past 1 MiB of padding", {
+  skip: !POSIX,
+}, async () => {
+  const baseTmp = process.env.AIAND_TEST_TMPDIR || tmpdir();
+  const home = mkdtempSync(join(baseTmp, "home-large-cfg-"));
+  const savedHome = process.env.AIAND_HOME;
+  try {
+    process.env.AIAND_HOME = home;
+    const gitDir = join(home, ".dotfiles");
+    mkdirSync(join(gitDir, "objects"), { recursive: true });
+    mkdirSync(join(gitDir, "refs"), { recursive: true });
+    writeFileSync(join(gitDir, "HEAD"), "ref: refs/heads/main\n");
+    const padding = `# ${"a".repeat(200)}\n`.repeat(6000); // > 1.2 MiB
+    writeFileSync(join(gitDir, "config"), `${padding}[core]\n\tworktree = ~\n`);
+    chmodSync(home, 0o755);
+    const execPath = seaBinaryIn(join(home, "bin"));
+    assert.equal(await dotfilesRepoFor(execPath), gitDir);
+    assert.equal(seaLauncher(execPath), null);
+  } finally {
+    if (savedHome === undefined) delete process.env.AIAND_HOME;
+    else process.env.AIAND_HOME = savedHome;
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("pi guard refuses a git work tree even when pi-guard.mjs is a symlink pointing outside", {
+  skip: !POSIX,
+}, async () => {
+  const baseTmp = process.env.AIAND_TEST_TMPDIR || tmpdir();
+  const repo = mkdtempSync(join(baseTmp, "pi-git-symlink-"));
+  const outside = mkdtempSync(join(baseTmp, "pi-outside-"));
+  try {
+    chmodSync(repo, 0o700);
+    mkdirSync(join(repo, ".git"));
+    const cfg = join(repo, "cfg");
+    mkdirSync(cfg, { mode: 0o700 });
+    chmodSync(cfg, 0o700);
+    const outsideTarget = join(outside, "decoy.mjs");
+    writeFileSync(outsideTarget, "// decoy\n");
+    symlinkSync(outsideTarget, join(cfg, "pi-guard.mjs"));
+    const guardPath = await ensurePiKeyExportGuardPath({
+      sea: true,
+      configDir: cfg,
+      readAsset: () => "export default () => {};\n",
+      shippedGuardPath: null,
+    });
+    assert.equal(guardPath, null);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test("Windows MSIX SEA launcher rejects non-aiand packages, ADS, and trailing-space traversal", () => {
+  const otherPkg = "C:\\Program Files\\WindowsApps\\OtherVendor.App_1.0.0.0_x64__xyz\\other.exe";
+  assert.equal(
+    resolveAuthLauncher("win32", () => null, {
+      execPath: otherPkg,
+      entry: "",
+      sea: true,
+      knownLocalAppData: "C:\\Users\\me\\AppData\\Local",
+    })?.command,
+    otherPkg,
+  );
+
+  const msixExe = "C:\\Program Files\\WindowsApps\\aiand.cli_1.0.0.0_x64__abc123\\aiand.exe";
+  for (const badRoot of [
+    "C:\\Users\\me\\AppData\\Local:ads",
+    "C:\\Users\\me\\.. \\evil",
+    "C:\\Users\\me\\AppData\\Local|evil",
+    "C:\\Users\\me\\AppData\\Local.",
+  ]) {
+    const res = resolveAuthLauncher("win32", () => null, {
+      execPath: msixExe,
+      entry: "",
+      sea: true,
+      knownLocalAppData: badRoot,
+    });
+    assert.equal(res?.command, msixExe, `should reject knownLocalAppData=${badRoot}`);
+  }
+});

@@ -1,6 +1,17 @@
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { readdir, readFile, realpath, stat } from "node:fs/promises";
+import {
+  closeSync,
+  existsSync,
+  constants as fsConstants,
+  fstatSync,
+  openSync,
+  readdirSync,
+  readSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
+import { open, readdir, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 
 import { agentHome, pathIsInside } from "../fsutil.js";
 
@@ -15,7 +26,15 @@ import { agentHome, pathIsInside } from "../fsutil.js";
  * (`dotfilesRepoForSync`, for the Codex launcher check) variants are provided.
  */
 
-const MAX_GIT_CONFIG_BYTES = 1024 * 1024;
+const CONFIG_CHUNK_BYTES = 64 * 1024;
+const MAX_CONFIG_LINE_CHARS = 64 * 1024;
+const MAX_CONFIG_SCAN_BYTES = 16 * 1024 * 1024;
+const CONFIG_READ_FLAGS = fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0);
+
+type ConfigWorktreeResult =
+  | { kind: "found"; value: string }
+  | { kind: "none" }
+  | { kind: "oversized" };
 
 /** A git directory, by what git itself needs to see: HEAD, objects/ and refs/. */
 async function isGitDir(dir: string): Promise<boolean> {
@@ -39,26 +58,133 @@ function isGitDirSync(dir: string): boolean {
   return isDir(join(dir, "objects")) && isDir(join(dir, "refs"));
 }
 
-/** `core.worktree` from a git config file's text, unquoted; undefined when unset. */
-function coreWorktree(config: string): string | undefined {
+/** Incremental parser for `core.worktree` across arbitrary-size git config files. */
+function createCoreWorktreeScanner() {
   let inCore = false;
   let found: string | undefined;
-  for (const line of config.split(/\r?\n/)) {
+  let pending = "";
+  let discardLine = false;
+  const decoder = new StringDecoder("utf8");
+
+  const processLine = (rawLine: string): void => {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
     const section = /^\s*\[([^\]]*)\]/.exec(line);
     if (section) {
       inCore = section[1]?.trim().toLowerCase() === "core";
-      continue;
+      return;
     }
-    if (!inCore) continue;
+    if (!inCore) return;
     const value = /^\s*worktree\s*=\s*(.*?)\s*$/i.exec(line)?.[1];
     if (value !== undefined) found = value.replace(/^"(.*)"$/, "$1");
-  }
-  return found;
+  };
+
+  const feedText = (text: string): void => {
+    let start = 0;
+    for (;;) {
+      const nl = text.indexOf("\n", start);
+      if (nl === -1) break;
+      if (!discardLine) {
+        const segment = text.slice(start, nl);
+        if (pending.length + segment.length <= MAX_CONFIG_LINE_CHARS) {
+          processLine(pending + segment);
+        }
+      }
+      pending = "";
+      discardLine = false;
+      start = nl + 1;
+    }
+    if (!discardLine) {
+      const tail = text.slice(start);
+      if (pending.length + tail.length > MAX_CONFIG_LINE_CHARS) {
+        pending = "";
+        discardLine = true;
+      } else {
+        pending += tail;
+      }
+    }
+  };
+
+  return {
+    push(chunk: Buffer): void {
+      feedText(decoder.write(chunk));
+    },
+    finish(): string | undefined {
+      const rest = decoder.end();
+      if (rest) feedText(rest);
+      if (!discardLine && pending.length > 0) processLine(pending);
+      return found;
+    },
+  };
 }
 
-function declaredWorktreePath(gitDir: string, config: string): string | null {
-  const declared = coreWorktree(config);
-  if (declared !== undefined) {
+/**
+ * Scan a git config through a single non-blocking open + fstat check so FIFOs
+ * never hang, TOCTOU swaps cannot redirect the read, and configs over 1 MiB
+ * are still parsed in bounded memory. If a regular config exceeds the scan cap,
+ * fail closed so an oversized padding attack cannot hide `core.worktree`.
+ */
+async function readCoreWorktree(gitDir: string): Promise<ConfigWorktreeResult> {
+  const configPath = join(gitDir, "config");
+  const handle = await open(configPath, CONFIG_READ_FLAGS).catch(() => null);
+  if (handle === null) return { kind: "none" };
+  try {
+    const info = await handle.stat().catch(() => null);
+    if (!info?.isFile()) return { kind: "none" };
+    const scanner = createCoreWorktreeScanner();
+    const buffer = Buffer.allocUnsafe(CONFIG_CHUNK_BYTES);
+    let total = 0;
+    for (;;) {
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > MAX_CONFIG_SCAN_BYTES) return { kind: "oversized" };
+      scanner.push(buffer.subarray(0, bytesRead));
+    }
+    const found = scanner.finish();
+    return found === undefined ? { kind: "none" } : { kind: "found", value: found };
+  } catch {
+    return { kind: "none" };
+  } finally {
+    await handle.close().catch(() => {});
+  }
+}
+
+function readCoreWorktreeSync(gitDir: string): ConfigWorktreeResult {
+  const configPath = join(gitDir, "config");
+  let fd: number;
+  try {
+    fd = openSync(configPath, CONFIG_READ_FLAGS);
+  } catch {
+    return { kind: "none" };
+  }
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile()) return { kind: "none" };
+    const scanner = createCoreWorktreeScanner();
+    const buffer = Buffer.allocUnsafe(CONFIG_CHUNK_BYTES);
+    let total = 0;
+    for (;;) {
+      const bytesRead = readSync(fd, buffer, 0, buffer.length, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > MAX_CONFIG_SCAN_BYTES) return { kind: "oversized" };
+      scanner.push(buffer.subarray(0, bytesRead));
+    }
+    const found = scanner.finish();
+    return found === undefined ? { kind: "none" } : { kind: "found", value: found };
+  } catch {
+    return { kind: "none" };
+  } finally {
+    try {
+      closeSync(fd);
+    } catch {}
+  }
+}
+
+function declaredWorktreePath(gitDir: string, scanned: ConfigWorktreeResult): string | null {
+  if (scanned.kind === "oversized") return agentHome();
+  if (scanned.kind === "found") {
+    const declared = scanned.value;
     const expanded =
       declared === "~"
         ? agentHome()
@@ -73,38 +199,22 @@ function declaredWorktreePath(gitDir: string, config: string): string | null {
   return null;
 }
 
-async function resolveWorktree(gitDir: string, config: string): Promise<string | null> {
-  const tree = declaredWorktreePath(gitDir, config);
+async function resolveWorktree(
+  gitDir: string,
+  scanned: ConfigWorktreeResult,
+): Promise<string | null> {
+  const tree = declaredWorktreePath(gitDir, scanned);
   if (tree === null) return null;
   return realpath(tree).catch(() => resolve(tree));
 }
 
-function resolveWorktreeSync(gitDir: string, config: string): string | null {
-  const tree = declaredWorktreePath(gitDir, config);
+function resolveWorktreeSync(gitDir: string, scanned: ConfigWorktreeResult): string | null {
+  const tree = declaredWorktreePath(gitDir, scanned);
   if (tree === null) return null;
   try {
     return realpathSync(tree);
   } catch {
     return resolve(tree);
-  }
-}
-
-/** Read a git config only when it is a regular file within MAX_GIT_CONFIG_BYTES. */
-async function readGitConfig(gitDir: string): Promise<string> {
-  const configPath = join(gitDir, "config");
-  const info = await stat(configPath).catch(() => null);
-  if (!info?.isFile() || info.size > MAX_GIT_CONFIG_BYTES) return "";
-  return readFile(configPath, "utf8").catch(() => "");
-}
-
-function readGitConfigSync(gitDir: string): string {
-  const configPath = join(gitDir, "config");
-  try {
-    const info = statSync(configPath);
-    if (!info.isFile() || info.size > MAX_GIT_CONFIG_BYTES) return "";
-    return readFileSync(configPath, "utf8");
-  } catch {
-    return "";
   }
 }
 
@@ -183,8 +293,8 @@ export async function dotfilesRepoFor(real: string): Promise<string | null> {
   const candidates = [...inHome.map((name) => join(home, name)), ...(await managerRepos(home))];
   for (const gitDir of candidates) {
     if (!(await isGitDir(gitDir))) continue;
-    const config = await readGitConfig(gitDir);
-    const tree = await resolveWorktree(gitDir, config);
+    const scanned = await readCoreWorktree(gitDir);
+    const tree = await resolveWorktree(gitDir, scanned);
     if (tree !== null && pathIsInside(tree, real)) return gitDir;
   }
   return null;
@@ -199,8 +309,8 @@ export function dotfilesRepoForSync(real: string): string | null {
   ];
   for (const gitDir of candidates) {
     if (!isGitDirSync(gitDir)) continue;
-    const config = readGitConfigSync(gitDir);
-    const tree = resolveWorktreeSync(gitDir, config);
+    const scanned = readCoreWorktreeSync(gitDir);
+    const tree = resolveWorktreeSync(gitDir, scanned);
     if (tree !== null && pathIsInside(tree, real)) return gitDir;
   }
   return null;

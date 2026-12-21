@@ -51,7 +51,10 @@ async function sharedDirectoryReason(dir: string): Promise<string | null> {
         if (writable) return `${current} is writable by other users`;
         if (uid !== undefined && info.uid !== uid) return `${current} belongs to another user`;
         first = false;
-      } else if (writable && (info.mode & STICKY) === 0) {
+      } else if (
+        writable &&
+        ((info.mode & STICKY) === 0 || ((info.mode & 0o002) !== 0 && info.uid !== 0))
+      ) {
         return `${current} is writable by other users`;
       }
     }
@@ -132,7 +135,10 @@ export async function resolvePiKeyExportGuard(
   if (shared !== null) return fallback(shared);
 
   const target = join(baseDir, PI_GUARD_CONFIG_FILE);
-  if ((await gitWorkTreeFor(target)) !== null) {
+  // Check the directory itself, not `target`: a pre-existing symlink at
+  // `target` pointing outside a git work tree would otherwise fool
+  // `gitWorkTreeFor(target)` before `unlink(target)` replaces it inside the repo.
+  if ((await gitWorkTreeFor(baseDir, { directory: true })) !== null) {
     return fallback(`${baseDir} is inside a git work tree`);
   }
 
@@ -160,8 +166,11 @@ export async function resolvePiKeyExportGuard(
     await unlink(target);
   } else if (existing?.isFile()) {
     const current = await readFile(target, "utf8").catch(() => null);
+    const uid = process.getuid?.();
     const modeOk = process.platform === "win32" || (existing.mode & 0o777) === PRIVATE_FILE_MODE;
-    if (current === assetText && modeOk) {
+    const ownerOk = process.platform === "win32" || uid === undefined || existing.uid === uid;
+    const unshared = existing.nlink === 1;
+    if (current === assetText && modeOk && ownerOk && unshared) {
       await restrictToOwner(target, { dir: false });
       return { path: target };
     }

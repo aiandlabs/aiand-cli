@@ -31,24 +31,39 @@ function defaultAiandEntry(): string {
 }
 
 const WINDOWS_ABS_PATH = /^[a-z]:[\\/]/i;
-const WINDOWS_CONTROL_OR_QUOTE = /[\0-\x1f\x7f"]/;
-const WINDOWS_APPS_PACKAGE_DIR = /^[a-z]:\/program files(?: \(x86\))?\/windowsapps\//i;
+const WINDOWS_INVALID_PATH_CHARS = /[\0-\x1f\x7f"<>|?*]/;
+const WINDOWS_APPS_PACKAGE_EXE =
+  /^[a-z]:\/program files(?: \(x86\))?\/windowsapps\/aiand\.cli_[^/]+\/aiand\.exe$/i;
+
+function hasUnsafeWindowsSegments(value: string): boolean {
+  // Colons are only valid as the drive separator at index 1 (reject NTFS ADS).
+  if (value.slice(2).includes(":")) return true;
+  const tail = value.slice(3).replace(/[\\/]+$/, "");
+  if (tail === "") return true;
+  for (const segment of tail.split(/[\\/]/)) {
+    if (segment === "" || segment === "." || segment === "..") return true;
+    // Windows strips trailing dots and spaces, turning ".. " into "..".
+    if (/[. ]$/.test(segment)) return true;
+  }
+  return false;
+}
 
 function isSafeWindowsRoot(value: string): string | null {
   const trimmed = value.trim();
-  if (!WINDOWS_ABS_PATH.test(trimmed) || WINDOWS_CONTROL_OR_QUOTE.test(trimmed)) return null;
-  if (trimmed.split(/[\\/]/).includes("..")) return null;
+  if (!WINDOWS_ABS_PATH.test(trimmed) || WINDOWS_INVALID_PATH_CHARS.test(trimmed)) return null;
+  if (hasUnsafeWindowsSegments(trimmed)) return null;
   const resolved = win32.resolve(trimmed);
   // Refuse a bare drive root like `C:\`.
   if (/^[a-z]:\\?$/i.test(resolved)) return null;
   return resolved;
 }
 
-/** True when `execPath` sits inside a versioned MSIX WindowsApps package directory. */
+/** True when `execPath` sits inside our versioned MSIX WindowsApps package directory. */
 function isWindowsAppsPackagePath(execPath: string): boolean {
-  if (!WINDOWS_ABS_PATH.test(execPath) || WINDOWS_CONTROL_OR_QUOTE.test(execPath)) return false;
+  if (!WINDOWS_ABS_PATH.test(execPath) || WINDOWS_INVALID_PATH_CHARS.test(execPath)) return false;
+  if (hasUnsafeWindowsSegments(execPath)) return false;
   const resolved = win32.resolve(execPath).replaceAll("\\", "/");
-  return WINDOWS_APPS_PACKAGE_DIR.test(resolved);
+  return WINDOWS_APPS_PACKAGE_EXE.test(resolved);
 }
 
 /**
