@@ -1323,6 +1323,96 @@ describe("hermes adapter: persistent on/off", () => {
     assert.equal(JSON.parse(run.stdout).state, "off");
   });
 
+  test("aiand hermes on/off preserve comments and anchors through dist/index.js", async () => {
+    const dir = mkdtempSync(join(env.dir, "hermes-cli-yaml-"));
+    const hostHome = join(dir, "home");
+    const aiandHome = join(dir, "aiand-home");
+    const configDir = join(dir, "config");
+    const hermesHome = join(dir, "hermes-home");
+    const bin = join(dir, "bin");
+    for (const path of [hostHome, aiandHome, configDir, hermesHome, bin]) {
+      mkdirSync(path, { recursive: true });
+    }
+    const selectedModel = "zai-org/glm-5.3";
+    const original = [
+      "# user preamble: providers.aiand is mentioned only in this comment",
+      "providers:  # keep the provider mapping",
+      "  openrouter: &user_provider  # keep this anchor",
+      "    name: openrouter",
+      `    base_url: "${CLOSED_URL}/user/v1#literal"  # quoted hash`,
+      "    metadata: |",
+      "      providers:",
+      "        aiand: block scalar text, not an owned block",
+      "      model: section-looking scalar text",
+      "    nested:",
+      '      aiand: "nested user data # not managed_by: aiand"',
+      "  mirror: *user_provider  # keep this alias",
+      "model:",
+      '  note: "providers: { aiand: quoted scalar } # still data"',
+      `  base_url: "${CLOSED_URL}/original/v1"  # original endpoint`,
+      '  default: "user-model"  # original model',
+      '  provider: "auto"  # original provider',
+      "preferences: &preferences",
+      '  theme: "dark # model: aiand:"',
+      "preferences_copy: *preferences",
+      "# final user comment",
+      "",
+    ].join("\r\n");
+    const config = join(hermesHome, "config.yaml");
+    const hermesEnv = join(hermesHome, ".env");
+    const originalEnv = "USER_KEY=keep\n# isolated env comment\n";
+    writeFileSync(config, original);
+    writeFileSync(hermesEnv, originalEnv);
+    plantStub(bin, "hermes");
+    seedCatalogCache(configDir, {
+      baseUrl: CLOSED_URL,
+      models: [catalogModel(selectedModel)],
+    });
+    const childEnv = cliEnv({
+      HOME: hostHome,
+      USERPROFILE: hostHome,
+      AIAND_HOME: aiandHome,
+      AIAND_CONFIG_DIR: configDir,
+      AIAND_API_KEY: FAKE_API_KEY,
+      AIAND_AUTH_URL: CLOSED_URL,
+      AIAND_BASE_URL: CLOSED_URL,
+      AIAND_ALLOW_KEY_TO: CLOSED_URL,
+      AIAND_KEY_STORAGE: "plaintext",
+      AIAND_PROFILE: undefined,
+      HERMES_HOME: hermesHome,
+      PATH: hermeticPath(bin, dirname(process.execPath), "/usr/bin"),
+    });
+    const command = async (args) => {
+      const run = await runCli(args, { env: childEnv });
+      assert.equal(run.code, 0, `${args.join(" ")}: ${run.stderr}`);
+      return run;
+    };
+
+    try {
+      await command(["hermes", "on"]);
+      const routed = readFileSync(config, "utf8");
+      assert.ok(routed.includes("  openrouter: &user_provider  # keep this anchor\r\n"));
+      assert.ok(routed.includes("  mirror: *user_provider  # keep this alias\r\n"));
+      assert.ok(routed.includes('      aiand: "nested user data # not managed_by: aiand"\r\n'));
+      assert.ok(!routed.includes(`  base_url: "${CLOSED_URL}/original/v1"`));
+      assert.equal(hermesRouting.modelBaseUrlSpot(routed), undefined);
+      assert.equal(hermesRouting.readProviderField(routed, "base_url"), `${CLOSED_URL}/v1`);
+      assert.equal(hermesRouting.hasHermesMarker(routed), true);
+
+      let status = JSON.parse((await command(["hermes", "status", "--json"])).stdout);
+      assert.equal(status.state, "on");
+      assert.equal(status.model, selectedModel);
+      await command(["hermes", "off"]);
+      status = JSON.parse((await command(["hermes", "status", "--json"])).stdout);
+      assert.equal(status.state, "off");
+      assert.equal(status.model, null);
+      assert.equal(readFileSync(config, "utf8"), original, "final YAML is byte-identical");
+      assert.equal(readFileSync(hermesEnv, "utf8"), originalEnv, "user env is byte-identical too");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   // The on→off round trip must hand back the exact bytes for every shape a
   // real stock file uses: the restored line goes back to the spot it left,
   // not the end of the section, so the file is byte-identical afterwards.
@@ -1478,6 +1568,42 @@ describe("hermes adapter: persistent on/off", () => {
     );
     assert.ok(after.includes("theme: dark") && after.includes("other:\n  key: 1"), "rest intact");
     assert.deepEqual(await hermes.hermesAdapter.probe(), { active: false, model: null });
+  });
+
+  test("already-aiand provider with an unservable default preserves field order", async () => {
+    plantPersistentHome({
+      config:
+        'model:\n  provider: aiand\n  default: "user-model"\n' +
+        `  base_url: "${CLOSED_URL}/original/v1"\nother:\n  key: 1\n`,
+    });
+    await hermes.hermesAdapter.enable(enableInput());
+    await hermes.hermesAdapter.enable(enableInput({ pinModel: true }));
+    const result = await hermes.hermesAdapter.disable();
+    assert.equal(result.stripped, true);
+    assert.equal(
+      readFileSync(configPath(), "utf8"),
+      'model:\n  default: "user-model"\n' +
+        `  base_url: "${CLOSED_URL}/original/v1"\nother:\n  key: 1\n`,
+      "off keeps default/base_url order while removing the routed provider",
+    );
+  });
+
+  test("off keeps legacy record field restoration semantics", async () => {
+    const seed =
+      "model:\n" +
+      `  base_url: "${CLOSED_URL}/original/v1"\n` +
+      '  default: "user-model"\nother:\n  key: 1\n';
+    plantPersistentHome({ config: seed });
+    await hermes.hermesAdapter.enable(enableInput());
+    const recordPath = join(cfg, "snapshots", "hermes", "added.json");
+    const record = JSON.parse(readFileSync(recordPath, "utf8"));
+    delete record.providerWasAlreadyAiand;
+    delete record.previousProviderAt;
+    writeFileSync(recordPath, JSON.stringify(record));
+
+    const result = await hermes.hermesAdapter.disable();
+    assert.equal(result.stripped, true);
+    assert.equal(readFileSync(configPath(), "utf8"), seed, "legacy off restores base_url first");
   });
 });
 

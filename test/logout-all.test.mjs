@@ -2,9 +2,12 @@
 // src/auth modules (dist build) against the loopback stub in ./auth-stub.mjs,
 // plus the built CLI for the argument and confirmation contract.
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -227,6 +230,7 @@ describe("logout --all (serial)", { concurrency: 1 }, () => {
       "finalize.json",
       "model-catalog.json",
       "opencode-api.json",
+      "opencode-version.json",
       "system-ca.pem",
       "pi-guard.mjs",
     ]) {
@@ -1078,6 +1082,204 @@ describe("logout --all only wipes a directory that proves it is aiand's (serial)
     assert.equal(existsSync(old), false);
   });
 
+  test("live shared overlay preserves locks/overlay-key across logout --all until the session ends", async () => {
+    await seedMachine();
+    const child = spawn(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        [
+          'import { claudeAdapter } from "./dist/agents/claude/adapter.js";',
+          `const s = await claudeAdapter.sessionLaunch({ apiKey: "sk-live-shared", model: "meta/muse-spark-open", catalog: [${JSON.stringify(catalogModel("meta/muse-spark-open"))}] });`,
+          "console.log(JSON.stringify({ file: s.args[1] }));",
+          'process.stdin.once("data", async () => { await s.cleanup(); process.exit(0); });',
+        ].join("\n"),
+      ],
+      { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, AIAND_CONFIG_DIR: cfg } },
+    );
+    let overlayDir;
+    try {
+      const line = await new Promise((resolve, reject) => {
+        let out = "";
+        let err = "";
+        child.stdout.on("data", (chunk) => {
+          out += chunk.toString();
+          const nl = out.indexOf("\n");
+          if (nl !== -1) resolve(out.slice(0, nl));
+        });
+        child.stderr.on("data", (chunk) => {
+          err += chunk.toString();
+        });
+        child.once("exit", (code) => reject(new Error(`child exited early (${code}): ${err}`)));
+      });
+      const file = JSON.parse(line).file;
+      overlayDir = dirname(file);
+      assert.equal(existsSync(join(cfg, "locks", "overlay-key")), true);
+
+      const first = JSON.parse(cliStdout(await runAll({ json: true })));
+      assert.equal(first.complete, false);
+      assert.ok(first.overlays.in_use.includes(overlayDir), JSON.stringify(first));
+      assert.deepEqual(first.config_dir.kept, ["locks/overlay-key"]);
+      assert.deepEqual(first.config_dir.left, []);
+      assert.equal(existsSync(join(cfg, "locks", "overlay-key")), true);
+      assert.equal(
+        existsSync(join(cfg, ".aiand-config")),
+        true,
+        "marker stays with kept overlay-key",
+      );
+
+      // Subsequent sweep still verifies the live overlay and keeps it intact.
+      const midSweep = await sweepOverlays();
+      assert.ok(midSweep.inUse.includes(overlayDir), JSON.stringify(midSweep));
+      assert.equal(existsSync(file), true, "live session settings.json survived");
+
+      await new Promise((resolve) => {
+        child.once("exit", resolve);
+        child.stdin.write("quit\n");
+      });
+      assert.equal(existsSync(overlayDir), false);
+
+      const second = JSON.parse(cliStdout(await runAll({ json: true })));
+      assert.equal(second.complete, true, JSON.stringify(second));
+      assert.equal(second.config_dir.removed, true);
+      assert.equal(existsSync(cfg), false);
+    } finally {
+      if (child.exitCode === null) child.kill();
+      if (overlayDir) rmSync(overlayDir, { recursive: true, force: true });
+    }
+  });
+
+  test("foreign overlay-* entries and symlinks in locks/ survive wipeConfigDir", async () => {
+    await config.saveConfig({ profile: "default", profiles: { default: {} } });
+    const locks = join(cfg, "locks");
+    mkdirSync(locks, { recursive: true });
+    const expiredAt = new Date(Date.now() - 60_000);
+    const hex = "0123456789abcdef0123456789abcdef";
+    writeFileSync(join(locks, "overlay-notes"), "keep\n");
+    writeFileSync(join(locks, "overlay-userdata"), `${DEAD_PID} 0123456789abcdef`);
+    utimesSync(join(locks, "overlay-userdata"), expiredAt, expiredAt);
+    writeFileSync(join(locks, "overlay-MY_FILE"), "keep\n");
+    writeFileSync(join(locks, "overlay-key"), "keep\n", { mode: 0o600 });
+    const linkTarget = join(dir, "overlay-link-target");
+    writeFileSync(linkTarget, `${DEAD_PID} 0123456789abcdef`);
+    utimesSync(linkTarget, expiredAt, expiredAt);
+    const linkName = `overlay-claude-${hex}`;
+    let hasSymlink = false;
+    try {
+      symlinkSync(linkTarget, join(locks, linkName), "file");
+      hasSymlink = true;
+    } catch (error) {
+      if (!(process.platform === "win32" && (error.code === "EPERM" || error.code === "EACCES"))) {
+        throw error;
+      }
+    }
+
+    const { wipeConfigDir } = await import("../dist/auth/config-wipe.js");
+    const result = await wipeConfigDir(cfg, { keep: new Set(), keepSnapshots: new Set() });
+    const expected = [
+      ...(hasSymlink ? [`locks/${linkName}`] : []),
+      "locks/overlay-MY_FILE",
+      "locks/overlay-key",
+      "locks/overlay-notes",
+      "locks/overlay-userdata",
+    ].sort();
+    assert.deepEqual(result.left.sort(), expected);
+    assert.equal(readFileSync(join(locks, "overlay-key"), "utf8"), "keep\n");
+    assert.equal(readFileSync(join(locks, "overlay-notes"), "utf8"), "keep\n");
+    if (hasSymlink) {
+      assert.equal(lstatSync(join(locks, linkName)).isSymbolicLink(), true);
+      assert.equal(existsSync(linkTarget), true);
+    }
+  });
+
+  test("active overlay lock and steal guard survive and keep locks/overlay-key; expired dead-pid overlay locks go", async () => {
+    await config.saveConfig({ profile: "default", profiles: { default: {} } });
+    const locks = join(cfg, "locks");
+    mkdirSync(locks, { recursive: true, mode: 0o700 });
+    const validKey = randomBytes(32);
+    writeFileSync(join(locks, "overlay-key"), validKey, { mode: 0o600 });
+
+    const liveName = `overlay-claude-${"a".repeat(32)}`;
+    const guardName = `overlay-claude-${"b".repeat(32)}.steal`;
+    const deadName = `overlay-claude-${"c".repeat(32)}`;
+    const deadGuardName = `overlay-claude-${"d".repeat(32)}.steal`;
+    const expiredAt = new Date(Date.now() - 60_000);
+
+    writeFileSync(join(locks, liveName), `${process.pid} 0123456789abcdef`);
+    writeFileSync(join(locks, guardName), String(process.pid));
+    writeFileSync(join(locks, deadName), `${DEAD_PID} 0123456789abcdef ${lockHost()}`);
+    writeFileSync(join(locks, deadGuardName), "stale");
+    if (!lockHost().startsWith("m:")) utimesSync(join(locks, deadName), expiredAt, expiredAt);
+    utimesSync(join(locks, deadGuardName), expiredAt, expiredAt);
+
+    const { wipeConfigDir } = await import("../dist/auth/config-wipe.js");
+    const result = await wipeConfigDir(cfg, { keep: new Set(), keepSnapshots: new Set() });
+
+    assert.deepEqual(result.left.sort(), [guardName, liveName].map((n) => `locks/${n}`).sort());
+    assert.deepEqual(result.kept, ["locks/overlay-key"]);
+    assert.equal(existsSync(join(locks, deadName)), false);
+    assert.equal(existsSync(join(locks, deadGuardName)), false);
+    assert.equal(existsSync(join(cfg, ".aiand-config")), true);
+  });
+
+  // #280
+  test("active overlay-key.lock survives and keeps locks/overlay-key; expired dead-pid overlay-key.lock goes", async () => {
+    await config.saveConfig({ profile: "default", profiles: { default: {} } });
+    const locks = join(cfg, "locks");
+    mkdirSync(locks, { recursive: true, mode: 0o700 });
+    writeFileSync(join(locks, "overlay-key"), randomBytes(32), { mode: 0o600 });
+    const keyLock = join(locks, "overlay-key.lock");
+    writeFileSync(keyLock, `${process.pid} 0123456789abcdef`);
+
+    const { wipeConfigDir } = await import("../dist/auth/config-wipe.js");
+    const held = await wipeConfigDir(cfg, { keep: new Set(), keepSnapshots: new Set() });
+    assert.deepEqual(held.left, ["locks/overlay-key.lock"]);
+    assert.deepEqual(held.kept, ["locks/overlay-key"]);
+    assert.equal(existsSync(keyLock), true);
+    assert.equal(existsSync(join(locks, "overlay-key")), true);
+    assert.equal(existsSync(join(cfg, ".aiand-config")), true);
+
+    const expiredAt = new Date(Date.now() - 60_000);
+    writeFileSync(keyLock, `${DEAD_PID} 0123456789abcdef ${lockHost()}`);
+    if (!lockHost().startsWith("m:")) utimesSync(keyLock, expiredAt, expiredAt);
+    const cleared = await wipeConfigDir(cfg, { keep: new Set(), keepSnapshots: new Set() });
+    assert.equal(cleared.removed, true);
+    assert.deepEqual(cleared.left, []);
+    assert.deepEqual(cleared.kept, []);
+    assert.equal(existsSync(keyLock), false);
+    assert.equal(existsSync(cfg), false);
+  });
+
+  test("failed overlay sweep keeps locks/overlay-key and .aiand-config", async () => {
+    await seedMachine();
+    const locks = join(cfg, "locks");
+    mkdirSync(locks, { recursive: true, mode: 0o700 });
+    writeFileSync(join(locks, "overlay-key"), randomBytes(32), { mode: 0o600 });
+    const overlay = plantOverlay(DEAD_PID, { name: "aiand-hermes-" });
+    const shims = mkdtempSync(join(dir, "hermes-shims-keep-key-"));
+    const pointing = `#!/bin/sh\nexec ${overlay}/tools/python3\n`;
+    writeFileSync(join(shims, "hermes"), pointing, { mode: 0o755 });
+    writeFileSync(
+      join(overlay, ".aiand-overlay-shims"),
+      JSON.stringify({
+        dir: shims,
+        entries: { hermes: { mode: 0o755, body: Buffer.from(pointing).toString("base64") } },
+      }),
+    );
+    try {
+      const report = JSON.parse(cliStdout(await runAll({ json: true, keepRemote: true })));
+      assert.equal(report.complete, false);
+      assert.equal(report.overlays.failed.length, 1);
+      assert.deepEqual(report.config_dir.kept, ["locks/overlay-key"]);
+      assert.equal(existsSync(join(locks, "overlay-key")), true);
+      assert.equal(existsSync(join(cfg, ".aiand-config")), true);
+    } finally {
+      rmSync(overlay, { recursive: true, force: true });
+      rmSync(shims, { recursive: true, force: true });
+    }
+  });
+
   test("a proven dir's foreign locks/ entries survive; only aiand's lock files go", async () => {
     await config.saveConfig({ profile: "default", profiles: { default: {} } });
     mkdirSync(join(cfg, "locks"), { recursive: true });
@@ -1173,6 +1375,57 @@ describe("logout --all only wipes a directory that proves it is aiand's (serial)
 
     assert.equal(readFileSync(guard, "utf8"), "invalid-pid");
     assert.deepEqual(result.left, ["locks/agent-pi.steal"]);
+  });
+
+  // #280
+  test("overlay lock cleanup leaves foreign overlay-* files, live locks, and requested sweep key", async () => {
+    await config.saveConfig({ profile: "default", profiles: { default: {} } });
+    const locksDir = join(cfg, "locks");
+    mkdirSync(locksDir, { recursive: true });
+    const foreign = join(locksDir, "overlay-notes.txt");
+    const liveDigest = "a".repeat(32);
+    const staleDigest = "b".repeat(32);
+    const live = join(locksDir, `overlay-claude-${liveDigest}`);
+    const stale = join(locksDir, `overlay-claude-${staleDigest}`);
+    const sweepKey = join(locksDir, "overlay-key");
+    writeFileSync(foreign, "user data\n");
+    writeFileSync(live, `${process.pid} 0123456789abcdef`);
+    writeFileSync(stale, `${DEAD_PID} fedcba9876543210`);
+    const old = new Date(Date.now() - 3_600_000);
+    utimesSync(stale, old, old);
+    writeFileSync(sweepKey, "k".repeat(32), { mode: 0o600 });
+
+    const { wipeConfigDir } = await import("../dist/auth/config-wipe.js");
+    const kept = await wipeConfigDir(cfg, {
+      keep: new Set(),
+      keepSnapshots: new Set(),
+      keepOverlayKey: true,
+    });
+    assert.equal(existsSync(foreign), true);
+    assert.equal(existsSync(live), true);
+    assert.equal(existsSync(stale), false);
+    assert.equal(existsSync(sweepKey), true);
+    assert.deepEqual(kept.kept, ["locks/overlay-key"]);
+    assert.deepEqual(kept.left.sort(), [
+      `locks/overlay-claude-${liveDigest}`,
+      "locks/overlay-notes.txt",
+    ]);
+
+    // While the live overlay lock stays, overlay-key stays in kept too.
+    const stillHeld = await wipeConfigDir(cfg, { keep: new Set(), keepSnapshots: new Set() });
+    assert.equal(existsSync(sweepKey), true);
+    assert.deepEqual(stillHeld.kept, ["locks/overlay-key"]);
+    assert.deepEqual(stillHeld.left.sort(), [
+      `locks/overlay-claude-${liveDigest}`,
+      "locks/overlay-notes.txt",
+    ]);
+
+    // Once the live overlay lock is gone, overlay-key is removed cleanly.
+    rmSync(live);
+    const cleared = await wipeConfigDir(cfg, { keep: new Set(), keepSnapshots: new Set() });
+    assert.equal(existsSync(sweepKey), false);
+    assert.deepEqual(cleared.kept, []);
+    assert.deepEqual(cleared.left, ["locks/overlay-notes.txt"]);
   });
 
   test("logout --all deletes proxy-discovery.json along with a proven config dir", async () => {

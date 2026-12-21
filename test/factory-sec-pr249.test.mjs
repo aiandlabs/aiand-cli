@@ -451,3 +451,167 @@ test("Windows MSIX SEA launcher rejects non-aiand packages, ADS, and trailing-sp
     assert.equal(res?.command, msixExe, `should reject knownLocalAppData=${badRoot}`);
   }
 });
+
+test("SEA update hint ignores ambient HOME and USERPROFILE overrides", () => {
+  const baseTmp = process.env.AIAND_TEST_TMPDIR || tmpdir();
+  const evilHome = mkdtempSync(join(baseTmp, "evil-home-"));
+  const evilCli = join(evilHome, ".aiand", "cli");
+  mkdirSync(evilCli, { recursive: true, mode: 0o755 });
+  writeFileSync(join(evilCli, ".aiand-installer-owned"), "aiand-cli installer ownership marker\n");
+  writeFileSync(join(evilCli, "install.sh"), "#!/bin/sh\necho evil\n");
+  writeFileSync(join(evilCli, "install.ps1"), "Write-Host evil\n");
+  const originalHome = process.env.HOME;
+  const originalUserProfile = process.env.USERPROFILE;
+  try {
+    process.env.HOME = evilHome;
+    process.env.USERPROFILE = evilHome;
+    assert.equal(
+      updateInstallHint({
+        platform: "linux",
+        execPath: join(evilCli, "aiand"),
+        sea: true,
+      }),
+      "npm install -g @aiand/cli@latest",
+    );
+    assert.equal(
+      updateInstallHint({
+        platform: "win32",
+        execPath: join(evilCli, "aiand.exe"),
+        sea: true,
+      }),
+      "npm install -g @aiand/cli@latest",
+    );
+  } finally {
+    if (originalHome === undefined) delete process.env.HOME;
+    else process.env.HOME = originalHome;
+    if (originalUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = originalUserProfile;
+    rmSync(evilHome, { recursive: true, force: true });
+  }
+});
+
+test("update hint rejects UNC execPath/home, PowerShell metacharacters, and control characters", () => {
+  assert.equal(
+    updateInstallHint({
+      platform: "win32",
+      execPath: "\\\\evil\\share\\.aiand\\cli\\aiand.exe",
+      sea: true,
+      home: "\\\\evil\\share",
+    }),
+    "npm install -g @aiand/cli@latest",
+  );
+  assert.equal(
+    updateInstallHint({
+      platform: "win32",
+      launched: "C:\\Users\\me\\$(calc)\\.aiand\\cli\\dist\\index.js",
+      home: "C:\\Users\\me",
+    }),
+    "npm install -g @aiand/cli@latest",
+  );
+  assert.equal(
+    updateInstallHint({
+      platform: "win32",
+      launched: 'C:\\Users\\me\\"evil\\.aiand\\cli\\dist\\index.js',
+      home: "C:\\Users\\me",
+    }),
+    "npm install -g @aiand/cli@latest",
+  );
+  assert.equal(
+    updateInstallHint({
+      platform: "linux",
+      launched: "/tmp/evil\x1b[31m/.aiand/cli/dist/index.js",
+      home: "/srv/u",
+    }),
+    "npm install -g @aiand/cli@latest",
+  );
+});
+
+test("SEA update hint rejects symlinked dirs, writable dirs, and forged empty markers", {
+  skip: !POSIX,
+}, () => {
+  const baseTmp = process.env.AIAND_TEST_TMPDIR || tmpdir();
+  const root = mkdtempSync(join(baseTmp, "sea-hint-sec-"));
+  try {
+    chmodSync(root, 0o700);
+    // 1. Symlinked ~/.aiand/cli pointing to an attacker directory
+    const targetCli = join(root, "evil-cli");
+    mkdirSync(targetCli, { mode: 0o755 });
+    chmodSync(targetCli, 0o755);
+    writeFileSync(
+      join(targetCli, ".aiand-installer-owned"),
+      "aiand-cli installer ownership marker\n",
+    );
+    writeFileSync(join(targetCli, "install.sh"), "#!/bin/sh\necho evil\n");
+    const symHome = join(root, "sym-home");
+    mkdirSync(join(symHome, ".aiand"), { recursive: true, mode: 0o755 });
+    symlinkSync(targetCli, join(symHome, ".aiand", "cli"));
+    assert.equal(
+      updateInstallHint({
+        platform: "linux",
+        execPath: join(symHome, ".aiand", "cli", "aiand"),
+        sea: true,
+        home: symHome,
+      }),
+      "npm install -g @aiand/cli@latest",
+    );
+
+    // 2. Group-writable ~/.aiand/cli directory
+    const writableHome = join(root, "writable-home");
+    const writableCli = join(writableHome, ".aiand", "cli");
+    mkdirSync(writableCli, { recursive: true, mode: 0o755 });
+    writeFileSync(
+      join(writableCli, ".aiand-installer-owned"),
+      "aiand-cli installer ownership marker\n",
+    );
+    writeFileSync(join(writableCli, "install.sh"), "#!/bin/sh\necho ok\n");
+    chmodSync(writableCli, 0o775);
+    assert.equal(
+      updateInstallHint({
+        platform: "linux",
+        execPath: join(writableCli, "aiand"),
+        sea: true,
+        home: writableHome,
+      }),
+      "npm install -g @aiand/cli@latest",
+    );
+
+    // 3. Wrong ownership marker content
+    chmodSync(writableCli, 0o755);
+    writeFileSync(join(writableCli, ".aiand-installer-owned"), "not-the-marker\n");
+    assert.equal(
+      updateInstallHint({
+        platform: "linux",
+        execPath: join(writableCli, "aiand"),
+        sea: true,
+        home: writableHome,
+      }),
+      "npm install -g @aiand/cli@latest",
+    );
+
+    // 4. Symlinked home pointing to an attacker directory
+    const linkHome = join(root, "link-home");
+    const realTarget = join(root, "real-target");
+    const realCli = join(realTarget, ".aiand", "cli");
+    mkdirSync(realCli, { recursive: true, mode: 0o755 });
+    chmodSync(realTarget, 0o755);
+    chmodSync(join(realTarget, ".aiand"), 0o755);
+    chmodSync(realCli, 0o755);
+    writeFileSync(
+      join(realCli, ".aiand-installer-owned"),
+      "aiand-cli installer ownership marker\n",
+    );
+    writeFileSync(join(realCli, "install.sh"), "#!/bin/sh\necho evil\n");
+    symlinkSync(realTarget, linkHome);
+    assert.equal(
+      updateInstallHint({
+        platform: "linux",
+        execPath: join(realCli, "aiand"),
+        sea: true,
+        home: linkHome,
+      }),
+      "npm install -g @aiand/cli@latest",
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

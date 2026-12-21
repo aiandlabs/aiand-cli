@@ -2,7 +2,6 @@
 import { spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
 import os from "node:os";
-import { isSea } from "node:sea";
 import { fileURLToPath } from "node:url";
 import { findAgent } from "./agents/registry.js";
 import { VERSION } from "./api/client.js";
@@ -47,6 +46,7 @@ import {
   startSystemBridge,
 } from "./net/system-bridge.js";
 import { type LoadedPolicy, readManagedPolicy } from "./policy.js";
+import { isSeaRuntime } from "./sea.js";
 
 function renderUsage(): string {
   const commandLines = COMMANDS.map((c) => `  ${c.name.padEnd(9)} ${commandSummary(c)}`).join("\n");
@@ -94,7 +94,8 @@ Commands
 ${commandLines}
 
 Agents
-  aiand code [args…]             open OpenCode on ai&, the default agent
+  aiand code [args…]             open the terminal OpenCode on ai&, the default agent
+                                 (aiand opencode on also wires OpenCode Desktop)
   aiand <agent> [args…]          open a coding agent on ai&, set up as needed
   aiand <agent> on|off|status    wire a coding agent to ai&
   aiand init                     detect and wire agents
@@ -144,8 +145,8 @@ async function runSystemHousekeeping(): Promise<void> {
     err(
       style.dim(
         msg(
-          `Update available: v${safeLine(update.current)} → v${safeLine(update.latest)}  (${updateInstallHint()})`,
-          `アップデートがあります: v${safeLine(update.current)} → v${safeLine(update.latest)}  (${updateInstallHint()})`,
+          `Update available: v${safeLine(update.current)} → v${safeLine(update.latest)}  (${safeLine(updateInstallHint())})`,
+          `アップデートがあります: v${safeLine(update.current)} → v${safeLine(update.latest)}  (${safeLine(updateInstallHint())})`,
         ),
       ),
     );
@@ -204,7 +205,7 @@ function splitLeadingGlobals(argv: string[]): {
 
 /** True when this module is the CLI entry point (not imported by tests). */
 function isMain(): boolean {
-  if (isSea()) return true;
+  if (isSeaRuntime()) return true;
   const entry = process.argv[1];
   if (!entry) return false;
   try {
@@ -416,10 +417,11 @@ if (isMain()) {
 }
 
 async function start(): Promise<void> {
+  protectProcessEnv();
   // A SEA already has both startup flags in its configuration: relaunching it
   // for a proxy variable would duplicate that startup and could lose the
   // embedded execArgv policy.
-  const plan = isSea()
+  const plan = isSeaRuntime()
     ? null
     : relaunchPlan({
         env: process.env,
@@ -463,7 +465,7 @@ async function relaunchThroughBridge(): Promise<boolean> {
       execPath: process.execPath,
       execArgv: process.execArgv,
       argv: process.argv,
-      sea: isSea(),
+      sea: isSeaRuntime(),
       argv0: process.argv0,
       platform: process.platform,
       bridgeUrl: system.bridge.url,

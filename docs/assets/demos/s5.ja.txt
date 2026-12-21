@@ -1,0 +1,17 @@
+# s5.ja: `aiand sync --check` でドリフトを検出し、`aiand sync --yes` で修正。
+
+$ aiand sync --check
+エージェント  ポリシー  モデル
+claude        要同期    amazon-fmr/ergo
+Claude Code の前回設定後にモデルポリシーが変更されました（組織のモデルポリシーによりブロック（設定 → モデル））。
+  ブロック中のスロット (2 件): subagent (moonshotai/kimi-k3), fast (haiku) (deepseek-ai/deepseek-v4.1-flash-1017)
+  ピッカー: 未許可のモデル 3 件を削除します。
+設定を確認して更新するには `aiand sync` を実行してください。
+[exit 1]
+
+$ aiand sync --yes
+✓ Claude Code の全 7 スロットを amazon-fmr/ergo（組織許可済み）で確認しました。
+
+$ aiand sync --check
+エージェント  ポリシー  モデル
+claude        確認済み  amazon-fmr/ergo

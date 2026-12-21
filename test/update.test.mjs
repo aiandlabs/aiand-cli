@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import test, { describe } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -485,9 +485,15 @@ describe("updateInstallHint", () => {
   // A prebuilt install is the installer's only with its ownership marker and
   // update script beside the binary.
   const seaInstall = (root, script) => {
-    mkdirSync(root, { recursive: true });
+    mkdirSync(root, { recursive: true, mode: 0o755 });
     writeFileSync(join(root, ".aiand-installer-owned"), "aiand-cli installer ownership marker\n");
     writeFileSync(join(root, script), "");
+    if (process.platform !== "win32") {
+      chmodSync(dirname(root), 0o755);
+      chmodSync(root, 0o755);
+      chmodSync(join(root, ".aiand-installer-owned"), 0o644);
+      chmodSync(join(root, script), 0o644);
+    }
     return root;
   };
 

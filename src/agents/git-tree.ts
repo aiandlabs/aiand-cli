@@ -181,20 +181,24 @@ function readCoreWorktreeSync(gitDir: string): ConfigWorktreeResult {
   }
 }
 
-function declaredWorktreePath(gitDir: string, scanned: ConfigWorktreeResult): string | null {
-  if (scanned.kind === "oversized") return agentHome();
+function declaredWorktreePath(
+  gitDir: string,
+  scanned: ConfigWorktreeResult,
+  home: string,
+): string | null {
+  if (scanned.kind === "oversized") return home;
   if (scanned.kind === "found") {
     const declared = scanned.value;
     const expanded =
       declared === "~"
-        ? agentHome()
+        ? home
         : declared.startsWith("~/")
-          ? join(agentHome(), declared.slice(2))
+          ? join(home, declared.slice(2))
           : declared;
     return resolve(gitDir, expanded);
   }
   if (existsSync(join(gitDir, "index"))) {
-    return agentHome();
+    return home;
   }
   return null;
 }
@@ -202,14 +206,19 @@ function declaredWorktreePath(gitDir: string, scanned: ConfigWorktreeResult): st
 async function resolveWorktree(
   gitDir: string,
   scanned: ConfigWorktreeResult,
+  home: string,
 ): Promise<string | null> {
-  const tree = declaredWorktreePath(gitDir, scanned);
+  const tree = declaredWorktreePath(gitDir, scanned, home);
   if (tree === null) return null;
   return realpath(tree).catch(() => resolve(tree));
 }
 
-function resolveWorktreeSync(gitDir: string, scanned: ConfigWorktreeResult): string | null {
-  const tree = declaredWorktreePath(gitDir, scanned);
+function resolveWorktreeSync(
+  gitDir: string,
+  scanned: ConfigWorktreeResult,
+  home: string,
+): string | null {
+  const tree = declaredWorktreePath(gitDir, scanned, home);
   if (tree === null) return null;
   try {
     return realpathSync(tree);
@@ -287,22 +296,20 @@ function managerReposSync(home: string): string[] {
  * cloned repository can plant, and git could not be pointed at these
  * repositories without already knowing where they are.
  */
-export async function dotfilesRepoFor(real: string): Promise<string | null> {
-  const home = agentHome();
+export async function dotfilesRepoFor(real: string, home = agentHome()): Promise<string | null> {
   const inHome = await readdir(home).catch(() => [] as string[]);
   const candidates = [...inHome.map((name) => join(home, name)), ...(await managerRepos(home))];
   for (const gitDir of candidates) {
     if (!(await isGitDir(gitDir))) continue;
     const scanned = await readCoreWorktree(gitDir);
-    const tree = await resolveWorktree(gitDir, scanned);
+    const tree = await resolveWorktree(gitDir, scanned, home);
     if (tree !== null && pathIsInside(tree, real)) return gitDir;
   }
   return null;
 }
 
 /** Synchronous counterpart of `dotfilesRepoFor` for the Codex launcher check. */
-export function dotfilesRepoForSync(real: string): string | null {
-  const home = agentHome();
+export function dotfilesRepoForSync(real: string, home = agentHome()): string | null {
   const candidates = [
     ...readNamesSync(home).map((name) => join(home, name)),
     ...managerReposSync(home),
@@ -310,7 +317,7 @@ export function dotfilesRepoForSync(real: string): string | null {
   for (const gitDir of candidates) {
     if (!isGitDirSync(gitDir)) continue;
     const scanned = readCoreWorktreeSync(gitDir);
-    const tree = resolveWorktreeSync(gitDir, scanned);
+    const tree = resolveWorktreeSync(gitDir, scanned, home);
     if (tree !== null && pathIsInside(tree, real)) return gitDir;
   }
   return null;
