@@ -1,0 +1,73 @@
+# s6.ja: 日本語 UI: ヘルプとスロットごとのステータスを英語と日本語で。
+
+$ aiand --lang ja --help
+█████████   █████   ██████
+  ███░░░░░███ ░░███   ███░░███
+ ░███    ░███  ░░███  ░░██████
+ ░███████████  ░███   ██████
+ ░███░░░░░███  ░███ ░███░░███
+ ░███    ░███  ░███ ░███ ░░███
+ █████   █████ █████░░█████░███
+░░░░░   ░░░░░ ░░░░░  ░░░░░ ░░░
+v<version>
+
+aiand -- ai& コマンドラインインターフェース
+
+使い方
+  aiand <command> [options]
+  aiand <agent> [args…]
+  aiand <agent> on|off|status [options]
+
+コマンド
+  login     ブラウザ承認でサインインする
+  logout    この端末のセッションを終了する
+  whoami    サインイン中のアカウント情報を表示する
+  run       プロンプトを 1 回送信して応答を表示する
+  chat      対話形式でチャットする
+  models    利用可能なモデル一覧を表示する
+  logs      最近の推論リクエスト履歴を表示する
+  usage     リクエスト数とトークン使用量を表示する
+  orgs      所属する組織一覧を表示する
+  config    保存済み設定の確認・変更を行う
+  init      エージェントを検出して ai& に接続する
+  restore   aiand 設定前のスナップショットを復元する
+  status    認証状態とエージェント設定を表示する
+  sync      設定済みエージェントを許可モデルに同期する
+  run-agent コーディングエージェントを 1 セッション実行する
+  key       有効なセッションキーを表示する
+
+エージェント
+  aiand code [args…]             デフォルトエージェント（OpenCode）を ai& で起動
+  aiand <agent> [args…]          コーディングエージェントを ai& で起動（必要に応じ設定）
+  aiand <agent> on|off|status    コーディングエージェントの ai& 接続を管理
+  aiand init                     エージェントを検出して接続設定
+  aiand run-agent <agent>        コーディングエージェントを 1 セッション実行
+  aiand status                   認証状態とエージェント設定を表示
+
+グローバルオプション
+  --profile <name>    使用するプロファイルを指定
+  --base-url <url>    接続先の API エンドポイントを指定
+  --lang <en|ja>      表示言語を指定（en または ja）
+  --json              機械可読な JSON 出力
+  -h, --help          ヘルプを表示
+  -v, --version       バージョンを表示
+
+クイックスタート
+  aiand code
+  aiand run "hello"
+
+各コマンドのオプションは `aiand <command> --help` で確認できます。
+
+$ aiand --lang ja claude status
+エージェント        claude
+導入済み            /home/demo/.local/bin/claude
+状態                有効
+モデル              amazon-fmr/ergo
+ポリシー            確認済み
+  startup           amazon-fmr/ergo  ✓ 許可
+  opus              amazon-fmr/ergo  ✓ 許可
+  sonnet            amazon-fmr/ergo  ✓ 許可
+  fable             amazon-fmr/ergo  ✓ 許可
+  subagent          amazon-fmr/ergo  ✓ 許可
+  fast (haiku)      amazon-fmr/ergo  ✓ 許可
+  auto-mode checks  amazon-fmr/ergo  ✓ 許可
