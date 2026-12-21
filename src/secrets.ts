@@ -371,13 +371,7 @@ export async function deleteSecret(profile: string, recordedTier?: Tier): Promis
   );
   await sweep(
     plaintextPath(),
-    () =>
-      serialized(async () => {
-        const map = readPlaintextMap();
-        if (!(profile in map)) return;
-        delete map[profile];
-        await writePlaintextMap(map, { removingEntry: true });
-      }),
+    () => dropPlaintextEntry(profile),
     async () => profile in readPlaintextMap(),
   );
   if (left.length === 0) return;
@@ -388,6 +382,28 @@ export async function deleteSecret(profile: string, recordedTier?: Tier): Promis
       : "Check that those files can be written",
   });
 }
+
+/** Remove `profile`'s secret from a single tier without disturbing other tiers. */
+export async function deleteSecretFromTier(profile: string, tier: Tier): Promise<void> {
+  if (tier === "keychain") {
+    const keychain = await keychainRemove(profile);
+    if (typeof keychain === "object" && (await keychainMayHold(profile, keychain.failed, true))) {
+      throw new SecretLeftError(profile, ["the OS keychain"]);
+    }
+    return;
+  }
+  if (tier === "file") return dropFileEntry(profile);
+  if (tier === "dpapi") return dropDpapiEntry(profile);
+  await dropPlaintextEntry(profile);
+}
+
+const dropPlaintextEntry = (profile: string): Promise<void> =>
+  serialized(async () => {
+    const map = readPlaintextMap();
+    if (!(profile in map)) return;
+    delete map[profile];
+    await writePlaintextMap(map, { removingEntry: true });
+  });
 
 /** How a migration ended: moved, left alone because the secret changed under it, or why DPAPI failed. */
 export type Migration = "moved" | "changed" | DpapiFailure;

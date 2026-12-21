@@ -993,6 +993,189 @@ describe("login replacing a sign-in (serial)", { concurrency: 1 }, () => {
         other.close();
       }
     });
+
+    // #77
+    test("a failed save of the already-stored key to another issuer keeps the existing secret intact", async () => {
+      const other = await otherIssuer();
+      try {
+        await seed({
+          access_token: "sk-test-same-0123456789",
+          refresh_token: "rt-old",
+          origin: "device",
+          bound_to: { auth_url: other.url, api_url: other.url },
+        });
+        await assert.rejects(
+          quiet(
+            authLogin.replaceAndSave(
+              "default",
+              {
+                accessToken: "sk-test-same-0123456789",
+                binding: stubBinding(),
+                origin: "paste",
+              },
+              async () => ({ kind: "save", retired: false }),
+              async () => {
+                throw new Error("secret store read-only");
+              },
+            ),
+          ),
+          /secret store read-only/,
+        );
+        const kept = await config.loadCredential("default");
+        assert.equal(kept?.access_token, "sk-test-same-0123456789");
+        assert.equal(kept?.refresh_token, "rt-old");
+        assert.deepEqual(state.revocations, []);
+      } finally {
+        other.close();
+      }
+    });
+
+    // #77
+    test("a partial save from paste to device on the same issuer revokes and clears the mismatched secret", async () => {
+      await seed({
+        access_token: "sk-pasted-old",
+        origin: "paste",
+        bound_to: stubBinding(),
+      });
+      const original = fsp.rename;
+      fsp.rename = async (from, to, ...rest) => {
+        if (String(to).endsWith("credentials.json")) {
+          throw Object.assign(new Error("disk full on rename"), { code: "ENOSPC" });
+        }
+        return original(from, to, ...rest);
+      };
+      syncBuiltinESMExports();
+      try {
+        await assert.rejects(
+          quiet(
+            authLogin.replaceAndSave(
+              "default",
+              { ...incoming(), origin: "device" },
+              async () => ({ kind: "save", retired: false }),
+              () =>
+                config.saveCredential("default", {
+                  storage: "plaintext",
+                  access_token: "sk-test-new-0123456789",
+                  refresh_token: "rt-new",
+                  origin: "device",
+                  bound_to: stubBinding(),
+                }),
+            ),
+          ),
+          /disk full on rename/,
+        );
+      } finally {
+        fsp.rename = original;
+        syncBuiltinESMExports();
+      }
+      assert.deepEqual(state.revocations, ["rt-new"]);
+      assert.equal(await config.loadCredential("default"), null);
+    });
+
+    // #77
+    test("a partial save across storage tiers cleans up the new tier without deleting the old live secret", async () => {
+      const secrets = await import("../dist/secrets.js");
+      const prevStorage = process.env.AIAND_KEY_STORAGE;
+      const original = fsp.rename;
+      try {
+        process.env.AIAND_KEY_STORAGE = "plaintext";
+        await seed({
+          access_token: "sk-pasted-old",
+          origin: "paste",
+          bound_to: stubBinding(),
+        });
+        process.env.AIAND_KEY_STORAGE = "file";
+        fsp.rename = async (from, to, ...rest) => {
+          if (String(to).endsWith("credentials.json")) {
+            throw Object.assign(new Error("disk full on rename"), { code: "ENOSPC" });
+          }
+          return original(from, to, ...rest);
+        };
+        syncBuiltinESMExports();
+        await assert.rejects(
+          quiet(
+            authLogin.replaceAndSave(
+              "default",
+              { ...incoming(), origin: "device" },
+              async () => ({ kind: "save", retired: false }),
+              () =>
+                config.saveCredential("default", {
+                  access_token: "sk-test-new-0123456789",
+                  refresh_token: "rt-new",
+                  origin: "device",
+                  bound_to: stubBinding(),
+                }),
+            ),
+          ),
+          /disk full on rename/,
+        );
+      } finally {
+        fsp.rename = original;
+        syncBuiltinESMExports();
+        if (prevStorage === undefined) delete process.env.AIAND_KEY_STORAGE;
+        else process.env.AIAND_KEY_STORAGE = prevStorage;
+      }
+      assert.deepEqual(state.revocations, ["rt-new"]);
+      assert.equal(
+        await secrets.loadSecret("default", "file"),
+        null,
+        "new tier secret must be cleaned up",
+      );
+      assert.equal(
+        (await config.loadCredential("default"))?.access_token,
+        "sk-pasted-old",
+        "previous live secret in the recorded tier stays intact",
+      );
+    });
+
+    // #77
+    test("a partial save into a corrupt credentials.json clears the newly written secret", async () => {
+      const secrets = await import("../dist/secrets.js");
+      writeFileSync(join(dir, "credentials.json"), "{ not json");
+      await assert.rejects(
+        quiet(
+          authLogin.replaceAndSave(
+            "default",
+            { ...incoming(), origin: "device" },
+            async () => ({ kind: "save", retired: false }),
+            () =>
+              config.saveCredential("default", {
+                access_token: "sk-test-new-0123456789",
+                refresh_token: "rt-new",
+                origin: "device",
+                bound_to: stubBinding(),
+              }),
+          ),
+        ),
+        /not valid JSON/,
+      );
+      assert.deepEqual(state.revocations, ["rt-new"]);
+      assert.equal(await secrets.loadSecret("default", "plaintext"), null);
+    });
+
+    // #77
+    test("a non-retired save failure redacts access keys, refresh tokens, and terminal controls", async () => {
+      const error = await quiet(
+        authLogin
+          .replaceAndSave(
+            "default",
+            incoming(),
+            async () => ({ kind: "save", retired: false }),
+            async () => {
+              throw new Error("write failed \x1b[2J sk-test-secret-0123456789 rt-new\nInjected");
+            },
+          )
+          .then(
+            () => assert.fail("save failure must surface"),
+            (e) => e,
+          ),
+      );
+      assert.doesNotMatch(error.message, /sk-test-secret-0123456789/);
+      assert.doesNotMatch(error.message, /rt-new/);
+      assert.doesNotMatch(error.message, /\x1b/);
+      assert.ok(!error.message.includes("\n"));
+      assert.deepEqual(state.revocations, ["rt-new"]);
+    });
   });
 
   test("retireBeforeSave does not send an unbound replacement's refresh token to the previous issuer", async () => {

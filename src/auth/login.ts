@@ -26,7 +26,7 @@ import {
   styled,
 } from "../cli/output.js";
 import { confirm, isInteractive, readSecret } from "../cli/prompt.js";
-import { INVALID_KEY_MESSAGE, isValidKeyShape, redactSecrets } from "../cli/redact.js";
+import { INVALID_KEY_MESSAGE, isValidKeyShape } from "../cli/redact.js";
 import type { PromptInput, PromptOutput } from "../cli/select.js";
 import { readStdin } from "../cli/stdin.js";
 import {
@@ -38,7 +38,6 @@ import {
   issuerBinding,
   type LoadedCredential,
   legacyBinding,
-  loadAllCredentials,
   loadConfig,
   loadCredential,
   maskKey,
@@ -46,14 +45,18 @@ import {
   resolveProfile,
   saveConfig,
   saveCredential,
-  storedBinding,
   updateProfile,
 } from "../config.js";
-import { deleteSecret, fileTierNotOwnerOnly } from "../secrets.js";
+import { fileTierNotOwnerOnly } from "../secrets.js";
 import { nowSeconds } from "../time.js";
 import { type BrowserFlowResult, signInViaLocalhostCallback } from "./browser.js";
 import { CREDENTIAL_SOURCE, storageLabel } from "./identity.js";
-import type { IncomingSignIn } from "./replace.js";
+import {
+  attemptCredentialSave,
+  discardIncoming,
+  type IncomingSignIn,
+  type SaveOutcome,
+} from "./replace.js";
 
 /** Server-side name for a key minted on this machine. */
 const defaultKeyName = (): string => `aiand@${hostname() || "cli"}`;
@@ -115,18 +118,6 @@ function withNote(error: unknown, message: string | undefined, note: string): Cl
   });
 }
 
-/** Revoke an unsaved newly minted key; returns the note to add to the error when that fails. */
-async function discardIncoming(incoming: IncomingSignIn): Promise<string | undefined> {
-  if (!incoming.refreshToken) return undefined;
-  if (isRoutableBaseUrl(incoming.binding.auth_url)) {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const result = await revokeTokens(incoming.binding.auth_url, incoming.refreshToken);
-      if (result.revoked) return undefined;
-    }
-  }
-  return `The new key (${safeLine(maskKey(incoming.accessToken))}) was not saved and was not revoked: revoke it at ${CONSOLE_KEYS_URL}.`;
-}
-
 /**
  * Save a new sign-in, retiring the one it replaces first. The retire and the
  * save share the refresh lock, so no rotation slips between them; a question
@@ -142,60 +133,19 @@ export async function replaceAndSave<T>(
   beforeSave: BeforeSave | undefined,
   save: () => Promise<T>,
 ): Promise<T> {
-  const failUnsaved = async (error: unknown, message?: string): Promise<never> => {
-    const note = await discardIncoming(incoming);
+  const failUnsaved = async (
+    error: unknown,
+    message?: string,
+    skipDiscard = false,
+  ): Promise<never> => {
+    const note = skipDiscard ? undefined : await discardIncoming(incoming);
     if (note === undefined && message === undefined) throw error;
     throw withNote(error, message, note ?? "");
   };
-  const saveOrDiscard = async (retired: boolean): Promise<T> => {
-    try {
-      return await save();
-    } catch (error) {
-      // saveCredential writes the secret store before credentials.json; if
-      // the second write fails, the new key may already be stored. Only keep
-      // it unrevoked when credentials.json still binds it to the same issuer;
-      // otherwise revoke and clear it so a mismatched secret is never sent to
-      // the previous issuer.
-      let stored: LoadedCredential | null = null;
-      let hasMetadata = true;
-      try {
-        stored = await loadCredential(profile);
-        if (!stored) hasMetadata = Object.hasOwn(await loadAllCredentials(), profile);
-      } catch {
-        // Unreadable store: fall through to report the save failure.
-      }
-      const reason = redactSecrets(safeLine((error as Error)?.message ?? String(error)));
-      if (stored?.access_token === incoming.accessToken) {
-        const storedBound = storedBinding(stored);
-        const sameBinding =
-          storedBound !== null &&
-          storedBound.auth_url === incoming.binding.auth_url &&
-          storedBound.api_url === incoming.binding.api_url;
-        if (sameBinding) {
-          throw withNote(
-            error,
-            `The new key (${safeLine(maskKey(incoming.accessToken))}) was saved, but updating credentials.json failed: ${reason}`,
-            "The save was partial; the new key was not revoked. Fix the credential store and run `aiand login --force` to finish.",
-          );
-        }
-        await deleteSecret(profile, stored.storage).catch(() => {});
-      } else if (!hasMetadata) {
-        await deleteSecret(profile).catch(() => {});
-      }
-      if (!retired) return failUnsaved(error);
-      return failUnsaved(
-        new CliError(reason, {
-          hint: `Run \`aiand login --force\` to sign in again.`,
-        }),
-        `The key "${safeLine(profile)}" signed in with before was revoked, but the new sign-in was not saved: ${reason}`,
-      );
-    }
-  };
+  const attemptSave = (retired: boolean): Promise<SaveOutcome<T>> =>
+    attemptCredentialSave(profile, incoming, retired, save);
   type Ask = { kind: "ask"; confirm: () => Promise<boolean>; keep: Error };
-  type First =
-    | { kind: "saved"; value: T }
-    | { kind: "ask"; ask: Ask; seen?: string }
-    | { kind: "fail"; error: unknown };
+  type First = SaveOutcome<T> | { kind: "ask"; ask: Ask; seen?: string };
   const first: First = await withRefreshLock(profile, async (): Promise<First> => {
     let step: Awaited<ReturnType<BeforeSave>>;
     try {
@@ -203,14 +153,13 @@ export async function replaceAndSave<T>(
     } catch (error) {
       return { kind: "fail", error };
     }
-    if (step.kind === "save") {
-      return { kind: "saved", value: await saveOrDiscard(step.retired === true) };
-    }
+    if (step.kind === "save") return attemptSave(step.retired === true);
     if (step.kind === "keep") return { kind: "fail", error: step.keep };
     return { kind: "ask", ask: step, seen: await storedRefreshToken(profile) };
   });
   if (first.kind === "saved") return first.value;
-  if (first.kind === "fail") return failUnsaved(first.error);
+  if (first.kind === "partial") throw first.error;
+  if (first.kind === "fail") return failUnsaved(first.error, first.message, first.skipDiscard);
   let yes: boolean;
   try {
     yes = await first.ask.confirm();
@@ -219,14 +168,17 @@ export async function replaceAndSave<T>(
     return failUnsaved(error);
   }
   if (!yes) return failUnsaved(first.ask.keep);
-  return withRefreshLock(profile, async () => {
+  const second = await withRefreshLock(profile, async () => {
     const rotatedRevoked = await revokeRotatedDuringQuestion(
       profile,
       first.seen,
       incoming.accessToken,
     );
-    return saveOrDiscard(rotatedRevoked);
+    return attemptSave(rotatedRevoked);
   });
+  if (second.kind === "saved") return second.value;
+  if (second.kind === "partial") throw second.error;
+  return failUnsaved(second.error, second.message, second.skipDiscard);
 }
 
 /**
@@ -461,7 +413,12 @@ async function completeSignIn(
 
   await replaceAndSave(
     profile.name,
-    { accessToken: tokens.access_token, refreshToken: tokens.refresh_token, binding: bound_to },
+    {
+      accessToken: tokens.access_token,
+      refreshToken: tokens.refresh_token,
+      binding: bound_to,
+      origin: CREDENTIAL_ORIGIN.DEVICE,
+    },
     opts.beforeSave,
     () =>
       saveCredential(profile.name, {
@@ -600,7 +557,7 @@ export async function pasteLogin(opts: PasteLoginOptions = {}): Promise<void> {
   const [org = null] = await listOrgs(pending);
   const storage = await replaceAndSave(
     profile.name,
-    { accessToken: key, binding: bound_to },
+    { accessToken: key, binding: bound_to, origin: CREDENTIAL_ORIGIN.PASTE },
     opts.beforeSave,
     () =>
       saveCredential(profile.name, {
