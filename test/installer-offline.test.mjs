@@ -998,6 +998,17 @@ test("offline bundles refuse a release whose files do not match its SHA256SUMS",
       () => buildOfflineBundles(badSums, join(c.dir, "out-bad-sums")),
       /\\u003a\\u003aerror\\u003a\\u003ainjected/,
     );
+    // #248 Reject dot-segment names and oversized SHA256SUMS files.
+    writeFileSync(join(badSums, "SHA256SUMS"), `${"a".repeat(64)}  ..\n`);
+    assert.throws(
+      () => buildOfflineBundles(badSums, join(c.dir, "out-dot-sums")),
+      /SHA256SUMS has a line that is not/,
+    );
+    writeFileSync(join(badSums, "SHA256SUMS"), Buffer.alloc(1024 * 1024 + 1, 0x61));
+    assert.throws(
+      () => buildOfflineBundles(badSums, join(c.dir, "out-big-sums")),
+      /SHA256SUMS exceeds maximum size/,
+    );
     // Reject a symlinked SHA256SUMS via O_NOFOLLOW.
     const symSums = stageRelease(c.dir, "9.8.12");
     const externalSums = join(c.dir, "external-sums");

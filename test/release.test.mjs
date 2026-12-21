@@ -24,6 +24,8 @@ const {
   nextVersion,
   cutRelease,
   prebuiltReleaseManifest,
+  readReleaseAsset,
+  readVerifiedRelease,
   readChangeNotes,
   releaseNotes,
   nextChannelVersion,
@@ -299,6 +301,89 @@ describe("prebuiltReleaseManifest", () => {
       () => prebuiltReleaseManifest(directory, "1.2.3"),
       /aiand-win32-arm64\.exe is not a regular file/,
     );
+  });
+
+  // #248
+  test("readReleaseAsset rejects path traversal, unsafe names, symlinked roots, and oversized files", (t) => {
+    const parent = temporaryDirectory(t);
+    const root = join(parent, "stage");
+    mkdirSync(root);
+    writeFileSync(join(parent, "secret.txt"), "outside\n");
+    mkdirSync(join(root, "nested"));
+    writeFileSync(join(root, "nested", "inner.txt"), "nested\n");
+    writeFileSync(join(root, "install.sh"), "ok\n");
+
+    // Path traversal, subdirectories, dot segments, ADS/colon, NUL, and non-strings.
+    for (const bad of [
+      "../secret.txt",
+      "..\\secret.txt",
+      "/etc/passwd",
+      "nested/inner.txt",
+      ".",
+      "..",
+      "",
+      "install.sh\0.txt",
+      "install.sh:stream",
+      null,
+      undefined,
+      123,
+    ]) {
+      assert.throws(
+        () => readReleaseAsset(root, bad),
+        /invalid release asset name:/,
+        `expected rejection for ${String(bad)}`,
+      );
+    }
+
+    // Error messages escape GitHub Actions workflow commands and control chars.
+    assert.throws(
+      () => readReleaseAsset(root, "::error::injected\x1b[31m"),
+      (error) =>
+        error.message.includes("\\u003a\\u003aerror\\u003a\\u003ainjected\\u001b[31m") &&
+        !error.message.includes("::") &&
+        !error.message.includes("\x1b"),
+    );
+
+    // Non-directory root is refused.
+    assert.throws(
+      () => readReleaseAsset(join(root, "install.sh"), "install.sh"),
+      /must be a directory/,
+    );
+
+    // Symlinked root (direct and via parent) is refused even when called directly.
+    const linkedRoot = join(parent, "linked-stage");
+    if (symlinkOrSkip(t, root, linkedRoot, "dir")) {
+      assert.throws(() => readReleaseAsset(linkedRoot, "install.sh"), /symbolic links/);
+    }
+
+    // Size cap rejects files exceeding maxBytes (and accepts exact boundary).
+    writeFileSync(join(root, "sized.bin"), Buffer.alloc(128, 0x41));
+    assert.equal(readReleaseAsset(root, "sized.bin", true, { maxBytes: 128 }).length, 128);
+    assert.throws(
+      () => readReleaseAsset(root, "sized.bin", true, { maxBytes: 127 }),
+      /release asset sized\.bin exceeds maximum size of 127 bytes/,
+    );
+    assert.throws(
+      () => readReleaseAsset(root, "sized.bin", true, { maxBytes: -1 }),
+      /invalid release asset size limit/,
+    );
+
+    // Default SHA256SUMS cap (1 MiB) rejects oversized SHA256SUMS.
+    writeFileSync(join(root, "SHA256SUMS"), Buffer.alloc(1024 * 1024 + 1, 0x61));
+    assert.throws(
+      () => readReleaseAsset(root, "SHA256SUMS", true),
+      /release asset SHA256SUMS exceeds maximum size/,
+    );
+
+    // Streaming mode hashes assets without buffering every file in memory.
+    const releaseDir = temporaryDirectory(t);
+    stagePrebuiltInputs(releaseDir, "1.2.3");
+    const streamed = readVerifiedRelease(releaseDir, "1.2.3", { includeFiles: false });
+    const buffered = readVerifiedRelease(releaseDir, "1.2.3");
+    assert.equal(streamed.sha256sums, buffered.sha256sums);
+    assert.deepEqual(streamed.assets, buffered.assets);
+    assert.equal(streamed.files.size, 0);
+    assert.equal(buffered.files.size, buffered.assets.length - 1);
   });
 });
 

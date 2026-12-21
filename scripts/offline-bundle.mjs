@@ -49,7 +49,7 @@ function parseSums(text) {
   for (const line of text.split(/\r?\n/)) {
     if (line.trim() === "") continue;
     const match = /^([0-9a-f]{64}) [ *]([A-Za-z0-9._-]+)$/.exec(line.trim());
-    if (!match) {
+    if (!match || match[2] === "." || match[2] === "..") {
       throw new Error(
         `SHA256SUMS has a line that is not "<sha256>  <name>": ${releaseErrorValue(line)}`,
       );
@@ -66,14 +66,7 @@ function parseSums(text) {
  * its verified descriptor.
  */
 function readRelease(releaseDir) {
-  const root = resolve(releaseDir);
-  if (realpathSync(root) !== root) {
-    throw new Error("release staging path must not include symbolic links");
-  }
-  if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) {
-    throw new Error("release staging path must be a directory, not a symlink");
-  }
-  const sums = readReleaseAsset(root, "SHA256SUMS", true);
+  const sums = readReleaseAsset(releaseDir, "SHA256SUMS", true);
   const listed = parseSums(sums.toString("utf8"));
   const tarballs = [...listed.keys()].filter((name) => /^aiand-cli-.+\.tgz$/.test(name));
   if (tarballs.length !== 1) {
@@ -83,7 +76,13 @@ function readRelease(releaseDir) {
   }
   const tarball = tarballs[0];
   const version = tarball.slice("aiand-cli-".length, -".tgz".length);
-  const verified = readVerifiedRelease(root, version);
+  const bundledNames = new Set([
+    tarball,
+    "install.sh",
+    "install.ps1",
+    ...PREBUILT_PLATFORMS.map(([, name]) => name),
+  ]);
+  const verified = readVerifiedRelease(releaseDir, version, { keepFiles: bundledNames });
   if (!verified.sumsBytes?.equals(sums)) {
     throw new Error("SHA256SUMS changed during validation");
   }
@@ -99,9 +98,10 @@ function readRelease(releaseDir) {
       throw new Error(`SHA256SUMS lists missing release asset: ${name}`);
     }
   }
-  for (const [name, digest] of actual) {
+  for (const name of bundledNames) {
+    const digest = actual.get(name);
     const bytes = verified.files.get(name);
-    if (!Buffer.isBuffer(bytes) || sha256(bytes) !== digest) {
+    if (!digest || !Buffer.isBuffer(bytes) || sha256(bytes) !== digest) {
       throw new Error(`${name} does not match its sha256 in SHA256SUMS`);
     }
   }
