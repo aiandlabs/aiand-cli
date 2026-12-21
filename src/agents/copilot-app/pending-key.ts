@@ -1,5 +1,5 @@
+import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { activeProfileName, loadCredential, normalizeBaseUrl } from "../../config.js";
-import { keyFingerprint } from "../known-keys.js";
 import { getAddedState, recordAddedState } from "../snapshot.js";
 import { KeyRefreshDeferredError } from "../types.js";
 import type { SelectionRecord } from "./app-state.js";
@@ -7,14 +7,36 @@ import { execCopilotSql, isCopilotSchemaError, sqlString, vacuumCopilotSql } fro
 
 export const COPILOT_APP_ID = "copilot-app";
 
+const SCRYPT_BYTES = 32;
+const SCRYPT_SALT_BYTES = 16;
+
+function hashStaleKey(key: string): string {
+  const salt = randomBytes(SCRYPT_SALT_BYTES);
+  const derived = scryptSync(key, salt, SCRYPT_BYTES);
+  return `scrypt$${salt.toString("hex")}$${derived.toString("hex")}`;
+}
+
+function matchesStaleHash(key: string, encoded: string | undefined): boolean {
+  if (!encoded) return false;
+  const parts = encoded.split("$");
+  if (parts.length !== 3 || parts[0] !== "scrypt") return false;
+  const [, saltHex, hashHex] = parts;
+  if (!saltHex || !hashHex) return false;
+  const salt = Buffer.from(saltHex, "hex");
+  const expected = Buffer.from(hashHex, "hex");
+  if (salt.length !== SCRYPT_SALT_BYTES || expected.length !== SCRYPT_BYTES) return false;
+  const actual = scryptSync(key, salt, SCRYPT_BYTES);
+  return timingSafeEqual(actual, expected);
+}
+
 /**
- * A key rotation the open app blocked: the SHA-256 fingerprint of the stale
+ * A key rotation the open app blocked: a salted scrypt hash of the stale
  * key the row still holds (never the key), the aiand profile whose current
  * key replaces it, and the wired API origin so neither a different profile
  * nor a different endpoint can finish the swap.
  */
 type PendingAppKey = {
-  staleSha256: string;
+  staleHash: string;
   profile?: string;
   origin?: string;
 };
@@ -76,7 +98,7 @@ export async function refreshAppKey(
   if (!provider || provider.apiKey === undefined) return false;
   if (provider.apiKey === input.apiKey) return true;
   const savedPending = record?.pendingKey;
-  const matchesPending = savedPending?.staleSha256 === keyFingerprint(provider.apiKey);
+  const matchesPending = matchesStaleHash(provider.apiKey, savedPending?.staleHash);
   const sameProfile =
     savedPending?.profile === undefined ||
     input.profile === undefined ||
@@ -94,7 +116,8 @@ export async function refreshAppKey(
     await recordAddedState(COPILOT_APP_ID, {
       ...record,
       pendingKey: {
-        staleSha256: keyFingerprint(provider.apiKey),
+        staleHash:
+          matchesPending && savedPending ? savedPending.staleHash : hashStaleKey(provider.apiKey),
         profile: (matchesPending ? savedPending?.profile : undefined) ?? input.profile,
         origin: (matchesPending ? savedPending?.origin : undefined) ?? wiredOrigin,
       },
@@ -139,7 +162,7 @@ export async function finishPendingKey(deps: {
   } catch {
     return undefined;
   }
-  if (!provider?.apiKey || keyFingerprint(provider.apiKey) !== pending.staleSha256) {
+  if (!provider?.apiKey || !matchesStaleHash(provider.apiKey, pending.staleHash)) {
     await clearPendingKey(record);
     return undefined;
   }
