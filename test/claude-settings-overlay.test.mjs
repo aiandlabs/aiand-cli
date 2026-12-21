@@ -5,6 +5,7 @@
 // front. Launches with the same settings now share one overlay at one path.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash, createHmac } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -323,9 +324,243 @@ describe("claude --settings overlay on resume", () => {
       /Invalid shared overlay name/,
     );
     await assert.rejects(
+      joinSharedOverlay("key", SECRET, async () => {}),
+      /Invalid shared overlay name/,
+    );
+    await assert.rejects(
       joinSharedOverlay("claude-shortsecret", Buffer.alloc(8), async () => {}),
       /at least 16 bytes/,
     );
+  });
+
+  test("cross-AIAND_CONFIG_DIR isolation holds without sandbox tools, and sweep spares other config dirs' live overlays", async () => {
+    const emptyBin = mkdtempSync(join(process.env.AIAND_HOME, "no-sandbox-tools-"));
+    const cfgA = mkdtempSync(join(process.env.AIAND_HOME, "cfg-a-"));
+    const cfgB = mkdtempSync(join(process.env.AIAND_HOME, "cfg-b-"));
+    const child = spawn(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        [
+          'import { claudeAdapter } from "./dist/agents/claude/adapter.js";',
+          `const s = await claudeAdapter.sessionLaunch({ apiKey: "sk-overlay", model: ${JSON.stringify(MAIN)}, catalog: ${JSON.stringify(CATALOG)} });`,
+          "console.log(JSON.stringify({ file: s.args[1] }));",
+          'process.stdin.once("data", async () => { await s.cleanup(); process.exit(0); });',
+        ].join("\n"),
+      ],
+      {
+        stdio: ["pipe", "pipe", "pipe"],
+        env: { ...process.env, AIAND_CONFIG_DIR: cfgA, PATH: emptyBin },
+      },
+    );
+    let fileA;
+    let sessionB;
+    try {
+      const line = await new Promise((resolve, reject) => {
+        let out = "";
+        let err = "";
+        child.stdout.on("data", (chunk) => {
+          out += chunk.toString();
+          const nl = out.indexOf("\n");
+          if (nl !== -1) resolve(out.slice(0, nl));
+        });
+        child.stderr.on("data", (chunk) => {
+          err += chunk.toString();
+        });
+        child.once("exit", (code) => reject(new Error(`child exited early (${code}): ${err}`)));
+      });
+      fileA = JSON.parse(line).file;
+      const dirA = dirname(fileA);
+
+      await withEnv({ AIAND_CONFIG_DIR: cfgB, PATH: emptyBin }, async () => {
+        sessionB = await launch();
+        assert.notEqual(
+          sessionB.args[1],
+          fileA,
+          "different config dirs must not share an overlay path even without sandbox tools",
+        );
+        const sweptLive = await sweepOverlays();
+        assert.ok(
+          sweptLive.inUse.includes(dirA),
+          `cfgB sweep must keep cfgA's live overlay: ${JSON.stringify(sweptLive)}`,
+        );
+        assert.equal(existsSync(fileA), true);
+        await sessionB.cleanup();
+        sessionB = undefined;
+      });
+
+      // Wait for child to clean up, then plant a dead cfgA overlay and verify cfgB DOES sweep it.
+      await new Promise((resolve) => {
+        child.once("exit", resolve);
+        child.stdin.write("quit\n");
+      });
+      const deadDirA = dirname(fileA);
+      mkdirSync(deadDirA, { mode: 0o700 });
+      writeFileSync(
+        join(deadDirA, ".aiand-overlay"),
+        JSON.stringify({
+          pid: deadPid(),
+          createdAt: Date.now(),
+          holders: [{ pid: deadPid(), since: Date.now(), id: "dead", sweepTag: "ab".repeat(32) }],
+        }),
+        { mode: 0o600 },
+      );
+      await withEnv({ AIAND_CONFIG_DIR: cfgB, PATH: emptyBin }, async () => {
+        const sweptDead = await sweepOverlays();
+        assert.ok(
+          sweptDead.removed.includes(deadDirA),
+          `cfgB sweep should still remove dead cfgA overlay: ${JSON.stringify(sweptDead)}`,
+        );
+      });
+    } finally {
+      if (sessionB) await sessionB.cleanup();
+      if (child.exitCode === null) child.kill();
+      if (fileA) rmSync(dirname(fileA), { recursive: true, force: true });
+      rmSync(emptyBin, { recursive: true, force: true });
+      rmSync(cfgA, { recursive: true, force: true });
+      rmSync(cfgB, { recursive: true, force: true });
+    }
+  });
+
+  test("overlay directory name and holder secret are keyed, not unkeyed hashes of the template", async () => {
+    const emptyBin = mkdtempSync(join(process.env.AIAND_HOME, "no-sandbox-keyed-"));
+    const cfg = mkdtempSync(join(process.env.AIAND_HOME, "cfg-keyed-"));
+    const live = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], {
+      stdio: "ignore",
+    });
+    try {
+      await withEnv({ AIAND_CONFIG_DIR: cfg, PATH: emptyBin }, async () => {
+        const session = await launch();
+        const file = session.args[1];
+        const dir = dirname(file);
+        const template = readFileSync(file, "utf8").replaceAll(file, "<settings.json>");
+        const unkeyedDigest = createHash("sha256")
+          .update("aiand claude --settings\0")
+          .update(template)
+          .digest("hex")
+          .slice(0, 32);
+        assert.notEqual(basename(dir), `aiand-claude-${unkeyedDigest}`);
+
+        const unkeyedSecret = createHash("sha256")
+          .update("aiand claude --settings holder\0")
+          .update(template)
+          .digest();
+        const forged = { pid: live.pid, since: Date.now(), id: "forged-unkeyed" };
+        forged.tag = createHmac("sha256", unkeyedSecret)
+          .update(`aiand overlay holder\0${forged.pid}\0${forged.since}\0${forged.id}`)
+          .digest("hex");
+        const marker = markerOf(dir);
+        writeFileSync(
+          join(dir, ".aiand-overlay"),
+          JSON.stringify({ ...marker, holders: [...marker.holders, forged] }),
+        );
+        await session.cleanup();
+        assert.equal(existsSync(dir), false, "holder signed with unkeyed secret must be rejected");
+      });
+    } finally {
+      live.kill();
+      rmSync(emptyBin, { recursive: true, force: true });
+      rmSync(cfg, { recursive: true, force: true });
+    }
+  });
+
+  test("a symlinked locks directory falls back to a private overlay without writing through the link", {
+    skip: !POSIX,
+  }, async () => {
+    const cfg = mkdtempSync(join(process.env.AIAND_HOME, "cfg-symlink-locks-"));
+    const target = mkdtempSync(join(process.env.AIAND_HOME, "locks-target-"));
+    symlinkSync(target, join(cfg, "locks"));
+    try {
+      await withEnv({ AIAND_CONFIG_DIR: cfg }, async () => {
+        const session = await launch();
+        try {
+          assert.match(basename(dirname(session.args[1])), /^aiand-claude-[A-Za-z0-9]{6}$/);
+          assert.equal(existsSync(join(target, "overlay-key")), false);
+          assert.equal(existsSync(join(cfg, "locks", "overlay-key")), false);
+        } finally {
+          await session.cleanup();
+        }
+      });
+      const { readdirSync } = await import("node:fs");
+      assert.deepEqual(readdirSync(target), [], "nothing written through symlinked locks dir");
+    } finally {
+      rmSync(cfg, { recursive: true, force: true });
+      rmSync(target, { recursive: true, force: true });
+    }
+  });
+
+  test("changing AIAND_CONFIG_DIR before leave() cleans up the original config dir's overlay", async () => {
+    const cfgA = mkdtempSync(join(process.env.AIAND_HOME, "cfg-move-a-"));
+    const cfgB = mkdtempSync(join(process.env.AIAND_HOME, "cfg-move-b-"));
+    try {
+      let session;
+      await withEnv({ AIAND_CONFIG_DIR: cfgA }, async () => {
+        session = await launch();
+      });
+      const dir = dirname(session.args[1]);
+      await withEnv({ AIAND_CONFIG_DIR: cfgB }, async () => {
+        await session.cleanup();
+      });
+      assert.equal(existsSync(dir), false, "cfgA's overlay is removed");
+      assert.equal(existsSync(join(cfgB, "locks")), false, "cfgB/locks is never touched");
+    } finally {
+      rmSync(cfgA, { recursive: true, force: true });
+      rmSync(cfgB, { recursive: true, force: true });
+    }
+  });
+
+  test("a corrupt local overlay-key never falls back to trusting an unverified 64-hex sweepTag", async () => {
+    const cfg = mkdtempSync(join(process.env.AIAND_HOME, "cfg-corrupt-key-"));
+    const locks = join(cfg, "locks");
+    mkdirSync(locks, { mode: 0o700 });
+    writeFileSync(join(locks, "overlay-key"), "not-a-valid-key", { mode: 0o600 });
+    const dir = join(tmpdir(), `aiand-claude-${"f".repeat(32)}`);
+    mkdirSync(dir, { mode: 0o700 });
+    const live = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], {
+      stdio: "ignore",
+    });
+    try {
+      writeFileSync(
+        join(dir, ".aiand-overlay"),
+        JSON.stringify({
+          pid: live.pid,
+          createdAt: Date.now(),
+          holders: [{ pid: live.pid, since: Date.now(), id: "forged", sweepTag: "0".repeat(64) }],
+        }),
+        { mode: 0o600 },
+      );
+      await withEnv({ AIAND_CONFIG_DIR: cfg }, async () => {
+        const swept = await sweepOverlays();
+        assert.ok(swept.removed.includes(dir), JSON.stringify(swept));
+        assert.equal(existsSync(dir), false);
+      });
+    } finally {
+      live.kill();
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(cfg, { recursive: true, force: true });
+    }
+  });
+
+  test("a user-owned 0o755 locks directory is tightened to 0o700 instead of failing", {
+    skip: !POSIX,
+  }, async () => {
+    const cfg = mkdtempSync(join(process.env.AIAND_HOME, "cfg-lax-locks-"));
+    const locks = join(cfg, "locks");
+    mkdirSync(locks, { mode: 0o755 });
+    try {
+      await withEnv({ AIAND_CONFIG_DIR: cfg }, async () => {
+        const session = await launch();
+        try {
+          assert.match(basename(dirname(session.args[1])), /^aiand-claude-[0-9a-f]{32}$/);
+          assert.equal(statSync(locks).mode & 0o777, 0o700);
+        } finally {
+          await session.cleanup();
+        }
+      });
+    } finally {
+      rmSync(cfg, { recursive: true, force: true });
+    }
   });
 
   test("sweep: a shared overlay is removed once every holder is gone, kept while one runs", async () => {

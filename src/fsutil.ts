@@ -211,15 +211,17 @@ function listedPrincipals(output: string, path: string): string[] {
  * Best-effort: a failure leaves the ACL as it was and is recorded for
  * `ownerRestrictionFailedFor`, and reported under AIAND_DEBUG=1. `recordAs`
  * names the path a failure is recorded against when it differs from `path`,
- * as for a temp file about to be renamed over the real one. Resolves false
- * on failure.
+ * as for a temp file about to be renamed over the real one. `force`
+ * re-applies the ACL even when `path` is already cached in `restrictedDirs`
+ * (for example, when a deterministic directory was removed and recreated).
+ * Resolves false on failure.
  */
 export async function restrictToOwner(
   path: string,
-  options: { dir?: boolean; recordAs?: string } = {},
+  options: { dir?: boolean; recordAs?: string; force?: boolean } = {},
 ): Promise<boolean> {
   if (process.platform !== "win32") return true;
-  if (restrictedDirs.has(path)) return true;
+  if (!options.force && restrictedDirs.has(path)) return true;
   const record = options.recordAs ?? path;
   try {
     const isDir = options.dir ?? (await stat(path)).isDirectory();

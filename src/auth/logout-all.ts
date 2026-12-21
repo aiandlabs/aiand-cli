@@ -428,6 +428,7 @@ export async function logoutAll(opts: LogoutAllOptions = {}): Promise<void> {
     /** Folders from an older aiand, with no marker, that still hold a key: deleted by hand, not by us. */
     unmarked: string[];
   } = { removed: [], inUse: [], failed: [], unmarked: [] };
+  let overlaySweepFailed = false;
   try {
     const swept = await sweepOverlays();
     overlays.removed.push(...swept.removed);
@@ -439,6 +440,7 @@ export async function logoutAll(opts: LogoutAllOptions = {}): Promise<void> {
     ];
     overlays.unmarked.push(...(await findUnmarkedKeyDirs(keys, around)));
   } catch (error) {
+    overlaySweepFailed = true;
     problems.push(`Could not sweep leftover session overlays: ${message(error)}`);
   }
   await checkTarget();
@@ -484,7 +486,8 @@ export async function logoutAll(opts: LogoutAllOptions = {}): Promise<void> {
       wipe = await deleteConfigDir(target, {
         keep: keepSignIn ? SIGN_IN_FILES : new Set(),
         keepSnapshots: unfinished,
-        keepOverlayKey: overlays.inUse.length > 0 || overlays.failed.length > 0,
+        keepOverlayKey:
+          overlays.inUse.length > 0 || overlays.failed.length > 0 || overlaySweepFailed,
       });
     } catch (error) {
       problems.push(`Could not delete ${target}: ${message(error)}`);

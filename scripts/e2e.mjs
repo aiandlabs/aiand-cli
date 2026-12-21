@@ -1064,6 +1064,7 @@ INSERT INTO model_providers (id, name, type, settings_json) VALUES ('user-1', 'm
   // a resumed session must get the same path or the prompt changes.
   // The first launch's capture goes first, so only the second launch can satisfy this.
   rmSync(`${claudeCapture}.args`, { force: true });
+  rmSync(`${claudeCapture}.env`, { force: true });
   let claudeResumeCode = 42;
   try {
     execFileSync(process.execPath, [DIST, "run-agent", "claude", "--", "--version"], {
