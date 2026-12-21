@@ -971,6 +971,33 @@ test("offline bundles refuse a release whose files do not match its SHA256SUMS",
     const hardlinked = stageRelease(c.dir, "9.8.10");
     linkSync(join(hardlinked, "SHA256SUMS"), join(c.dir, "sums-link"));
     assert.throws(() => buildOfflineBundles(hardlinked, join(c.dir, "out-hardlink")), /hard links/);
+    // Escape GitHub Actions workflow commands in malformed SHA256SUMS lines.
+    const badSums = stageRelease(c.dir, "9.8.11");
+    writeFileSync(join(badSums, "SHA256SUMS"), "::error::injected\n");
+    assert.throws(
+      () => buildOfflineBundles(badSums, join(c.dir, "out-bad-sums")),
+      /\\u003a\\u003aerror\\u003a\\u003ainjected/,
+    );
+    // Reject a symlinked SHA256SUMS via O_NOFOLLOW.
+    const symSums = stageRelease(c.dir, "9.8.12");
+    const externalSums = join(c.dir, "external-sums");
+    writeFileSync(externalSums, readFileSync(join(symSums, "SHA256SUMS")));
+    rmSync(join(symSums, "SHA256SUMS"));
+    if (symlinkOrSkip(t, externalSums, join(symSums, "SHA256SUMS"), "file")) {
+      assert.throws(
+        () => buildOfflineBundles(symSums, join(c.dir, "out-sym-sums")),
+        /SHA256SUMS is not a regular file/,
+      );
+    }
+    // Reject a symlinked output directory so unrelated targets are never emptied.
+    const victimOut = join(c.dir, "victim-out");
+    mkdirSync(victimOut);
+    writeFileSync(join(victimOut, "keep.txt"), "safe\n");
+    const symOut = join(c.dir, "sym-out");
+    if (symlinkOrSkip(t, victimOut, symOut, "dir")) {
+      assert.throws(() => buildOfflineBundles(linked, symOut), /is not a directory/);
+      assert.equal(readFileSync(join(victimOut, "keep.txt"), "utf8"), "safe\n");
+    }
     if (!symlinkOrSkip(t, linked, join(c.dir, "linked-release"), "dir")) return;
     assert.throws(
       () => buildOfflineBundles(join(c.dir, "linked-release"), join(c.dir, "out-link")),

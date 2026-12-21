@@ -21,7 +21,6 @@ import {
   lstatSync,
   mkdirSync,
   readdirSync,
-  readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -29,7 +28,12 @@ import {
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { deflateRawSync, gzipSync } from "node:zlib";
-import { PREBUILT_PLATFORMS, prebuiltReleaseManifest } from "./release.mjs";
+import {
+  PREBUILT_PLATFORMS,
+  readReleaseAsset,
+  readVerifiedRelease,
+  releaseErrorValue,
+} from "./release.mjs";
 
 const BUNDLE_SUMS = "SHA256SUMS.offline";
 
@@ -45,7 +49,11 @@ function parseSums(text) {
   for (const line of text.split(/\r?\n/)) {
     if (line.trim() === "") continue;
     const match = /^([0-9a-f]{64}) [ *]([A-Za-z0-9._-]+)$/.exec(line.trim());
-    if (!match) throw new Error(`SHA256SUMS has a line that is not "<sha256>  <name>": ${line}`);
+    if (!match) {
+      throw new Error(
+        `SHA256SUMS has a line that is not "<sha256>  <name>": ${releaseErrorValue(line)}`,
+      );
+    }
     if (listed.has(match[2])) throw new Error(`SHA256SUMS lists ${match[2]} twice`);
     listed.set(match[2], match[1]);
   }
@@ -53,23 +61,19 @@ function parseSums(text) {
 }
 
 /**
- * Validate `releaseDir` through `prebuiltReleaseManifest` and check that its
- * SHA256SUMS matches every file in the release.
+ * Validate `releaseDir` through `readVerifiedRelease` and check that its
+ * SHA256SUMS matches every file in the release, reading each file once through
+ * its verified descriptor.
  */
 function readRelease(releaseDir) {
   const root = resolve(releaseDir);
   if (realpathSync(root) !== root) {
     throw new Error("release staging path must not include symbolic links");
   }
-  const sumsStat = lstatSync(join(root, "SHA256SUMS"), { bigint: true, throwIfNoEntry: false });
-  if (!sumsStat) throw new Error("missing release file: SHA256SUMS");
-  if (!sumsStat.isFile()) throw new Error("release file SHA256SUMS is not a regular file");
-  if (sumsStat.nlink !== 1n) {
-    throw new Error(
-      `release file SHA256SUMS has ${sumsStat.nlink} hard links; stage a copy with exactly one`,
-    );
+  if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new Error("release staging path must be a directory, not a symlink");
   }
-  const sums = readFileSync(join(root, "SHA256SUMS"));
+  const sums = readReleaseAsset(root, "SHA256SUMS", true);
   const listed = parseSums(sums.toString("utf8"));
   const tarballs = [...listed.keys()].filter((name) => /^aiand-cli-.+\.tgz$/.test(name));
   if (tarballs.length !== 1) {
@@ -79,8 +83,11 @@ function readRelease(releaseDir) {
   }
   const tarball = tarballs[0];
   const version = tarball.slice("aiand-cli-".length, -".tgz".length);
-  const manifest = prebuiltReleaseManifest(root, version);
-  const actual = parseSums(manifest.sha256sums);
+  const verified = readVerifiedRelease(root, version);
+  if (!verified.sumsBytes?.equals(sums)) {
+    throw new Error("SHA256SUMS changed during validation");
+  }
+  const actual = parseSums(verified.sha256sums);
   for (const [name, digest] of actual) {
     if (!listed.has(name)) throw new Error(`SHA256SUMS does not list ${name}`);
     if (listed.get(name) !== digest) {
@@ -92,15 +99,13 @@ function readRelease(releaseDir) {
       throw new Error(`SHA256SUMS lists missing release asset: ${name}`);
     }
   }
-  const files = new Map();
   for (const [name, digest] of actual) {
-    const bytes = readFileSync(join(root, name));
-    if (sha256(bytes) !== digest) {
+    const bytes = verified.files.get(name);
+    if (!Buffer.isBuffer(bytes) || sha256(bytes) !== digest) {
       throw new Error(`${name} does not match its sha256 in SHA256SUMS`);
     }
-    files.set(name, bytes);
   }
-  return { version, sums, tarball, files };
+  return { version, sums, tarball, files: verified.files };
 }
 
 /** The entries of one platform's bundle, in archive order. */
@@ -108,7 +113,11 @@ function bundleEntries(release, prebuilt) {
   const names = [release.tarball, "install.sh", "install.ps1", prebuilt];
   return [
     { name: "SHA256SUMS", bytes: release.sums },
-    ...names.map((name) => ({ name, bytes: release.files.get(name) })),
+    ...names.map((name) => {
+      const bytes = release.files.get(name);
+      if (!Buffer.isBuffer(bytes)) throw new Error(`missing verified release asset: ${name}`);
+      return { name, bytes };
+    }),
   ];
 }
 
@@ -286,8 +295,9 @@ export function buildOfflineBundles(releaseDir, outDir) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [releaseDir, outDir] = process.argv.slice(2);
-  if (!releaseDir || !outDir) {
+  const args = process.argv.slice(2);
+  const [releaseDir, outDir] = args;
+  if (args.length !== 2 || !releaseDir || !outDir) {
     process.stderr.write("usage: node scripts/offline-bundle.mjs <release-dir> <out-dir>\n");
     process.exit(2);
   }
@@ -295,7 +305,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     for (const { name } of buildOfflineBundles(releaseDir, outDir))
       process.stdout.write(`${name}\n`);
   } catch (error) {
-    process.stderr.write(`error: ${error.message}\n`);
+    process.stderr.write(`error: ${releaseErrorValue(error.message)}\n`);
     process.exit(1);
   }
 }

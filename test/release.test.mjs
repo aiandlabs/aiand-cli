@@ -85,7 +85,7 @@ function stagePrebuiltInputs(directory, version) {
 }
 
 describe("prebuiltReleaseManifest", () => {
-  test("PREBUILT_PLATFORMS covers all 6 standalone release targets including win32-arm64", () => {
+  test("PREBUILT_PLATFORMS covers all 6 standalone release targets including win32-arm64 and is frozen", () => {
     assert.deepEqual(PREBUILT_PLATFORMS, [
       ["darwin-arm64", "aiand-darwin-arm64"],
       ["darwin-x64", "aiand-darwin-x64"],
@@ -94,6 +94,8 @@ describe("prebuiltReleaseManifest", () => {
       ["win32-x64", "aiand-win32-x64.exe"],
       ["win32-arm64", "aiand-win32-arm64.exe"],
     ]);
+    assert.equal(Object.isFrozen(PREBUILT_PLATFORMS), true);
+    for (const entry of PREBUILT_PLATFORMS) assert.equal(Object.isFrozen(entry), true);
   });
 
   test("returns the complete asset list and deterministic lowercase SHA256SUMS", (t) => {
@@ -265,6 +267,38 @@ describe("prebuiltReleaseManifest", () => {
     assert.equal(escaped.stderr.includes("##["), false);
     assert.match(escaped.stderr, /\\u0023\\u0023\\u005berror\]masked/);
     assert.equal(existsSync(join(directory, "SHA256SUMS")), false);
+
+    // Reject extra arguments to prebuilt-sums and prebuilt-platforms.
+    const extraSumsArg = spawnSync(
+      process.execPath,
+      [script, "prebuilt-sums", explicitDir, "9.8.7", "extra"],
+      { encoding: "utf8" },
+    );
+    assert.notEqual(extraSumsArg.status, 0);
+    const extraPlatformsArg = spawnSync(process.execPath, [script, "prebuilt-platforms", "extra"], {
+      encoding: "utf8",
+    });
+    assert.notEqual(extraPlatformsArg.status, 0);
+  });
+
+  test("rejects a FIFO in place of a release asset without blocking", (t) => {
+    if (process.platform === "win32") {
+      t.skip("mkfifo is POSIX-only");
+      return;
+    }
+    const directory = temporaryDirectory(t);
+    stagePrebuiltInputs(directory, "1.2.3");
+    const fifo = join(directory, "aiand-win32-arm64.exe");
+    rmSync(fifo);
+    const made = spawnSync("mkfifo", [fifo], { encoding: "utf8" });
+    if (made.error || made.status !== 0) {
+      t.skip("mkfifo unavailable");
+      return;
+    }
+    assert.throws(
+      () => prebuiltReleaseManifest(directory, "1.2.3"),
+      /aiand-win32-arm64\.exe is not a regular file/,
+    );
   });
 });
 

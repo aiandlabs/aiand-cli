@@ -30,7 +30,11 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
   lstatSync,
+  openSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -141,7 +145,7 @@ export function releaseBranchAllows(branch, version) {
   return Boolean(maintenance) && SEMVER.exec(version)?.[1] === maintenance[1];
 }
 
-function releaseErrorValue(value) {
+export function releaseErrorValue(value) {
   return String(value)
     .replace(
       /[\p{Cf}\u0000-\u001f\u007f-\u009f\u2028\u2029\u{e0000}-\u{e007f}]/gu,
@@ -152,17 +156,73 @@ function releaseErrorValue(value) {
 }
 
 /** The platforms scripts/build-prebuilt.mjs builds, with their executable names. */
-export const PREBUILT_PLATFORMS = [
-  ["darwin-arm64", "aiand-darwin-arm64"],
-  ["darwin-x64", "aiand-darwin-x64"],
-  ["linux-x64", "aiand-linux-x64"],
-  ["linux-arm64", "aiand-linux-arm64"],
-  ["win32-x64", "aiand-win32-x64.exe"],
-  ["win32-arm64", "aiand-win32-arm64.exe"],
-];
+export const PREBUILT_PLATFORMS = Object.freeze([
+  Object.freeze(["darwin-arm64", "aiand-darwin-arm64"]),
+  Object.freeze(["darwin-x64", "aiand-darwin-x64"]),
+  Object.freeze(["linux-x64", "aiand-linux-x64"]),
+  Object.freeze(["linux-arm64", "aiand-linux-arm64"]),
+  Object.freeze(["win32-x64", "aiand-win32-x64.exe"]),
+  Object.freeze(["win32-arm64", "aiand-win32-arm64.exe"]),
+]);
 
-/** Validate a prebuilt release directory and return its assets and SHA256SUMS body. */
-export function prebuiltReleaseManifest(directory, version) {
+/**
+ * Open and read one release asset without following symbolic links or blocking
+ * on FIFOs, validating file type and link count on the opened descriptor.
+ */
+export function readReleaseAsset(root, name, required = true) {
+  const filePath = join(root, name);
+  const openFlags =
+    fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
+  let preStat;
+  if (!fsConstants.O_NOFOLLOW) {
+    try {
+      preStat = lstatSync(filePath, { bigint: true });
+    } catch (error) {
+      if (error.code === "ENOENT") {
+        if (!required) return undefined;
+        throw new Error(`missing release asset: ${name}`);
+      }
+      throw new Error(`cannot inspect release asset ${name}: ${releaseErrorValue(error.code)}`);
+    }
+    validateReleaseAsset(name, preStat);
+  }
+  let fd;
+  try {
+    fd = openSync(filePath, openFlags);
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      if (!required) return undefined;
+      throw new Error(`missing release asset: ${name}`);
+    }
+    if (error.code === "ELOOP" || error.code === "EMLINK" || error.code === "EISDIR") {
+      throw new Error(`release asset ${name} is not a regular file`);
+    }
+    throw new Error(`cannot read release asset ${name}: ${releaseErrorValue(error.code)}`);
+  }
+  try {
+    const stat = fstatSync(fd, { bigint: true });
+    validateReleaseAsset(name, stat);
+    if (preStat && (preStat.dev !== stat.dev || preStat.ino !== stat.ino)) {
+      throw new Error(`release asset ${name} changed during inspection`);
+    }
+    const bytes = readFileSync(fd);
+    const after = fstatSync(fd, { bigint: true });
+    validateReleaseAsset(name, after);
+    return bytes;
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith("release asset ")) throw error;
+    throw new Error(`cannot read release asset ${name}: ${releaseErrorValue(error.code)}`);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * Validate a prebuilt release directory and read every asset once through its
+ * verified file descriptor. Returns the asset list, canonical SHA256SUMS text,
+ * asset byte map, and any existing SHA256SUMS bytes.
+ */
+export function readVerifiedRelease(directory, version) {
   const match = SEMVER.exec(version);
   if (!match || match[0] !== version) {
     throw new Error(`version ${releaseErrorValue(version)} is not x.y.z`);
@@ -199,15 +259,17 @@ export function prebuiltReleaseManifest(directory, version) {
   for (const name of entries.sort()) {
     if (!allowed.has(name)) throw new Error(`unexpected release asset: ${releaseErrorValue(name)}`);
   }
-  const previousSums = statReleaseAsset(root, "SHA256SUMS", false);
-  if (previousSums) validateReleaseAsset("SHA256SUMS", previousSums);
+  const sumsBytes = readReleaseAsset(root, "SHA256SUMS", false) ?? null;
 
+  const files = new Map();
   const inputs = [...coreInputs, ...prebuiltNames];
-  for (const name of inputs) validateReleaseAsset(name, statReleaseAsset(root, name));
+  for (const name of inputs) {
+    files.set(name, readReleaseAsset(root, name, true));
+  }
   for (const name of packageNames) {
-    const stat = statReleaseAsset(root, name, false);
-    if (stat) {
-      validateReleaseAsset(name, stat);
+    const bytes = readReleaseAsset(root, name, false);
+    if (bytes !== undefined) {
+      files.set(name, bytes);
       inputs.push(name);
     }
   }
@@ -215,29 +277,17 @@ export function prebuiltReleaseManifest(directory, version) {
 
   const sha256sums = inputs
     .map((name) => {
-      let bytes;
-      try {
-        bytes = readFileSync(join(root, name));
-      } catch (error) {
-        throw new Error(`cannot read release asset ${name}: ${releaseErrorValue(error.code)}`);
-      }
-      const digest = createHash("sha256").update(bytes).digest("hex");
+      const digest = createHash("sha256").update(files.get(name)).digest("hex");
       return `${digest}  ${name}\n`;
     })
     .join("");
-  return { assets, sha256sums };
+  return { assets, sha256sums, files, sumsBytes };
 }
 
-function statReleaseAsset(root, name, required = true) {
-  try {
-    return lstatSync(join(root, name), { bigint: true });
-  } catch (error) {
-    if (error.code === "ENOENT") {
-      if (!required) return undefined;
-      throw new Error(`missing release asset: ${name}`);
-    }
-    throw new Error(`cannot inspect release asset ${name}: ${releaseErrorValue(error.code)}`);
-  }
+/** Validate a prebuilt release directory and return its assets and SHA256SUMS body. */
+export function prebuiltReleaseManifest(directory, version) {
+  const { assets, sha256sums } = readVerifiedRelease(directory, version);
+  return { assets, sha256sums };
 }
 
 function validateReleaseAsset(name, stat) {
@@ -475,7 +525,7 @@ function prebuiltSums(directory, version = readVersion()) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [command, arg, other] = process.argv.slice(2);
+  const [command, arg, other, ...rest] = process.argv.slice(2);
   try {
     if (command === "prepare") prepare(arg);
     else if (command === "tag") tag();
@@ -483,8 +533,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     else if (command === "next-version") printNextVersion();
     else if (command === "dist-tag") console.log(stableDistTag(arg, other));
     else if (command === "is-newer") process.exitCode = compareVersions(arg, other) > 0 ? 0 : 1;
-    else if (command === "prebuilt-sums") prebuiltSums(arg, other);
-    else if (command === "prebuilt-platforms") {
+    else if (command === "prebuilt-sums") {
+      if (rest.length > 0) fail("usage: release.mjs prebuilt-sums <directory> [<version>]");
+      prebuiltSums(arg, other);
+    } else if (command === "prebuilt-platforms") {
+      if (arg !== undefined) fail("usage: release.mjs prebuilt-platforms");
       for (const [platform, name] of PREBUILT_PLATFORMS) console.log(`${platform} ${name}`);
     } else {
       fail(
