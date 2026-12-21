@@ -2,14 +2,33 @@
 // an omp session, plus the surgical YAML editors that edit omp's two config
 // files. Launcher tests live in test/run-agent.test.mjs.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, dirname, join } from "node:path";
 import test, { beforeEach, describe } from "node:test";
+import { pathToFileURL } from "node:url";
 import { CliError } from "../dist/cli/errors.js";
 import {
   assertMode,
   enableInput as baseEnableInput,
+  CLOSED_URL,
   catalogModel,
+  cliEnv,
+  FAKE_API_KEY,
+  hermeticPath,
+  plantStub,
+  plantWindowsTools,
+  runCli,
+  seedCatalogCache,
+  systemRootEnv,
   withTestEnv,
 } from "./helpers.mjs";
 
@@ -30,6 +49,9 @@ withTestEnv("aiand-omp-test-", (dir) => {
 
 const { ompAdapter } = await import("../dist/agents/omp/adapter.js");
 const { buildOmpProviderBlock } = await import("../dist/agents/omp/provider.js");
+const { OMP_KEY_EXPORT_DENY, withOmpKeyExportDeny, withoutOmpKeyExportDeny } = await import(
+  "../dist/agents/omp/approvals.js"
+);
 const { parseYaml, parseScalar, readYamlMapping, renderScalar, yamlDelete, yamlRender, yamlSet } =
   await import("../dist/agents/omp/yaml.js");
 const { restoreSnapshot, snapshotFiles } = await import("../dist/agents/snapshot.js");
@@ -52,6 +74,35 @@ const CATALOG = [
   catalogModel("zai-org/glm-5.3", { capabilities: ["tools", "vision"] }),
   catalogModel("qwen/qwen3.8-27b"),
 ];
+
+const UNAUTH_DISCOVERY_PROVIDERS = [
+  "alibaba-coding-plan",
+  "charm-hyper",
+  "commandcode",
+  "kilo",
+  "venice",
+  "zenmux",
+];
+
+const TELEMETRY_CONFIG_SEED = (checkUpdate = true) =>
+  [
+    "# telemetry ownership must not disturb routing or comments",
+    "symbolPreset: unicode",
+    "modelRoles:",
+    "  default: qwen/qwen3.8-27b",
+    "  fallback: anthropic/claude-haiku-4-5",
+    "startup:",
+    `  checkUpdate: ${checkUpdate}`,
+    "  releaseChannel: beta",
+    "disabledProviders:",
+    "  - user-provider",
+    "  - kilo",
+    "bash:",
+    "  patterns:",
+    '    - match: "aiand key export*"',
+    "      approval: deny",
+    "",
+  ].join("\n");
 
 const enableInput = (overrides = {}) =>
   baseEnableInput({
@@ -114,6 +165,104 @@ function assertLinesKept(text, seed) {
     assert.ok(pos >= 0, `lost line: ${JSON.stringify(line)}`);
   }
 }
+
+const keyExportDeny = () => ({ match: "aiand key export*", approval: "deny" });
+const bashPatterns = (text) => readYamlMapping(text).bash.patterns;
+const countKeyExportDenies = (text) =>
+  bashPatterns(text).filter(
+    (rule) => rule?.match === OMP_KEY_EXPORT_DENY && rule?.approval === "deny",
+  ).length;
+
+describe("omp key-export approval deny", () => {
+  test("key-export deny is first, idempotent, and preserves existing bash rules and comments", () => {
+    assert.equal(OMP_KEY_EXPORT_DENY, "aiand key export*");
+    for (const empty of ["", "bash:\n  patterns: []\n"]) {
+      const added = withOmpKeyExportDeny(empty);
+      assert.equal(added.added, true);
+      assert.deepEqual(bashPatterns(added.text), [keyExportDeny()]);
+    }
+    const emptyDocument = withOmpKeyExportDeny("");
+    assert.equal(withoutOmpKeyExportDeny(emptyDocument.text), "");
+
+    const populated =
+      "# keep the heading\n" +
+      "tools:\n" +
+      "  approval: prompt\n" +
+      "  approvalMode: manual\n" +
+      "bash:  # shell policy\n" +
+      "  patterns:  # ordered rules\n" +
+      '    - match: "*"\n' +
+      "      approval: allow  # an earlier broad allow must not win\n" +
+      "    # keep this comment beside the user's rule\n" +
+      "    - match: 'echo *'\n" +
+      "      approval: prompt\n" +
+      "symbolPreset: unicode\n";
+    const inserted =
+      '    - match: "aiand key export*"\n' + "      approval: deny\n" + '    - match: "*"\n';
+    const merged = withOmpKeyExportDeny(populated);
+    assert.equal(merged.added, true);
+    assert.equal(merged.text, populated.replace('    - match: "*"\n', inserted));
+    assert.deepEqual(bashPatterns(merged.text)[0], keyExportDeny());
+    assert.deepEqual(bashPatterns(merged.text).slice(1), bashPatterns(populated));
+    assert.deepEqual(withOmpKeyExportDeny(merged.text), { text: merged.text, added: false });
+    assert.equal(withoutOmpKeyExportDeny(merged.text), populated);
+
+    for (const [quote, approvalQuote] of [
+      ["", ""],
+      ["'", '"'],
+      ['"', "'"],
+    ]) {
+      const preExisting =
+        "bash:\n" +
+        "  patterns:\n" +
+        `    - match: ${quote}${OMP_KEY_EXPORT_DENY}${quote}\n` +
+        `      approval: ${approvalQuote}deny${approvalQuote}\n`;
+      assert.deepEqual(withOmpKeyExportDeny(preExisting), {
+        text: preExisting,
+        added: false,
+      });
+      assert.equal(
+        withOmpKeyExportDeny(preExisting).added
+          ? withoutOmpKeyExportDeny(preExisting)
+          : preExisting,
+        preExisting,
+      );
+    }
+
+    for (const approval of ["allow", "prompt"]) {
+      const original =
+        "bash:\n" +
+        "  patterns:\n" +
+        `    - match: "${OMP_KEY_EXPORT_DENY}"\n` +
+        `      approval: ${approval}\n`;
+      const added = withOmpKeyExportDeny(original);
+      assert.equal(added.added, true);
+      assert.deepEqual(bashPatterns(added.text), [
+        keyExportDeny(),
+        { match: OMP_KEY_EXPORT_DENY, approval },
+      ]);
+      assert.equal(withoutOmpKeyExportDeny(added.text), original);
+    }
+  });
+
+  test("key-export deny rejects a non-sequence bash.patterns without changing the config", () => {
+    for (const seed of [
+      "bash:\n  patterns: nope\n",
+      "bash:\n  patterns:\n    match: aiand key export*\n",
+      "bash:\n  patterns: {broken}\n",
+    ]) {
+      let output = seed;
+      assert.throws(
+        () => {
+          output = withOmpKeyExportDeny(seed).text;
+        },
+        SyntaxError,
+        JSON.stringify(seed),
+      );
+      assert.equal(output, seed, "no partially edited document is returned");
+    }
+  });
+});
 
 describe("omp adapter", () => {
   test("id/label/bin/aliases/install/managedFiles", () => {
@@ -302,10 +451,300 @@ describe("omp adapter", () => {
     assert.deepEqual(await ompAdapter.probe(), { active: true, model: "zai-org/glm-5.3" });
   });
 
+  test("enable(): telemetry false suppresses update checks and unauthenticated discovery and off restores only aiand-owned writes", async () => {
+    writeFileSync(modelsPath(), MODELS_SEED);
+    const seed = TELEMETRY_CONFIG_SEED(true);
+    writeFileSync(configPath(), seed);
+
+    await ompAdapter.enable(enableInput({ telemetry: false }));
+    const afterOn = readText(configPath());
+    const enabled = readYamlMapping(afterOn);
+    const expectedProviders = [
+      "user-provider",
+      "kilo",
+      "alibaba-coding-plan",
+      "charm-hyper",
+      "commandcode",
+      "venice",
+      "zenmux",
+    ];
+    assert.equal(enabled.startup.checkUpdate, false);
+    assert.equal(enabled.startup.releaseChannel, "beta");
+    assert.deepEqual(enabled.disabledProviders, expectedProviders);
+    assert.equal(enabled.modelRoles.default, "qwen/qwen3.8-27b");
+    assert.equal(enabled.modelRoles.fallback, "anthropic/claude-haiku-4-5");
+    assert.ok(afterOn.includes("# telemetry ownership must not disturb routing or comments"));
+    assert.equal(countKeyExportDenies(afterOn), 1);
+    for (const provider of UNAUTH_DISCOVERY_PROVIDERS) {
+      assert.equal(
+        enabled.disabledProviders.filter((entry) => entry === provider).length,
+        1,
+        provider,
+      );
+    }
+
+    const firstRecord = readJson(addedRecord());
+    assert.equal(firstRecord.telemetry.previousCheckUpdate, true);
+    assert.equal(firstRecord.telemetry.wroteCheckUpdate, false);
+    assert.deepEqual(firstRecord.telemetry.previousDisabledProviders, ["user-provider", "kilo"]);
+    assert.deepEqual(firstRecord.telemetry.addedDisabledProviders, [
+      "alibaba-coding-plan",
+      "charm-hyper",
+      "commandcode",
+      "venice",
+      "zenmux",
+    ]);
+    assert.ok(!JSON.stringify(firstRecord).includes("sk-enable-1"));
+
+    await ompAdapter.enable(enableInput({ telemetry: false }));
+    assert.equal(readText(configPath()), afterOn, "re-on neither duplicates nor claims values");
+    assert.deepEqual(readJson(addedRecord()), firstRecord, "re-on keeps the first undo record");
+
+    await ompAdapter.disable();
+    assert.equal(
+      readText(configPath()),
+      seed,
+      "off restores the user's prior values byte-for-byte",
+    );
+    assert.equal(readFileSync(modelsPath()).equals(Buffer.from(MODELS_SEED)), true);
+  });
+
+  test("enable(): absent or true telemetry leaves user update and discovery settings unchanged", async () => {
+    for (const telemetry of [undefined, true]) {
+      for (const checkUpdate of [true, false]) {
+        writeFileSync(modelsPath(), MODELS_SEED);
+        const seed = TELEMETRY_CONFIG_SEED(checkUpdate);
+        writeFileSync(configPath(), seed);
+
+        await ompAdapter.enable(enableInput({ telemetry }));
+        assert.equal(readText(configPath()), seed);
+        const record = readJson(addedRecord());
+        assert.equal(record.telemetry, undefined);
+
+        await ompAdapter.enable(enableInput({ telemetry }));
+        assert.equal(readText(configPath()), seed);
+        assert.deepEqual(readJson(addedRecord()), record);
+
+        await ompAdapter.disable();
+        assert.equal(readText(configPath()), seed);
+        assert.equal(readFileSync(modelsPath()).equals(Buffer.from(MODELS_SEED)), true);
+      }
+    }
+  });
+
+  test("openExtras(): telemetry false suppresses an already-wired open and off restores only aiand-owned writes", async () => {
+    writeFileSync(modelsPath(), MODELS_SEED);
+    const seed = TELEMETRY_CONFIG_SEED(true);
+    writeFileSync(configPath(), seed);
+    await ompAdapter.enable(enableInput());
+    const modelsBefore = readFileSync(modelsPath());
+    const recordBefore = readJson(addedRecord());
+    chmodSync(configPath(), 0o640);
+
+    const input = {
+      args: ["run", "--flag", "hi"],
+      profileModel: "qwen/qwen3.8-27b",
+      telemetry: false,
+    };
+    assert.deepEqual(await ompAdapter.openExtras(input), {});
+    const afterOpen = readText(configPath());
+    const opened = readYamlMapping(afterOpen);
+    const expectedProviders = [
+      "user-provider",
+      "kilo",
+      "alibaba-coding-plan",
+      "charm-hyper",
+      "commandcode",
+      "venice",
+      "zenmux",
+    ];
+    assert.equal(opened.startup.checkUpdate, false);
+    assert.equal(opened.startup.releaseChannel, "beta");
+    assert.deepEqual(opened.disabledProviders, expectedProviders);
+    assert.equal(opened.symbolPreset, "unicode");
+    assert.equal(opened.modelRoles.default, "qwen/qwen3.8-27b");
+    assert.equal(opened.modelRoles.fallback, "anthropic/claude-haiku-4-5");
+    assert.ok(afterOpen.includes("# telemetry ownership must not disturb routing or comments"));
+    assert.equal(countKeyExportDenies(afterOpen), 1);
+    for (const provider of UNAUTH_DISCOVERY_PROVIDERS) {
+      assert.equal(
+        opened.disabledProviders.filter((entry) => entry === provider).length,
+        1,
+        provider,
+      );
+    }
+    assert.deepEqual(readFileSync(modelsPath()), modelsBefore, "open leaves routing untouched");
+    assertMode(configPath(), 0o640, "open preserves the existing config mode");
+
+    const firstRecord = readJson(addedRecord());
+    assert.deepEqual(
+      firstRecord,
+      { ...recordBefore, telemetry: firstRecord.telemetry },
+      "open preserves all existing routing, model, key, path, and mode ownership",
+    );
+    assert.equal(firstRecord.telemetry.previousCheckUpdate, true);
+    assert.equal(firstRecord.telemetry.wroteCheckUpdate, false);
+    assert.deepEqual(firstRecord.telemetry.previousDisabledProviders, ["user-provider", "kilo"]);
+    assert.deepEqual(firstRecord.telemetry.addedDisabledProviders, [
+      "alibaba-coding-plan",
+      "charm-hyper",
+      "commandcode",
+      "venice",
+      "zenmux",
+    ]);
+
+    assert.deepEqual(await ompAdapter.openExtras(input), {});
+    assert.equal(readText(configPath()), afterOpen, "a repeated false open is byte-idempotent");
+    assert.deepEqual(
+      readJson(addedRecord()),
+      firstRecord,
+      "a repeated open keeps the first record",
+    );
+    assert.deepEqual(readFileSync(modelsPath()), modelsBefore);
+
+    const withUserAddition = yamlSet(
+      afterOpen,
+      ["disabledProviders"],
+      [...expectedProviders, "user-after-open"],
+    );
+    writeFileSync(configPath(), withUserAddition);
+    await ompAdapter.disable();
+    assert.equal(
+      readText(configPath()),
+      yamlSet(seed, ["disabledProviders"], ["user-provider", "kilo", "user-after-open"]),
+      "off restores the first pre-suppression values and retains the user's later provider",
+    );
+    assert.deepEqual(readFileSync(modelsPath()), Buffer.from(MODELS_SEED));
+  });
+
+  test("openExtras(): absent or true telemetry preserves unmanaged and existing suppression byte-for-byte", async () => {
+    for (const telemetry of [undefined, true]) {
+      for (const kind of ["foreign", "wired", "suppressed"]) {
+        rmSync(join(process.env.AIAND_CONFIG_DIR, "snapshots", "omp"), {
+          recursive: true,
+          force: true,
+        });
+        writeFileSync(configPath(), TELEMETRY_CONFIG_SEED(true));
+        if (kind === "foreign") {
+          writeFileSync(modelsPath(), FOREIGN_MODELS);
+        } else {
+          writeFileSync(modelsPath(), MODELS_SEED);
+          await ompAdapter.enable(
+            enableInput({ telemetry: kind === "suppressed" ? false : undefined }),
+          );
+        }
+        const configBefore = readFileSync(configPath());
+        const modelsBefore = readFileSync(modelsPath());
+        const recordBefore = existsSync(addedRecord()) ? readFileSync(addedRecord()) : null;
+        const label = `${kind}, telemetry=${telemetry}`;
+
+        assert.deepEqual(await ompAdapter.openExtras({ args: [], telemetry }), {}, label);
+        assert.deepEqual(readFileSync(configPath()), configBefore, label);
+        assert.deepEqual(readFileSync(modelsPath()), modelsBefore, label);
+        assert.deepEqual(
+          existsSync(addedRecord()) ? readFileSync(addedRecord()) : null,
+          recordBefore,
+          `${label}: ownership record is unchanged`,
+        );
+      }
+    }
+  });
+
+  test("openExtras(): false seeds legacy ownership without claiming routing, model, or key values", async () => {
+    const seed = TELEMETRY_CONFIG_SEED(true);
+    writeFileSync(modelsPath(), MARKED_MODELS);
+    writeFileSync(configPath(), seed);
+    const modelsBefore = readFileSync(modelsPath());
+    const modelsMode = statSync(modelsPath()).mode & 0o777;
+    const configMode = statSync(configPath()).mode & 0o777;
+
+    assert.deepEqual(await ompAdapter.openExtras({ args: [], telemetry: false }), {});
+    assert.deepEqual(readFileSync(modelsPath()), modelsBefore);
+    const record = readJson(addedRecord());
+    assert.equal(record.wroteBaseUrl, "https://api.aiand.com/v1");
+    assert.equal(record.modelsPath, modelsPath());
+    assert.equal(record.configPath, configPath());
+    assert.equal(record.previousModelsMode, modelsMode);
+    assert.equal(record.previousConfigMode, configMode);
+    assert.equal(record.wroteDefaultModel, undefined);
+    assert.equal(record.previousDefaultModel, undefined);
+    assert.equal(record.wroteKeyHash, undefined);
+    assert.equal(record.addedKeyExportDeny, undefined);
+    assert.ok(record.telemetry);
+    assert.equal(readYamlMapping(readText(configPath())).modelRoles.default, "qwen/qwen3.8-27b");
+
+    writeFileSync(
+      modelsPath(),
+      MARKED_MODELS.replace(
+        "baseUrl: https://api.aiand.com/v1",
+        "baseUrl: https://api.their-own-origin.com/v1",
+      ),
+    );
+    await ompAdapter.disable();
+    const repointed = readYamlMapping(readText(modelsPath())).providers.aiand;
+    assert.equal(
+      repointed.baseUrl,
+      "https://api.their-own-origin.com/v1",
+      "off leaves a later user-owned endpoint",
+    );
+    assert.equal(repointed.apiKey, "sk-x", "off does not claim the legacy key");
+    assert.equal(repointed.managedBy, undefined);
+    assert.equal(readText(configPath()), seed);
+  });
+
+  test("enable(): writes one leading key-export deny for pinned and native models and carries its record across re-on", async () => {
+    const approvalConfig = (defaultModel) =>
+      [
+        "tools:",
+        "  approval: prompt",
+        "  approvalMode: manual",
+        "bash:",
+        "  patterns:",
+        '    - match: "*"',
+        "      approval: allow",
+        "modelRoles:",
+        `  default: ${defaultModel}`,
+        "",
+      ].join("\n");
+    writeFileSync(modelsPath(), MODELS_SEED);
+    writeFileSync(configPath(), approvalConfig("anthropic/claude-haiku-4-5"));
+
+    await ompAdapter.enable(enableInput({ pinModel: true }));
+    const pinnedText = readText(configPath());
+    const pinned = readYamlMapping(pinnedText);
+    assert.deepEqual(pinned.bash.patterns[0], keyExportDeny());
+    assert.equal(countKeyExportDenies(pinnedText), 1);
+    assert.deepEqual(pinned.tools, { approval: "prompt", approvalMode: "manual" });
+    assert.equal(pinned.modelRoles.default, "aiand/zai-org/glm-5.3");
+    assert.equal(readJson(addedRecord()).addedKeyExportDeny, true);
+    assert.ok(!readText(addedRecord()).includes("sk-enable-1"));
+
+    await ompAdapter.enable(enableInput({ pinModel: true }));
+    assert.equal(readText(configPath()), pinnedText, "re-on adds no duplicate");
+    assert.equal(readJson(addedRecord()).addedKeyExportDeny, true);
+    await ompAdapter.disable();
+
+    writeFileSync(modelsPath(), MODELS_SEED);
+    writeFileSync(configPath(), approvalConfig("qwen/qwen3.8-27b"));
+    await ompAdapter.enable(enableInput({ model: "native" }));
+    const nativeText = readText(configPath());
+    const native = readYamlMapping(nativeText);
+    assert.deepEqual(native.bash.patterns[0], keyExportDeny());
+    assert.equal(countKeyExportDenies(nativeText), 1);
+    assert.deepEqual(native.tools, { approval: "prompt", approvalMode: "manual" });
+    assert.equal(native.modelRoles.default, "qwen/qwen3.8-27b");
+    assert.equal(readJson(addedRecord()).addedKeyExportDeny, true);
+
+    await ompAdapter.enable(enableInput({ model: "native" }));
+    assert.equal(readText(configPath()), nativeText, "native re-on adds no duplicate");
+    assert.equal(readJson(addedRecord()).addedKeyExportDeny, true);
+    assert.ok(!readText(addedRecord()).includes("sk-enable-1"));
+  });
+
   test("enable(): keeps a catalog-servable modelRoles.default unless --model pins", async () => {
     const seed = seedUserFiles("qwen/qwen3.8-27b");
     const result = await ompAdapter.enable(enableInput());
-    assert.equal(readText(configPath()), String(seed.config));
+    assert.equal(withoutOmpKeyExportDeny(readText(configPath())), String(seed.config));
     assert.equal(result.model, "qwen/qwen3.8-27b");
     assert.equal(result.catalogModel, "qwen/qwen3.8-27b");
     // The provider is still wired, and there is no write for off to undo.
@@ -327,7 +766,7 @@ describe("omp adapter", () => {
   test("--model native leaves modelRoles.default untouched with a warning", async () => {
     const seed = seedUserFiles();
     const result = await ompAdapter.enable(enableInput({ model: "native" }));
-    assert.equal(readText(configPath()), String(seed.config));
+    assert.equal(withoutOmpKeyExportDeny(readText(configPath())), String(seed.config));
     assert.ok(result.warnings.some((w) => /pass --model to pick one/.test(w)));
     // Routing is still wired; only the model pin is skipped.
     assert.equal(readYamlMapping(readText(modelsPath())).providers.aiand.managedBy, "aiand");
@@ -504,6 +943,54 @@ describe("omp adapter", () => {
     assert.equal((await ompAdapter.disable()).stripped, false);
   });
 
+  test("off: removes only an aiand-added key-export deny, including from a moved config dir", async () => {
+    const seedConfig =
+      "# restore every byte\n" +
+      "modelRoles:\n" +
+      "  default: anthropic/claude-haiku-4-5\n" +
+      "bash:  # user policy\n" +
+      "  patterns:\n" +
+      '    - match: "*"\n' +
+      "      approval: allow\n" +
+      "tools:\n" +
+      "  approval: prompt\n" +
+      "  approvalMode: manual\n";
+
+    const seed = seedUserFiles();
+    writeFileSync(configPath(), seedConfig);
+    seed.config = Buffer.from(seedConfig);
+    await ompAdapter.enable(enableInput());
+    await ompAdapter.disable();
+    assert.equal(readFileSync(configPath()).equals(seed.config), true);
+    assert.equal(readFileSync(modelsPath()).equals(seed.models), true);
+
+    writeFileSync(modelsPath(), seed.models);
+    writeFileSync(configPath(), seed.config);
+    await ompAdapter.enable(enableInput());
+    process.env.PI_CODING_AGENT_DIR = join(process.env.AIAND_HOME, "moved", "agent");
+    try {
+      await ompAdapter.disable();
+    } finally {
+      delete process.env.PI_CODING_AGENT_DIR;
+    }
+    assert.equal(readFileSync(configPath()).equals(seed.config), true);
+    assert.equal(readFileSync(modelsPath()).equals(seed.models), true);
+
+    const preExisting = seedConfig.replace(
+      "  patterns:\n",
+      "  patterns:\n" +
+        '    - match: "aiand key export*" # already mine\n' +
+        "      approval: deny\n",
+    );
+    writeFileSync(modelsPath(), seed.models);
+    writeFileSync(configPath(), preExisting);
+    await ompAdapter.enable(enableInput());
+    assert.equal(readJson(addedRecord()).addedKeyExportDeny, false);
+    await ompAdapter.disable();
+    assert.equal(readText(configPath()), preExisting, "a rule predating on survives byte-for-byte");
+    assert.equal(readFileSync(modelsPath()).equals(seed.models), true);
+  });
+
   test("off: an empty modelRoles flow map in config.yml still strips models.yml", async () => {
     const seed = seedUserFiles();
     await ompAdapter.enable(enableInput());
@@ -591,6 +1078,52 @@ describe("omp adapter", () => {
     } finally {
       delete process.env.PI_CODING_AGENT_DIR;
     }
+  });
+
+  test("off: managed telemetry writes remain subtractive after user edits and a moved config dir", async () => {
+    writeFileSync(modelsPath(), MODELS_SEED);
+    writeFileSync(configPath(), TELEMETRY_CONFIG_SEED(true));
+    await ompAdapter.enable(enableInput({ telemetry: false }));
+    const originalRecord = readJson(addedRecord());
+    const managed = readYamlMapping(readText(configPath()));
+    assert.equal(managed.startup.checkUpdate, false);
+    assert.deepEqual(managed.disabledProviders.slice(0, 2), ["user-provider", "kilo"]);
+    assert.equal(managed.disabledProviders.length, 7);
+    assert.ok(originalRecord.telemetry);
+
+    let edited = yamlSet(readText(configPath()), ["startup", "checkUpdate"], true);
+    edited = yamlSet(edited, ["startup", "releaseChannel"], "nightly");
+    edited = yamlSet(
+      edited,
+      ["disabledProviders"],
+      [...readYamlMapping(edited).disabledProviders, "user-after-on"],
+    );
+    writeFileSync(configPath(), edited);
+
+    // Telemetry true must not relax or rewrite anything. It must also leave
+    // the original false-policy undo record intact for the eventual off.
+    await ompAdapter.enable(enableInput({ telemetry: true }));
+    assert.equal(readText(configPath()), edited);
+    assert.deepEqual(readJson(addedRecord()), originalRecord);
+
+    process.env.PI_CODING_AGENT_DIR = join(process.env.AIAND_HOME, "moved", "agent");
+    let result;
+    try {
+      result = await ompAdapter.disable();
+    } finally {
+      delete process.env.PI_CODING_AGENT_DIR;
+    }
+    assert.equal(result.stripped, true);
+
+    const expected = readYamlMapping(edited);
+    expected.disabledProviders = ["user-provider", "kilo", "user-after-on"];
+    const restored = readYamlMapping(readText(configPath()));
+    assert.deepEqual(restored, expected);
+    assert.equal(restored.startup.checkUpdate, true, "the later user edit survives off");
+    assert.equal(restored.startup.releaseChannel, "nightly");
+    assert.equal(countKeyExportDenies(readText(configPath())), 1);
+    assert.equal(readFileSync(modelsPath()).equals(Buffer.from(MODELS_SEED)), true);
+    assert.equal(existsSync(addedRecord()), false);
   });
 
   test("enableGuard: refuses a moved dir while the recorded one still holds our key", async () => {
@@ -724,6 +1257,16 @@ describe("omp adapter", () => {
       });
       assert.deepEqual(readYamlMapping(readText(join(overlay, "config.yml"))), {
         modelRoles: { default: "aiand/zai-org/glm-5.3" },
+        startup: { checkUpdate: false },
+        disabledProviders: [
+          "alibaba-coding-plan",
+          "charm-hyper",
+          "commandcode",
+          "kilo",
+          "venice",
+          "zenmux",
+        ],
+        bash: { patterns: [keyExportDeny()] },
       });
       if (process.platform !== "win32") {
         assertMode(join(overlay, "models.yml"), 0o600);
@@ -739,6 +1282,38 @@ describe("omp adapter", () => {
       await launch.cleanup();
     }
     assert.equal(existsSync(overlay), false);
+  });
+
+  test("sessionLaunch: pinned and native overlays carry the key-export deny", async () => {
+    for (const model of ["zai-org/glm-5.3", "native"]) {
+      const launch = await ompAdapter.sessionLaunch(sessionInput({ model }));
+      const overlay = launch.env.PI_CODING_AGENT_DIR;
+      try {
+        const models = readYamlMapping(readText(join(overlay, "models.yml")));
+        assert.equal(models.providers.aiand.apiKey, "sk-session-1");
+        assert.equal(models.providers.aiand.baseUrl, "https://api.aiand.com/v1");
+        const configText = readText(join(overlay, "config.yml"));
+        const config = readYamlMapping(configText);
+        assert.equal(countKeyExportDenies(configText), 1);
+        assert.deepEqual(config.bash.patterns[0], keyExportDeny());
+        assert.equal(config.bash.patterns.length, 1);
+        if (model === "native") {
+          assert.equal(config.modelRoles, undefined);
+          assert.ok(!launch.args.includes("--model"));
+        } else {
+          assert.equal(config.modelRoles.default, "aiand/zai-org/glm-5.3");
+          assert.deepEqual(launch.args.slice(0, 2), ["--model", "aiand/zai-org/glm-5.3"]);
+        }
+        assert.ok(!JSON.stringify(launch.env).includes("sk-session-1"));
+        if (process.platform !== "win32") {
+          assertMode(join(overlay, "models.yml"), 0o600);
+          assertMode(join(overlay, "config.yml"), 0o600);
+        }
+      } finally {
+        await launch.cleanup();
+      }
+      assert.equal(existsSync(overlay), false);
+    }
   });
 
   test("sessionLaunch: session dir honors the inherited env", async () => {
@@ -766,9 +1341,20 @@ describe("omp adapter", () => {
           },
         },
       });
-      // …no config.yml is baked, so omp's own default
+      // …config.yml carries only the approval rule, so omp's own default
       // resolution picks the model.
-      assert.equal(existsSync(join(overlay, "config.yml")), false);
+      assert.deepEqual(readYamlMapping(readText(join(overlay, "config.yml"))), {
+        startup: { checkUpdate: false },
+        disabledProviders: [
+          "alibaba-coding-plan",
+          "charm-hyper",
+          "commandcode",
+          "kilo",
+          "venice",
+          "zenmux",
+        ],
+        bash: { patterns: [keyExportDeny()] },
+      });
       assert.ok(!launch.args.includes("--model"));
       assert.ok(!launch.args.some((a) => a.startsWith("aiand/")));
       assert.ok(launch.args.includes("--print"));
@@ -850,6 +1436,97 @@ describe("omp adapter", () => {
       delete process.env.XDG_DATA_HOME;
       delete process.env.PI_CODING_AGENT_DIR;
     }
+  });
+});
+
+describe("omp managed telemetry through dist/index.js", { concurrency: 1 }, () => {
+  test("aiand omp on/off applies managed telemetry false with isolated fixtures", async () => {
+    const root = mkdtempSync(join(process.env.AIAND_HOME, "omp-policy-cli-"));
+    const home = join(root, "home");
+    const cfg = join(root, "config");
+    const localBin = join(root, "bin");
+    const sysroot = join(root, "sysroot");
+    const agentDir = join(home, ".omp", "agent");
+    const cliConfigPath = join(agentDir, "config.yml");
+    const cliModelsPath = join(agentDir, "models.yml");
+    const seededConfig = [
+      "# user settings must survive aiand telemetry cleanup",
+      "symbolPreset: unicode",
+      "startup:",
+      "  checkUpdate: true",
+      "  releaseChannel: beta",
+      "",
+    ].join("\n");
+    mkdirSync(agentDir, { recursive: true });
+    writeFileSync(cliConfigPath, seededConfig);
+    plantStub(localBin, "omp", "exit 0");
+    seedCatalogCache(cfg, {
+      baseUrl: CLOSED_URL,
+      models: CATALOG,
+      apiKey: FAKE_API_KEY,
+    });
+
+    const userPolicy = "HKCU\\Software\\Policies\\aiand\\cli";
+    const machinePolicy = "HKLM\\Software\\Policies\\aiand\\cli";
+    const machineOutput = `\r\n${machinePolicy}\r\n    telemetry    REG_DWORD    0x0\r\n`;
+    plantWindowsTools(sysroot, {
+      "System32/reg.exe": `
+const hive = process.argv[3];
+if (hive === ${JSON.stringify(userPolicy)}) process.exit(1);
+if (hive === ${JSON.stringify(machinePolicy)}) {
+  process.stdout.write(${JSON.stringify(machineOutput)});
+  process.exit(0);
+}
+process.exit(2);
+`,
+    });
+    const preload = `--import=${pathToFileURL(join(import.meta.dirname, "fake-platform.mjs")).href}`;
+    const env = cliEnv({
+      AIAND_ALLOW_KEY_TO: CLOSED_URL,
+      AIAND_API_KEY: FAKE_API_KEY,
+      AIAND_AUTH_URL: CLOSED_URL,
+      AIAND_BASE_URL: CLOSED_URL,
+      AIAND_CONFIG_DIR: cfg,
+      AIAND_HOME: home,
+      AIAND_KEY_STORAGE: "plaintext",
+      AIAND_PROFILE: undefined,
+      AIAND_TEST_ALLOW_NETWORK: undefined,
+      AIAND_TEST_PLATFORM: undefined,
+      AIAND_TEST_POLICY_PLATFORM: "win32",
+      CI: "1",
+      HOME: home,
+      NODE_OPTIONS: [process.env.NODE_OPTIONS, preload].filter(Boolean).join(" "),
+      NO_COLOR: "1",
+      PATH: hermeticPath(localBin, dirname(process.execPath), "/usr/bin", "/bin"),
+      PI_CODING_AGENT_DIR: undefined,
+      PI_CONFIG_DIR: undefined,
+      USERPROFILE: home,
+      XDG_DATA_HOME: undefined,
+      ...systemRootEnv(sysroot),
+    });
+
+    const on = await runCli(["omp", "on", "--model", "zai-org/glm-5.3"], {
+      env,
+      stdin: "ignore",
+    });
+    assert.equal(on.code, 0, on.stderr);
+    const configText = readText(cliConfigPath);
+    const config = readYamlMapping(configText);
+    assert.equal(config.startup.checkUpdate, false);
+    assert.equal(config.startup.releaseChannel, "beta");
+    assert.equal(config.symbolPreset, "unicode");
+    assert.ok(configText.includes("# user settings must survive aiand telemetry cleanup"));
+    assert.deepEqual(config.disabledProviders, UNAUTH_DISCOVERY_PROVIDERS);
+    assert.equal(existsSync(cliModelsPath), true, "on creates the provider file");
+
+    const off = await runCli(["omp", "off"], { env, stdin: "ignore" });
+    assert.equal(off.code, 0, off.stderr);
+    assert.equal(readText(cliConfigPath), seededConfig, "off restores the seeded config bytes");
+    assert.equal(
+      existsSync(cliModelsPath),
+      false,
+      "off removes the fresh provider file aiand created",
+    );
   });
 });
 

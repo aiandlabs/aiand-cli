@@ -273,6 +273,7 @@ async function tmpEnv() {
   env.AIAND_CONFIG_DIR = cfg;
   env.AIAND_API_KEY = "sk-e2e-test-key-0000000000000000000000";
   env.AIAND_BASE_URL = baseUrl;
+  env.AIAND_ALLOW_KEY_TO = baseUrl;
   env.PATH = `${bin}${delimiter}${process.env.PATH ?? ""}`;
   // Launches and logout sweep finished aiand overlays out of the temp dir;
   // the sandbox's CLI runs only ever see their own.
@@ -557,6 +558,30 @@ try {
   );
   const piStatus2 = JSON.parse(cli("pi status --json"));
   check("pi status: off after teardown", piStatus2.state === "off", JSON.stringify(piStatus2));
+
+  cli("pi on --json");
+  const piModelsBeforeLockFailure = readFileSync(piModelsPath);
+  const piAuthBeforeLockFailure = readFileSync(piAuthPath);
+  const piSettingsBeforeLockFailure = readFileSync(piSettingsPath);
+  rmSync(join(cfg, "locks"), { recursive: true, force: true });
+  writeFileSync(join(cfg, "locks"), "occupied\n");
+  const piOffWithFileLockDir = cliOrNull("pi off --json");
+  check(
+    "pi off reports its lock path clearly when locks is a file",
+    !piOffWithFileLockDir.ok &&
+      /Cannot take the Pi config lock: .*locks is not a directory/.test(piOffWithFileLockDir.err) &&
+      !piOffWithFileLockDir.err.includes("EEXIST"),
+    piOffWithFileLockDir.err,
+  );
+  check(
+    "pi off leaves its config files alone when its lock directory cannot be created",
+    piModelsBeforeLockFailure.equals(readFileSync(piModelsPath)) &&
+      piAuthBeforeLockFailure.equals(readFileSync(piAuthPath)) &&
+      piSettingsBeforeLockFailure.equals(readFileSync(piSettingsPath)),
+  );
+  rmSync(join(cfg, "locks"), { force: true });
+  cli("pi off --json");
+
   // A foreign providers.aiand block (no managedBy marker in
   // auth.json) is never ours to overwrite: `on` refuses and leaves
   // the file untouched. Unlike codex there is no --force takeover;
@@ -1688,7 +1713,7 @@ INSERT INTO model_providers (id, name, type, settings_json) VALUES ('user-1', 'm
   const { AGENTS } = await import(pathToFileURL(join(ROOT, "dist", "agents", "registry.js")).href);
   const agentIds = AGENTS.map((row) => row.id).sort();
   check(
-    "registry ships exactly claude, codex, copilot, copilot-app, hermes, jouzu, omp, opencode and pi",
+    "registry ships exactly claude, codex, copilot, copilot-app, hermes, jouzu, omp, opencode, pi and sakana",
     JSON.stringify(agentIds) ===
       JSON.stringify([
         "claude",
@@ -1700,15 +1725,26 @@ INSERT INTO model_providers (id, name, type, settings_json) VALUES ('user-1', 'm
         "omp",
         "opencode",
         "pi",
+        "sakana",
       ]),
     JSON.stringify(agentIds),
   );
   const launcherOnly = AGENTS.filter((row) => row.launcherOnly).map((row) => row.id);
   check(
-    "no shipped adapter is launcher-only",
-    JSON.stringify(launcherOnly) === JSON.stringify([]),
+    "Sakana Code runs one session at a time",
+    JSON.stringify(launcherOnly) === JSON.stringify(["sakana"]),
     JSON.stringify(launcherOnly),
   );
+  if (process.platform === "win32") {
+    for (const command of ["sakana", "run-agent sakana"]) {
+      const result = cliOrNull(`--lang en ${command}`);
+      check(
+        `${command} reports the supported platforms on native Windows`,
+        !result.ok && result.err.includes("Sakana Code requires macOS or Linux"),
+        result.err.trim(),
+      );
+    }
+  }
 
   // --- uninstall (offline: fake launcher + fake checkout) ---------------------
   if (process.platform !== "win32") {
@@ -2414,6 +2450,18 @@ INSERT INTO model_providers (id, name, type, settings_json) VALUES ('user-1', 'm
       "install.ps1 uninstall --purge through the real CLI removes the config directory, checkout and launcher",
       !existsSync(aiandConfigDir) && !existsSync(winCheckout) && !existsSync(winCmd),
       aiandConfigDir,
+    );
+  }
+
+  if (process.platform === "win32") {
+    execFileSync(
+      process.execPath,
+      ["--import", "./test/setup.mjs", "--test", "test/windows-policy-rollout.test.mjs"],
+      {
+        cwd: ROOT,
+        stdio: "inherit",
+        env: { ...process.env, AIAND_TEST_WINDOWS_POLICY_ROLLOUT: "1" },
+      },
     );
   }
 

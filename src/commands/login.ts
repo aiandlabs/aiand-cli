@@ -1,12 +1,15 @@
-import { CREDENTIAL_SOURCE } from "../auth/identity.js";
+import { CREDENTIAL_SOURCE, classifySource } from "../auth/identity.js";
 import { type BeforeSave, browserLogin, deviceLogin, pasteLogin } from "../auth/login.js";
 import { scrubKeyCopies } from "../auth/logout.js";
 import { noteReplacedSignIn, type ReplacedSignIn, retireBeforeSave } from "../auth/replace.js";
 import { bool, parse, str } from "../cli/args.js";
 import { CliError } from "../cli/errors.js";
+import { msg } from "../cli/i18n.js";
 import { json, out, safeLine, style } from "../cli/output.js";
 import { confirm, isInteractive } from "../cli/prompt.js";
-import { loadCredential, resolveProfile } from "../config.js";
+import { loadCredential } from "../config.js";
+import { resolveProfileWithPolicy } from "../endpoint-policy.js";
+import { type LoadedPolicy, readManagedPolicy } from "../policy.js";
 
 export const help = `${style.bold("aiand login")} -- sign in with a browser approval, or store a key you already have
 
@@ -36,7 +39,35 @@ to replace the sign-in anyway; no, Ctrl-C, or no terminal keeps the old
 sign-in and revokes the new key. A new key that cannot be revoked is named in
 the error.`;
 
-export async function run(argv: string[]): Promise<void> {
+/** Add the fresh-sign-in JSON schema version at the command boundary, without
+ * changing the shared sign-in operations or their human-readable output. */
+async function signInWithVersion<T extends { json?: boolean }>(
+  signIn: (opts: T) => Promise<void>,
+  opts: T,
+): Promise<void> {
+  if (!opts.json) return signIn(opts);
+
+  const write = process.stdout.write;
+  let document = "";
+  process.stdout.write = ((chunk: string | Uint8Array) => {
+    document += String(chunk);
+    return true;
+  }) as typeof process.stdout.write;
+  try {
+    await signIn(opts);
+  } finally {
+    process.stdout.write = write;
+  }
+
+  const report = JSON.parse(document) as Record<string, unknown>;
+  report.version = 1;
+  json(report);
+}
+
+export async function run(
+  argv: string[],
+  readPolicy: () => Promise<LoadedPolicy> = readManagedPolicy,
+): Promise<void> {
   const parsed = parse(argv, {
     force: { type: "boolean", default: false },
     "keep-remote": { type: "boolean", default: false },
@@ -44,38 +75,65 @@ export async function run(argv: string[]): Promise<void> {
     "with-token": { type: "boolean", default: false },
   });
   if (bool(parsed, "help")) return out(help);
+  if (parsed.positionals.length > 0) {
+    throw new CliError(`Unknown argument "${parsed.positionals[0]}".`, {
+      hint: "Run `aiand login --help` to see its flags.",
+    });
+  }
 
   const pasteMode = bool(parsed, "paste") || bool(parsed, "with-token");
-  const profile = resolveProfile(str(parsed, "profile"));
+  const profile = await resolveProfileWithPolicy(str(parsed, "profile"), readPolicy);
 
   // CI mode: the environment key is the session — nothing stored, nothing done.
   // Whitespace-only reads as unset (same normalization as openSession).
   if (process.env.AIAND_API_KEY?.trim()) {
     if (bool(parsed, "json")) {
-      return json({ profile: profile.name, source: CREDENTIAL_SOURCE.ENV });
+      return json({ version: 1, profile: profile.name, source: CREDENTIAL_SOURCE.ENV });
     }
-    out(style.yellow("AIAND_API_KEY is set — using it as the session. Nothing stored."));
+    out(
+      style.yellow(
+        msg(
+          "AIAND_API_KEY is set — using it as the session. Nothing stored.",
+          "AIAND_API_KEY が設定されているため、そのキーをセッションとして使用します（保存は行いません）。",
+        ),
+      ),
+    );
     return;
   }
 
   const existing = await loadCredential(profile.name);
   if (!bool(parsed, "force") && existing) {
     if (isInteractive()) {
-      const email = safeLine(existing.user?.email ?? "unknown");
+      const email = safeLine(existing.user?.email ?? msg("unknown", "不明"));
       const again = await confirm(
-        `Profile ${profile.name} is already signed in as ${email}. Sign in again and replace it?`,
+        msg(
+          `Profile ${profile.name} is already signed in as ${email}. Sign in again and replace it?`,
+          `プロファイル ${profile.name} は既に ${email} としてサインイン済みです。再サインインして上書きしますか？`,
+        ),
         {
           default: false,
         },
       );
       if (!again) {
-        out("Keeping the existing sign-in.");
+        if (bool(parsed, "json")) {
+          return json({ version: 1, profile: profile.name, source: classifySource(existing) });
+        }
+        out(msg("Keeping the existing session.", "既存のセッションを維持します。"));
         return;
       }
     } else {
-      throw new CliError(`Profile "${profile.name}" is already signed in.`, {
-        hint: "Run `aiand whoami` to see who, or `aiand login --force` to replace it.",
-      });
+      throw new CliError(
+        msg(
+          `Profile "${profile.name}" is already signed in.`,
+          `プロファイル "${profile.name}" は既にサインイン済みです。`,
+        ),
+        {
+          hint: msg(
+            "Run `aiand whoami` to see who, or `aiand login --force` to replace it.",
+            "確認するには `aiand whoami`、上書きするには `aiand login --force` を実行してください。",
+          ),
+        },
+      );
     }
   }
 
@@ -109,7 +167,7 @@ export async function run(argv: string[]): Promise<void> {
 
   async function signIn(): Promise<void> {
     if (pasteMode) {
-      await pasteLogin({
+      await signInWithVersion(pasteLogin, {
         profile: profile.name,
         beforeSave,
         fromStdin: bool(parsed, "with-token"),
@@ -117,9 +175,17 @@ export async function run(argv: string[]): Promise<void> {
         json: bool(parsed, "json"),
       });
     } else if (isInteractive()) {
-      await browserLogin({ profile: profile.name, json: bool(parsed, "json"), beforeSave });
+      await signInWithVersion(browserLogin, {
+        profile: profile.name,
+        json: bool(parsed, "json"),
+        beforeSave,
+      });
     } else {
-      await deviceLogin({ profile: profile.name, json: bool(parsed, "json"), beforeSave });
+      await signInWithVersion(deviceLogin, {
+        profile: profile.name,
+        json: bool(parsed, "json"),
+        beforeSave,
+      });
     }
   }
 }

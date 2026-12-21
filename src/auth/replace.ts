@@ -41,7 +41,14 @@ export type IncomingSignIn = {
   binding: CredentialBinding;
 };
 
-type RetireOutcome = "revoked" | "kept" | "failed" | "pasted" | "unrevocable" | "unchanged";
+type RetireOutcome =
+  | "revoked"
+  | "kept"
+  | "failed"
+  | "pasted"
+  | "unrevocable"
+  | "unconfirmed"
+  | "unchanged";
 
 export type RetireResult = {
   outcome: RetireOutcome;
@@ -71,10 +78,11 @@ export async function retireBeforeSave(
   const shown = safeLine(profile);
   // Re-read under the lock: the sign-in may have rotated during a slow browser login.
   let target = previous;
+  let alreadyCleared = false;
   try {
     const now = await loadCredential(profile);
-    if (!now) return { outcome: "unchanged" };
-    target = now;
+    if (now) target = now;
+    else alreadyCleared = true;
   } catch {
     // An unreadable store: the copy read when login started is the best there is.
   }
@@ -101,11 +109,15 @@ export async function retireBeforeSave(
         `No refresh token was stored for the key "${shown}" signed in with before, so it cannot be revoked here.`,
       ),
     );
-    return { outcome: "unrevocable", key, failed: notRevoked(shown) };
+    return alreadyCleared
+      ? { outcome: "unconfirmed", key }
+      : { outcome: "unrevocable", key, failed: notRevoked(shown) };
   }
   if (!binding) {
     err(style.yellow(unprovenIssuer(shown, "its key cannot be revoked here").message));
-    return { outcome: "unrevocable", key, failed: notRevoked(shown) };
+    return alreadyCleared
+      ? { outcome: "unconfirmed", key }
+      : { outcome: "unrevocable", key, failed: notRevoked(shown) };
   }
 
   const result = await revokeTokens(binding.auth_url, target.refresh_token);
@@ -122,7 +134,10 @@ export async function retireBeforeSave(
       `Could not revoke the key "${shown}" signed in with before, at ${safeLine(redactUrl(binding.auth_url))}: ${cause}.`,
     ),
   );
-  return { outcome: "failed", key, failed: notRevoked(shown) };
+  // If another process already cleared the old sign-in, there is nothing left on disk to protect.
+  return alreadyCleared
+    ? { outcome: "unconfirmed", key }
+    : { outcome: "failed", key, failed: notRevoked(shown) };
 }
 
 /** The question and the refusal for an old key this login could not revoke. */

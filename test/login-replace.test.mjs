@@ -6,6 +6,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import test, { describe } from "node:test";
 import {
+  baseUrl,
   captureOutput,
   dir,
   MINTED_ACCESS_TOKEN,
@@ -14,6 +15,7 @@ import {
   state,
   stubBinding,
 } from "./auth-stub.mjs";
+import { cliEnv, runCli } from "./helpers.mjs";
 
 // `aiand login` replacing a profile's sign-in: the old minted key is revoked
 // where it was issued, after the new tokens arrive and before they are
@@ -27,6 +29,7 @@ const replace = await import("../dist/auth/replace.js");
 const authLogin = await import("../dist/auth/login.js");
 const client = await import("../dist/api/client.js");
 const errors = await import("../dist/cli/errors.js");
+const readInertPolicy = async () => ({ settings: {}, sources: {} });
 
 registerAuthStub();
 
@@ -47,7 +50,7 @@ async function seedUnbound(credential) {
 async function login(argv) {
   const captured = captureOutput();
   try {
-    await loginCommand.run(argv);
+    await loginCommand.run(argv, readInertPolicy);
   } finally {
     captured.restore();
   }
@@ -213,6 +216,36 @@ describe("login replacing a sign-in (serial)", { concurrency: 1 }, () => {
     assert.equal((await config.loadCredential("default")).access_token, MINTED_ACCESS_TOKEN);
   });
 
+  test("a failed revoke prints the profile as one safe line", async () => {
+    const profile = "old-profile\x1b[2J\nInjected";
+    await config.saveCredential(profile, {
+      storage: "plaintext",
+      access_token: "sk-old",
+      refresh_token: "rt-old",
+      origin: "device",
+      bound_to: stubBinding(),
+    });
+    state.rejectRefresh.push("rt-old");
+
+    const captured = captureOutput();
+    try {
+      await assert.rejects(
+        loginCommand.run(["--force", "--profile", profile], readInertPolicy),
+        /Kept the existing sign-in for "old-profile Injected"/,
+      );
+    } finally {
+      captured.restore();
+    }
+    const stderr = captured.log.err.join("");
+
+    assert.doesNotMatch(stderr, /\x1b/);
+    assert.ok(
+      !stderr.includes("\nInjected"),
+      `injected newline reached stderr: ${JSON.stringify(stderr)}`,
+    );
+    assert.match(stderr, /Could not revoke the key "old-profile Injected" signed in with before/);
+  });
+
   test("a pasted key is replaced but never revoked", async () => {
     await seed({ access_token: "sk-pasted-old", origin: "paste", bound_to: stubBinding() });
 
@@ -260,7 +293,7 @@ describe("login replacing a sign-in (serial)", { concurrency: 1 }, () => {
 
     const captured = captureOutput();
     try {
-      await assert.rejects(loginCommand.run(["--force"]), /denied/i);
+      await assert.rejects(loginCommand.run(["--force"], readInertPolicy), /denied/i);
     } finally {
       captured.restore();
     }
@@ -310,7 +343,7 @@ describe("login replacing a sign-in (serial)", { concurrency: 1 }, () => {
     syncBuiltinESMExports();
     const captured = captureOutput();
     try {
-      await assert.rejects(loginCommand.run(["--force"]), /no space left/);
+      await assert.rejects(loginCommand.run(["--force"], readInertPolicy), /no space left/);
     } finally {
       fsp.rename = original;
       syncBuiltinESMExports();
@@ -446,16 +479,142 @@ describe("login replacing a sign-in (serial)", { concurrency: 1 }, () => {
     assert.deepEqual(state.revocations, ["rt-rotated"]);
   });
 
-  test("an unreadable store at revoke time falls back to the sign-in read when login started", async () => {
+  /** Another process rotates the session once, mid-sign-in, the first time `path` is requested. */
+  function rotateElsewhereOn(path) {
+    let rotated = false;
+    state.beforeRequest = async (requested) => {
+      if (rotated || requested !== path) return;
+      rotated = true;
+      await config.saveCredential("default", {
+        storage: "plaintext",
+        access_token: "sk-rotated",
+        refresh_token: "rt-rotated",
+        origin: "device",
+        bound_to: stubBinding(),
+      });
+    };
+  }
+
+  /** Another process signs the profile out, without revoking, the first time `path` is requested. */
+  function clearElsewhereOn(path) {
+    let cleared = false;
+    state.beforeRequest = async (requested) => {
+      if (cleared || requested !== path) return;
+      cleared = true;
+      await config.clearCredential("default");
+    };
+  }
+
+  /** `aiand login --force --with-token` in a child process, pasting the stub's accepted key. */
+  function pasteWithToken() {
+    return runCli(["login", "--force", "--with-token"], {
+      env: cliEnv({
+        AIAND_CONFIG_DIR: dir,
+        AIAND_HOME: join(dir, "home"),
+        AIAND_BASE_URL: baseUrl,
+        AIAND_AUTH_URL: baseUrl,
+        AIAND_KEY_STORAGE: "plaintext",
+        AIAND_API_KEY: undefined,
+        AIAND_PROFILE: undefined,
+        NO_UPDATE_CHECK: "1",
+        CI: "1",
+      }),
+      input: "sk-abc123\n",
+    });
+  }
+
+  test("a login that overwrites a deleted sign-in still revokes the old key", async () => {
     await seed({
       access_token: "sk-old",
       refresh_token: "rt-old",
       origin: "device",
       bound_to: stubBinding(),
     });
+    clearElsewhereOn("/auth/device/code");
+
+    await login(["--force"]);
+
+    assert.equal((await config.loadCredential("default")).access_token, MINTED_ACCESS_TOKEN);
+    assert.deepEqual(state.revocations, ["rt-old"]);
+  });
+
+  test("a paste that overwrites a deleted sign-in still revokes the old key", async () => {
+    await seed({
+      access_token: "sk-old",
+      refresh_token: "rt-old",
+      origin: "device",
+      bound_to: stubBinding(),
+    });
+    clearElsewhereOn("/api/user");
+
+    const r = await pasteWithToken();
+
+    assert.equal(r.code, 0, `exit ${r.code}: ${r.stderr}`);
+    assert.equal((await config.loadCredential("default")).access_token, "sk-abc123");
+    assert.deepEqual(state.revocations, ["rt-old"]);
+  });
+
+  test("a login is not failed by a revoke the issuer refuses after a sign-out elsewhere", async () => {
+    await seed({
+      access_token: "sk-old",
+      refresh_token: "rt-old",
+      origin: "device",
+      bound_to: stubBinding(),
+    });
+    clearElsewhereOn("/auth/device/code");
+    state.rejectRefresh = ["rt-old"];
+
+    const stderr = await login(["--force"]);
+
+    assert.equal((await config.loadCredential("default")).access_token, MINTED_ACCESS_TOKEN);
+    assert.match(stderr, /Could not revoke/);
+  });
+
+  test("a device sign-in revokes the key a rotation elsewhere left in place of the old one", async () => {
+    await seed({
+      access_token: "sk-old",
+      refresh_token: "rt-old",
+      origin: "device",
+      bound_to: stubBinding(),
+    });
+    rotateElsewhereOn("/auth/device/code");
+
+    await login(["--force"]);
+
+    assert.equal((await config.loadCredential("default")).access_token, MINTED_ACCESS_TOKEN);
+    assert.deepEqual(state.revocations, ["rt-rotated"]);
+  });
+
+  test("a paste that replaces a device login revokes the rotated key it overwrote", async () => {
+    await seed({
+      access_token: "sk-old",
+      refresh_token: "rt-old",
+      origin: "device",
+      bound_to: stubBinding(),
+    });
+    rotateElsewhereOn("/api/user");
+
+    const r = await pasteWithToken();
+
+    assert.equal(r.code, 0, `exit ${r.code}: ${r.stderr}`);
+    const now = await config.loadCredential("default");
+    assert.equal(now.access_token, "sk-abc123");
+    assert.equal(now.origin, "paste");
+    assert.deepEqual(state.revocations, ["rt-rotated"]);
+  });
+
+  test("an unreadable store at revoke time falls back to the sign-in read when login started", async () => {
+    const profile = "old-profile\x1b[2J\nInjected";
+    await config.saveCredential(profile, {
+      storage: "plaintext",
+      access_token: "sk-old",
+      refresh_token: "rt-old",
+      origin: "device",
+      bound_to: stubBinding(),
+    });
     const replaced = await replace.noteReplacedSignIn(
-      "default",
-      await config.loadCredential("default"),
+      profile,
+      await config.loadCredential(profile),
     );
     writeFileSync(join(dir, "credentials.json"), "{ not json");
     const captured = captureOutput();
@@ -604,6 +763,54 @@ describe("login replacing a sign-in (serial)", { concurrency: 1 }, () => {
       );
     });
 
+    test("a save that fails after writing the secret leaves the new key unrevoked and reports partial save", async () => {
+      await seed({
+        access_token: "sk-old",
+        refresh_token: "rt-old",
+        origin: "device",
+        bound_to: stubBinding(),
+      });
+      const original = fsp.rename;
+      fsp.rename = async (from, to, ...rest) => {
+        if (String(to).endsWith("credentials.json")) {
+          throw Object.assign(new Error("disk full on rename"), { code: "ENOSPC" });
+        }
+        return original(from, to, ...rest);
+      };
+      syncBuiltinESMExports();
+      let error;
+      try {
+        error = await quiet(
+          authLogin
+            .replaceAndSave(
+              "default",
+              incoming(),
+              async () => ({ kind: "save", retired: true }),
+              () =>
+                config.saveCredential("default", {
+                  storage: "plaintext",
+                  access_token: "sk-test-new-0123456789",
+                  refresh_token: "rt-new",
+                  origin: "device",
+                  bound_to: stubBinding(),
+                }),
+            )
+            .then(
+              () => assert.fail("the save failure must surface"),
+              (e) => e,
+            ),
+        );
+      } finally {
+        fsp.rename = original;
+        syncBuiltinESMExports();
+      }
+      assert.match(error.message, /was saved/);
+      assert.match(error.message, /credentials\.json/);
+      assert.match(error.hint, /partial/i);
+      assert.match(error.hint, /not revoked/i);
+      assert.deepEqual(state.revocations, []);
+    });
+
     test("a new key that cannot be revoked is named in the error", async () => {
       state.rejectRefresh.push("rt-new");
       const error = await quiet(
@@ -693,7 +900,7 @@ describe("login replacing a sign-in (serial)", { concurrency: 1 }, () => {
 
     const captured = captureOutput();
     try {
-      await assert.rejects(loginCommand.run([]), /already signed in/);
+      await assert.rejects(loginCommand.run([], readInertPolicy), /already signed in/);
     } finally {
       captured.restore();
     }

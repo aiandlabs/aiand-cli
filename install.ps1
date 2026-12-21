@@ -1,21 +1,27 @@
 # aiand one-line installer for Windows (PowerShell 5.1+).
 #
 #   Invoke-RestMethod https://github.com/aiandlabs/aiand-cli/releases/latest/download/install.ps1 | Invoke-Expression
-#   .\install.ps1
-#   powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\.aiand\cli\install.ps1" update
+#   & ([scriptblock]::Create((irm https://github.com/aiandlabs/aiand-cli/releases/latest/download/install.ps1))) -Channel next
+#   .\install.ps1 [-Channel stable|next]
+#   powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\.aiand\cli\install.ps1" update [-Channel stable|next]
+#   .\install.ps1 [update] --from \\server\share\aiand-offline-<version>-win32-x64.zip
+#   .\install.ps1 [update] --mirror https://mirror.example.com/aiand-cli/releases
 #   .\install.ps1 uninstall [--force] [--purge]
 #
+# `--channel next` works as well as `-Channel next`, like install.sh.
 # Installs the latest ai& CLI release into ~/.aiand/cli and drops `aiand`
-# launchers on PATH via ~/.local/bin. The release is the npm tarball for the
-# version the latest GitHub release names; it must match both npm's sha512
-# (dist.integrity) and the sha256 in that GitHub release's SHA256SUMS, or
-# nothing is installed (docs/adr/0001-installers-verify-npm-release.md).
-# There is no fallback to the main branch: with no release reachable, the
-# installer stops. Those checks cover the tarball, not this script: a fresh
-# install runs it as fetched from GitHub, before anything is verified (the
-# one-liner takes it from the latest release's assets, not main), so the
-# bootstrap is trusted on first use. `update` runs the copy that shipped in
-# an already verified tarball.
+# launchers on PATH via ~/.local/bin. With suitable Node, the release is the npm
+# tarball for the version the latest GitHub release names; it must match both
+# npm's sha512 (dist.integrity) and the sha256 in that release's SHA256SUMS.
+# When Node is absent or too old, a release install instead verifies a host
+# prebuilt executable and both installer scripts against that SHA256SUMS, then
+# executes the native file directly (docs/adr/0001-installers-verify-npm-release.md).
+# There is no fallback to the main branch or between verification routes after
+# a failure: the installer stops. Those checks cover release artifacts, not this
+# script: a fresh install runs it as fetched from GitHub, before anything is
+# verified (the one-liner takes it from the latest release's assets, not main),
+# so the bootstrap is trusted on first use. `update` runs the copy preserved by
+# an already verified install.
 # Re-running replaces the previous install only after the new one is staged
 # and verified -- a failed stage leaves the old install untouched. The
 # installer never rewrites or deletes anything under ~/.config/aiand
@@ -26,6 +32,14 @@
 # install. It always takes the release path, even when this script sits in a
 # checkout or AIAND_SOURCE is set. Run from an install's own copy, it updates
 # that install unless AIAND_DIR names another.
+#
+# `-Channel next` installs the latest build of main instead: npm's `next`
+# dist-tag, checked the same two ways, against npm's sha512 and the SHA256SUMS
+# on the `next` prerelease on GitHub. It needs Node; there are no prebuilt
+# executables for it. An install of a next build stays on next when it is
+# installed over or updated; `-Channel stable` (or `-Channel latest`) goes back
+# to releases (from the first release newer than the installed build, or
+# AIAND_VERSION).
 #
 # `uninstall` turns every aiand-routed agent `off` first (via the installed
 # CLI's `aiand init --off`, aborting before deleting anything when off fails
@@ -40,7 +54,40 @@
 # directory must resolve strictly inside HOME, with no link or junction below
 # HOME, and its name must be `aiand`.
 #
-# Knobs (environment only; no flags):
+# A network that reaches neither GitHub nor registry.npmjs.org has two ways in
+# (docs/it-admin-install.md):
+#   - Company mirrors. The npm tarball comes from the registry in your npm
+#     config (npm config get registry, NPM_CONFIG_REGISTRY, .npmrc), fetched by
+#     npm itself so its credentials, proxy and CA settings apply. The
+#     SHA256SUMS and prebuilt files come from a mirror of the GitHub releases
+#     (--mirror). Both checks still apply, and nothing falls back to the
+#     public registry or GitHub when a mirror fails. `update` needs --mirror
+#     again, unless IT set the downloadMirror managed policy (the Windows
+#     policy registry key, /etc/aiand/policy.json, or the macOS managed
+#     preferences), which needs no flag.
+#   - An offline bundle (--from): the release's SHA256SUMS, npm
+#     tarball, installer scripts and, when the release has one, the prebuilt
+#     for one platform, as an archive or an unpacked directory. It installs
+#     with no network, checked against the bundle's SHA256SUMS.
+# A mirror or bundle supplies its own SHA256SUMS, so only --sums-sha256 ties
+# what it installs to the real release.
+# SHA256SUMS comes only from GitHub, --mirror, --from or the downloadMirror
+# managed policy: no environment variable (set by a directory's .envrc, say)
+# redirects it. The npm registry follows npm's own config, NPM_CONFIG_REGISTRY
+# included, as npm install does; it cannot change what installs, because the
+# tarball must still match the sha256 in that SHA256SUMS.
+# Everything installs per user (%USERPROFILE%\.aiand\cli, %USERPROFILE%\.local\bin,
+# the user PATH under HKCU); nothing needs admin rights.
+#
+# Flags (`irm | iex` takes none; run the downloaded file, or
+# `& ([scriptblock]::Create((irm <url>))) --mirror <base>`):
+#   -Channel / --channel stable|next  choose releases (default) or builds of main
+#   -From / --from <path>             install from an offline bundle
+#   -Mirror / --mirror <url>          an https mirror of
+#                                     https://github.com/aiandlabs/aiand-cli/releases
+#   -SumsSha256 / --sums-sha256 <hex> the SHA256SUMS read must have this sha256 (also
+#                                     AIAND_SUMS_SHA256, which can only refuse an install)
+# Other knobs (environment only):
 #   AIAND_VERSION=x.y.z  install that release instead of the latest; the only way
 #                 to go to an older version than the installed one (and nothing
 #                 below 0.8.0, the first release with a SHA256SUMS, can be
@@ -54,16 +101,31 @@
 #   AIAND_NO_MODIFY_PATH=1  never touch the persistent user PATH
 #   NO_COLOR  disable ANSI colors in this script
 param(
-    [Parameter(ValueFromRemainingArguments = $true)]
-    [string[]]$RemainingArgs
+    # Position 0 here keeps -Channel from taking `update` or `uninstall` by position.
+    [Parameter(Position = 0, ValueFromRemainingArguments = $true)]
+    [string[]]$RemainingArgs,
+    [string]$Channel = ''
 )
 $ErrorActionPreference = 'Stop'
+# AppLocker and App Control for Business (WDAC) run a script they have not
+# approved in Constrained Language Mode, and `irm | iex` runs in it too: no
+# Add-Type, and .NET methods only on PowerShell's core types (string, regex,
+# int, ...). Each .NET call below therefore has a cmdlet path, taken when the
+# session is not FullLanguage. test/installer-fixtures.mjs runs the installer
+# suites in that mode.
+$script:FullLanguage = $ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage'
 # TLS 1.2 for all downloads; 5.1 defaults to TLS 1.0 which hosts reject.
 try { [Net.ServicePointManager]::SecurityProtocol = ([Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12) } catch { }
-# Test-only overrides for the installer tests' loopback double; the release
-# helper refuses anything but these defaults.
-if ($env:AIAND_INSTALL_RELEASES_URL) { $ReleasesUrl = $env:AIAND_INSTALL_RELEASES_URL } else { $ReleasesUrl = 'https://github.com/aiandlabs/aiand-cli/releases' }
-if ($env:AIAND_INSTALL_NPM_REGISTRY) { $NpmRegistry = $env:AIAND_INSTALL_NPM_REGISTRY } else { $NpmRegistry = 'https://registry.npmjs.org' }
+$DefaultReleasesUrl = 'https://github.com/aiandlabs/aiand-cli/releases'
+# AIAND_INSTALL_RELEASES_URL and AIAND_INSTALL_NPM_REGISTRY are the installer
+# tests' loopback double; Invoke-Main puts --mirror, or the managed policy's mirror, first.
+if ($env:AIAND_INSTALL_RELEASES_URL) { $script:ReleasesUrl = $env:AIAND_INSTALL_RELEASES_URL } else { $script:ReleasesUrl = $DefaultReleasesUrl }
+# `npm-config`: the helper asks npm which registry to use.
+if ($env:AIAND_INSTALL_NPM_REGISTRY) { $NpmRegistry = $env:AIAND_INSTALL_NPM_REGISTRY } else { $NpmRegistry = 'npm-config' }
+$script:FromPath = ''
+# The unpacked offline bundle: the directory holding its SHA256SUMS.
+$script:FromDir = ''
+if ($env:AIAND_SUMS_SHA256 -and $env:AIAND_SUMS_SHA256.Trim() -ne '') { $script:SumsPin = $env:AIAND_SUMS_SHA256.Trim() } else { $script:SumsPin = '' }
 # Prefer env (USERPROFILE, then HOME) so CI can isolate without relying on
 # the automatic $HOME, which PowerShell 5.1 snapshots at process start.
 if ($env:USERPROFILE -and $env:USERPROFILE.Trim() -ne '') { $UserHome = $env:USERPROFILE.Trim() } elseif ($env:HOME -and $env:HOME.Trim() -ne '') { $UserHome = $env:HOME.Trim() } else { $UserHome = [string]$HOME }
@@ -96,15 +158,72 @@ try {
 # File invocation (`-File` / `.\install.ps1`) may `exit`. `irm | iex` must not:
 # `exit` would kill the user's interactive host.
 $script:InvokedAsFile = $script:ScriptDir -ne ''
+# One line to stderr. Constrained Language Mode reaches no stderr writer, so
+# there it goes to the host, which a console shows the same way.
+function Write-ErrLine {
+    param([AllowEmptyString()][string]$Text = '')
+    if ($script:FullLanguage) { [Console]::Error.WriteLine($Text) } else { Write-Host $Text }
+}
+# UTF-8 without a BOM: cmd.exe would read a BOM as part of a launcher's first
+# command. Windows PowerShell 5.1 has no BOM-less encoding name, so in
+# Constrained Language Mode it writes UTF-8 and the BOM is cut off as bytes.
+function Write-Utf8File {
+    param([Parameter(Mandatory = $true)][string]$Path, [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Text)
+    if ($script:FullLanguage) { [System.IO.File]::WriteAllText($Path, $Text, (New-Object System.Text.UTF8Encoding $false)); return }
+    if ($PSVersionTable.PSVersion.Major -ge 6) { Set-Content -LiteralPath $Path -Value $Text -Encoding utf8NoBOM -NoNewline; return }
+    Set-Content -LiteralPath $Path -Value $Text -Encoding UTF8 -NoNewline
+    $bytes = [byte[]](Get-Content -LiteralPath $Path -Encoding Byte -ReadCount 0)
+    if ($bytes.Count -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
+        if ($bytes.Count -eq 3) { Set-Content -LiteralPath $Path -Value ([byte[]]@()) -Encoding Byte } else { Set-Content -LiteralPath $Path -Value ([byte[]]$bytes[3..($bytes.Count - 1)]) -Encoding Byte }
+    }
+}
+# The temp folder. [System.IO.Path] is not a core type, so Constrained Language
+# Mode asks New-TemporaryFile, which creates its file where GetTempPath()
+# points: the same folder, chosen the same way, in either mode.
+function Get-TempRoot {
+    if ($script:FullLanguage) { return [System.IO.Path]::GetTempPath() }
+    $probe = New-TemporaryFile
+    try { return $probe.DirectoryName } finally { Remove-Item -LiteralPath $probe.FullName -Force -ErrorAction SilentlyContinue }
+}
+# True when Windows refused to start a program because of application control
+# (AppLocker, App Control for Business, Software Restriction Policies):
+# ERROR_ACCESS_DISABLED_BY_POLICY (1260) or ERROR_SYSTEM_INTEGRITY_POLICY_VIOLATION
+# (4551), carried as the native error code under PowerShell's exception.
+function Test-AppControlBlock {
+    param($ErrorRecord)
+    $exception = $null
+    try { $exception = $ErrorRecord.Exception } catch { return $false }
+    while ($null -ne $exception) {
+        try { if ($exception.NativeErrorCode -eq 1260 -or $exception.NativeErrorCode -eq 4551) { return $true } } catch { }
+        try { $exception = $exception.InnerException } catch { $exception = $null }
+    }
+    return $false
+}
+$AdminGuideUrl = 'https://github.com/aiandlabs/aiand-cli/blob/main/docs/it-admin-windows.md'
+# The plain message for a program application control would not start.
+function Get-AppControlMessage {
+    param([Parameter(Mandatory = $true)][string]$Program, [switch]$Prebuilt)
+    $text = "error: Windows application control (AppLocker, App Control for Business, or a Software Restriction Policy) would not start $Program, so the existing installation was left unchanged."
+    if ($Prebuilt) {
+        $text += ' It is the prebuilt aiand.exe, already checked against the release SHA256SUMS. Ask IT to allow it, or install Node.js 22+ for all users (under Program Files) and run the installer again: it then installs the Node.js build instead.'
+    } else {
+        $text += ' Node.js installed for one user (nvm-windows, a per-user installer) runs from a folder application control does not allow. Install Node.js 22+ for all users (under Program Files), or ask IT to allow it.'
+    }
+    return "$text What IT needs to allow: $AdminGuideUrl"
+}
 function Stop-Installer {
     param([string]$Message = '')
-    if ($Message) { [Console]::Error.WriteLine($Message) }
+    if ($Message) { Write-ErrLine ($Message) }
     if ($script:InvokedAsFile) { exit 1 }
     throw 'AIAND_INSTALLER_STOP'
 }
 function Test-SupportsColor {
     if ($env:NO_COLOR) { return $false }
     if ($env:TERM -eq 'dumb') { return $false }
+    if (-not $script:FullLanguage) {
+        try { if ([Console]::IsOutputRedirected) { return $false } } catch { return $false }
+        return $true
+    }
     try { if ([Console]::IsErrorRedirected) { return $false } } catch {
         try { if ([Console]::IsOutputRedirected) { return $false } } catch { return $false }
     }
@@ -119,7 +238,7 @@ function Format-Step {
 # Diagnostic stream: stderr is the only progress channel, mirroring the CLI.
 function Write-Step {
     param([Parameter(Mandatory = $true)][string]$Message)
-    [Console]::Error.WriteLine((Format-Step $Message))
+    Write-ErrLine ((Format-Step $Message))
 }
 function Write-Stage {
     param([Parameter(Mandatory = $true)][int]$Number, [Parameter(Mandatory = $true)][string]$Message)
@@ -127,12 +246,12 @@ function Write-Stage {
 }
 function Write-Warn {
     param([Parameter(Mandatory = $true)][string]$Message)
-    [Console]::Error.WriteLine("warning: $Message")
+    Write-ErrLine ("warning: $Message")
 }
 function Show-AiandIntro {
     $esc = [char]27
     $useColor = Test-SupportsColor
-    if ($useColor) { [Console]::Error.WriteLine("$esc[1;36m") }
+    if ($useColor) { Write-ErrLine ("$esc[1;36m") }
     # 8 wordmark lines; leading spaces are significant for column alignment.
     # The file stays ASCII (and has no BOM): it is served as raw bytes, and
     # Windows PowerShell 5.1 decodes those as Latin-1. '#' is a full block and
@@ -149,9 +268,9 @@ function Show-AiandIntro {
         ' #####   ##### #####++#####+###',
         '+++++   +++++ +++++  +++++ +++'
     )
-    foreach ($row in $wordmark) { [Console]::Error.WriteLine($row.Replace('#', $full).Replace('+', $shade)) }
-    if ($useColor) { [Console]::Error.WriteLine("$esc[0m") }
-    [Console]::Error.WriteLine('')
+    foreach ($row in $wordmark) { Write-ErrLine ($row.Replace('#', $full).Replace('+', $shade)) }
+    if ($useColor) { Write-ErrLine ("$esc[0m") }
+    Write-ErrLine ('')
 }
 function Add-InstallNote {
     param([Parameter(Mandatory = $true)][string]$Message)
@@ -204,6 +323,8 @@ function Assert-AllowlistedHttpsUri {
 function Publish-EnvironmentChange {
     # Broadcast WM_SETTINGCHANGE so new shells pick up the user PATH.
     # Best-effort: the registry PATH update already landed before this runs.
+    # Add-Type is refused in Constrained Language Mode; Add-ToUserPath says so.
+    if (-not $script:FullLanguage) { return }
     try {
         if (-not ('Aiand.NativeMethods' -as [type])) {
             Add-Type -TypeDefinition @'
@@ -235,6 +356,7 @@ function Add-ToUserPath {
     $binDir = $BinDir
     if (-not (Test-PathContainsDirectory -PathValue $env:PATH -Directory $binDir)) { $env:PATH = "$binDir;$env:PATH" }
     if ($env:AIAND_NO_MODIFY_PATH) { Write-Step 'Skipping persistent PATH update (AIAND_NO_MODIFY_PATH is set)'; return }
+    if (-not $script:FullLanguage) { Add-ToUserPathConstrained -BinDir $binDir; return }
     try {
         $current = [Environment]::GetEnvironmentVariable('Path', 'User')
         if ($null -eq $current) { $current = '' }
@@ -249,46 +371,111 @@ function Add-ToUserPath {
         Add-InstallNote "Could not update the user PATH automatically; add $binDir to PATH manually."
     }
 }
+# A tool that ships in System32, by absolute path (matching windowsSystemTool
+# in src/cli/win-spawn.ts): a bare name searches PATH and the current
+# directory. SystemRoot must be drive-rooted with no '..' traversal; anything
+# else, a relative or UNC path included, falls back to C:\Windows.
+function Get-WindowsSystemTool {
+    param([Parameter(Mandatory = $true)][string]$Name)
+    $root = $env:SystemRoot
+    if (-not $root -or $root -notmatch '^[A-Za-z]:[\\/]' -or $root -match '(^|[\\/])\.\.([\\/]|$)') {
+        $root = 'C:\Windows'
+    }
+    $root = $root.Replace('/', '\').TrimEnd('\')
+    $rel = $Name.Replace('/', '\').TrimStart('\')
+    return "$root\System32\$rel"
+}
+# Add-ToUserPath without [Environment] (not a core type). The registry provider
+# reads a REG_EXPAND_SZ value expanded, and writing that back would freeze every
+# %VARIABLE% in the user's PATH, so the raw value and its type come from
+# System32's reg.exe (pinned by absolute path, which application control allows)
+# and go back through the provider with the same type. Anything unexpected
+# leaves PATH alone and says how to add the folder by hand.
+function Add-ToUserPathConstrained {
+    param([Parameter(Mandatory = $true)][string]$BinDir)
+    $manual = "Could not update the user PATH automatically; add $BinDir to PATH manually (Settings > System > About > Advanced system settings > Environment Variables, or ask IT)."
+    try {
+        $existing = Get-ItemProperty -LiteralPath 'HKCU:\Environment' -Name 'Path' -ErrorAction SilentlyContinue
+        if ($null -eq $existing) {
+            if (-not (Test-Path -LiteralPath 'HKCU:\Environment')) { New-Item -Path 'HKCU:\Environment' -Force | Out-Null }
+            New-ItemProperty -LiteralPath 'HKCU:\Environment' -Name 'Path' -PropertyType ExpandString -Value $BinDir -Force | Out-Null
+        } else {
+            $raw = $null
+            $kind = $null
+            $regExe = Get-WindowsSystemTool -Name 'reg.exe'
+            $ErrorActionPreference = 'Continue'
+            $lines = @(& $regExe query 'HKCU\Environment' /v Path 2>$null)
+            $code = $LASTEXITCODE
+            $ErrorActionPreference = 'Stop'
+            if ($code -ne 0) { Add-InstallNote $manual; return }
+            foreach ($line in $lines) {
+                if ("$line" -match '^\s+Path\s+(REG_SZ|REG_EXPAND_SZ)\s{4}(.*)$') { $kind = $Matches[1]; $raw = $Matches[2] }
+                elseif ("$line" -match '^\s+Path\s+(REG_SZ|REG_EXPAND_SZ)\s*$') { $kind = $Matches[1]; $raw = '' }
+            }
+            if ($null -eq $kind) { Add-InstallNote $manual; return }
+            # reg.exe prints in the console code page, so a character outside it
+            # (a Japanese user name on an English-locale PC) arrives as '?' or
+            # U+FFFD. No Windows path holds either, and writing the value back
+            # would corrupt PATH for good: leave it alone instead.
+            if ($raw -match '[?\uFFFD]') { Add-InstallNote $manual; return }
+            if (Test-PathContainsDirectory -PathValue $raw -Directory $BinDir) { return }
+            if ([string]::IsNullOrWhiteSpace($raw)) { $updated = $BinDir } else { $updated = "$($raw.TrimEnd(';'));$BinDir" }
+            $type = 'String'
+            if ($kind -eq 'REG_EXPAND_SZ') { $type = 'ExpandString' }
+            Set-ItemProperty -LiteralPath 'HKCU:\Environment' -Name 'Path' -Value $updated -Type $type
+        }
+        Add-InstallNote "Added $BinDir to the user PATH. PowerShell runs in Constrained Language Mode here, so the installer could not tell Windows to reload it: sign out and back in, or open a new terminal from a fresh Explorer window, if aiand is not found."
+    } catch {
+        Write-Warn "Could not update the user PATH: $($_.Exception.Message)"
+        Add-InstallNote $manual
+    }
+}
 function Test-NodeMeetsMinimum {
     try { $version = (& node -p 'process.versions.node' 2>$null) } catch { return $false }
     if (-not $version) { return $false }
     $parts = $version.Trim() -split '\.'
     if ($parts.Count -lt 2) { return $false }
-    $major = 0; $minor = 0
-    if (-not [int]::TryParse($parts[0], [ref]$major)) { return $false }
-    if (-not [int]::TryParse($parts[1], [ref]$minor)) { return $false }
+    # No [int]::TryParse: Constrained Language Mode refuses [ref].
+    if ($parts[0] -notmatch '^\d{1,9}$' -or $parts[1] -notmatch '^\d{1,9}$') { return $false }
+    $major = [int]$parts[0]
+    $minor = [int]$parts[1]
     if ($major -gt $MinNodeMajor) { return $true }
     if ($major -eq $MinNodeMajor -and $minor -ge $MinNodeMinor) { return $true }
     return $false
 }
 function Write-ToolInstructions {
     param([Parameter(Mandatory = $true)][string]$Tool)
-    [Console]::Error.WriteLine("Install $Tool and rerun this installer.")
-    [Console]::Error.WriteLine('')
-    [Console]::Error.WriteLine('Options:')
-    [Console]::Error.WriteLine("  - https://nodejs.org/en/download (Node.js $MinNodeVersion+, ships with npm)")
-    [Console]::Error.WriteLine('  - nvm-windows: https://github.com/coreybutler/nvm-windows')
-    [Console]::Error.WriteLine('  - winget: winget install OpenJS.NodeJS Git.Git')
+    Write-ErrLine ("Install $Tool and rerun this installer.")
+    Write-ErrLine ('')
+    Write-ErrLine ('Options:')
+    Write-ErrLine ("  - https://nodejs.org/en/download (Node.js $MinNodeVersion+, ships with npm)")
+    Write-ErrLine ('  - nvm-windows: https://github.com/coreybutler/nvm-windows')
+    Write-ErrLine ('  - winget: winget install OpenJS.NodeJS Git.Git')
 }
-function Confirm-Toolchain {
+function Add-CommonNodeToPath {
     # Node is often installed but not on PATH (C:\Program Files\nodejs).
-    # Probe common locations for this session before giving up.
+    # Probe common locations for this session before choosing an install route.
     try { $null = Get-Command node -ErrorAction Stop } catch {
         $candidates = @()
         if ($env:ProgramFiles) { $candidates += (Join-Path $env:ProgramFiles 'nodejs') }
         if (${env:ProgramFiles(x86)}) { $candidates += (Join-Path ${env:ProgramFiles(x86)} 'nodejs') }
-        $candidates += 'C:\Program Files\nodejs'
+        # Test environments can remove the discovery roots together with PATH;
+        # without those roots, do not rediscover the host's real Node.
+        if ($env:ProgramFiles -or ${env:ProgramFiles(x86)}) { $candidates += 'C:\Program Files\nodejs' }
         foreach ($dir in $candidates) { if (Test-Path (Join-Path $dir 'node.exe')) { $env:PATH = "$dir;$env:PATH"; break } }
     }
+}
+function Confirm-Toolchain {
+    Add-CommonNodeToPath
     $hasNode = $true
     try { $null = Get-Command node -ErrorAction Stop } catch { $hasNode = $false }
     if ($hasNode -and (Test-NodeMeetsMinimum)) { } else {
         if ($hasNode) {
             $current = 'unknown'
             try { $current = (& node -p 'process.versions.node' 2>$null).Trim() } catch { $current = 'unknown' }
-            [Console]::Error.WriteLine("Node.js $MinNodeVersion+ is required (found $current).")
+            Write-ErrLine ("Node.js $MinNodeVersion+ is required (found $current).")
         } else {
-            [Console]::Error.WriteLine("Node.js $MinNodeVersion+ is required to run the CLI.")
+            Write-ErrLine ("Node.js $MinNodeVersion+ is required to run the CLI.")
         }
         Write-ToolInstructions -Tool "Node.js $MinNodeVersion+"
         Stop-Installer
@@ -300,7 +487,7 @@ function Confirm-Tools {
     param([Parameter(Mandatory = $true)][string[]]$Tools)
     foreach ($tool in $Tools) {
         try { $null = Get-Command $tool -ErrorAction Stop } catch {
-            [Console]::Error.WriteLine("Missing required command: $tool")
+            Write-ErrLine ("Missing required command: $tool")
             Write-ToolInstructions -Tool $tool
             Stop-Installer
         }
@@ -339,8 +526,8 @@ function Test-AiandLauncher {
     param([Parameter(Mandatory = $true)][string]$Path)
     if (-not (Test-Path -LiteralPath $Path)) { return $false }
     try {
-        foreach ($line in [System.IO.File]::ReadAllLines($Path)) {
-            if ($line -like "*$LauncherHeader*") { return $true }
+        foreach ($line in @(Get-Content -LiteralPath $Path -ErrorAction Stop)) {
+            if ("$line" -like "*$LauncherHeader*") { return $true }
         }
     } catch { return $false }
     return $false
@@ -430,18 +617,89 @@ function Clone-ToStaging {
 $ReleaseHelper = @'
 // aiand release fetch: install.sh and install.ps1 embed this file verbatim.
 // Resolves the release, downloads the npm tarball, checks it against npm's
-// sha512 and the GitHub release's SHA256SUMS, and unpacks it into outDir.
-// Usage: node fetch-release.cjs <releases-url> <npm-registry> <out-dir> [version] [--installed=<version>]
+// sha512 and the release's SHA256SUMS, and unpacks it into outDir.
+// The release files come from GitHub or a company download mirror; the
+// tarball from npm's registry, or through npm itself when the npm config
+// names another registry. --from=<dir> reads both from an offline bundle
+// instead, with no network at all, checked against the bundle's SHA256SUMS.
+// --channel=next resolves the build of main npm calls `next` instead, through
+// the SHA256SUMS on the rolling `next` prerelease; the same two checks apply.
+// Usage: node fetch-release.cjs <releases-url|--from=<dir>> <npm-registry|npm-config> <out-dir> [version] [--installed=<version>] [--channel=stable|next] [--sums-sha256=<hex>]
 "use strict";
+const childProcess = require("child_process");
 const crypto = require("crypto");
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
+const tls = require("tls");
 const zlib = require("zlib");
+
+// A company that inspects HTTPS installs its root in the OS certificate store,
+// which Node reads only when asked. The tls calls below came in Node 22.19;
+// the CLI itself needs 22.21, but this helper also runs on the older Node the
+// installer accepts, which keeps its own roots and NODE_EXTRA_CA_CERTS. On
+// Linux the store is the distribution's bundle, read here directly: Node's
+// own read follows SSL_CERT_FILE and SSL_CERT_DIR, which a project's
+// environment can set (the same rule as the CLI's src/cli/system-ca.ts).
+const LINUX_BUNDLES = [
+  "/etc/ssl/certs/ca-certificates.crt",
+  "/etc/pki/tls/certs/ca-bundle.crt",
+  "/etc/ssl/ca-bundle.pem",
+  "/etc/pki/tls/cacert.pem",
+  "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+  "/etc/ssl/cert.pem",
+];
+function systemCertificates() {
+  if (process.platform !== "linux") return tls.getCACertificates("system");
+  for (const bundle of LINUX_BUNDLES) {
+    let text;
+    try {
+      text = fs.readFileSync(bundle, "utf8");
+    } catch {
+      continue;
+    }
+    return text.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g) ?? [];
+  }
+  return [];
+}
+if (
+  process.env.AIAND_SYSTEM_CA !== "0" &&
+  typeof tls.getCACertificates === "function" &&
+  typeof tls.setDefaultCACertificates === "function"
+) {
+  try {
+    const current = tls.getCACertificates("default");
+    const known = new Set(current.map((pem) => pem.replace(/\s+/g, "")));
+    const added = systemCertificates().filter((pem) => !known.has(pem.replace(/\s+/g, "")));
+    if (added.length > 0) tls.setDefaultCACertificates([...current, ...added]);
+  } catch {
+    // An unreadable store leaves Node's own roots, as before.
+  }
+}
+// Verification codes for a chain that ends at a root this computer does not trust.
+const UNTRUSTED = new Set([
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "UNABLE_TO_GET_ISSUER_CERT",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "CERT_UNTRUSTED",
+]);
 
 const DEFAULT_RELEASES = "https://github.com/aiandlabs/aiand-cli/releases";
 const DEFAULT_REGISTRY = "https://registry.npmjs.org";
-// Overrides exist for the installer tests' loopback double, never a mirror.
-const LOOPBACK = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/;
+// The registry argument that means "whatever the npm config says".
+const NPM_CONFIG = "npm-config";
+// A registry override passed in directly exists for the installer tests'
+// loopback double; a company registry is read from the npm config instead.
+const LOOPBACK = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::([1-9][0-9]{0,4}))?(?:\/.*)?$/;
+const HTTPS_MIRROR =
+  /^https:\/\/(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\.?|\[[0-9A-Fa-f:]+\])(?::([1-9][0-9]{0,4}))?(?:\/.*)?$/;
+function isAllowedLoopback(value) {
+  if (!/^[\x21-\x7e]+$/.test(value) || /[?#\\]/.test(value)) return false;
+  const match = LOOPBACK.exec(value);
+  return match !== null && (match[1] === undefined || Number(match[1]) <= 65535);
+}
 const VERSION = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
 // Size limits, checked while the body streams so an oversized one is stopped at
 // the limit instead of after it has all been downloaded. A release tarball is
@@ -458,33 +716,121 @@ const FIRST_SUMS_RELEASE = "0.8.0";
 // Tar entry names, npm manifest fields and URLs are server text: drop terminal
 // escape sequences and any other control character before they reach a terminal.
 const CONTROL =
-  /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b\[[0-?]*[ -\/]*[@-~]?|\x1b[PX^_][^\x1b]*(?:\x1b\\)?|\x1b.?|[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g;
+  /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b\[[0-?]*[ -\/]*[@-~]?|\x1b[PX^_][^\x1b]*(?:\x1b\\)?|\x1b.?|[\x00-\x1f\x7f-\x9f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb\u{1d173}-\u{1d17a}\u{e0000}-\u{e0fff}]/gu;
 function fail(message) {
   process.stderr.write(`error: ${String(message).replace(CONTROL, " ")}\n`);
   process.exit(1);
 }
 
-const [releasesArg = "", registryArg = "", outDir = "", ...rest] = process.argv.slice(2);
+const [sourceArg = "", registryArg = "", outDir = "", ...rest] = process.argv.slice(2);
 let pinned = "";
 let installed = "";
+let channel = "stable";
+let sumsPin = "";
 for (const arg of rest) {
   if (arg.startsWith("--installed=")) installed = arg.slice("--installed=".length);
+  else if (arg.startsWith("--channel=")) channel = arg.slice("--channel=".length);
+  else if (arg.startsWith("--sums-sha256=")) sumsPin = arg.slice("--sums-sha256=".length).toLowerCase();
   else pinned = arg;
 }
-const releases = releasesArg.replace(/\/+$/, "");
-const registry = registryArg.replace(/\/+$/, "");
-for (const [label, value, fallback] of [
-  ["release URL", releases, DEFAULT_RELEASES],
-  ["npm registry", registry, DEFAULT_REGISTRY],
-]) {
-  if (value !== fallback && !LOOPBACK.test(value)) {
-    fail(`the ${label} ${value} is not allowed; only ${fallback} (or a loopback test double) is`);
-  }
+const next = channel === "next";
+if (channel !== "stable" && !next) fail(`unknown channel ${channel}; use stable or next`);
+if (next && pinned) fail(`AIAND_VERSION=${pinned} picks a release, and --channel next picks the latest build of main; use one of them`);
+const fromDir = sourceArg.startsWith("--from=") ? sourceArg.slice("--from=".length) : "";
+if (next && fromDir) fail("--from installs an offline bundle, and --channel next picks the latest build of main; use one of them");
+const releases = fromDir ? "" : sourceArg.replace(/\/+$/, "");
+// SHA256SUMS is what every install is checked against, so its source must be
+// GitHub, https (same rule as src/policy.ts), or the tests' loopback double;
+// credentials in the URL would end up in every error message.
+function allowedDownloadBase(value) {
+  if (value === DEFAULT_RELEASES || isAllowedLoopback(value)) return true;
+  if (!/^[\x21-\x7e]+$/.test(value) || /[?#\\]/.test(value)) return false;
+  const match = HTTPS_MIRROR.exec(value);
+  return match !== null && (match[1] === undefined || Number(match[1]) <= 65535);
 }
+if (!fromDir && !allowedDownloadBase(releases)) {
+  fail(`the download base ${releases} is not allowed; use an https:// URL with no user name, password, query or fragment`);
+}
+if (sumsPin && !/^[0-9a-f]{64}$/.test(sumsPin)) fail(`AIAND_SUMS_SHA256=${sumsPin} is not a sha256 (64 hex digits)`);
 if (!outDir || !fs.statSync(outDir, { throwIfNoEntry: false })?.isDirectory()) {
   fail(`staging directory ${outDir} does not exist`);
 }
 if (pinned && !VERSION.test(pinned)) fail(`AIAND_VERSION=${pinned} is not a version like 1.2.3`);
+
+// npm's own CLI, next to the Node running this: the official installers,
+// nvm, nvm-windows, Volta, fnm and Homebrew all lay it out one of these two ways.
+function npmCli() {
+  const bin = path.dirname(process.execPath);
+  for (const candidate of [
+    path.join(bin, "node_modules", "npm", "bin", "npm-cli.js"),
+    path.join(bin, "..", "lib", "node_modules", "npm", "bin", "npm-cli.js"),
+  ]) {
+    if (fs.statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate;
+  }
+  return "";
+}
+// npm and whatever it runs never see the ai& session key, the secret
+// store's master key or any other AIAND_ variable: npm needs none of them,
+// and a registry or .npmrc is not the user's to trust with them.
+function npmEnv() {
+  const env = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (!/^aiand_/i.test(key)) env[key] = value;
+  }
+  return env;
+}
+function runNpm(args, cwd) {
+  const cli = npmCli();
+  if (!cli) return null;
+  return childProcess.spawnSync(process.execPath, [cli, ...args], {
+    cwd,
+    encoding: "utf8",
+    maxBuffer: 16 * 1024 * 1024,
+    timeout: 300000,
+    // npm's own update check would be one more request to the registry.
+    env: { ...npmEnv(), npm_config_update_notifier: "false", npm_config_fund: "false" },
+  });
+}
+// The registry npm would install @aiand/cli from: the @aiand scope's
+// registry when the npm config sets one, else its registry. Empty when npm
+// is not there to ask and no npm_config_registry is set either.
+function npmConfigRegistry() {
+  const asked = runNpm(["config", "get", "@aiand:registry", "registry"], os.tmpdir());
+  if (asked === null) {
+    return (process.env.npm_config_registry || process.env.NPM_CONFIG_REGISTRY || "").trim();
+  }
+  if (asked.error || asked.status !== 0) {
+    fail(`could not read the npm registry from the npm config (npm config get registry): ${String(asked.error?.message || asked.stderr || `exit ${asked.status}`).trim()}`);
+  }
+  const values = {};
+  for (const line of String(asked.stdout).split(/\r?\n/)) {
+    const at = line.indexOf("=");
+    if (at > 0) values[line.slice(0, at).trim()] = line.slice(at + 1).trim();
+  }
+  const scoped = values["@aiand:registry"];
+  return scoped && scoped !== "undefined" && scoped !== "null" ? scoped : (values.registry ?? "");
+}
+// Through npm, the tarball comes with everything the npm config holds for that
+// registry: its credentials, proxy and CA settings.
+let registry = "";
+let viaNpm = false;
+if (!fromDir) {
+  if (registryArg === NPM_CONFIG) {
+    const configured = npmConfigRegistry().replace(/\/+$/, "");
+    if (configured && configured !== DEFAULT_REGISTRY) {
+      registry = configured;
+      viaNpm = true;
+      process.stderr.write(`note: using the npm registry ${registry.replace(CONTROL, " ")} from your npm config\n`);
+    } else {
+      registry = DEFAULT_REGISTRY;
+    }
+  } else {
+    registry = registryArg.replace(/\/+$/, "");
+    if (registry !== DEFAULT_REGISTRY && !isAllowedLoopback(registry)) {
+      fail(`the npm registry ${registry} is not allowed; set a company registry in the npm config (npm config set registry <url>) instead`);
+    }
+  }
+}
 
 // Semver precedence for the versions VERSION accepts: numeric core first, a
 // prerelease below its release, prerelease identifiers left to right.
@@ -532,7 +878,10 @@ async function get(url, limit) {
       signal: AbortSignal.timeout(120000),
     });
   } catch (error) {
-    fail(`could not reach ${url}: ${error?.cause?.message ?? error?.message ?? error}`);
+    if (UNTRUSTED.has(error?.cause?.code)) {
+      fail(`could not reach ${url}: its certificate is not trusted on this computer (${error.cause.code}). On a network that inspects HTTPS, the company's root certificate must be in the system certificate store; or set NODE_EXTRA_CA_CERTS to a PEM file holding it. Do not turn certificate checks off.`);
+    }
+    fail(`could not reach ${url}: ${error?.cause?.message ?? error?.message ?? error}${releases === DEFAULT_RELEASES && url.startsWith(`${DEFAULT_RELEASES}/`) ? ". If this network reaches GitHub only through a company mirror, run the installer with --mirror <url>, or ask IT to set the downloadMirror managed policy" : ""}`);
   }
   if (Number(response.headers.get("content-length") ?? 0) > limit) tooLarge(url, limit);
   const chunks = [];
@@ -609,7 +958,7 @@ function unpack(tar, destination) {
 // Best effort and never fatal: only used to explain an install that is behind npm.
 async function latestOnNpm() {
   try {
-    const response = await fetch(`${registry}/@aiand%2fcli/latest`, {
+    const response = await fetch(`${registry}/@aiand%2fcli/${next ? "next" : "latest"}`, {
       headers: { "user-agent": "aiand-installer" },
       signal: AbortSignal.timeout(5000),
     });
@@ -621,40 +970,9 @@ async function latestOnNpm() {
   }
 }
 
-(async () => {
-  const sumsUrl = pinned
-    ? `${releases}/download/v${pinned}/SHA256SUMS`
-    : `${releases}/latest/download/SHA256SUMS`;
-  const sums = await get(sumsUrl, MAX_METADATA_BYTES);
-  if (sums.status === 404) {
-    fail(
-      pinned
-        ? `release v${pinned} was not found, or has no SHA256SUMS (${sumsUrl}). Pick a published release at ${DEFAULT_RELEASES}, or install from npm meanwhile: npm install -g @aiand/cli@${pinned}`
-        : `no published release was found (${sumsUrl} returned 404). The installer installs released versions only, and a release carries a SHA256SUMS only from 0.8.0 on. Until one is out, install from npm instead: npm install -g @aiand/cli`,
-    );
-  }
-  if (sums.status === 403 || sums.status === 429) {
-    fail(`GitHub refused ${sumsUrl} (HTTP ${sums.status}, likely a rate limit). Wait a few minutes and run the installer again.`);
-  }
-  if (sums.status !== 200) fail(`${sumsUrl} returned HTTP ${sums.status}`);
-  const listed = [];
-  for (const line of sums.body.toString("utf8").split(/\r?\n/)) {
-    const match = /^([0-9a-f]{64}) [ *]aiand-cli-(\S+)\.tgz$/.exec(line.trim());
-    if (match) listed.push({ sha256: match[1], version: match[2] });
-  }
-  if (listed.length !== 1) {
-    fail(`${sumsUrl} must list exactly one aiand-cli-<version>.tgz; it lists ${listed.length}`);
-  }
-  const { sha256, version } = listed[0];
-  if (!VERSION.test(version)) fail(`${sumsUrl} names an invalid version ${version}`);
-  if (pinned && version !== pinned) fail(`${sumsUrl} lists aiand-cli-${version}.tgz, not ${pinned}`);
-  refuseBelowFloor(version, sumsUrl);
-  // Installing an older release than the one in place is a downgrade: allowed
-  // only when AIAND_VERSION names it, never because a SHA256SUMS says so.
-  if (!pinned && VERSION.test(installed) && compareVersions(version, installed) < 0) {
-    fail(`the latest release is ${version}, older than the installed ${installed}. Refusing to downgrade; set AIAND_VERSION=${version} to install it on purpose.`);
-  }
-
+// The tarball from npm's public registry (or the tests' double), checked
+// against the sha512 in npm's manifest for that version.
+async function registryTarball(version) {
   const metaUrl = `${registry}/@aiand%2fcli/${version}`;
   const meta = await get(metaUrl, MAX_METADATA_BYTES);
   if (meta.status === 404) fail(`@aiand/cli@${version} is not on the npm registry (${metaUrl})`);
@@ -681,29 +999,261 @@ async function latestOnNpm() {
   if (sha512 !== integrity[1]) {
     fail(`integrity check failed: the tarball does not match npm's sha512 for @aiand/cli@${version}`);
   }
-  const actual256 = crypto.createHash("sha256").update(tarball.body).digest("hex");
+  return tarball.body;
+}
+
+// The tarball in the offline bundle. There is no npm manifest offline, so the
+// bundle's SHA256SUMS is the one check (and AIAND_SUMS_SHA256 pins that file).
+function bundleTarball(version) {
+  const name = `aiand-cli-${version}.tgz`;
+  const file = readBundleFile(name, MAX_TARBALL_BYTES);
+  if (file.status !== 200) fail(`the offline bundle at ${fromDir} has no ${name}, which its SHA256SUMS lists`);
+  return file.body;
+}
+
+// A file of the offline bundle, shaped like a download: a regular file only
+// (a link could point anywhere), 404 when the bundle has none.
+function readBundleFile(name, limit) {
+  const file = path.join(fromDir, name);
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat?.isFile()) return { status: 404, body: Buffer.alloc(0) };
+  if (stat.size > limit) tooLarge(file, limit);
+  return { status: 200, body: fs.readFileSync(file) };
+}
+
+// `npm pack` fetches the exact version through the npm config, and `npm view`
+// reads the registry's `dist.integrity` so the downloaded bytes are checked
+// against what the registry lists before SHA256SUMS is checked below.
+function packWithNpm(version) {
+  const destination = fs.mkdtempSync(path.join(os.tmpdir(), "aiand-npm-pack-"));
+  try {
+    const spec = `@aiand/cli@${version}`;
+    const packed = runNpm(["pack", spec, "--json", "--ignore-scripts", "--pack-destination", destination], destination);
+    if (packed === null) {
+      fail(`your npm config names the registry ${registry}, but npm was not found next to Node (${process.execPath}) to fetch ${spec} from it`);
+    }
+    if (packed.error || packed.status !== 0) {
+      const detail = String(packed.stderr || packed.error?.message || "").trim().split(/\r?\n/).slice(-6).join("\n");
+      fail(`npm could not fetch ${spec} from ${registry} (npm pack exited with ${packed.status ?? packed.error?.code}). Nothing falls back to the public registry. Check that the registry mirrors @aiand/cli, or install from an offline bundle.\n${detail}`);
+    }
+    let report;
+    try {
+      report = JSON.parse(packed.stdout)[0];
+    } catch {
+      fail(`npm pack ${spec} did not report what it fetched`);
+    }
+    if (report?.name !== "@aiand/cli" || report?.version !== version) {
+      fail(`npm fetched ${report?.name}@${report?.version} from ${registry}, not ${spec}`);
+    }
+    const file = path.join(destination, path.basename(String(report.filename ?? "")));
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!stat?.isFile()) fail(`npm pack ${spec} wrote no tarball`);
+    if (stat.size > MAX_TARBALL_BYTES) tooLarge(file, MAX_TARBALL_BYTES);
+    const body = fs.readFileSync(file);
+    const viewed = runNpm(["view", spec, "dist.integrity", "--json"], destination);
+    if (viewed === null || viewed.error || viewed.status !== 0) {
+      const detail = String(viewed?.stderr || viewed?.error?.message || "").trim().split(/\r?\n/).slice(-6).join("\n");
+      fail(`npm could not read dist.integrity for ${spec} from ${registry} (npm view exited with ${viewed?.status ?? viewed?.error?.code}).\n${detail}`);
+    }
+    let listedIntegrity = "";
+    try {
+      const raw = String(viewed.stdout ?? "").trim();
+      listedIntegrity = raw ? JSON.parse(raw) : "";
+    } catch {
+      fail(`npm view ${spec} dist.integrity did not report JSON`);
+    }
+    const integrity = /^sha512-([A-Za-z0-9+/]{86}==)$/.exec(typeof listedIntegrity === "string" ? listedIntegrity : "");
+    if (!integrity) fail(`npm lists no sha512 integrity for ${spec} from ${registry}`);
+    if (crypto.createHash("sha512").update(body).digest("base64") !== integrity[1]) {
+      fail(`integrity check failed: the tarball does not match the sha512 ${registry} lists for ${spec}`);
+    }
+    return body;
+  } finally {
+    fs.rmSync(destination, { recursive: true, force: true });
+  }
+}
+
+(async () => {
+  const sumsUrl = fromDir
+    ? path.join(fromDir, "SHA256SUMS")
+    : pinned
+      ? `${releases}/download/v${pinned}/SHA256SUMS`
+      : next
+        ? `${releases}/download/next/SHA256SUMS`
+        : `${releases}/latest/download/SHA256SUMS`;
+  const sumsName = fromDir
+    ? "the offline bundle's SHA256SUMS"
+    : next
+      ? "the next prerelease's SHA256SUMS"
+      : null;
+  const resolved = next ? "the next build" : "the latest release";
+  const sums = fromDir ? readBundleFile("SHA256SUMS", MAX_METADATA_BYTES) : await get(sumsUrl, MAX_METADATA_BYTES);
+  if (sums.status === 404 && fromDir) fail(`the offline bundle at ${fromDir} has no SHA256SUMS`);
+  if (sums.status === 404 && next) {
+    fail(`no build of main is published yet (${sumsUrl} returned 404). Install the latest release instead: leave out --channel next.`);
+  }
+  if (sums.status === 404) {
+    fail(
+      pinned
+        ? `release v${pinned} was not found, or has no SHA256SUMS (${sumsUrl}). Pick a published release at ${DEFAULT_RELEASES}, or install from npm meanwhile: npm install -g @aiand/cli@${pinned}`
+        : `no published release was found (${sumsUrl} returned 404). The installer installs released versions only, and a release carries a SHA256SUMS only from 0.8.0 on. Until one is out, install from npm instead: npm install -g @aiand/cli`,
+    );
+  }
+  if (sums.status === 403 || sums.status === 429) {
+    fail(
+      releases === DEFAULT_RELEASES || isAllowedLoopback(releases)
+        ? `GitHub refused ${sumsUrl} (HTTP ${sums.status}, likely a rate limit). Wait a few minutes and run the installer again.`
+        : `the download mirror refused ${sumsUrl} (HTTP ${sums.status}). Check that it allows reading the ai& CLI releases without signing in.`,
+    );
+  }
+  if (sums.status !== 200) fail(`${sumsUrl} returned HTTP ${sums.status}`);
+  if (sumsPin) {
+    const actualSums = crypto.createHash("sha256").update(sums.body).digest("hex");
+    if (actualSums !== sumsPin) {
+      fail(`integrity check failed: ${sumsUrl} has sha256 ${actualSums}, not the ${sumsPin} AIAND_SUMS_SHA256 expects`);
+    }
+  }
+  const listed = [];
+  for (const line of sums.body.toString("utf8").split(/\r?\n/)) {
+    const match = /^([0-9a-f]{64}) [ *]aiand-cli-(\S+)\.tgz$/.exec(line.trim());
+    if (match) listed.push({ sha256: match[1], version: match[2] });
+  }
+  if (listed.length !== 1) {
+    fail(`${sumsUrl} must list exactly one aiand-cli-<version>.tgz; it lists ${listed.length}`);
+  }
+  const { sha256, version } = listed[0];
+  if (!VERSION.test(version)) fail(`${sumsUrl} names an invalid version ${version}`);
+  if (pinned && version !== pinned) fail(`${sumsUrl} lists aiand-cli-${version}.tgz, not ${pinned}`);
+  refuseBelowFloor(version, sumsUrl);
+  // The next prerelease names builds of main only, never a release.
+  if (next && !/^\d+\.\d+\.\d+-next\.[0-9A-Za-z.]+$/.test(version)) {
+    fail(`${sumsUrl} names ${version}, which is not a build of main`);
+  }
+  // Installing an older release than the one in place is a downgrade: allowed
+  // only when AIAND_VERSION names it, never because a SHA256SUMS says so.
+  if (!pinned && VERSION.test(installed) && compareVersions(version, installed) < 0) {
+    fail(`${resolved} is ${version}, older than the installed ${installed}. Refusing to downgrade; ${next ? "wait for a newer build of main, or " : ""}set AIAND_VERSION=${next ? "<release>" : version} to install ${next ? "a release" : "it"} on purpose.`);
+  }
+
+  const tarballBody = fromDir
+    ? bundleTarball(version)
+    : viaNpm
+      ? packWithNpm(version)
+      : await registryTarball(version);
+  const actual256 = crypto.createHash("sha256").update(tarballBody).digest("hex");
   if (actual256 !== sha256) {
-    fail(`integrity check failed: the tarball does not match the sha256 in the v${version} release's SHA256SUMS`);
+    fail(`integrity check failed: the tarball does not match the sha256 in ${sumsName ?? `the v${version} release's SHA256SUMS`}`);
   }
   let tar;
   try {
-    tar = zlib.gunzipSync(tarball.body, { maxOutputLength: MAX_UNPACKED_BYTES });
+    tar = zlib.gunzipSync(tarballBody, { maxOutputLength: MAX_UNPACKED_BYTES });
   } catch (error) {
     fail(error?.code === "ERR_BUFFER_TOO_LARGE" ? `the release tarball unpacks to more than ${MAX_UNPACKED_BYTES / MIB} MiB, which no @aiand/cli release does` : "the release tarball is corrupt");
   }
   unpack(tar, outDir);
   // The update notice reads npm's latest dist-tag, this installer the latest
   // GitHub release. While npm is ahead (publish done, release not out yet) an
-  // update would look like a no-op that the notice contradicts; say why.
-  if (!pinned) {
+  // update would look like a no-op that the notice contradicts; say why. The
+  // next channel compares npm's `next` with the next prerelease the same way.
+  if (!pinned && !fromDir && !viaNpm) {
     const npmLatest = await latestOnNpm();
     if (npmLatest && compareVersions(npmLatest, version) > 0) {
-      process.stderr.write(`note: ${installed === version ? `already up to date at ${version}; ` : ""}npm shows @aiand/cli ${npmLatest}, but its GitHub release is not out yet, so this installs ${version}. Run the update again once the release is published.\n`);
+      process.stderr.write(
+        next
+          ? `note: ${installed === version ? `already up to date at ${version}; ` : ""}npm's next is @aiand/cli ${npmLatest}, but the next prerelease on GitHub does not name it yet, so this installs ${version}. Run the update again in a few minutes.\n`
+          : `note: ${installed === version ? `already up to date at ${version}; ` : ""}npm shows @aiand/cli ${npmLatest}, but its GitHub release is not out yet, so this installs ${version}. Run the update again once the release is published.\n`,
+      );
     }
   }
   process.stdout.write(`${version}\n`);
 })().catch((error) => fail(error?.message ?? String(error)));
 '@
+# Point FromDir at the offline bundle FromPath names: a directory, or a .zip
+# or .tar.gz unpacked into DownloadDir. Its SHA256SUMS sits at the top or in
+# the one directory the archive holds. Nothing in it is trusted yet: every
+# file used is checked against that SHA256SUMS before it is staged.
+function Initialize-OfflineBundle {
+    $from = $script:FromPath
+    $unchanged = 'the existing installation was left unchanged.'
+    if (Test-Path -LiteralPath $from -PathType Container) {
+        $dir = (Resolve-Path -LiteralPath $from).ProviderPath
+    } elseif (Test-Path -LiteralPath $from -PathType Leaf) {
+        $dir = Join-Path $script:DownloadDir 'bundle'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        $archive = (Resolve-Path -LiteralPath $from).ProviderPath
+        if ($archive -match '\.zip$') {
+            # ZipFile and Expand-Archive both refuse an entry that would land
+            # outside the directory. Constrained Language Mode (AppLocker, App
+            # Control for Business) allows no Add-Type and no ZipFile, so there
+            # the cmdlet unpacks it, and tar.exe (which reads zip on Windows)
+            # is the fallback.
+            if ($ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage') {
+                try {
+                    Add-Type -AssemblyName System.IO.Compression.FileSystem
+                    [System.IO.Compression.ZipFile]::ExtractToDirectory($archive, $dir)
+                } catch { throw (Format-PrebuiltText "error: could not unpack the offline bundle ${from}: $($_.Exception.Message); $unchanged") }
+            } else {
+                $expanded = $false
+                $reason = ''
+                try { Expand-Archive -LiteralPath $archive -DestinationPath $dir -Force -ErrorAction Stop; $expanded = $true } catch { $reason = $_.Exception.Message }
+                if (-not $expanded) {
+                    Get-ChildItem -LiteralPath $dir -Force | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+                    $tarReason = Expand-BundleWithTar -Archive $archive -Destination $dir -Flags '-xf'
+                    if ($null -ne $tarReason) {
+                        $unzipCmd = Get-Command unzip -ErrorAction SilentlyContinue
+                        if ($unzipCmd) {
+                            Get-ChildItem -LiteralPath $dir -Force | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+                            $null = & $unzipCmd.Source -q $archive -d $dir 2>&1
+                            if ($LASTEXITCODE -eq 0) { $tarReason = $null }
+                        }
+                    }
+                    if ($null -ne $tarReason) { throw (Format-PrebuiltText "error: could not unpack the offline bundle ${from}: $reason $tarReason; unpack it yourself and pass the directory to --from. $unchanged") }
+                }
+            }
+        } elseif ($archive -match '\.(tar\.gz|tgz)$') {
+            $tarReason = Expand-BundleWithTar -Archive $archive -Destination $dir -Flags '-xzf'
+            if ($null -ne $tarReason) { throw (Format-PrebuiltText "error: could not unpack the offline bundle ${from}: $tarReason; $unchanged") }
+        } else {
+            throw (Format-PrebuiltText "error: $from is not an offline bundle (.zip or .tar.gz) or a directory; $unchanged")
+        }
+    } else {
+        throw (Format-PrebuiltText "error: there is no offline bundle at $from; $unchanged")
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $dir 'SHA256SUMS') -PathType Leaf)) {
+        $entries = @(Get-ChildItem -LiteralPath $dir -Force)
+        $inner = $null
+        if ($entries.Count -eq 1 -and $entries[0].PSIsContainer -and -not (Test-ReparseItem $entries[0])) { $inner = $entries[0].FullName }
+        if ($inner -and (Test-Path -LiteralPath (Join-Path $inner 'SHA256SUMS') -PathType Leaf)) { $dir = $inner }
+        else { throw (Format-PrebuiltText "error: the offline bundle $from has no SHA256SUMS; $unchanged") }
+    }
+    # Windows PowerShell 5.1 quotes a native argument with a space as "...",
+    # and a trailing \ before that closing quote escapes it. A drive root
+    # (D:\) keeps its \: D: alone means that drive's current directory.
+    if ($dir -notmatch '^[A-Za-z]:[\\/]$') { $dir = $dir.TrimEnd('\', '/') }
+    $script:FromDir = $dir
+    Write-Step (Format-PrebuiltText "Installing from the offline bundle at $from; nothing is downloaded")
+}
+# Unpack with tar (bsdtar on Windows 10 1803 and later, macOS; it reads zip
+# too). Returns $null on success, or why it failed. Its output becomes part of
+# the error rather than going to a stream Constrained Language Mode cannot reach.
+function Expand-BundleWithTar {
+    param([Parameter(Mandatory = $true)][string]$Archive, [Parameter(Mandatory = $true)][string]$Destination, [Parameter(Mandatory = $true)][string]$Flags)
+    $tar = Get-Command tar -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $tar) { return 'tar was not found (Windows 10 1803 and later include it)' }
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    $output = @(& $tar.Source $Flags $Archive -C $Destination 2>&1 | ForEach-Object { [string]$_ })
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = $previous
+    if ($code -eq 0) { return $null }
+    return "tar exited with $code $($output -join ' ')"
+}
+# A link or junction: never followed inside a bundle. The attribute is read
+# as text because [IO.FileAttributes] is not a type Constrained Language Mode allows.
+function Test-ReparseItem {
+    param($Item)
+    return ([string]$Item.Attributes) -match 'ReparsePoint'
+}
 # Stage 3, release path: resolve the release, then download, verify, and
 # unpack it into a staging sibling. Sets StagingDir and ReleaseVersion; any
 # failure throws with the old install untouched.
@@ -711,34 +1261,375 @@ function Fetch-ReleaseToStaging {
     Assert-InstallDirReplaceable -Mode 'release'
     New-StagingDir
     New-Item -ItemType Directory -Force -Path $script:StagingDir | Out-Null
-    $script:DownloadDir = Join-Path ([System.IO.Path]::GetTempPath()) ('aiand-release-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    $script:DownloadDir = Join-Path (Get-TempRoot) ('aiand-release-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
     New-Item -ItemType Directory -Force -Path $script:DownloadDir | Out-Null
     $helperPath = Join-Path $script:DownloadDir 'fetch-release.cjs'
-    [System.IO.File]::WriteAllText($helperPath, $ReleaseHelper, (New-Object System.Text.UTF8Encoding $false))
+    Write-Utf8File -Path $helperPath -Text $ReleaseHelper
     $nodeCmd = (Get-Command node -ErrorAction Stop).Source
     # Windows PowerShell 5.1 drops an empty native argument, so the optional
     # ones go last and are left off when unset.
-    $helperArgs = @($helperPath, $ReleasesUrl, $NpmRegistry, $script:StagingDir)
+    $helperArgs = @($helperPath, $script:ReleasesUrl, $NpmRegistry, $script:StagingDir)
+    if ($script:FromPath -ne '') {
+        Initialize-OfflineBundle
+        $helperArgs = @($helperPath, ('--from=' + $script:FromDir), $NpmRegistry, $script:StagingDir)
+    }
     if ($env:AIAND_VERSION -and $env:AIAND_VERSION.Trim() -ne '') { $helperArgs += $env:AIAND_VERSION.Trim() }
     # The helper refuses to go below the installed version unless AIAND_VERSION
     # names the older one.
-    $installedPkg = Read-PackageJson -PkgPath (Join-Path $InstallDir 'package.json')
-    if ($installedPkg -and $installedPkg.name -eq '@aiand/cli' -and $installedPkg.version) { $helperArgs += ('--installed=' + ([string]$installedPkg.version).Trim()) }
+    $installed = Get-InstalledVersion
+    if ($installed -ne '') { $helperArgs += ('--installed=' + $installed) }
+    if ($script:ChannelName -eq 'next') { $helperArgs += '--channel=next' }
+    if ($script:SumsPin -ne '') { $helperArgs += ('--sums-sha256=' + $script:SumsPin) }
     # Under redirection, 5.1 turns native stderr into error records, which
     # 'Stop' would throw on: collect both streams and replay stderr as text.
     $ErrorActionPreference = 'Continue'
-    $lines = @(& $nodeCmd @helperArgs 2>&1)
-    $code = $LASTEXITCODE
+    $lines = @()
+    $code = 1
+    try { $lines = @(& $nodeCmd @helperArgs 2>&1); $code = $LASTEXITCODE } catch {
+        $ErrorActionPreference = 'Stop'
+        if (Test-AppControlBlock $_) { throw (Get-AppControlMessage -Program $nodeCmd) }
+        throw
+    }
     $ErrorActionPreference = 'Stop'
     $version = ''
     foreach ($line in $lines) {
-        if ($line -is [System.Management.Automation.ErrorRecord]) { [Console]::Error.WriteLine($line.ToString()) } else { $version = ([string]$line).Trim() }
+        if ($line -is [System.Management.Automation.ErrorRecord]) { Write-ErrLine ("$line") } else { $version = ([string]$line).Trim() }
     }
     if ($code -ne 0 -or $version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') { throw 'error: no verified release was installed; the existing installation was left unchanged.' }
     if (-not (Test-AiandCliPackage (Join-Path $script:StagingDir 'package.json'))) { throw "error: the v$version tarball is not @aiand/cli; the existing installation was left unchanged." }
-    Write-Step "Verified @aiand/cli $version against npm's sha512 and the release's SHA256SUMS"
+    if ($script:FromDir -ne '') { Write-Step "Verified @aiand/cli $version against the offline bundle's SHA256SUMS" }
+    elseif ($script:ChannelName -eq 'next') { Write-Step "Verified @aiand/cli $version against npm's sha512 and the next prerelease's SHA256SUMS" }
+    else { Write-Step "Verified @aiand/cli $version against npm's sha512 and the release's SHA256SUMS" }
     Set-InstallerOwned -Dir $script:StagingDir
     $script:ReleaseVersion = $version
+}
+
+function Get-PrebuiltAssetName {
+    $windows = $env:OS -eq 'Windows_NT'
+    $mac = $false
+    $linux = $false
+    try {
+        $windows = $windows -or [System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::Windows)
+        $mac = [System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::OSX)
+        $linux = [System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::Linux)
+    } catch { }
+    # Constrained Language Mode refuses IsOSPlatform; pwsh 6+ has the answers as variables.
+    if (-not ($windows -or $mac -or $linux) -and (Test-Path variable:IsMacOS)) {
+        $windows = [bool](Get-Variable -Name IsWindows -ValueOnly)
+        $mac = [bool](Get-Variable -Name IsMacOS -ValueOnly)
+        $linux = [bool](Get-Variable -Name IsLinux -ValueOnly)
+    }
+    $architecture = ''
+    try { $architecture = "$([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)".ToLowerInvariant() } catch {
+        if ($env:PROCESSOR_ARCHITECTURE) { $architecture = $env:PROCESSOR_ARCHITECTURE.ToLowerInvariant() }
+    }
+    if ($architecture -eq 'amd64' -or $architecture -eq 'x86_64') { $architecture = 'x64' }
+    if ($architecture -eq 'aarch64') { $architecture = 'arm64' }
+    if ($windows -and $architecture -eq 'x64') { return 'aiand-win32-x64.exe' }
+    if ($mac -and $architecture -eq 'arm64') { return 'aiand-darwin-arm64' }
+    if ($mac -and $architecture -eq 'x64') { return 'aiand-darwin-x64' }
+    if ($linux -and $architecture -eq 'x64') { return 'aiand-linux-x64' }
+    if ($linux -and $architecture -eq 'arm64') { return 'aiand-linux-arm64' }
+    throw (Format-PrebuiltText "error: no prebuilt aiand executable supports $architecture on this platform; the existing installation was left unchanged.")
+}
+
+function Format-PrebuiltText {
+    param([string]$Text)
+    # Match $ReleaseHelper's CONTROL and install.sh's prebuilt_printable_utf8
+    # (test/prebuilt-install.test.mjs asserts all four stay in sync). .NET regex
+    # matches UTF-16 code units, so supplementary ranges use surrogate pairs:
+    # U+1D173-U+1D17A (\ud834[\udd73-\udd7a]) and U+E0000-U+E0FFF
+    # ([\udb40-\udb43][\udc00-\udfff]).
+    $control = '\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b\[[0-?]*[ -\/]*[@-~]?|\x1b[PX^_][^\x1b]*(?:\x1b\\)?|\x1b.?|[\x00-\x1f\x7f-\x9f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb]|\ud834[\udd73-\udd7a]|[\udb40-\udb43][\udc00-\udfff]'
+    return [regex]::Replace($Text, $control, ' ')
+}
+
+function Receive-PrebuiltFile {
+    param([Parameter(Mandatory = $true)][string]$Url, [Parameter(Mandatory = $true)][string]$Destination, [Parameter(Mandatory = $true)][long]$MaxBytes)
+    $defaultBase = if ($DefaultReleasesUrl) { $DefaultReleasesUrl } else { 'https://github.com/aiandlabs/aiand-cli/releases' }
+    $hint = ''
+    if ($Url.StartsWith("$defaultBase/")) { $hint = ' If this network reaches GitHub only through a company mirror, run the installer with --mirror <url>, or ask IT to set the downloadMirror managed policy.' }
+    $unreachable = Format-PrebuiltText "error: could not reach $Url; the existing installation was left unchanged.$hint"
+    $untrusted = Format-PrebuiltText "error: could not reach ${Url}: its certificate is not trusted on this computer. On a network that inspects HTTPS, the company's root certificate must be in the Windows certificate store (Trusted Root Certification Authorities). The existing installation was left unchanged."
+    $tooLarge = Format-PrebuiltText "error: $Url is larger than $($MaxBytes / 1MB) MiB, which no @aiand/cli release asset is; stopped downloading it and installed nothing"
+    $status = 0
+    if (-not $script:FullLanguage) {
+        # Constrained Language Mode cannot reach HttpWebRequest. Invoke-WebRequest
+        # cannot stop mid-body, so an oversized file is refused once it has landed
+        # in the temp folder, and is deleted there.
+        $ProgressPreference = 'SilentlyContinue'
+        try {
+            $response = Invoke-WebRequest -Uri $Url -OutFile $Destination -PassThru -UseBasicParsing -UserAgent 'aiand-installer' -MaximumRedirection 10 -TimeoutSec 120
+            $status = [int]$response.StatusCode
+        } catch {
+            $failed = $null
+            try { $failed = $_.Exception.Response } catch { $failed = $null }
+            if ($null -eq $failed) {
+                $webStatus = ''
+                try { $webStatus = [string]$_.Exception.Status } catch { $webStatus = '' }
+                if ($webStatus -eq 'TrustFailure') { throw $untrusted }
+                throw $unreachable
+            }
+            $status = [int]$failed.StatusCode
+        }
+        if ($status -ne 200) { Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue }
+        if ($status -eq 200 -and (Test-Path -LiteralPath $Destination) -and (Get-Item -LiteralPath $Destination).Length -gt $MaxBytes) {
+            Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
+            throw $tooLarge
+        }
+    } else {
+        $response = $null
+        $inputStream = $null
+        $outputStream = $null
+        try {
+            $request = [System.Net.HttpWebRequest]::Create($Url)
+            $request.UserAgent = 'aiand-installer'
+            $request.AllowAutoRedirect = $true
+            $request.Timeout = 120000
+            $request.ReadWriteTimeout = 120000
+            try { $response = $request.GetResponse() } catch [System.Net.WebException] {
+                if ($_.Exception.Response) { $response = $_.Exception.Response }
+                elseif ($_.Exception.Status -eq [System.Net.WebExceptionStatus]::TrustFailure) { throw $untrusted }
+                else { throw $unreachable }
+            }
+            $status = [int]$response.StatusCode
+            if ($status -eq 200) {
+                if ($response.ContentLength -gt $MaxBytes) { throw $tooLarge }
+                $inputStream = $response.GetResponseStream()
+                $outputStream = [System.IO.File]::Create($Destination)
+                $buffer = New-Object byte[] 65536
+                [long]$received = 0
+                while ($true) {
+                    $read = $inputStream.Read($buffer, 0, $buffer.Length)
+                    if ($read -le 0) { break }
+                    $received += $read
+                    if ($received -gt $MaxBytes) { throw $tooLarge }
+                    $outputStream.Write($buffer, 0, $read)
+                }
+            }
+        } finally {
+            if ($outputStream) { $outputStream.Dispose() }
+            if ($inputStream) { $inputStream.Dispose() }
+            if ($response) { $response.Dispose() }
+        }
+    }
+    if ($status -eq 403 -or $status -eq 429) {
+        # The tests' loopback double stands in for GitHub.
+        if ($Url.StartsWith("$defaultBase/") -or $Url -match '^http://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?/') {
+            throw (Format-PrebuiltText "error: GitHub refused $Url (HTTP $status, likely a rate limit). Wait a few minutes and run the installer again.")
+        }
+        throw (Format-PrebuiltText "error: the download mirror refused $Url (HTTP $status). Check that it allows reading the ai& CLI releases without signing in.")
+    }
+    return [string]$status
+}
+
+# The offline bundle's counterpart of Receive-PrebuiltFile: copy $Name from
+# the bundle and return 200, or 404 when the bundle has no regular file by
+# that name (a link could point anywhere).
+function Copy-BundleFile {
+    param([Parameter(Mandatory = $true)][string]$Name, [Parameter(Mandatory = $true)][string]$Destination, [Parameter(Mandatory = $true)][long]$MaxBytes)
+    $source = Join-Path $script:FromDir $Name
+    $item = Get-Item -LiteralPath $source -Force -ErrorAction SilentlyContinue
+    if (-not $item -or $item.PSIsContainer -or (Test-ReparseItem $item)) { return '404' }
+    if ($item.Length -gt $MaxBytes) { throw (Format-PrebuiltText "error: $source is larger than $($MaxBytes / 1MB) MiB, which no @aiand/cli release asset is; installed nothing") }
+    Copy-Item -LiteralPath $source -Destination $Destination
+    return '200'
+}
+# A release file: downloaded from $Url, or copied by name from the bundle.
+function Get-ReleaseFile {
+    param([Parameter(Mandatory = $true)][string]$Name, [Parameter(Mandatory = $true)][string]$Url, [Parameter(Mandatory = $true)][string]$Destination, [Parameter(Mandatory = $true)][long]$MaxBytes)
+    if ($script:FromDir -ne '') { return (Copy-BundleFile -Name $Name -Destination $Destination -MaxBytes $MaxBytes) }
+    return (Receive-PrebuiltFile -Url $Url -Destination $Destination -MaxBytes $MaxBytes)
+}
+function Test-LoopbackUrl {
+    param([Parameter(Mandatory = $true)][string]$Url)
+    if ($Url -cnotmatch '^[\x21-\x7e]+\z' -or $Url -cmatch '[?#\\]') { return $false }
+    if (-not ($Url -cmatch '^http://(?:127\.0\.0\.1|localhost|\[::1\])(?::([1-9][0-9]{0,4}))?(?:/.*)?\z')) { return $false }
+    if ($Matches[1] -and [int]$Matches[1] -gt 65535) { return $false }
+    return $true
+}
+# The release helper's allowedDownloadBase and src/policy.ts's downloadMirror
+# rule: GitHub, an https URL with no user name, password, query, fragment,
+# whitespace, backslash or control characters, or the tests' loopback double.
+function Test-DownloadBase {
+    param([Parameter(Mandatory = $true)][string]$Url)
+    if ($Url -ceq $DefaultReleasesUrl) { return $true }
+    if (Test-LoopbackUrl -Url $Url) { return $true }
+    if ($Url -cnotmatch '^[\x21-\x7e]+\z' -or $Url -cmatch '[?#\\]') { return $false }
+    if (-not ($Url -cmatch '^https://(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\.?|\[[0-9A-Fa-f:]+\])(?::([1-9][0-9]{0,4}))?(?:/.*)?\z')) { return $false }
+    if ($Matches[1] -and [int]$Matches[1] -gt 65535) { return $false }
+    return $true
+}
+
+function Compare-PrebuiltNumeric {
+    param([Parameter(Mandatory = $true)][string]$A, [Parameter(Mandatory = $true)][string]$B)
+    $left = $A.TrimStart('0')
+    $right = $B.TrimStart('0')
+    if ($left -eq '') { $left = '0' }
+    if ($right -eq '') { $right = '0' }
+    if ($left.Length -lt $right.Length) { return -1 }
+    if ($left.Length -gt $right.Length) { return 1 }
+    $comparison = [string]::CompareOrdinal($left, $right)
+    if ($comparison -lt 0) { return -1 }
+    if ($comparison -gt 0) { return 1 }
+    return 0
+}
+
+function Compare-PrebuiltVersions {
+    param([Parameter(Mandatory = $true)][string]$A, [Parameter(Mandatory = $true)][string]$B)
+    $left = [regex]::Match($A, '^(\d+)\.(\d+)\.(\d+)(?:-(.+))?$')
+    $right = [regex]::Match($B, '^(\d+)\.(\d+)\.(\d+)(?:-(.+))?$')
+    for ($i = 1; $i -le 3; $i++) {
+        $comparison = Compare-PrebuiltNumeric -A $left.Groups[$i].Value -B $right.Groups[$i].Value
+        if ($comparison -ne 0) { return $comparison }
+    }
+    $leftPre = $left.Groups[4].Success
+    $rightPre = $right.Groups[4].Success
+    if (-not $leftPre -and $rightPre) { return 1 }
+    if ($leftPre -and -not $rightPre) { return -1 }
+    if (-not $leftPre) { return 0 }
+    $leftParts = $left.Groups[4].Value -split '\.'
+    $rightParts = $right.Groups[4].Value -split '\.'
+    $count = $leftParts.Count
+    if ($rightParts.Count -gt $count) { $count = $rightParts.Count }
+    for ($i = 0; $i -lt $count; $i++) {
+        if ($i -ge $leftParts.Count) { return -1 }
+        if ($i -ge $rightParts.Count) { return 1 }
+        $a = $leftParts[$i]
+        $b = $rightParts[$i]
+        if ($a -ceq $b) { continue }
+        $aNumeric = $a -match '^\d+$'
+        $bNumeric = $b -match '^\d+$'
+        if ($aNumeric -and $bNumeric) {
+            $comparison = Compare-PrebuiltNumeric -A $a -B $b
+            if ($comparison -ne 0) { return $comparison }
+        } elseif ($aNumeric -ne $bNumeric) {
+            if ($aNumeric) { return -1 } else { return 1 }
+        } else {
+            $comparison = [string]::CompareOrdinal($a, $b)
+            if ($comparison -lt 0) { return -1 } else { return 1 }
+        }
+    }
+    return 0
+}
+
+function Get-PrebuiltSha256 {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
+function Fetch-PrebuiltToStaging {
+    Assert-InstallDirReplaceable -Mode 'release'
+    New-StagingDir
+    New-Item -ItemType Directory -Force -Path $script:StagingDir | Out-Null
+    $script:DownloadDir = Join-Path (Get-TempRoot) ('aiand-release-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Force -Path $script:DownloadDir | Out-Null
+
+    $maxPrebuiltMetadataBytes = 4 * 1024 * 1024
+    $maxPrebuiltAssetBytes = 256 * 1024 * 1024
+    $releases = $script:ReleasesUrl.TrimEnd('/')
+    if ($script:FromPath -ne '') { Initialize-OfflineBundle }
+    elseif (-not (Test-DownloadBase -Url $releases)) {
+        throw (Format-PrebuiltText "error: the download base $releases is not allowed; use an https:// URL with no user name, password, query or fragment")
+    }
+    if ($script:SumsPin -ne '' -and $script:SumsPin -notmatch '^[0-9a-fA-F]{64}$') { throw (Format-PrebuiltText "error: AIAND_SUMS_SHA256=$($script:SumsPin) is not a sha256 (64 hex digits)") }
+    $bundleNote = "the offline bundle's SHA256SUMS"
+    $versionPattern = '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$'
+    $pinned = ''
+    if ($env:AIAND_VERSION -and $env:AIAND_VERSION.Trim() -ne '') {
+        $pinned = $env:AIAND_VERSION.Trim()
+        if ($pinned -notmatch $versionPattern) { throw (Format-PrebuiltText "error: AIAND_VERSION=$pinned is not a version like 1.2.3") }
+    }
+    $asset = Get-PrebuiltAssetName
+    if ($script:FromDir -ne '') {
+        $sumsUrl = Join-Path $script:FromDir 'SHA256SUMS'
+    } elseif ($pinned -ne '') {
+        $sumsUrl = "$releases/download/v$pinned/SHA256SUMS"
+        if ((Compare-PrebuiltVersions -A $pinned -B '0.8.0') -lt 0) { throw (Format-PrebuiltText "error: AIAND_VERSION names @aiand/cli $pinned, older than 0.8.0, the first release published with a SHA256SUMS. Releases before it cannot be verified, so the installer refuses them; install @aiand/cli 0.8.0 or newer.") }
+    } else {
+        $sumsUrl = "$releases/latest/download/SHA256SUMS"
+    }
+    $sumsPath = Join-Path $script:DownloadDir 'SHA256SUMS'
+    $status = [int](Get-ReleaseFile -Name 'SHA256SUMS' -Url $sumsUrl -Destination $sumsPath -MaxBytes $maxPrebuiltMetadataBytes)
+    if ($status -eq 404 -and $script:FromDir -ne '') { throw (Format-PrebuiltText "error: the offline bundle at $($script:FromDir) has no SHA256SUMS") }
+    if ($status -eq 404 -and $pinned -ne '') { throw (Format-PrebuiltText "error: release v$pinned was not found, or has no SHA256SUMS ($sumsUrl). Pick a published release at https://github.com/aiandlabs/aiand-cli/releases, or install from npm meanwhile: npm install -g @aiand/cli@$pinned") }
+    if ($status -eq 404) { throw (Format-PrebuiltText "error: no published release was found ($sumsUrl returned 404). The installer installs released versions only, and a release carries a SHA256SUMS only from 0.8.0 on. Until one is out, install from npm instead: npm install -g @aiand/cli") }
+    if ($status -ne 200) { throw (Format-PrebuiltText "error: $sumsUrl returned HTTP $status") }
+    if ($script:SumsPin -ne '') {
+        $sumsActual = Get-PrebuiltSha256 -Path $sumsPath
+        $pinLower = $script:SumsPin.ToLowerInvariant()
+        if ($sumsActual -cne $pinLower) { throw (Format-PrebuiltText "error: integrity check failed: $sumsUrl has sha256 $sumsActual, not the $pinLower AIAND_SUMS_SHA256 expects") }
+    }
+
+    $listed = @()
+    $assetHashes = @()
+    $shHashes = @()
+    $psHashes = @()
+    foreach ($line in @(Get-Content -LiteralPath $sumsPath)) {
+        $entry = [regex]::Match("$line".Trim(), '^([0-9a-f]{64}) [ *](\S+)$')
+        if (-not $entry.Success) { continue }
+        $hash = $entry.Groups[1].Value
+        $file = $entry.Groups[2].Value
+        if ($file -match '^aiand-cli-(\S+)\.tgz$') { $listed += $Matches[1] }
+        elseif ($file -eq $asset) { $assetHashes += $hash }
+        elseif ($file -eq 'install.sh') { $shHashes += $hash }
+        elseif ($file -eq 'install.ps1') { $psHashes += $hash }
+    }
+    if ($listed.Count -ne 1) { throw (Format-PrebuiltText "error: $sumsUrl must list exactly one aiand-cli-<version>.tgz; it lists $($listed.Count)") }
+    $version = [string]$listed[0]
+    if ($version -notmatch $versionPattern) { throw (Format-PrebuiltText "error: $sumsUrl names an invalid version $version") }
+    if ($pinned -ne '' -and $version -cne $pinned) { throw (Format-PrebuiltText "error: $sumsUrl lists aiand-cli-$version.tgz, not $pinned") }
+    if ((Compare-PrebuiltVersions -A $version -B '0.8.0') -lt 0) { throw (Format-PrebuiltText "error: $sumsUrl names @aiand/cli $version, older than 0.8.0, the first release published with a SHA256SUMS. Releases before it cannot be verified, so the installer refuses them; install @aiand/cli 0.8.0 or newer.") }
+    if ($pinned -eq '') {
+        $installedPkg = Read-PackageJson -PkgPath (Join-Path $InstallDir 'package.json')
+        if ($installedPkg -and $installedPkg.name -eq '@aiand/cli' -and $installedPkg.version) {
+            $installed = ([string]$installedPkg.version).Trim()
+            if ($installed -match $versionPattern -and (Compare-PrebuiltVersions -A $version -B $installed) -lt 0) {
+                throw (Format-PrebuiltText "error: the latest release is $version, older than the installed $installed. Refusing to downgrade; set AIAND_VERSION=$version to install it on purpose.")
+            }
+        }
+    }
+    if ($script:FromDir -ne '' -and $assetHashes.Count -eq 0) {
+        throw (Format-PrebuiltText "error: the offline bundle at $($script:FromDir) has no $asset, the prebuilt this machine needs without Node $MinNodeVersion. Use the bundle for this platform, or install Node $MinNodeVersion or newer and run this again.")
+    }
+    if ($assetHashes.Count -ne 1 -or $shHashes.Count -ne 1 -or $psHashes.Count -ne 1) {
+        throw (Format-PrebuiltText "error: $sumsUrl must contain exactly one SHA-256 line each for $asset, install.sh, and install.ps1")
+    }
+
+    $baseUrl = "$releases/download/v$version"
+    $sumsName = "the v$version release's SHA256SUMS"
+    if ($script:FromDir -ne '') { $baseUrl = $script:FromDir; $sumsName = $bundleNote }
+    $assetUrl = "$baseUrl/$asset"
+    $assetPath = Join-Path $script:DownloadDir $asset
+    $status = [int](Get-ReleaseFile -Name $asset -Url $assetUrl -Destination $assetPath -MaxBytes $maxPrebuiltAssetBytes)
+    if ($status -eq 404 -and $script:FromDir -ne '') { throw (Format-PrebuiltText "error: the offline bundle at $($script:FromDir) lists $asset in its SHA256SUMS but does not hold it") }
+    if ($status -ne 200) { throw (Format-PrebuiltText "error: $assetUrl returned HTTP $status") }
+    if ((Get-PrebuiltSha256 -Path $assetPath) -cne $assetHashes[0]) {
+        throw (Format-PrebuiltText "error: integrity check failed: the prebuilt $asset does not match the sha256 in $sumsName")
+    }
+    $nativeName = 'aiand'
+    if ($env:OS -eq 'Windows_NT') { $nativeName = 'aiand.exe' }
+    Move-Item -LiteralPath $assetPath -Destination (Join-Path $script:StagingDir $nativeName)
+    if ($env:OS -ne 'Windows_NT') { Set-UnixExecutable -Path (Join-Path $script:StagingDir $nativeName) }
+
+    foreach ($scriptName in @('install.sh', 'install.ps1')) {
+        $scriptUrl = "$baseUrl/$scriptName"
+        $scriptPath = Join-Path $script:DownloadDir $scriptName
+        $status = [int](Get-ReleaseFile -Name $scriptName -Url $scriptUrl -Destination $scriptPath -MaxBytes $maxPrebuiltMetadataBytes)
+        if ($status -ne 200) { throw (Format-PrebuiltText "error: $scriptUrl returned HTTP $status") }
+        $expected = $shHashes[0]
+        if ($scriptName -eq 'install.ps1') { $expected = $psHashes[0] }
+        if ((Get-PrebuiltSha256 -Path $scriptPath) -cne $expected) {
+            throw (Format-PrebuiltText "error: integrity check failed: $scriptName does not match the sha256 in $sumsName")
+        }
+        Move-Item -LiteralPath $scriptPath -Destination (Join-Path $script:StagingDir $scriptName)
+    }
+    $packageJson = '{"name":"@aiand/cli","version":"' + $version + '"}' + "`n"
+    Write-Utf8File -Path (Join-Path $script:StagingDir 'package.json') -Text $packageJson
+    $script:ReleaseVersion = $version
+    if ($script:FromDir -ne '') { Write-Step "Verified prebuilt @aiand/cli $version against the offline bundle's SHA256SUMS" }
+    else { Write-Step "Verified prebuilt @aiand/cli $version against the release's SHA256SUMS" }
+    Set-InstallerOwned -Dir $script:StagingDir
 }
 # Stage 5, clone path: swap the staged checkout in for INSTALL_DIR. Runs only
 # after the staged build verified; on failure the previous install is restored.
@@ -746,7 +1637,7 @@ function Activate-StagedInstall {
     param([Parameter(Mandatory = $true)][string]$StagingPath)
     if (Test-Path $InstallDir) {
         $previous = "$InstallDir.prev-$PID"
-        if (Test-Path $previous) { $previous = "$previous-$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())-$(Get-Random -Maximum 100000)" }
+        if (Test-Path $previous) { $previous = "$previous-$([datetime]::UtcNow.Ticks)-$(Get-Random -Maximum 100000)" }
         $script:SwapPrevious = $previous
         try { Move-Item -Force $InstallDir $previous } catch { $script:SwapPrevious = ''; throw 'error: staged aiand verification failed; the existing installation was left unchanged.' }
         try { Move-Item -Force $StagingPath $InstallDir } catch {
@@ -766,7 +1657,7 @@ function Activate-StagedInstall {
 # with it. Runs from the finally block before anything is deleted.
 function Restore-InterruptedSwap {
     if ($script:SwapPrevious -and (Test-Path -LiteralPath $script:SwapPrevious) -and -not (Test-Path -LiteralPath $InstallDir)) {
-        try { Move-Item -LiteralPath $script:SwapPrevious -Destination $InstallDir; $script:SwapPrevious = '' } catch { [Console]::Error.WriteLine("error: the update was interrupted and the previous install could not be put back; it is at $($script:SwapPrevious)") }
+        try { Move-Item -LiteralPath $script:SwapPrevious -Destination $InstallDir; $script:SwapPrevious = '' } catch { Write-ErrLine ("error: the update was interrupted and the previous install could not be put back; it is at $($script:SwapPrevious)") }
     }
 }
 # Folders directly under $Parent whose name starts with $Prefix: real folders
@@ -841,9 +1732,29 @@ function Verify-BuiltCli {
     $expected = $expected.Trim()
     if ($Want -ne '' -and $expected -ne $Want) { throw 'error: staged aiand verification failed; the existing installation was left unchanged.' }
     $actual = ''
-    try { $actual = (& $nodeCmd --disable-warning=ExperimentalWarning $entryPath --version 2>$null) } catch { $actual = '' }
+    try { $actual = (& $nodeCmd --disable-warning=ExperimentalWarning $entryPath --version 2>$null) } catch {
+        if (Test-AppControlBlock $_) { throw (Get-AppControlMessage -Program $nodeCmd) }
+        $actual = ''
+    }
     if ("$actual".Trim() -ne $expected) { throw 'error: staged aiand verification failed; the existing installation was left unchanged.' }
     try { & $nodeCmd --disable-warning=ExperimentalWarning $entryPath --help *>$null; if ($LASTEXITCODE -ne 0) { throw 'help failed' } } catch { throw 'error: staged aiand verification failed; the existing installation was left unchanged.' }
+}
+function Verify-PrebuiltCli {
+    param([Parameter(Mandatory = $true)][string]$SourceDir, [Parameter(Mandatory = $true)][string]$Want)
+    $nativeName = 'aiand'
+    if ($env:OS -eq 'Windows_NT') { $nativeName = 'aiand.exe' }
+    $native = Join-Path $SourceDir $nativeName
+    $failed = 'error: staged aiand verification failed; the existing installation was left unchanged.'
+    if (-not (Test-Path -LiteralPath $native -PathType Leaf)) { throw $failed }
+    $actual = ''
+    $code = 1
+    try { $actual = [string](& $native --version 2>$null); $code = $LASTEXITCODE } catch {
+        if (Test-AppControlBlock $_) { throw (Get-AppControlMessage -Program $native -Prebuilt) }
+        $actual = ''; $code = 1
+    }
+    if ($code -ne 0 -or $actual.Trim() -cne $Want) { throw $failed }
+    try { & $native --help *>$null; $code = $LASTEXITCODE } catch { $code = 1 }
+    if ($code -ne 0) { throw $failed }
 }
 function Ensure-Build {
     param([Parameter(Mandatory = $true)][string]$SourceDir)
@@ -900,7 +1811,7 @@ function Set-UnixExecutable {
     try { & $bashCmd -c "chmod +x `"$unix`"" } catch { }
 }
 function Install-CliLauncher {
-    param([Parameter(Mandatory = $true)][string]$SourceDir)
+    param([Parameter(Mandatory = $true)][string]$SourceDir, [string]$PrebuiltExecutable = '')
     $binDir = $BinDir
     $launcherCmd = Join-Path $binDir 'aiand.cmd'
     $launcherBash = Join-Path $binDir 'aiand'
@@ -974,12 +1885,26 @@ fi
 # flag exists since Node 21.3 and this installer requires $MinNodeMajor+.
 exec "`$NODE_BIN" --disable-warning=ExperimentalWarning "$entryUnix" "`$@"
 "@
-    $utf8 = New-Object System.Text.UTF8Encoding $false
+    if ($PrebuiltExecutable -ne '') {
+        $prebuiltUnix = ConvertTo-UnixPath -Path $PrebuiltExecutable
+        $cmdText = @"
+@echo off
+setlocal DisableDelayedExpansion
+REM $($LauncherHeader). Executes the verified native aiand directly.
+"$PrebuiltExecutable" %*
+exit /b %ERRORLEVEL%
+"@
+        $bashText = @"
+#!/usr/bin/env bash
+# $($LauncherHeader). Executes the verified native aiand directly.
+exec "$prebuiltUnix" "`$@"
+"@
+    }
     $cmdText = ($cmdText -split "`r?`n") -join "`r`n"
     Refuse-ForeignLauncher -Path $launcherCmd
     Refuse-ForeignLauncher -Path $launcherBash
-    [System.IO.File]::WriteAllText($launcherCmd, ($cmdText.Trim() + "`r`n"), $utf8)
-    [System.IO.File]::WriteAllText($launcherBash, ($bashText.Trim() + "`n"), $utf8)
+    Write-Utf8File -Path $launcherCmd -Text ($cmdText.Trim() + "`r`n")
+    Write-Utf8File -Path $launcherBash -Text ($bashText.Trim() + "`n")
     Set-UnixExecutable -Path $launcherBash
     Add-ToUserPath
 }
@@ -1042,15 +1967,20 @@ function Test-LinkBelow {
 # placeholder files carry the same attribute.
 function Test-ReparsePointInside {
     param([Parameter(Mandatory = $true)][string]$Path)
-    $pending = New-Object System.Collections.Generic.Stack[string]
-    $pending.Push($Path)
-    while ($pending.Count -gt 0) {
-        $dir = $pending.Pop()
+    # A queue in a hashtable: Constrained Language Mode cannot create a Stack.
+    $pending = @{ 0 = $Path }
+    $head = 0
+    $tail = 1
+    while ($head -lt $tail) {
+        $dir = $pending[$head]
+        $pending.Remove($head)
+        $head++
         try { $children = @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction Stop) } catch { return $true }
         foreach ($child in $children) {
             if (-not $child.PSIsContainer) { continue }
             if ($child.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { return $true }
-            $pending.Push($child.FullName)
+            $pending[$tail] = $child.FullName
+            $tail++
         }
     }
     return $false
@@ -1102,7 +2032,7 @@ function Get-PurgeCredentialNames {
     param([Parameter(Mandatory = $true)][string]$Path)
     if (-not (Test-Path -LiteralPath $Path)) { return @{ Ok = $true; Names = @() } }
     try {
-        $text = [System.IO.File]::ReadAllText($Path)
+        $text = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 -ErrorAction Stop
         $doc = ($text | ConvertFrom-Json -ErrorAction Stop)
     } catch { return @{ Ok = $false; Names = @() } }
     if ($null -eq $doc -or $doc -isnot [System.Management.Automation.PSCustomObject]) { return @{ Ok = $false; Names = @() } }
@@ -1138,10 +2068,10 @@ function Get-LogoutLeftovers {
 function Write-PurgeLeftovers {
     param([string[]]$Lines)
     if (@($Lines).Count -eq 0) { return }
-    [Console]::Error.WriteLine('')
-    [Console]::Error.WriteLine('!! aiand logout --all did not finish cleaning up. What it left:')
-    foreach ($line in $Lines) { [Console]::Error.WriteLine($line) }
-    [Console]::Error.WriteLine('')
+    Write-ErrLine ('')
+    Write-ErrLine ('!! aiand logout --all did not finish cleaning up. What it left:')
+    foreach ($line in $Lines) { Write-ErrLine ($line) }
+    Write-ErrLine ('')
 }
 # --purge: sign every profile out through the installed CLI, with stdin fed
 # from a pipe so it revokes without asking. A CLI that exits 0 after a failed
@@ -1168,7 +2098,7 @@ function Invoke-PurgeSignOut {
     $credentialsPath = Join-Path $ConfigDir 'credentials.json'
     $listed = Get-PurgeCredentialNames -Path $credentialsPath
     if (-not $listed.Ok) {
-        [Console]::Error.WriteLine("Error: could not read $credentialsPath, so the installer cannot tell which keys need revoking.")
+        Write-ErrLine ("Error: could not read $credentialsPath, so the installer cannot tell which keys need revoking.")
         return $false
     }
     $help = ''
@@ -1182,12 +2112,12 @@ function Invoke-PurgeSignOut {
         $script:PurgeLeftovers = @(Get-LogoutLeftovers -Json $result)
         $unrevoked = @(Get-UnrevokedProfiles -Json $result -Names $listed.Names)
         if ($unrevoked.Count -gt 0) {
-            [Console]::Error.WriteLine("Error: could not revoke the keys of: $($unrevoked -join ', ').")
+            Write-ErrLine ("Error: could not revoke the keys of: $($unrevoked -join ', ').")
             Write-PurgeLeftovers -Lines $script:PurgeLeftovers
             return $false
         }
         if ($script:PurgeAllExit -ne 0) {
-            [Console]::Error.WriteLine("Note: aiand logout --all exited $($script:PurgeAllExit) after revoking every key; what it left behind is listed at the end, and the config directory is kept.")
+            Write-ErrLine ("Note: aiand logout --all exited $($script:PurgeAllExit) after revoking every key; what it left behind is listed at the end, and the config directory is kept.")
         }
         return $true
     }
@@ -1195,10 +2125,11 @@ function Invoke-PurgeSignOut {
     try { $json = ('' | & $Launcher config profiles --json 2>$null | Out-String) } catch { return $false }
     if ($LASTEXITCODE -ne 0) { return $false }
     try { $parsed = ($json | ConvertFrom-Json) } catch { return $false }
+    $profileRows = if ($parsed.PSObject.Properties['profiles']) { $parsed.profiles } else { $parsed }
     Write-Step 'Signing out of every profile (aiand logout --profile ...)...'
     $failed = @()
     $seen = @{}
-    foreach ($row in $parsed) {
+    foreach ($row in $profileRows) {
         $name = [string]$row.name
         if ($name -eq '') { continue }
         $seen[$name] = $true
@@ -1212,7 +2143,7 @@ function Invoke-PurgeSignOut {
         if (-not $seen.ContainsKey($listedName)) { $failed += $listedName }
     }
     if ($failed.Count -gt 0) {
-        [Console]::Error.WriteLine("Error: could not confirm that the key for $($failed -join ', ') was revoked.")
+        Write-ErrLine ("Error: could not confirm that the key for $($failed -join ', ') was revoked.")
         return $false
     }
     return $true
@@ -1224,7 +2155,7 @@ function Uninstall-Cli {
     $force = $false
     $purge = $false
     foreach ($arg in $UninstallArgs) {
-        if ($arg -eq '--force') { $force = $true } elseif ($arg -eq '--purge') { $purge = $true } else { Stop-Installer 'Usage: install.ps1 [update | uninstall [--force] [--purge]]' }
+        if ($arg -eq '--force') { $force = $true } elseif ($arg -eq '--purge') { $purge = $true } else { Stop-Installer 'Usage: install.ps1 [update] [--channel stable|next] | install.ps1 uninstall [--force] [--purge]' }
     }
     if ($env:AIAND_UNINSTALL_FORCE -eq '1') { $force = $true }
     $script:PurgeAllExit = 0
@@ -1345,12 +2276,36 @@ function Uninstall-Cli {
 }
 # Run the freshly written launcher, not dist\ directly: this is the command
 # the user will type, so it proves the launcher itself works.
+# $Direct is what the launcher runs (node and the entry point, or the prebuilt
+# executable). When the launcher fails and $Direct works, the install is fine
+# and only the launcher was refused: AppLocker's script rules block a .cmd in
+# the user profile by default, and cmd.exe reports that in the system language,
+# so the check is behavioural rather than a match on its text. Returns $false
+# then, after saying how to run aiand without the launcher.
 function Show-InstalledVersion {
-    param([Parameter(Mandatory = $true)][string]$Launcher)
+    param([Parameter(Mandatory = $true)][string]$Launcher, [string[]]$Direct = @())
     $version = ''
-    try { $version = [string](& $Launcher --version 2>$null) } catch { $version = '' }
-    if ($LASTEXITCODE -ne 0 -or $version.Trim() -eq '') { Stop-Installer "error: $Launcher --version failed after install." }
-    Write-Step "Installed aiand $($version.Trim()) ($Launcher)"
+    $code = 1
+    try { $version = [string](& $Launcher --version 2>$null); $code = $LASTEXITCODE } catch { $version = ''; $code = 1 }
+    if ($code -eq 0 -and $version.Trim() -ne '') {
+        Write-Step "Installed aiand $($version.Trim()) ($Launcher)"
+        return $true
+    }
+    if ($Direct.Count -gt 0) {
+        $directVersion = ''
+        $directCode = 1
+        $rest = @()
+        if ($Direct.Count -gt 1) { $rest = $Direct[1..($Direct.Count - 1)] }
+        try { $directVersion = [string](& $Direct[0] @rest --version 2>$null); $directCode = $LASTEXITCODE } catch { $directCode = 1 }
+        if ($directCode -eq 0 -and $directVersion.Trim() -ne '') {
+            $quoted = @($Direct | ForEach-Object { "'" + ([string]$_).Replace("'", "''") + "'" }) -join ' '
+            Write-Warn "aiand $($directVersion.Trim()) is installed, but its launcher $Launcher would not run. On a managed Windows PC that is usually application control (AppLocker script rules) refusing batch files in your user profile."
+            Write-ErrLine "Until IT allows the launcher, run aiand from PowerShell as:  & $quoted <command>"
+            Write-ErrLine "What IT needs to allow: $AdminGuideUrl"
+            return $false
+        }
+    }
+    Stop-Installer "error: $Launcher --version failed after install."
 }
 # True iff a person is at a console that can answer the login question. `irm | iex`
 # keeps the console attached, so redirection is the signal, not the host.
@@ -1365,6 +2320,7 @@ function Test-CanPrompt {
 # no console to read keys from, and the caller falls back to Read-Host.
 function Read-LoginAnswer {
     param([Parameter(Mandatory = $true)][string]$Prompt)
+    if (-not $script:FullLanguage) { return $null }
     $saved = $false
     try {
         $saved = [Console]::TreatControlCAsInput
@@ -1450,62 +2406,283 @@ function Invoke-LoginOffer {
     } catch {
         $loginReturned = $true
     } finally {
-        if (-not $loginReturned) { [Console]::Error.WriteLine($notFinished) }
+        if (-not $loginReturned) { if ($script:FullLanguage) { [Console]::Error.WriteLine($notFinished) } else { Write-Host $notFinished } }
     }
-    if ($loginExitCode -eq 0) { Write-Step 'Done.' } else { [Console]::Error.WriteLine($notFinished) }
+    if ($loginExitCode -eq 0) { Write-Step 'Done.' } else { Write-ErrLine $notFinished }
+}
+# The downloadMirror an administrator set in the CLI's managed policy, read
+# only from where users cannot write (src/policy.ts reads the same places):
+# the HKLM, then HKCU, Software\Policies\aiand\cli key on Windows (machine
+# wins), /etc/aiand/policy.json on Linux and the macOS managed preferences,
+# each a regular file owned by root. Returns @{ Mirror; Source }.
+function Get-PolicyDownloadMirror {
+    # The old test policy path cannot select the managed file, but its mirror
+    # remains restricted to the local release double.
+    $inheritedPath = $env:AIAND_INSTALL_POLICY_PATH
+    if ($inheritedPath -and (Test-Path -LiteralPath $inheritedPath -PathType Leaf -ErrorAction SilentlyContinue)) {
+        try {
+            $inheritedJson = Get-Content -LiteralPath $inheritedPath -Raw -ErrorAction Stop
+        } catch {
+            $inheritedJson = ''
+        }
+        $inheritedMatch = [regex]::Match([string]$inheritedJson, '"downloadMirror"\s*:\s*"([^"\\]+)"')
+        if ($inheritedMatch.Success -and -not (Test-LoopbackUrl -Url $inheritedMatch.Groups[1].Value)) {
+            throw "error: AIAND_INSTALL_POLICY_PATH is for the installer tests' loopback double; its downloadMirror must be a loopback URL"
+        }
+    }
+    $none = @{ Mirror = ''; Source = '' }
+    $file = ''
+    if ($env:OS -eq 'Windows_NT') {
+        $found = $none
+        foreach ($hive in @('HKCU', 'HKLM')) {
+            $key = "Registry::$(if ($hive -eq 'HKLM') { 'HKEY_LOCAL_MACHINE' } else { 'HKEY_CURRENT_USER' })\Software\Policies\aiand\cli"
+            $exists = $false
+            try {
+                $exists = Test-Path -LiteralPath $key -ErrorAction Stop
+            } catch {
+                throw (Format-PrebuiltText "error: managed policy $hive\Software\Policies\aiand\cli could not be read")
+            }
+            if (-not $exists) { continue }
+            $item = $null
+            try {
+                $item = Get-ItemProperty -LiteralPath $key -Name downloadMirror -ErrorAction Stop
+            } catch {
+                $cat = $_.CategoryInfo.Category
+                if ($cat -eq 'ObjectNotFound' -or $cat -eq 'InvalidArgument' -or $_.FullyQualifiedErrorId -like '*PSArgumentException*') {
+                    continue
+                }
+                throw (Format-PrebuiltText "error: managed policy $hive\Software\Policies\aiand\cli could not be read")
+            }
+            if ($null -eq $item) { continue }
+            $value = $item.downloadMirror
+            if (-not ($value -is [string]) -or $value -eq '') { throw (Format-PrebuiltText "error: managed policy $hive\Software\Policies\aiand\cli has an invalid ""downloadMirror"" setting (it must be a REG_SZ)") }
+            $found = @{ Mirror = $value; Source = "$hive\Software\Policies\aiand\cli" }
+        }
+        return $found
+    } elseif (Test-Path -LiteralPath '/Library/Managed Preferences' -PathType Container) {
+        $file = '/Library/Managed Preferences/com.aiand.cli.plist'
+    } else {
+        $file = '/etc/aiand/policy.json'
+    }
+    $item = $null
+    try {
+        $item = Get-Item -LiteralPath $file -Force -ErrorAction Stop
+    } catch {
+        if ($_.CategoryInfo.Category -eq 'ObjectNotFound') { return $none }
+        throw (Format-PrebuiltText "error: managed policy $file could not be inspected")
+    }
+    if (-not $item) { return $none }
+    $ownedByRoot = 'must be a regular file owned by root'
+    if ($item.PSIsContainer -or (Test-ReparseItem $item)) { throw (Format-PrebuiltText "error: managed policy $file $ownedByRoot") }
+    $owner = ''
+    if (Test-Path -LiteralPath '/usr/bin/stat') {
+        $owner = (& /usr/bin/stat -c '%u' $file 2>$null)
+        if ($LASTEXITCODE -ne 0) { $owner = (& /usr/bin/stat -f '%u' $file 2>$null) }
+    }
+    if ([string]$owner -ne '0') { throw (Format-PrebuiltText "error: managed policy $file $ownedByRoot") }
+    if ($file -like '*.plist') {
+        $json = (& /usr/bin/plutil -convert json -o - $file 2>$null) -join "`n"
+        if ($LASTEXITCODE -ne 0) { throw (Format-PrebuiltText "error: managed policy $file could not be read with plutil") }
+    } else {
+        try {
+            $json = Get-Content -LiteralPath $file -Raw -ErrorAction Stop
+        } catch {
+            throw (Format-PrebuiltText "error: managed policy $file could not be read")
+        }
+    }
+    $value = ''
+    $match = [regex]::Match([string]$json, '"downloadMirror"\s*:\s*"([^"\\]+)"')
+    if ($match.Success) { $value = $match.Groups[1].Value }
+    elseif (([string]$json).Contains('"downloadMirror"')) { throw (Format-PrebuiltText "error: managed policy $file has an invalid ""downloadMirror"" setting") }
+    return @{ Mirror = $value; Source = $file }
+}
+# The version of the aiand install at InstallDir, or '' when there is none.
+function Get-InstalledVersion {
+    $pkg = Read-PackageJson -PkgPath (Join-Path $InstallDir 'package.json')
+    if ($pkg -and $pkg.name -eq '@aiand/cli' -and $pkg.version) { return ([string]$pkg.version).Trim() }
+    return ''
+}
+$script:Usage = 'Usage: install.ps1 [update] [--channel stable|next] [--from <bundle>] [--mirror <url>] [--sums-sha256 <hex>] | install.ps1 uninstall [--force] [--purge]'
+# The channel a release install follows: -Channel (or --channel), else the one
+# the install in place came from (a next build stays on next, unless
+# AIAND_VERSION pins a release or --from names an offline bundle), else stable.
+# Only the flag switches to next: no environment variable does, so a shell a
+# checkout set up cannot move an install onto next.
+$script:ChannelName = 'stable'
+$script:ChannelChosen = $false
+function Resolve-Channel {
+    param([string]$Flag = '')
+    $picked = ''
+    if ($Flag -ne '') { $picked = $Flag }
+    $pinned = $env:AIAND_VERSION -and $env:AIAND_VERSION.Trim() -ne ''
+    if ($picked -ne '') {
+        $script:ChannelChosen = $true
+        if ($picked -ceq 'stable' -or $picked -ceq 'latest') { $script:ChannelName = 'stable' }
+        elseif ($picked -ceq 'next') { $script:ChannelName = 'next' }
+        else { Stop-Installer ("error: unknown channel $(Format-Plain $picked); use stable or next`n" + $script:Usage) }
+    } elseif (-not $pinned -and $script:FromPath -eq '') {
+        $installed = Get-InstalledVersion
+        if ($installed -like '*-next.*') {
+            $script:ChannelName = 'next'
+            Write-Step "Staying on the next channel ($installed is a build of main); -Channel stable goes back to releases"
+        }
+    }
+    if ($script:ChannelName -eq 'next' -and $pinned) { Stop-Installer 'error: AIAND_VERSION picks a release, and the next channel the latest build of main; use one of them' }
 }
 function Invoke-Main {
-    param([string[]]$MainArgs)
+    param([string[]]$MainArgs, [string]$ChannelArg = '')
     $update = $false
-    if ($MainArgs.Count -gt 0) {
-        if ($MainArgs[0] -eq 'uninstall') {
-            $rest = @()
-            if ($MainArgs.Count -gt 1) { $rest = $MainArgs[1..($MainArgs.Count - 1)] }
-            Uninstall-Cli -UninstallArgs $rest
-            return
-        }
-        if (-not ($MainArgs[0] -eq 'update' -and $MainArgs.Count -eq 1)) { Stop-Installer 'Usage: install.ps1 [update | uninstall [--force] [--purge]]' }
-        $update = $true
+    $usage = $script:Usage
+    $channelFlag = ''
+    if ($ChannelArg) { $channelFlag = $ChannelArg.Trim() }
+    $argList = @($MainArgs | Where-Object { $null -ne $_ })
+    if ($argList.Count -gt 0 -and $argList[0] -eq 'uninstall') {
+        $rest = @()
+        if ($argList.Count -gt 1) { $rest = $argList[1..($argList.Count - 1)] }
+        Uninstall-Cli -UninstallArgs $rest
+        return
     }
+    $index = 0
+    if ($argList.Count -gt 0 -and $argList[0] -eq 'update') { $update = $true; $index = 1 }
+    $mirror = ''
+    $mirrorFlag = $false
+    # Windows PowerShell 5.1 passes `--channel` through as text, where pwsh
+    # binds it to -Channel; read both forms (and PowerShell-style -From/-Mirror/-SumsSha256) here.
+    while ($index -lt $argList.Count) {
+        $arg = [string]$argList[$index]
+        $index++
+        $value = $null
+        if ($arg -match '^(--channel|--from|--mirror|--sums-sha256)=(.*)$') { $arg = $Matches[1].ToLowerInvariant(); $value = $Matches[2] }
+        elseif ($arg -eq '--channel' -or $arg -eq '-Channel') {
+            if ($index -ge $argList.Count) { Stop-Installer $usage }
+            $arg = '--channel'
+            $value = [string]$argList[$index]
+            $index++
+        } elseif ($arg -eq '--from' -or $arg -eq '-From') {
+            if ($index -ge $argList.Count) { Stop-Installer $usage }
+            $arg = '--from'
+            $value = [string]$argList[$index]
+            $index++
+        } elseif ($arg -eq '--mirror' -or $arg -eq '-Mirror') {
+            if ($index -ge $argList.Count) { Stop-Installer $usage }
+            $arg = '--mirror'
+            $value = [string]$argList[$index]
+            $index++
+        } elseif ($arg -eq '--sums-sha256' -or $arg -eq '-SumsSha256') {
+            if ($index -ge $argList.Count) { Stop-Installer $usage }
+            $arg = '--sums-sha256'
+            $value = [string]$argList[$index]
+            $index++
+        } else { Stop-Installer $usage }
+        if ([string]::IsNullOrWhiteSpace($value)) { Stop-Installer $usage }
+        switch ($arg) {
+            '--channel' {
+                $channelFlag = $value.Trim()
+                if ($channelFlag -cnotin @('stable', 'latest', 'next')) { Stop-Installer ("error: unknown channel $(Format-Plain $channelFlag); use stable or next`n" + $usage) }
+            }
+            '--from' { $script:FromPath = $value.Trim() }
+            '--mirror' { $mirror = $value; $mirrorFlag = $true }
+            '--sums-sha256' { $script:SumsPin = $value.Trim() }
+        }
+    }
+    if ($channelFlag -ne '' -and $channelFlag -cnotin @('stable', 'latest', 'next')) {
+        Stop-Installer ("error: unknown channel $(Format-Plain $channelFlag); use stable or next`n" + $usage)
+    }
+    if ($env:AIAND_INSTALL_RELEASES_URL -and -not (Test-LoopbackUrl -Url $env:AIAND_INSTALL_RELEASES_URL)) {
+        Stop-Installer (Format-PrebuiltText "error: the release URL $($env:AIAND_INSTALL_RELEASES_URL) is not allowed in AIAND_INSTALL_RELEASES_URL, which is for the installer tests' loopback double; name a company mirror with --mirror")
+    }
+    if ($script:FromPath -ne '' -and $mirror -ne '') { Stop-Installer 'error: --from installs an offline bundle with no network, and --mirror downloads from a mirror; use one of them' }
+    if ($script:FromPath -ne '' -and $channelFlag -ne '') { Stop-Installer 'error: --from installs an offline bundle, and --channel picks a release channel; use one of them' }
+    # A bundle or a mirror on the command line says a release is wanted, even
+    # from a checkout.
+    $releaseSource = ($script:FromPath -ne '') -or $mirrorFlag
     # This script's own install directory is the one to replace when it runs
     # from an install (the update notice runs it there), even a custom AIAND_DIR.
     if (-not ($env:AIAND_DIR -and $env:AIAND_DIR.Trim() -ne '') -and $script:ScriptDir -ne '' -and (Test-Path -LiteralPath (Join-Path $script:ScriptDir $OwnershipMarker)) -and (Test-AiandCliPackage (Join-Path $script:ScriptDir 'package.json'))) {
         $script:InstallDir = $script:ScriptDir
+    }
+    # A bundle downloads nothing. Otherwise an administrator's downloadMirror
+    # policy is the mirror, and --mirror may only repeat it.
+    $fromPolicy = $false
+    $policySource = ''
+    if ($script:FromPath -eq '') {
+        $policy = Get-PolicyDownloadMirror
+        $policyMirror = ([string]$policy.Mirror).TrimEnd('/')
+        $policySource = $policy.Source
+        $mirror = $mirror.TrimEnd('/')
+        if ($policyMirror -ne '') {
+            if ($mirror -ne '' -and $mirror -ne $policyMirror) { Stop-Installer (Format-PrebuiltText "error: managed policy sets downloadMirror to $policyMirror, and --mirror names $mirror; leave out --mirror, or ask IT to change the policy") }
+            if ($mirror -eq '') { $fromPolicy = $true }
+            $mirror = $policyMirror
+        }
+    }
+    if ($mirror -ne '') {
+        $mirror = $mirror.TrimEnd('/')
+        if (-not (Test-DownloadBase -Url $mirror)) {
+            if ($fromPolicy) { Stop-Installer (Format-PrebuiltText "error: managed policy $policySource has a downloadMirror $mirror that is not allowed; it must be an https:// URL with no user name, password, query or fragment") }
+            Stop-Installer (Format-PrebuiltText "error: the download base $mirror is not allowed; use an https:// URL with no user name, password, query or fragment")
+        }
+        $script:ReleasesUrl = $mirror
+        if ($fromPolicy) { Write-Step (Format-PrebuiltText "Downloading release files from $mirror, the downloadMirror managed policy") }
+        else { Write-Step (Format-PrebuiltText "Downloading release files from $mirror") }
     }
     Restore-PreviousInstall
     Remove-InstallLeftovers
     Refuse-ForeignLauncher -Path (Join-Path $BinDir 'aiand.cmd')
     Refuse-ForeignLauncher -Path (Join-Path $BinDir 'aiand')
     Show-AiandIntro
+    if (-not $script:FullLanguage) { Write-Step "PowerShell runs in $($ExecutionContext.SessionState.LanguageMode) mode here (AppLocker, App Control for Business, or a lockdown policy); installing with cmdlets only" }
     Write-Stage -Number 1 -Message 'Checking platform and install location'
-    Write-Stage -Number 2 -Message 'Checking Node.js'
-    Confirm-Toolchain
+    Write-Stage -Number 2 -Message 'Checking runtime and install route'
+    Resolve-Channel -Flag $channelFlag
     $sourceDir = ''
     $fromClone = $false
+    $fromPrebuilt = $false
     $releaseVersion = ''
+    $development = $false
     # A checkout this script sits in installs itself (development), unless it
     # is the installer's own install, whose copy of this script must fetch a
     # release instead of rebuilding what is already there.
-    if (-not $update -and $script:ScriptDir -ne '' -and -not (Test-Path -LiteralPath (Join-Path $script:ScriptDir $OwnershipMarker)) -and (Test-AiandCliPackage (Join-Path $script:ScriptDir 'package.json'))) {
+    if (-not $update -and -not $releaseSource -and $script:ScriptDir -ne '' -and -not (Test-Path -LiteralPath (Join-Path $script:ScriptDir $OwnershipMarker)) -and (Test-AiandCliPackage (Join-Path $script:ScriptDir 'package.json'))) {
+        $development = $true
+    } elseif (-not $update -and -not $releaseSource -and $Source -ne '') {
+        $development = $true
+    }
+    if ($development -and $script:ChannelChosen) {
+        $building = $Source
+        if ($building -eq '') { $building = "the checkout at $($script:ScriptDir)" }
+        Stop-Installer "error: -Channel picks a release to download, but this run builds $building; run the installer you downloaded, or 'install.ps1 update -Channel $($script:ChannelName)' from an install"
+    }
+    if ($development) { Confirm-Toolchain } else { Add-CommonNodeToPath }
+    if ($development -and $script:ScriptDir -ne '' -and -not (Test-Path -LiteralPath (Join-Path $script:ScriptDir $OwnershipMarker)) -and (Test-AiandCliPackage (Join-Path $script:ScriptDir 'package.json'))) {
         Write-Stage -Number 3 -Message 'Using the local checkout'
         Confirm-Tools -Tools @('npm')
         $sourceDir = $script:ScriptDir
-    } elseif (-not $update -and $Source -ne '') {
+    } elseif ($development -and $Source -ne '') {
         Write-Stage -Number 3 -Message "Cloning $Source (development build, not a verified release)"
         Confirm-Tools -Tools @('git', 'npm')
         Clone-ToStaging
         $sourceDir = $script:StagingDir
         $fromClone = $true
     } else {
-        Write-Stage -Number 3 -Message 'Downloading the release'
-        Fetch-ReleaseToStaging
+        if ($script:FromPath -ne '') { Write-Stage -Number 3 -Message 'Reading the offline bundle' }
+        else { Write-Stage -Number 3 -Message 'Downloading the release' }
+        if (Test-NodeMeetsMinimum) {
+            Fetch-ReleaseToStaging
+        } elseif ($script:ChannelName -eq 'next') {
+            throw "error: the next channel installs builds of main from npm, which needs Node $MinNodeVersion or newer; there are no prebuilt executables for it. Install Node, or pass -Channel stable to install the latest release. The existing installation was left unchanged."
+        } else {
+            Fetch-PrebuiltToStaging
+            $fromPrebuilt = $true
+        }
         $releaseVersion = $script:ReleaseVersion
         $sourceDir = $script:StagingDir
         $fromClone = $true
     }
     if ($releaseVersion -ne '') {
         Write-Stage -Number 4 -Message 'Verifying'
-        Verify-BuiltCli -SourceDir $sourceDir -Want $releaseVersion
+        if ($fromPrebuilt) { Verify-PrebuiltCli -SourceDir $sourceDir -Want $releaseVersion }
+        else { Verify-BuiltCli -SourceDir $sourceDir -Want $releaseVersion }
     } else {
         Write-Stage -Number 4 -Message 'Building and verifying'
         Ensure-Build -SourceDir $sourceDir
@@ -1515,7 +2692,14 @@ function Invoke-Main {
     $finalDir = ''
     if ($fromClone) { Activate-StagedInstall -StagingPath $sourceDir; $finalDir = $InstallDir } else { $finalDir = $sourceDir }
     Write-Step 'Installing CLI...'
-    Install-CliLauncher -SourceDir $finalDir
+    if ($fromPrebuilt) {
+        $nativeName = 'aiand'
+        if ($env:OS -eq 'Windows_NT') { $nativeName = 'aiand.exe' }
+        $nativeExecutable = Join-Path (Resolve-Path -LiteralPath $finalDir).Path $nativeName
+        Install-CliLauncher -SourceDir $finalDir -PrebuiltExecutable $nativeExecutable
+    } else {
+        Install-CliLauncher -SourceDir $finalDir
+    }
     Write-InstallNotes
     Write-AgentSummary -SourceDir $finalDir
     # Windows runs the cmd shim. Anywhere else (pwsh on Linux) the shim is not
@@ -1523,16 +2707,25 @@ function Invoke-Main {
     $launcherName = 'aiand'
     if ($env:OS -eq 'Windows_NT') { $launcherName = 'aiand.cmd' }
     $launcher = Join-Path $BinDir $launcherName
-    Show-InstalledVersion -Launcher $launcher
-    Invoke-LoginOffer -Launcher $launcher
+    $direct = @()
+    if ($fromPrebuilt) { $direct = @($nativeExecutable) } else {
+        try { $direct = @([string]((Get-Command node -ErrorAction Stop).Source).Trim(), '--disable-warning=ExperimentalWarning', [string](Join-Path (Join-Path $finalDir 'dist') 'index.js')) } catch { $direct = @() }
+    }
+    if (Show-InstalledVersion -Launcher $launcher -Direct $direct) { Invoke-LoginOffer -Launcher $launcher }
 }
+# Arguments come only from the command line, never from the environment: a
+# variable someone else left in the session must not turn an install into an
+# uninstall. Where Group Policy refuses the file, arguments reach the
+# downloaded text as a script block: iex "& { $(irm <url>) } uninstall".
+$mainArgs = @()
+if ($RemainingArgs) { $mainArgs = @($RemainingArgs) }
 try {
-    Invoke-Main -MainArgs $RemainingArgs
+    Invoke-Main -MainArgs $mainArgs -ChannelArg $Channel
 } catch {
     # Staged failures already carry the `left unchanged` wording; surface the
     # message exactly and stop without a stack trace. `irm | iex` must not `exit`.
     if ($_.Exception.Message -ne 'AIAND_INSTALLER_STOP') {
-        [Console]::Error.WriteLine($_.Exception.Message)
+        Write-ErrLine ($_.Exception.Message)
     }
     if ($script:InvokedAsFile) { exit 1 }
 } finally {

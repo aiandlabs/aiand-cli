@@ -33,7 +33,13 @@ import type {
   ProbeResult,
   SessionLaunchInput,
 } from "../types.js";
-import { applyModelPicker, buildModelPicker, stripModelPicker } from "./picker.js";
+import {
+  applyModelPicker,
+  buildModelPicker,
+  inspectClaudePicker,
+  refreshClaudePicker,
+  stripModelPicker,
+} from "./picker.js";
 import { launchDefault, putBackUserDefault, type UserDefault } from "./put-back.js";
 import {
   CLAUDE_ID,
@@ -44,6 +50,7 @@ import {
   wiredSettingsPath,
 } from "./record.js";
 import {
+  assertProjectExecutionAllowed,
   BASE_URL_KEY,
   buildClaudeSettings,
   CONTEXT_KEY,
@@ -51,7 +58,7 @@ import {
   claudeBaseUrl,
   claudeDefaultModel,
   contextTokens,
-  DENIED_TOOLS,
+  deniedTools,
   ENV_OFF,
   ENV_ON,
   type Env,
@@ -65,15 +72,19 @@ import {
   legacyChosen,
   MARKER_KEY,
   MODEL_SETTINGS,
+  NONESSENTIAL_TRAFFIC_KEY,
   nonEmpty,
   ownedValues,
+  PROJECT_BASE_URL_HINT,
   parseSettings,
+  projectBaseUrlOverrides,
   routedByUs,
   settingAt,
   slotEnv,
   slotReport,
   startupModel,
   TOKEN_KEY,
+  WEBFETCH_PREFLIGHT_KEY,
 } from "./settings.js";
 
 const CLAUDE_BIN = "claude";
@@ -122,12 +133,19 @@ function assertNotForeign(
 }
 
 async function probeDetail(): Promise<ProbeDetail> {
+  const path = await wiredSettingsPath();
   let settings: Record<string, unknown>;
   try {
-    const path = await wiredSettingsPath();
     settings = parseSettings(path, await readTextIfExists(path));
   } catch {
-    return { active: false, model: null };
+    return {
+      active: false,
+      model: null,
+      statusError: {
+        message: `Cannot read Claude Code settings from ${path}.`,
+        hint: "Fix or move the file, then run aiand claude on or off.",
+      },
+    };
   }
   const env = asObject(settings.env);
   const active = routedByUs(env);
@@ -139,8 +157,18 @@ async function probeDetail(): Promise<ProbeDetail> {
 }
 
 async function probe(): Promise<ProbeResult> {
-  const { active, model } = await probeDetail();
-  return { active, model };
+  const { active, model, statusError } = await probeDetail();
+  return { active, model, ...(statusError ? { statusError } : {}) };
+}
+
+async function enableGuard({ force }: { force: boolean }): Promise<void> {
+  if (force) return;
+  const [override] = await projectBaseUrlOverrides(process.cwd());
+  if (override === undefined) return assertProjectExecutionAllowed(process.cwd());
+  throw new CliError(
+    `${override} sets project env.ANTHROPIC_BASE_URL, which can redirect your ai& session key.`,
+    { hint: PROJECT_BASE_URL_HINT },
+  );
 }
 
 async function enable(input: EnableInput): Promise<EnableResult> {
@@ -193,6 +221,9 @@ async function enable(input: EnableInput): Promise<EnableResult> {
   const catalog = input.catalog;
 
   const desired: Env = gatewayEnv(input.apiKey, claudeBaseUrl(input.baseUrl));
+  // An empty value is the documented way to keep Claude Code's updater and
+  // error reports; ours is never empty, so an empty one is the user's.
+  if (env[NONESSENTIAL_TRAFFIC_KEY] === "") delete desired[NONESSENTIAL_TRAFFIC_KEY];
   const kept: Env = {};
   let chosen: string | undefined;
   let fastChosen: string | undefined;
@@ -283,7 +314,7 @@ async function enable(input: EnableInput): Promise<EnableResult> {
 
   const addedDeny = [...(prior?.addedDeny ?? [])];
   const denyList: unknown[] = Array.isArray(deny) ? deny : [];
-  const missing = DENIED_TOOLS.filter((tool) => !denyList.includes(tool));
+  const missing = deniedTools(path).filter((tool) => !denyList.includes(tool));
   if (missing.length > 0) {
     if (permissions === undefined) createdKeys.add("permissions");
     if (deny === undefined) createdKeys.add("permissions.deny");
@@ -416,6 +447,13 @@ async function disable(): Promise<DisableResult> {
     }
   }
 
+  if (created.has(WEBFETCH_PREFLIGHT_KEY)) {
+    const preflight = parseWritten(text)[WEBFETCH_PREFLIGHT_KEY];
+    if (preflight === true) text = jsoncDelete(text, [WEBFETCH_PREFLIGHT_KEY]);
+    else if (preflight !== undefined)
+      notes.push(`left ${WEBFETCH_PREFLIGHT_KEY} because you edited it`);
+  }
+
   const picker = stripModelPicker(text, parseWritten(text).modelPicker, added?.modelPicker);
   text = picker.text;
   if (picker.note) notes.push(picker.note);
@@ -486,11 +524,14 @@ export const claudeAdapter: AgentAdapter = {
   },
   probe,
   modelSlots,
+  inspectPicker: inspectClaudePicker,
+  refreshModels: refreshClaudePicker,
   fastModelFlag: true,
   launchModelFlags: ["--model"],
   // Claude Code's own aliases (opus, sonnet, haiku…) resolve through the slots.
   passesLaunchModel: isAlias,
   bakedBaseUrl: async () => (await probeDetail()).baseUrl,
+  enableGuard,
   enable,
   disable,
   async refreshKey(input: { apiKey: string; previousKey?: string }): Promise<boolean> {
@@ -509,10 +550,12 @@ export const claudeAdapter: AgentAdapter = {
     return true;
   },
   async sessionLaunch(input: SessionLaunchInput) {
+    await enableGuard({ force: false });
     // Works with no prior `on`: `--settings` layers a throwaway 0600 file over
-    // the user's settings, and Claude Code loads the token from it. It then
-    // exports that env block, key included, to every Bash command and hook it
-    // runs, as it does after `on`; an apiKeyHelper would keep the key out.
+    // the user's settings, and Claude Code loads the token from it. Without
+    // subprocess environment scrubbing Claude Code exports that env block, key
+    // included, to its Bash commands and hooks, as it does after `on`; the
+    // launcher's sandbox, where supported, separately confines shell file reads.
     // Every slot on the chosen model: Claude Code sends titles and other
     // background calls to the fast slot, and safety checks to the Sonnet slot.
     // Without --model, a --model given to `on` still holds.
@@ -528,23 +571,32 @@ export const claudeAdapter: AgentAdapter = {
       if (arg === "--model") startup = args[++i];
       else if (arg.startsWith("--model=")) startup = arg.slice("--model=".length);
     }
-    const settings = buildClaudeSettings({
-      apiKey: input.apiKey,
-      baseUrl: claudeBaseUrl(input.baseUrl),
-      main,
-      fast: fastModel(input.catalog, main, { chosen, fast: input.fastModel ?? sticky.fast }),
-      startup,
-      catalog: input.catalog,
-    });
+    const userPath = claudeSettingsPath();
+    const userText = await readTextIfExists(userPath).catch(() => "");
+    let userEnv: Record<string, unknown> | undefined;
+    try {
+      userEnv = asObject(parseSettings(userPath, userText).env);
+    } catch {
+      userEnv = undefined;
+    }
     const dir = await makeOverlayDir("aiand-claude-");
     const file = join(dir, "settings.json");
     try {
+      const settings = buildClaudeSettings({
+        apiKey: input.apiKey,
+        baseUrl: claudeBaseUrl(input.baseUrl),
+        main,
+        fast: fastModel(input.catalog, main, { chosen, fast: input.fastModel ?? sticky.fast }),
+        startup,
+        catalog: input.catalog,
+        settingsPath: file,
+        keepTraffic: userEnv?.[NONESSENTIAL_TRAFFIC_KEY] === "",
+      });
       await writeFile(file, JSON.stringify(settings), { mode: PRIVATE_FILE_MODE, flag: "wx" });
     } catch (error) {
       await rm(dir, { recursive: true, force: true });
       throw error;
     }
-    const userPath = claudeSettingsPath();
     const user: UserDefault | null = await readTextIfExists(userPath)
       .then((raw) => launchDefault(parseSettings(userPath, raw), input.catalog))
       .catch(() => null);

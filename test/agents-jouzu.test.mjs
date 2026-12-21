@@ -24,6 +24,7 @@ withTestEnv("aiand-jouzu-test-", (dir) => {
 
 const { jouzuAdapter, resolveJouzuRoot } = await import("../dist/agents/jouzu/adapter.js");
 const { piAdapter } = await import("../dist/agents/pi/adapter.js");
+const { PI_KEY_EXPORT_GUARD_PATH } = await import("../dist/agents/pi/guard.js");
 const { findAgent, AGENTS } = await import("../dist/agents/registry.js");
 const { snapshotFiles, restoreSnapshot } = await import("../dist/agents/snapshot.js");
 const { CliError } = await import("../dist/cli/errors.js");
@@ -159,6 +160,59 @@ describe("jouzu adapter", () => {
     assert.deepEqual(await piAdapter.probe(), { active: false, model: null });
   });
 
+  test("concurrent on, off and on --model leave one coherent config and AddedState", async () => {
+    writeJson(modelsPath(), {
+      providers: { shisa: { name: "Shisa", baseUrl: "https://api.shisa.test/v1" } },
+    });
+    writeJson(authPath(), { shisa: { type: "api_key", key: "sk-user-shisa" } });
+    writeJson(settingsPath(), { tuiMode: "regular", defaultProvider: "shisa" });
+    await jouzuAdapter.enable(enableInput());
+
+    const raced = [
+      { apiKey: "sk-race-normal", baseUrl: "https://normal.race.test" },
+      { apiKey: "sk-race-pinned", baseUrl: "https://pinned.race.test" },
+    ];
+    await Promise.all([
+      jouzuAdapter.enable(enableInput(raced[0])),
+      jouzuAdapter.enable(enableInput({ ...raced[1], model: CATALOG[1].id, pinModel: true })),
+      jouzuAdapter.disable(),
+    ]);
+
+    const models = readJson(modelsPath());
+    const auth = readJson(authPath());
+    const settings = readJson(settingsPath());
+    assert.deepEqual(models.providers.shisa, {
+      name: "Shisa",
+      baseUrl: "https://api.shisa.test/v1",
+    });
+    assert.deepEqual(auth.shisa, { type: "api_key", key: "sk-user-shisa" });
+    assert.equal(settings.tuiMode, "regular");
+    const addedRecord = join(process.env.AIAND_CONFIG_DIR, "snapshots", "jouzu", "added.json");
+
+    if (models.providers.aiand === undefined) {
+      assert.equal(auth.aiand, undefined);
+      assert.equal(settings.defaultProvider, "shisa");
+      assert.equal(settings.defaultModel, undefined);
+      assert.equal(existsSync(addedRecord), false);
+      return;
+    }
+
+    const liveUrl = models.providers.aiand.baseUrl;
+    const winner = raced.find((candidate) => liveUrl === `${candidate.baseUrl}/v1`);
+    assert.ok(winner, `providers.aiand.baseUrl is not from a raced enable: ${liveUrl}`);
+    assert.equal(auth.aiand.key, winner.apiKey);
+    assert.equal(auth.aiand.managedBy, "aiand");
+    assert.equal(settings.defaultProvider, "aiand");
+    assert.ok(CATALOG.some((model) => model.id === settings.defaultModel));
+
+    assert.equal(existsSync(addedRecord), true);
+    const record = readJson(addedRecord);
+    assert.equal(record.wroteBaseUrl, liveUrl);
+    if (record.wroteDefaultModel !== undefined) {
+      assert.equal(record.wroteDefaultModel, settings.defaultModel);
+    }
+  });
+
   test("off hands back the user's provider and removes only what on added", async () => {
     writeJson(authPath(), { shisa: { type: "api_key", key: "sk-user-shisa" } });
     writeJson(settingsPath(), { tuiMode: "regular", defaultProvider: "shisa" });
@@ -172,6 +226,41 @@ describe("jouzu adapter", () => {
     assert.equal(readFileSync(settingsPath(), "utf8"), settingsBefore);
     assert.equal(existsSync(modelsPath()), false, "the models.json on created is gone");
     assert.deepEqual(await jouzuAdapter.probe(), { active: false, model: null });
+  });
+
+  test("Jouzu on and off preserve user extensions and remove only an aiand-added key-export guard", async () => {
+    const recordPath = join(process.env.AIAND_CONFIG_DIR, "snapshots", "jouzu", "added.json");
+    writeJson(settingsPath(), {
+      tuiMode: "regular",
+      defaultProvider: "shisa",
+      extensions: ["/user/jouzu-extension.js"],
+    });
+    const original = readFileSync(settingsPath(), "utf8");
+    await jouzuAdapter.enable(enableInput());
+    assert.deepEqual(readJson(settingsPath()).extensions, [
+      "/user/jouzu-extension.js",
+      PI_KEY_EXPORT_GUARD_PATH,
+    ]);
+    assert.equal(readJson(recordPath).addedKeyExportGuard, true);
+    const wired = readFileSync(settingsPath(), "utf8");
+    await jouzuAdapter.enable(enableInput());
+    assert.equal(readFileSync(settingsPath(), "utf8"), wired, "re-on adds no duplicate");
+    await jouzuAdapter.disable();
+    assert.equal(readFileSync(settingsPath(), "utf8"), original);
+
+    writeJson(settingsPath(), {
+      tuiMode: "regular",
+      defaultProvider: "shisa",
+      extensions: ["/user/jouzu-extension.js", PI_KEY_EXPORT_GUARD_PATH],
+    });
+    const preOwned = readFileSync(settingsPath(), "utf8");
+    await jouzuAdapter.enable(enableInput());
+    assert.equal(readJson(recordPath).addedKeyExportGuard, false);
+    await jouzuAdapter.disable();
+    assert.equal(readFileSync(settingsPath(), "utf8"), preOwned);
+    assert.equal(existsSync(join(piDir(), "settings.json")), false);
+    assert.equal(existsSync(join(piDir(), "models.json")), false);
+    assert.equal(existsSync(join(piDir(), "auth.json")), false);
   });
 
   test("on refuses an aiand provider it did not write, naming Jouzu", async () => {
@@ -462,7 +551,12 @@ describe("jouzu open extras", () => {
     await jouzuAdapter.enable(enableInput());
     assert.equal(readJson(settingsPath()).defaultProvider, "aiand");
     await jouzuAdapter.enable(enableInput({ model: "native" }));
-    assert.deepEqual(readJson(settingsPath()), { tuiMode: "regular", defaultProvider: "shisa" });
+    assert.deepEqual(readJson(settingsPath()), {
+      tuiMode: "regular",
+      defaultProvider: "shisa",
+      extensions: [PI_KEY_EXPORT_GUARD_PATH],
+      enableInstallTelemetry: false,
+    });
     assert.deepEqual(await jouzuAdapter.openExtras({ args: [] }), {});
     // The provider and credential stay wired; off still removes them.
     assert.ok(readJson(modelsPath()).providers.aiand);
@@ -476,15 +570,21 @@ describe("jouzu open extras", () => {
     assert.deepEqual(readJson(settingsPath()), {
       defaultProvider: "shisa",
       defaultModel: "shisa/x",
+      extensions: [PI_KEY_EXPORT_GUARD_PATH],
+      enableInstallTelemetry: false,
     });
     assert.deepEqual(await jouzuAdapter.openExtras({ args: [] }), {});
   });
 
   test("on --model native with no earlier on leaves a defaultProvider of aiand alone", async () => {
     writeJson(settingsPath(), { defaultProvider: "aiand", defaultModel: "zai-org/glm-5.3" });
-    const before = readFileSync(settingsPath());
+    const before = readJson(settingsPath());
     await jouzuAdapter.enable(enableInput({ model: "native" }));
-    assert.equal(readFileSync(settingsPath()).equals(before), true);
+    assert.deepEqual(readJson(settingsPath()), {
+      ...before,
+      extensions: [PI_KEY_EXPORT_GUARD_PATH],
+      enableInstallTelemetry: false,
+    });
   });
 
   test("on, a hand-picked model, then on --model native: the pick stays", async () => {
@@ -493,17 +593,109 @@ describe("jouzu open extras", () => {
     settings.defaultModel = "qwen/qwen3.8-27b";
     writeJson(settingsPath(), settings);
     await jouzuAdapter.enable(enableInput({ model: "native" }));
-    assert.deepEqual(readJson(settingsPath()), { defaultModel: "qwen/qwen3.8-27b" });
+    assert.deepEqual(readJson(settingsPath()), {
+      defaultModel: "qwen/qwen3.8-27b",
+      extensions: [PI_KEY_EXPORT_GUARD_PATH],
+      enableInstallTelemetry: false,
+    });
   });
 
   test("after on --model native, off leaves a model the user picked since", async () => {
     writeJson(settingsPath(), { defaultModel: "gone/model" });
     await jouzuAdapter.enable(enableInput());
     await jouzuAdapter.enable(enableInput({ model: "native" }));
-    assert.deepEqual(readJson(settingsPath()), { defaultModel: "gone/model" });
+    assert.deepEqual(readJson(settingsPath()), {
+      defaultModel: "gone/model",
+      extensions: [PI_KEY_EXPORT_GUARD_PATH],
+      enableInstallTelemetry: false,
+    });
     // The user then picks the model the first on wrote: it is theirs now.
     writeJson(settingsPath(), { defaultModel: "zai-org/glm-5.3" });
     await jouzuAdapter.disable();
     assert.deepEqual(readJson(settingsPath()), { defaultModel: "zai-org/glm-5.3" });
+  });
+});
+
+describe("jouzu picker inspection and refresh", () => {
+  test("Jouzu picker inspection and refresh stay in Jouzu's agent dir", async () => {
+    const jouzuRoot = join(process.env.AIAND_HOME, "isolated-jouzu");
+    const isolatedPiDir = join(process.env.AIAND_HOME, "isolated-pi", "agent");
+    const newModel = "openai/jouzu-picker-new";
+    const refreshCatalog = [CATALOG[0], catalogModel(newModel)];
+
+    await withEnv({ JOUZU_HOME: jouzuRoot, PI_CODING_AGENT_DIR: isolatedPiDir }, async () => {
+      const jouzuDir = join(jouzuRoot, "agent");
+      const jouzuModels = join(jouzuDir, "models.json");
+      const jouzuAuth = join(jouzuDir, "auth.json");
+      const jouzuSettings = join(jouzuDir, "settings.json");
+      const piFiles = ["models.json", "auth.json", "settings.json"].map((name) =>
+        join(isolatedPiDir, name),
+      );
+      const piAdded = join(process.env.AIAND_CONFIG_DIR, "snapshots", "pi", "added.json");
+      const jouzuAdded = join(process.env.AIAND_CONFIG_DIR, "snapshots", "jouzu", "added.json");
+      mkdirSync(jouzuDir, { recursive: true });
+      mkdirSync(isolatedPiDir, { recursive: true });
+
+      writeJson(jouzuModels, {
+        providers: { shisa: { name: "Shisa", baseUrl: "https://shisa.example/v1" } },
+      });
+      writeJson(jouzuAuth, { shisa: { type: "api_key", key: "sk-user-shisa" } });
+      writeJson(jouzuSettings, { tuiMode: "regular", defaultProvider: "shisa" });
+      await jouzuAdapter.enable(enableInput({ apiKey: "sk-jouzu" }));
+      await piAdapter.enable(enableInput({ apiKey: "sk-pi" }));
+
+      const piBefore = [...piFiles, piAdded].map((path) => [path, readFileSync(path)]);
+      const assertPiUnchanged = () => {
+        for (const [path, bytes] of piBefore) {
+          assert.equal(readFileSync(path).equals(bytes), true, `${path} changed`);
+        }
+      };
+      const jouzuSettingsBefore = readFileSync(jouzuSettings);
+      const jouzuAuthBefore = readFileSync(jouzuAuth);
+      const jouzuAddedBefore = readFileSync(jouzuAdded);
+
+      assert.deepEqual(await piAdapter.inspectPicker(refreshCatalog), {
+        disallowedModels: ["qwen/qwen3.8-27b"],
+        stale: true,
+      });
+      assert.deepEqual(await jouzuAdapter.inspectPicker(refreshCatalog), {
+        disallowedModels: ["qwen/qwen3.8-27b"],
+        stale: true,
+      });
+      assertPiUnchanged();
+
+      assert.deepEqual(await jouzuAdapter.refreshModels({ catalog: refreshCatalog }), []);
+      const refreshed = readJson(jouzuModels);
+      assert.deepEqual(
+        refreshed.providers.aiand.models.map((row) => row.id),
+        ["zai-org/glm-5.3", newModel],
+      );
+      assert.deepEqual(refreshed.providers.shisa, {
+        name: "Shisa",
+        baseUrl: "https://shisa.example/v1",
+      });
+      const settings = readJson(jouzuSettings);
+      assert.equal(settings.defaultProvider, "aiand");
+      assert.equal(settings.defaultModel, "zai-org/glm-5.3");
+      assert.equal(settings.tuiMode, "regular");
+      assert.equal(readJson(jouzuAuth).aiand.key, "sk-jouzu");
+      assert.equal(readJson(jouzuAuth).shisa.key, "sk-user-shisa");
+      assert.equal(readFileSync(jouzuSettings).equals(jouzuSettingsBefore), true);
+      assert.equal(readFileSync(jouzuAuth).equals(jouzuAuthBefore), true);
+      assert.equal(readFileSync(jouzuAdded).equals(jouzuAddedBefore), true);
+      assert.deepEqual(
+        readJson(join(isolatedPiDir, "models.json")).providers.aiand.models.map((row) => row.id),
+        CATALOG.map((model) => model.id),
+      );
+      assertPiUnchanged();
+
+      const beforeNoOp = readFileSync(jouzuModels);
+      assert.deepEqual(await jouzuAdapter.refreshModels({ catalog: refreshCatalog }), []);
+      assert.equal(readFileSync(jouzuModels).equals(beforeNoOp), true);
+      assert.equal(readFileSync(jouzuSettings).equals(jouzuSettingsBefore), true);
+      assert.equal(readFileSync(jouzuAuth).equals(jouzuAuthBefore), true);
+      assert.equal(readFileSync(jouzuAdded).equals(jouzuAddedBefore), true);
+      assertPiUnchanged();
+    });
   });
 });

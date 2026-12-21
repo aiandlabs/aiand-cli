@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { publicJson } from "../../api/client.js";
 import type { Model } from "../../api/models.js";
 import { CliError } from "../../cli/errors.js";
-import { err } from "../../cli/output.js";
+import { err, safeLine } from "../../cli/output.js";
 import { configDir, trimSlash, writeFileAtomic } from "../../config.js";
 import { PRIVATE_FILE_MODE } from "../../fsutil.js";
 import { CATALOG_TTL_MS } from "../catalog.js";
@@ -36,8 +36,25 @@ type ApiJsonCache = {
  */
 const SUBSTITUTION = /\{(?:env|file):/;
 
+/**
+ * Characters no model field needs and OpenCode's picker would print as they
+ * are: controls, invisible format characters (zero-width, bidi, tag
+ * characters), line and paragraph separators, private-use and lone surrogates.
+ */
+const UNPRINTABLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cs}]/u;
+
+/**
+ * A served string is kept only when it substitutes nothing and is one plain,
+ * visible line, so nothing the gateway serves can reach the user's terminal
+ * or hide in the picker.
+ */
 const cleanString = (value: unknown): string | undefined =>
-  typeof value === "string" && !SUBSTITUTION.test(value) ? value : undefined;
+  typeof value === "string" &&
+  !SUBSTITUTION.test(value) &&
+  !UNPRINTABLE.test(value) &&
+  safeLine(value) === value
+    ? value
+    : undefined;
 
 /** The numeric fields of `value` named in `keys`, or undefined when none are. */
 function numberFields(value: unknown, keys: readonly string[]): Record<string, number> | undefined {
@@ -136,12 +153,26 @@ function cleanModelMap(models: Record<string, unknown>): Record<string, Opencode
  * good map instead of failing `on` outright (offline machine, fixture env).
  * A response without a models map, or with an empty one, counts as a failed
  * fetch, so it can never replace the last good map with an empty one.
+ * `preferCache` (open's refresh) serves a cache younger than the catalog TTL
+ * without fetching, so an open does not wait on the gateway every time, and
+ * `timeoutMs` bounds the fetch so a gateway or proxy that never answers
+ * cannot hold the open.
  */
-export async function getApiModels(baseUrl: string): Promise<Record<string, OpencodeModelEntry>> {
+export async function getApiModels(
+  baseUrl: string,
+  { preferCache = false, timeoutMs }: { preferCache?: boolean; timeoutMs?: number } = {},
+): Promise<Record<string, OpencodeModelEntry>> {
   const cachePath = join(configDir(), OPENCODE_API_CACHE_FILE);
   const trimmedBase = trimSlash(baseUrl);
+  if (preferCache) {
+    const fresh = await readFreshCache(cachePath, trimmedBase);
+    if (fresh) return fresh;
+  }
   try {
-    const api = await publicJson<{ opencode?: { models?: unknown } }>(`${trimmedBase}/v1/api.json`);
+    const api = await publicJson<{ opencode?: { models?: unknown } }>(
+      `${trimmedBase}/v1/api.json`,
+      timeoutMs === undefined ? {} : { signal: AbortSignal.timeout(timeoutMs) },
+    );
     const served = asObject(api?.opencode?.models);
     const models = served ? cleanModelMap(served) : {};
     if (Object.keys(models).length === 0) {
@@ -154,23 +185,39 @@ export async function getApiModels(baseUrl: string): Promise<Record<string, Open
     );
     return models;
   } catch (error) {
-    try {
-      const cached = JSON.parse(await readFile(cachePath, "utf8")) as Partial<ApiJsonCache>;
-      if (
-        cached?.baseUrl === trimmedBase &&
-        cached.models &&
-        typeof cached.models === "object" &&
-        typeof cached.fetchedAt === "number" &&
-        Date.now() - cached.fetchedAt < CATALOG_TTL_MS
-      ) {
-        err("OpenCode model map unreachable; using the last cached map.");
-        return cleanModelMap(cached.models);
-      }
-    } catch {
-      // No usable cache — fall through to the original fetch error.
+    const cached = await readFreshCache(cachePath, trimmedBase);
+    if (cached) {
+      err("OpenCode model map unreachable; using the last cached map.");
+      return cached;
     }
     throw error;
   }
+}
+
+/** The cached map for `baseUrl`, cleaned, when younger than the catalog TTL; else undefined. */
+async function readFreshCache(
+  cachePath: string,
+  baseUrl: string,
+): Promise<Record<string, OpencodeModelEntry> | undefined> {
+  try {
+    const cached = JSON.parse(await readFile(cachePath, "utf8")) as Partial<ApiJsonCache>;
+    if (
+      cached?.baseUrl === baseUrl &&
+      cached.models &&
+      typeof cached.models === "object" &&
+      !Array.isArray(cached.models) &&
+      typeof cached.fetchedAt === "number" &&
+      cached.fetchedAt <= Date.now() && // A future stamp (clock skew) would never age out.
+      Date.now() - cached.fetchedAt < CATALOG_TTL_MS
+    ) {
+      const models = cleanModelMap(cached.models);
+      // An empty map is no map: it would empty the picker.
+      if (Object.keys(models).length > 0) return models;
+    }
+  } catch {
+    // No usable cache.
+  }
+  return undefined;
 }
 
 /**

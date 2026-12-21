@@ -76,6 +76,7 @@ describe("auth login integration (serial)", { concurrency: 1 }, () => {
         const parsed = JSON.parse(stdout);
         assert.equal(parsed.profile, "default");
         assert.equal(parsed.user.email, STUB_USER_EMAIL);
+        assert.equal(parsed.org, null, "the empty-org fixture reports null");
         assert.ok(!stdout.includes("Your code"), "no code block on stdout");
         assert.ok(!stdout.includes("Approve at"), "no URL block on stdout");
         const stderr = captured.log.err.join("");
@@ -85,6 +86,23 @@ describe("auth login integration (serial)", { concurrency: 1 }, () => {
         const cred = await config.loadCredential("default");
         assert.equal(cred.origin, "device");
         assert.equal(cred.access_token, MINTED_ACCESS_TOKEN);
+      } finally {
+        captured.restore();
+      }
+    });
+
+    test("device json escapes C1 and bidi controls in server-provided fields", async () => {
+      const orgName = "Example\u009b\u202e Org";
+      state.tokenOrg = { id: "org_2", name: orgName };
+      const captured = captureOutput();
+      try {
+        await authLogin.deviceLogin({ sleep: fastSleep, profile: "default", json: true });
+        const stdout = cliStdout(captured);
+        assert.equal(stdout.includes("\u009b"), false);
+        assert.equal(stdout.includes("\u202e"), false);
+        assert.ok(stdout.includes("\\u009b"));
+        assert.ok(stdout.includes("\\u202e"));
+        assert.equal(JSON.parse(stdout).org.name, orgName);
       } finally {
         captured.restore();
       }
@@ -229,6 +247,22 @@ describe("auth login integration (serial)", { concurrency: 1 }, () => {
       }
     });
 
+    test("paste json escapes C1 and bidi controls in the profile name", async () => {
+      const profile = "paste\u009b\u202e-profile";
+      const captured = captureOutput();
+      try {
+        await authLogin.pasteLogin({ profile, key: "sk-abc123", json: true });
+        const stdout = cliStdout(captured);
+        assert.equal(stdout.includes("\u009b"), false);
+        assert.equal(stdout.includes("\u202e"), false);
+        assert.ok(stdout.includes("\\u009b"));
+        assert.ok(stdout.includes("\\u202e"));
+        assert.equal(JSON.parse(stdout).profile, profile);
+      } finally {
+        captured.restore();
+      }
+    });
+
     test("a malformed key is rejected before any API call", async () => {
       const captured = captureOutput();
       try {
@@ -350,6 +384,38 @@ describe("auth login integration (serial)", { concurrency: 1 }, () => {
         assert.ok(captured.log.out.join("").includes("Signed in."));
         assert.equal(cred.access_token, MINTED_ACCESS_TOKEN);
         assert.equal(cred.origin, "device");
+        assert.equal(cred.org.name, "Second");
+      } finally {
+        captured.restore();
+      }
+    });
+
+    test("json: browser sign-in emits the same minted-key report", async () => {
+      const captured = captureOutput();
+      try {
+        await authLogin.browserLogin({
+          profile: "default",
+          json: true,
+          open: browserOpener(),
+          timeoutMs: CALLBACK_WAIT_MS,
+        });
+
+        const parsed = JSON.parse(cliStdout(captured));
+        assert.equal(parsed.profile, "default");
+        assert.equal(parsed.user.id, "u1");
+        assert.equal(parsed.user.email, STUB_USER_EMAIL);
+        assert.equal(parsed.org.id, "org_2");
+        assert.equal(parsed.org.name, "Second");
+        assert.equal(parsed.key, "sk-***");
+        assert.equal(Object.hasOwn(parsed, "source"), false);
+
+        const cred = await config.loadCredential("default");
+        assert.equal(cred.access_token, MINTED_ACCESS_TOKEN);
+        assert.equal(cred.refresh_token, MINTED_REFRESH_TOKEN);
+        assert.equal(cred.origin, "device");
+        assert.equal(cred.user.id, "u1");
+        assert.equal(cred.user.email, STUB_USER_EMAIL);
+        assert.equal(cred.org.id, "org_2");
         assert.equal(cred.org.name, "Second");
       } finally {
         captured.restore();

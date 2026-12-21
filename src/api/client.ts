@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { join } from "node:path";
+import { getAsset, isSea } from "node:sea";
 import {
   ApiError,
   CliError,
@@ -10,9 +10,16 @@ import {
 } from "../cli/errors.js";
 import { INVALID_KEY_MESSAGE, isValidKeyShape, redactSecrets } from "../cli/redact.js";
 import {
+  ensureSystemCertificates,
+  isUntrustedCertificate,
+  UNTRUSTED_CERTIFICATE,
+  untrustedCertificateHint,
+} from "../cli/system-ca.js";
+import {
   bindCredential,
   bindingFor,
   type CredentialBinding,
+  DEFAULT_BASE_URL,
   fallbackBinding,
   type LoadedCredential,
   legacyBinding,
@@ -24,13 +31,14 @@ import {
   storedBinding,
   unprovenIssuer,
 } from "../config.js";
-import { withFileLock } from "../filelock.js";
-import { configDir } from "../fsutil.js";
 import { DAY_SECONDS, nowSeconds } from "../time.js";
 
-const ROTATE_BEFORE_SECONDS = 3 * DAY_SECONDS;
+import { agentResponse } from "./agent-response.js";
+import { refreshOnce } from "./refresh-lock.js";
 
-const refreshInflight = new Map<string, Promise<{ token: string; credential: LoadedCredential }>>();
+export { withRefreshLock } from "./refresh-lock.js";
+
+const ROTATE_BEFORE_SECONDS = 3 * DAY_SECONDS;
 
 export const HEADERS = {
   METRICS: "X-Aiand-Metrics",
@@ -53,11 +61,7 @@ export type Session = {
   credential: LoadedCredential | null;
 };
 
-/**
- * AIAND_API_KEY, trimmed and checked. Whitespace-only is unset; a key with an
- * inner line break (two lines of a grepped .env) is refused here, before
- * Headers would echo it whole in its rejection.
- */
+/** Trim and validate AIAND_API_KEY before it can reach a header. */
 export function envApiKey(): string | undefined {
   const key = process.env.AIAND_API_KEY?.trim() || undefined;
   if (key !== undefined && !isValidKeyShape(key)) {
@@ -66,6 +70,41 @@ export function envApiKey(): string | undefined {
     });
   }
   return key;
+}
+
+/** An environment key follows only the production origin or one explicitly
+ * allowed origin. URL origins ignore paths while keeping scheme, host and
+ * port significant, so a path cannot turn into a prefix or lookalike-host
+ * exception. */
+export function assertEnvKeyTarget(baseUrl: string): void {
+  let target: string;
+  try {
+    target = new URL(baseUrl).origin;
+    if (target === "null") throw new Error("opaque origin");
+  } catch {
+    throw envKeyTargetError();
+  }
+
+  const allowed = [new URL(DEFAULT_BASE_URL).origin];
+  const extra = process.env.AIAND_ALLOW_KEY_TO;
+  if (extra !== undefined) {
+    try {
+      const origin = new URL(extra).origin;
+      if (origin === "null") throw new Error("opaque origin");
+      allowed.push(origin);
+    } catch {
+      throw envKeyTargetError(target);
+    }
+  }
+  if (allowed.includes(target)) return;
+  throw envKeyTargetError(target);
+}
+
+function envKeyTargetError(target?: string): NotBoundError {
+  return new NotBoundError(
+    `Refusing to send AIAND_API_KEY${target ? ` to ${target}` : ""}: the environment key is bound to its allowed origin.`,
+    `Use ${DEFAULT_BASE_URL}, or set AIAND_ALLOW_KEY_TO to the exact additional origin you trust (scheme, host and port).`,
+  );
 }
 
 /** Refuse a key that cannot ride an Authorization header verbatim. */
@@ -96,7 +135,10 @@ export async function openSession(profile: ResolvedProfile): Promise<Session> {
   // key into agent configs. Padding trims: the header serializes as
   // "Bearer  sk-…  " otherwise and the gateway 401s it.
   const fromEnv = envApiKey();
-  if (fromEnv) return { profile, token: fromEnv, credential: null };
+  if (fromEnv) {
+    assertEnvKeyTarget(profile.apiUrl);
+    return { profile, token: fromEnv, credential: null };
+  }
 
   const loaded = await loadCredential(profile.name);
   if (!loaded) throw new NotLoggedInError();
@@ -129,13 +171,7 @@ async function pinBinding(name: string, credential: LoadedCredential): Promise<L
   return { ...credential, bound_to };
 }
 
-/**
- * Refuse to send a stored credential anywhere but where it was issued. One
- * pasted `--base-url` would otherwise hand the key, and on a 401 the refresh
- * token, to that host, and the rotated pair it answers with would replace
- * the real one. AIAND_API_KEY never reaches here: the user supplies it each
- * run, so it goes wherever they point it.
- */
+/** Stored credentials never cross their recorded endpoint bindings. */
 export function assertBoundTo(profile: ResolvedProfile, credential: LoadedCredential): void {
   const bound = storedBinding(credential);
   const wanted = bindingFor(profile);
@@ -148,13 +184,17 @@ export function assertBoundTo(profile: ResolvedProfile, credential: LoadedCreden
   throw notBoundError(profile.name, bound, mismatches);
 }
 
-/** `aiand key export --for <origin>`: a stored key leaves only for the API origin that issued it. */
+/** `aiand key export --for <origin>`: a stored key leaves only for the API
+ * origin that issued it; an environment key follows its explicit allowlist. */
 export function assertKeyBoundTo(
   name: string,
   credential: LoadedCredential | null,
   origin: string,
 ): void {
-  if (!credential) return;
+  if (!credential) {
+    assertEnvKeyTarget(origin);
+    return;
+  }
   const bound = storedBinding(credential);
   const target = normalizeBaseUrl(origin);
   if (bound?.api_url === target) return;
@@ -185,7 +225,10 @@ function notBoundError(
 /** The last gate before a stored key leaves: the request's base URL must be
  * one the credential is bound to, whatever the caller passed as baseUrl. */
 function assertTargetBound(session: Session, base: string): void {
-  if (!session.credential) return;
+  if (!session.credential) {
+    assertEnvKeyTarget(base);
+    return;
+  }
   // No binding is a refusal, never a pass: openSession pins a legacy credential,
   // so a stored credential reaching here without one was built around that.
   const bound = storedBinding(session.credential);
@@ -196,27 +239,12 @@ function assertTargetBound(session: Session, base: string): void {
 const sameBinding = (a: CredentialBinding, b: CredentialBinding): boolean =>
   a.auth_url === b.auth_url && a.api_url === b.api_url;
 
-/**
- * Runs `fn` holding the profile's refresh lock, across processes: anything that
- * reads a refresh token and then spends or replaces it does so under this lock,
- * so a rotation elsewhere (Codex runs `aiand key export` per session) cannot
- * slip in between.
- */
-export function withRefreshLock<T>(profileName: string, fn: () => Promise<T>): Promise<T> {
-  return withFileLock(join(configDir(), "locks", `refresh-${profileName}`), fn);
-}
-
-async function refresh(
+function refresh(
   profile: ResolvedProfile,
   stored: LoadedCredential,
-  { expiring = false }: { expiring?: boolean } = {},
+  { expiring = false, signal }: { expiring?: boolean; signal?: AbortSignal } = {},
 ): Promise<{ token: string; credential: LoadedCredential }> {
-  const inflight = refreshInflight.get(profile.name);
-  if (inflight) return inflight;
-
-  // Across processes too: Codex runs `aiand key export` in every session, and two
-  // rotations with one refresh token can get the whole grant revoked for reuse.
-  const promise = withRefreshLock(profile.name, async () => {
+  const rotate = async () => {
     // Another process may have rotated since this session loaded `stored`;
     // the persisted credential is what agents were last baked with.
     const reloaded = await loadCredential(profile.name);
@@ -236,9 +264,9 @@ async function refresh(
     }
     const current: LoadedCredential = { ...reloaded, bound_to: binding };
     if (
-      expiring &&
       current.access_token !== stored.access_token &&
-      (current.expires_at ?? 0) - nowSeconds() > ROTATE_BEFORE_SECONDS
+      (!current.refresh_token ||
+        (expiring && (current.expires_at ?? 0) - nowSeconds() > ROTATE_BEFORE_SECONDS))
     ) {
       return { token: current.access_token, credential: current };
     }
@@ -248,6 +276,9 @@ async function refresh(
     const { rotateTokens } = await import("./device.js");
     // The issuer, never profile.authUrl: openSession checked they agree, and
     // this keeps a refresh token from following any override that slips past.
+    // After the issuer rotates the token we must save it, even if the
+    // session exits. Honour cancellation only before starting the grant.
+    signal?.throwIfAborted();
     const tokens = await rotateTokens(binding.auth_url, refreshToken);
     const next: LoadedCredential = {
       ...current,
@@ -257,10 +288,7 @@ async function refresh(
       expires_at: nowSeconds() + tokens.expires_in,
     };
     await saveCredential(profile.name, next);
-    // Rebake: agents wired with the rotated key get the new one, or they would
-    // keep a key that expires (or is revoked) while the CLI moves on. Only those
-    // wired for this credential's own API origin, and only where the config still
-    // holds exactly the key it replaced.
+    // Rebake agents this credential wired, replacing only its key for its own API origin.
     const { printRebakeNotes, rebakeForBinding } = await import("../agents/rebake.js");
     printRebakeNotes(
       await rebakeForBinding(next.access_token, profile.name, binding, {
@@ -268,14 +296,9 @@ async function refresh(
       }),
     );
     return { token: next.access_token, credential: next };
-  });
+  };
 
-  refreshInflight.set(profile.name, promise);
-  try {
-    return await promise;
-  } finally {
-    refreshInflight.delete(profile.name);
-  }
+  return refreshOnce(profile.name, rotate, signal);
 }
 
 export type RequestOptions = {
@@ -286,6 +309,8 @@ export type RequestOptions = {
   baseUrl?: string;
   headers?: Record<string, string>;
   signal?: AbortSignal;
+  /** A refresh is shared by concurrent requests. Only session exit may stop its lock wait. */
+  sessionSignal?: AbortSignal;
 };
 
 function buildUrl(baseUrl: string, path: string, query?: RequestOptions["query"]): string {
@@ -296,7 +321,8 @@ function buildUrl(baseUrl: string, path: string, query?: RequestOptions["query"]
   return url.toString();
 }
 
-export async function request(session: Session, options: RequestOptions): Promise<Response> {
+/** Both CLI and native requests use the same endpoint checks and single refresh attempt. */
+async function sendWithRefresh(session: Session, options: RequestOptions) {
   const send = async (token: string): Promise<Response> => {
     const headers: Record<string, string> = {
       Authorization: `Bearer ${token}`,
@@ -317,7 +343,9 @@ export async function request(session: Session, options: RequestOptions): Promis
     });
   };
 
-  let response = await send(session.token);
+  const sent = session.token;
+  let token = sent;
+  let response = await send(token);
 
   if (response.status === 401 && session.credential?.refresh_token) {
     if (response.body?.cancel) {
@@ -325,12 +353,30 @@ export async function request(session: Session, options: RequestOptions): Promis
     } else {
       await response.arrayBuffer().catch(() => {});
     }
-    const rotated = await refresh(session.profile, session.credential);
-    session.token = rotated.token;
-    session.credential = rotated.credential;
-    response = await send(session.token);
+    // Another request may have renewed the login while this 401 was in flight.
+    if (session.token === sent) {
+      const rotated = await refresh(session.profile, session.credential, {
+        signal: options.sessionSignal,
+      });
+      session.token = rotated.token;
+      session.credential = rotated.credential;
+    }
+    token = session.token;
+    response = await send(token);
   }
 
+  return { response, token };
+}
+
+/** Keep the native agent's stream and retry signals, with local error messages. */
+export async function requestRaw(session: Session, options: RequestOptions): Promise<Response> {
+  const original = session.token;
+  const { response, token } = await sendWithRefresh(session, options);
+  return agentResponse(response, original, token);
+}
+
+export async function request(session: Session, options: RequestOptions): Promise<Response> {
+  const { response } = await sendWithRefresh(session, options);
   if (!response.ok) throw await toApiError(response, session.credential === null);
   return response;
 }
@@ -358,27 +404,44 @@ export function gatewayNotJsonError(response: Response, detail: string): ApiErro
   );
 }
 
-/**
- * Parse a 2xx body as JSON. A gateway (or middlebox) answering 200 with
- * HTML/text is a gateway failure: report it as a 502 ApiError so `status`
- * files it under unreachable instead of crashing on a raw SyntaxError.
- */
+const SUCCESSFUL_JSON_MAX_BYTES = 8 * 1024 * 1024;
+
+/** Bound successful bodies at 8 MiB; response doubles without a stream still use text. */
+async function readSuccessfulJsonText(response: Response): Promise<string> {
+  if (!response.body) return response.body === null ? "" : response.text();
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (total <= SUCCESSFUL_JSON_MAX_BYTES) {
+      const deadline = Promise.withResolvers<never>();
+      const timer = setTimeout(() => deadline.reject(new Error("stalled JSON body")), 30_000);
+      const read = Promise.race([reader.read(), deadline.promise]);
+      const { done, value } = await read.finally(() => clearTimeout(timer));
+      if (done) return new TextDecoder().decode(Buffer.concat(chunks));
+      total += value.byteLength;
+      if (total <= SUCCESSFUL_JSON_MAX_BYTES) chunks.push(value);
+    }
+  } catch (cause) {
+    if (cause instanceof Error && cause.name === "AbortError") throw cancelled();
+    throw gatewayNotJsonError(response, "could not read the complete successful JSON body");
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  throw gatewayNotJsonError(response, "successful JSON body exceeded 8 MiB");
+}
+
+/** Map a 2xx non-JSON gateway body to a neutral 502 without V8's source snippets. */
 export async function parseJsonResponse<T>(response: Response): Promise<T> {
-  const text = await response.text();
+  const text = await readSuccessfulJsonText(response);
   try {
     return JSON.parse(text) as T;
-  } catch (cause) {
-    throw gatewayNotJsonError(response, cause instanceof Error ? cause.message : String(cause));
+  } catch {
+    throw gatewayNotJsonError(response, "could not parse the successful JSON body");
   }
 }
 
-/**
- * A sessionless request with no Authorization header — the auth flow's
- * device endpoints (start/poll/rotate/revoke) and paste-key validation live
- * here. Network failures surface as ApiError with the same "Could not reach"
- * framing as every other request; the raw Response is returned so callers
- * can branch on status/error bodies before unwrapping.
- */
+/** Make a sessionless request, leaving response status handling to the caller. */
 export async function publicRequest(url: string, init: RequestInit = {}): Promise<Response> {
   const { headers, ...rest } = init;
   assertSendableAuth(headers);
@@ -397,10 +460,9 @@ async function fetchOrFail(url: string, init: RequestInit): Promise<Response> {
   assertSendableAuth(init.headers);
   let guarded = false;
   let response: Response;
+  ensureSystemCertificates();
   try {
-    // A 307/308 resends the body, and fetch keeps Authorization on a
-    // same-origin hop, so a request carrying a key, refresh token, device
-    // code or PKCE verifier never follows a redirect: it reports one.
+    // Credential-bearing redirects fail rather than replaying secrets to another origin.
     guarded = carriesSecret(init);
     response = await fetch(url, guarded ? { ...init, redirect: "manual" } : init);
   } catch (cause) {
@@ -416,6 +478,13 @@ async function fetchOrFail(url: string, init: RequestInit): Promise<Response> {
     // fetch refused to build, which no retry or network fix will change.
     if (cause instanceof TypeError && cause.message !== "fetch failed") {
       throw requestBuildError(url, cause);
+    }
+    if (isUntrustedCertificate(cause)) {
+      throw new ApiError(
+        SYNTHETIC_STATUS.UNREACHABLE,
+        `Could not reach ${new URL(url).origin}: its certificate is not trusted on this computer.`,
+        { type: UNTRUSTED_CERTIFICATE, hint: untrustedCertificateHint() },
+      );
     }
     throw new ApiError(
       SYNTHETIC_STATUS.UNREACHABLE,
@@ -459,8 +528,7 @@ function redirectRefused(url: string, response: Response): CliError {
   );
 }
 
-/** Error bodies are read this far and no further: a hostile or broken
- * endpoint can stream forever, and only the first lines are ever shown. */
+/** Read only a bounded prefix of untrusted error bodies for summaries. */
 const ERROR_BODY_MAX_BYTES = 64 * 1024;
 const ERROR_MESSAGE_MAX_CHARS = 500;
 
@@ -492,27 +560,41 @@ export async function readBoundedText(
 const clip = (text: string): string =>
   text.length > ERROR_MESSAGE_MAX_CHARS ? `${text.slice(0, ERROR_MESSAGE_MAX_CHARS)}…` : text;
 
-async function toApiError(response: Response, envKey = false): Promise<ApiError> {
+export async function toApiError(response: Response, envKey = false): Promise<ApiError> {
   const requestId = response.headers.get(HEADERS.REQUEST_ID) ?? undefined;
   const text = await readBoundedText(response);
 
   let message: string | undefined;
   let type: string | undefined;
+  let code: string | undefined;
 
   try {
     const body = JSON.parse(text) as {
-      error?: string | { message?: string; type?: string };
+      error?: string | { message?: string; type?: string; code?: string };
       error_description?: string;
     };
     if (typeof body.error === "string") {
       message = body.error_description ?? body.error;
       type = body.error_description ? body.error : undefined;
-    } else if (body.error?.message) {
-      message = body.error.message;
-      type = body.error.type;
+    } else if (body.error && typeof body.error === "object") {
+      if (typeof body.error.code === "string") code = body.error.code;
+      if (body.error.message) {
+        message = body.error.message;
+        type = body.error.type;
+      }
     }
   } catch {
     // Not JSON (or cut off at the cap): the status line plus the body's first line below.
+  }
+  let hint: string | undefined;
+  if (response.status === 403) {
+    if (code === "model_not_allowed_by_organization") {
+      message = "The requested model is not allowed by your organization.";
+      hint = "Ask your organization's admin to allow it, then retry.";
+    } else if (code === "model_not_allowed_by_api_key") {
+      message = "The requested model is not allowed by this API key.";
+      hint = "Use a key that allows it, or choose an allowed model.";
+    }
   }
   if (typeof message !== "string") {
     // The caller already prints "HTTP <status>: ", so the status text leads.
@@ -524,7 +606,7 @@ async function toApiError(response: Response, envKey = false): Promise<ApiError>
   return new ApiError(response.status, redactSecrets(clip(message)), {
     requestId,
     type,
-    hint: hintFor(response, envKey),
+    hint: hint ?? hintFor(response, envKey),
   });
 }
 
@@ -554,6 +636,10 @@ function userAgent(): string {
 
 export const VERSION: string = (() => {
   try {
+    if (isSea()) {
+      const embedded = JSON.parse(getAsset("package.json", "utf8")) as { version?: string };
+      return embedded.version ?? "0.0.0";
+    }
     const require = createRequire(import.meta.url);
     return (require("../../package.json") as { version?: string }).version ?? "0.0.0";
   } catch {

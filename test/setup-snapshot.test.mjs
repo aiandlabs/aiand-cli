@@ -28,6 +28,7 @@ withTestEnv("aiand-setup-snapshot-", (dir) => {
   process.env.AIAND_HOME = home;
   process.env.AIAND_CONFIG_DIR = cfg;
   process.env.AIAND_API_KEY = FAKE_API_KEY;
+  process.env.AIAND_ALLOW_KEY_TO = CLOSED_URL;
   process.env.AIAND_BASE_URL = CLOSED_URL;
   // A fresh catalog cache so agentOn never touches the network.
   seedCatalogCache(cfg);
@@ -180,5 +181,28 @@ describe("snapshot hygiene when the Pi config dir moves", () => {
     writeFileSync(join(dirA(), "settings.json"), '{"theme":"light"}\n');
     assert.equal(await snapshot.restoreSnapshot("pi", pi.managedFiles()), true);
     assert.equal(readFileSync(join(dirA(), "settings.json"), "utf8"), original);
+  });
+});
+
+describe("agentStatus notes and warnings", () => {
+  test("the probe's notes stay apart from slot warnings, even for an agent with slots", async () => {
+    const adapter = {
+      id: "stub",
+      label: "Stub",
+      detect: () => ({ installed: true, path: "/bin/stub" }),
+      probe: async () => ({ active: true, model: "m", warnings: ["probe note"] }),
+      modelSlots: async () => ({
+        slots: [{ key: "main", label: "main", model: "m" }],
+        warnings: ["slot warning"],
+      }),
+    };
+    const result = await setup.agentStatus(adapter);
+    assert.deepEqual(result.notes, ["probe note"]);
+    assert.deepEqual(result.warnings, ["slot warning"]);
+    const quiet = await setup.agentStatus({
+      ...adapter,
+      probe: async () => ({ active: true, model: "m" }),
+    });
+    assert.equal(quiet.notes, undefined);
   });
 });

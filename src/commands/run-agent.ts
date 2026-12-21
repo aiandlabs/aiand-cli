@@ -1,4 +1,8 @@
-import { getCatalog, servedModelId, validateCatalogModel } from "../agents/catalog.js";
+import {
+  servedModelId,
+  toolCallingCatalog,
+  validateAllowedCatalogModel,
+} from "../agents/catalog.js";
 import {
   agentBaseEnv,
   notInstalledError,
@@ -7,13 +11,22 @@ import {
 } from "../agents/launch.js";
 import { STALE_OVERLAY_MS, sweepOverlays } from "../agents/overlays.js";
 import { AGENTS, findAgent } from "../agents/registry.js";
-import { assertFastModelFlag } from "../agents/setup.js";
+import {
+  assertAgentAllowedByPolicy,
+  assertFastModelFlag,
+  assertModelAllowedByPolicy,
+  catalogAllowedByPolicy,
+  requireSignedInCatalog,
+} from "../agents/setup.js";
 import type { AgentAdapter } from "../agents/types.js";
+import { requestRaw } from "../api/client.js";
 import type { Model } from "../api/models.js";
-import { requireSessionKey } from "../auth/session.js";
+import { applyManagedEndpoint, requireSessionKey } from "../auth/session.js";
 import { CliError } from "../cli/errors.js";
+import { msg, parseStrictLocale, setLocale } from "../cli/i18n.js";
 import { out, style } from "../cli/output.js";
-import { assertHttpsBaseUrl, assertNoV1Suffix, resolveProfile } from "../config.js";
+import { assertHttpsBaseUrl, assertNoV1Suffix } from "../config.js";
+import { type LoadedPolicy, readManagedPolicy } from "../policy.js";
 
 // Aligns agent labels with the Options column below.
 const HELP_ID_WIDTH = 28;
@@ -106,6 +119,18 @@ function splitInvocation(argv: string[]): Invocation {
     } else if (token.startsWith("--base-url=")) {
       baseUrl = inlineValue(token, "--base-url");
       i += 1;
+    } else if (token === "--lang" || token.startsWith("--lang=")) {
+      const rawLang =
+        token === "--lang" ? takeValue(head, i, "--lang") : inlineValue(token, "--lang");
+      const parsedLang = parseStrictLocale(rawLang);
+      if (!parsedLang) {
+        throw new CliError(
+          msg(`Invalid --lang value "${rawLang}".`, `--lang の値 "${rawLang}" は無効です。`),
+          { hint: msg("Use one of: en, ja.", "en または ja を指定してください。") },
+        );
+      }
+      setLocale(parsedLang);
+      i += token === "--lang" ? 2 : 1;
     } else {
       // Anything unrecognized before the separator (flags we don't own, bare
       // positionals) is still the agent's, prepended ahead of the tail args.
@@ -115,6 +140,16 @@ function splitInvocation(argv: string[]): Invocation {
   }
 
   return { agent, model, fastModel, profile, baseUrl, help, passthrough: [...prepend, ...tail] };
+}
+
+/** The agent a run-agent argv names, or undefined if it does not parse. */
+export function runAgentTarget(argv: string[]): AgentAdapter | undefined {
+  try {
+    const { agent } = splitInvocation(argv);
+    return agent === undefined ? undefined : findAgent(agent);
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -172,7 +207,10 @@ function inlineValue(token: string, name: string): string {
   return value;
 }
 
-export async function run(argv: string[]): Promise<void> {
+export async function run(
+  argv: string[],
+  readPolicy: () => Promise<LoadedPolicy> = readManagedPolicy,
+): Promise<void> {
   const split = splitInvocation(argv);
   if (split.help) {
     out(help);
@@ -201,9 +239,39 @@ export async function run(argv: string[]): Promise<void> {
     });
   }
 
+  const launch = () => launchSession(adapter, split, readPolicy);
+  return adapter.withLaunchPath ? adapter.withLaunchPath(split.passthrough, launch) : launch();
+}
+
+function sessionEnv(adapter: AgentAdapter): NodeJS.ProcessEnv {
+  const env = agentBaseEnv(adapter);
+  for (const name of adapter.shadowEnv ?? []) delete env[name];
+  return env;
+}
+
+async function launchSession(
+  adapter: AgentAdapter,
+  split: Invocation,
+  readPolicy: () => Promise<LoadedPolicy>,
+): Promise<void> {
+  const policy = await readPolicy();
+  assertAgentAllowedByPolicy(adapter, policy);
+
+  if (split.fastModel !== undefined) assertFastModelFlag(adapter);
+
+  if (split.model !== undefined) assertModelAllowedByPolicy(policy, split.model);
+  if (split.fastModel !== undefined) assertModelAllowedByPolicy(policy, split.fastModel);
+
   // Detect before resolving a session: a missing binary exits 127 with an
   // Install hint, never a login ceremony for a binary that isn't there.
   if (!adapter.detect().installed) throw notInstalledError(adapter);
+
+  // Only a standalone flag can skip sign-in. A prompt, option value or
+  // argument after an agent's own "--" can also look like a help flag.
+  const [flag] = split.passthrough;
+  if (split.passthrough.length === 1 && flag && adapter.infoFlags?.includes(flag)) {
+    return runAgentBinary(adapter, [flag], sessionEnv(adapter));
+  }
 
   // Capability before session, for the same reason: no sign-in for a launch
   // this adapter cannot do.
@@ -212,14 +280,18 @@ export async function run(argv: string[]): Promise<void> {
       hint: `Run \`aiand ${adapter.id} on\` for permanent wiring.`,
     });
   }
-  if (split.fastModel !== undefined) assertFastModelFlag(adapter);
 
+  applyManagedEndpoint(policy, split.profile);
   const session = await requireSessionKey(split.profile);
 
-  const profile = resolveProfile(split.profile);
+  // Another command can switch the active profile while the key is loading.
+  // Keep the catalog and agent on the endpoint that issued this key.
+  const { profile } = session;
   const baseUrl = profile.apiUrl;
-  const catalog = await getCatalog(baseUrl);
-  const models = launchModels(adapter, catalog, split);
+  const signedIn = await requireSignedInCatalog(session.key, baseUrl);
+  const servedCatalog = toolCallingCatalog(signedIn.models);
+  const catalog = catalogAllowedByPolicy(servedCatalog, policy);
+  const models = launchModels(adapter, servedCatalog, split);
 
   // --model is validated against the live catalog; without it the adapter
   // picks, with the profile default on hand for adapters that need one.
@@ -227,10 +299,24 @@ export async function run(argv: string[]): Promise<void> {
   // as "leave the model unpinned"; every other adapter keeps the ordinary
   // catalog-membership error for it.
   const unpinned = models.model === "native" && adapter.allowUnpinnedModel === true;
-  if (models.model !== undefined && !unpinned) validateCatalogModel(catalog, models.model);
-  if (models.fastModel !== undefined) {
-    validateCatalogModel(catalog, models.fastModel, "--fast-model");
+  if (models.model !== undefined) {
+    assertModelAllowedByPolicy(policy, models.model);
+    if (!unpinned) validateAllowedCatalogModel(servedCatalog, models.model);
+  } else if (
+    models.model === undefined &&
+    policy.settings.allowedModels !== undefined &&
+    catalog.length === 0
+  ) {
+    throw new CliError(
+      `Managed policy "${policy.sources.allowedModels}" does not allow any model in the signed-in catalog.`,
+    );
   }
+  if (models.fastModel !== undefined) {
+    assertModelAllowedByPolicy(policy, models.fastModel);
+    validateAllowedCatalogModel(servedCatalog, models.fastModel, "--fast-model");
+  }
+
+  adapter.validateSessionCatalog?.(catalog);
 
   // A session killed before its cleanup leaves its key in tmp. Sweeping
   // here, where overlays are made, keeps that cost off every other command
@@ -238,23 +324,26 @@ export async function run(argv: string[]): Promise<void> {
   // whose aiand process is gone qualifies, so a parallel launch is safe.
   await sweepOverlays({ minAgeMs: STALE_OVERLAY_MS }).catch(() => {});
 
+  // Keep one mutable login for the entire launch so a refresh carries over
+  // to later requests, even if the active profile changes in the meantime.
+  const gateway = { profile, token: session.key, credential: session.credential };
   const launch = await adapter.sessionLaunch({
     apiKey: session.key,
+    gatewayRequest: (options) => requestRaw(gateway, options),
     model: models.model,
     ...(models.fastModel !== undefined ? { fastModel: models.fastModel } : {}),
     profileModel: profile.model,
     profileName: profile.name,
     catalog,
     baseUrl,
+    telemetry: policy.settings.telemetry,
     args: models.passthrough,
   });
 
   // Child env = inherited, plus the adapter's own injection.
-  // The adapter's own injection carries the key; a leaked AIAND_API_KEY would hand it to every process the agent spawns.
-  const env = agentBaseEnv(adapter);
-  // Adapters that route outside the child env list the inherited names that
-  // would shadow that routing; the launcher drops them so its own injection wins.
-  for (const k of adapter.shadowEnv ?? []) delete env[k];
+  // An inherited AIAND_API_KEY would reach every process the agent spawns.
+  const env = sessionEnv(adapter);
+  for (const k of launch.stripEnv ?? []) delete env[k];
   Object.assign(env, launch.env);
 
   // The adapter may own routing flags in the passthrough (e.g. Pi's

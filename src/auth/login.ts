@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { hostname } from "node:os";
 import { printRebakeNotes, rebakeForBinding } from "../agents/rebake.js";
 import { getUser, listOrgs, validateKey } from "../api/account.js";
@@ -16,6 +17,7 @@ import { link } from "../cli/links.js";
 import {
   err,
   fields,
+  json,
   out,
   safeLine,
   sanitizeForTerminal,
@@ -143,6 +145,23 @@ export async function replaceAndSave<T>(
     try {
       return await save();
     } catch (error) {
+      // saveCredential writes the secret store before credentials.json; if
+      // the second write fails, the new key is already stored. Check before
+      // revoking so we never leave the profile pointing at a revoked key.
+      let stored: LoadedCredential | null = null;
+      try {
+        stored = await loadCredential(profile);
+      } catch {
+        // Unreadable store: fall through to report the save failure.
+      }
+      if (stored?.access_token === incoming.accessToken) {
+        const reason = safeLine((error as Error)?.message ?? String(error));
+        throw withNote(
+          error,
+          `The new key (${maskKey(incoming.accessToken)}) was saved, but updating credentials.json failed: ${reason}`,
+          "The save was partial; the new key was not revoked. Fix the credential store and run `aiand login --force` to finish.",
+        );
+      }
       if (!retired) return failUnsaved(error);
       const reason = safeLine((error as Error)?.message ?? String(error));
       return failUnsaved(
@@ -398,6 +417,7 @@ async function completeSignIn(
         origin: CREDENTIAL_ORIGIN.DEVICE,
         bound_to,
         user,
+        sign_in_id: randomBytes(16).toString("hex"),
         ...(org ? { org } : {}),
       }),
   );
@@ -409,18 +429,12 @@ async function completeSignIn(
   await rebakeAfterSignIn(profile, session.token, bound_to);
 
   if (opts.json) {
-    return out(
-      JSON.stringify(
-        {
-          profile: profile.name,
-          user,
-          org: org ?? null,
-          key: maskKey(session.token),
-        },
-        null,
-        2,
-      ),
-    );
+    return json({
+      profile: profile.name,
+      user,
+      org: org ?? null,
+      key: maskKey(session.token),
+    });
   }
 
   out(style.green("Signed in."));
@@ -540,6 +554,7 @@ export async function pasteLogin(opts: PasteLoginOptions = {}): Promise<void> {
         origin: CREDENTIAL_ORIGIN.PASTE,
         bound_to,
         user,
+        sign_in_id: randomBytes(16).toString("hex"),
         ...(org ? { org } : {}),
       }),
   );
@@ -548,9 +563,7 @@ export async function pasteLogin(opts: PasteLoginOptions = {}): Promise<void> {
   await rebakeAfterSignIn(profile, key, bound_to);
 
   if (opts.json) {
-    return out(
-      JSON.stringify({ profile: profile.name, source: CREDENTIAL_SOURCE.PASTED, storage }, null, 2),
-    );
+    return json({ profile: profile.name, source: CREDENTIAL_SOURCE.PASTED, storage });
   }
 
   out(style.green("Signed in with a pasted key."));
