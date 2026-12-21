@@ -1413,6 +1413,104 @@ describe("hermes adapter: persistent on/off", () => {
     }
   });
 
+  test("aiand hermes on/off preserve quoted multiline dotenv entries through dist/index.js", async () => {
+    const dir = mkdtempSync(join(env.dir, "hermes-cli-dotenv-"));
+    const hostHome = join(dir, "home");
+    const aiandHome = join(dir, "aiand-home");
+    const configDir = join(dir, "config");
+    const hermesHome = join(dir, "hermes-home");
+    const bin = join(dir, "bin");
+    for (const path of [hostHome, aiandHome, configDir, hermesHome, bin]) {
+      mkdirSync(path, { recursive: true });
+    }
+    const selectedModel = "zai-org/glm-5.3";
+    const config = join(hermesHome, "config.yaml");
+    const hermesEnv = join(hermesHome, ".env");
+    writeFileSync(
+      config,
+      'theme: dark\nmodel:\n  provider: "auto"\n  default: "user-model"\nother:\n  key: 1\n',
+    );
+    const unrelated = [
+      'KEEP="before',
+      "AIAND_HERMES_API_KEY=decoy-inside-keep",
+      "ANTHROPIC_API_KEY=decoy-inside-keep",
+      'after"',
+    ].join("\r\n");
+    const shadowed = [
+      'export ANTHROPIC_API_KEY="user-one',
+      "AIAND_HERMES_API_KEY=decoy-inside-anthropic",
+      "ANTHROPIC_TOKEN=decoy-inside-anthropic",
+      'user-two"',
+    ].join("\r\n");
+    const originalEnv = [
+      "# user dotenv preamble",
+      unrelated,
+      "",
+      shadowed,
+      "LIVE_AFTER=still-live",
+      "",
+    ].join("\r\n");
+    writeFileSync(hermesEnv, originalEnv);
+    plantStub(bin, "hermes");
+    seedCatalogCache(configDir, {
+      baseUrl: CLOSED_URL,
+      models: [catalogModel(selectedModel)],
+    });
+    const childEnv = cliEnv({
+      HOME: hostHome,
+      USERPROFILE: hostHome,
+      AIAND_HOME: aiandHome,
+      AIAND_CONFIG_DIR: configDir,
+      AIAND_API_KEY: FAKE_API_KEY,
+      AIAND_AUTH_URL: CLOSED_URL,
+      AIAND_BASE_URL: CLOSED_URL,
+      AIAND_ALLOW_KEY_TO: CLOSED_URL,
+      AIAND_KEY_STORAGE: "plaintext",
+      AIAND_PROFILE: undefined,
+      HERMES_HOME: hermesHome,
+      PATH: hermeticPath(bin, dirname(process.execPath), "/usr/bin"),
+    });
+    const command = async (args) => {
+      const run = await runCli(args, { env: childEnv });
+      assert.equal(run.code, 0, `${args.join(" ")}: ${run.stderr}`);
+      return run;
+    };
+
+    try {
+      await command(["hermes", "on"]);
+      const routed = readFileSync(hermesEnv, "utf8");
+      assert.equal(
+        readEnvValue(routed, "AIAND_HERMES_API_KEY"),
+        FAKE_API_KEY,
+        "the real owned key wins over quoted continuation decoys",
+      );
+      assert.ok(routed.includes(unrelated), "unrelated multi-line bytes survived on");
+      assert.equal(readEnvValue(routed, "ANTHROPIC_API_KEY"), undefined);
+      assert.equal(readEnvValue(routed, "ANTHROPIC_TOKEN"), undefined);
+      const setAside = shadowed
+        .split("\r\n")
+        .map((line) => `# aiand set aside: ${line}`)
+        .join("\r\n");
+      assert.ok(routed.includes(setAside), "the entire ANTHROPIC entry is inactive");
+      assert.equal(readEnvValue(routed, "LIVE_AFTER"), "still-live");
+
+      let status = JSON.parse((await command(["hermes", "status", "--json"])).stdout);
+      assert.equal(status.state, "on");
+      assert.equal(status.model, selectedModel);
+      await command(["hermes", "off"]);
+      status = JSON.parse((await command(["hermes", "status", "--json"])).stdout);
+      assert.equal(status.state, "off");
+      assert.equal(status.model, null);
+      assert.equal(
+        readFileSync(hermesEnv).equals(Buffer.from(originalEnv)),
+        true,
+        "off restored the original dotenv bytes",
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   // The on→off round trip must hand back the exact bytes for every shape a
   // real stock file uses: the restored line goes back to the spot it left,
   // not the end of the section, so the file is byte-identical afterwards.
