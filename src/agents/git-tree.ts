@@ -189,12 +189,9 @@ function declaredWorktreePath(
   if (scanned.kind === "oversized") return home;
   if (scanned.kind === "found") {
     const declared = scanned.value;
-    const expanded =
-      declared === "~"
-        ? home
-        : declared.startsWith("~/")
-          ? join(home, declared.slice(2))
-          : declared;
+    // Git does not tilde-expand a bare `~` in core.worktree (it names `<gitDir>/~`);
+    // expand only `~/` prefixes against `home` and resolve everything else against `gitDir`.
+    const expanded = declared.startsWith("~/") ? join(home, declared.slice(2)) : declared;
     return resolve(gitDir, expanded);
   }
   if (existsSync(join(gitDir, "index"))) {

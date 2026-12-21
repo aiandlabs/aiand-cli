@@ -350,7 +350,7 @@ test("Windows MSIX SEA launcher rejects traversal in knownLocalAppData and execP
   );
 });
 
-test("a SEA binary inside a bare dotfiles repo with core.worktree = ~ is not trusted", {
+test("a SEA binary inside a bare dotfiles repo with core.worktree = ~/ is not trusted", {
   skip: !POSIX,
 }, () => {
   withHome("home-bare-tilde-", (home) => {
@@ -358,7 +358,7 @@ test("a SEA binary inside a bare dotfiles repo with core.worktree = ~ is not tru
     mkdirSync(join(gitDir, "objects"), { recursive: true });
     mkdirSync(join(gitDir, "refs"), { recursive: true });
     writeFileSync(join(gitDir, "HEAD"), "ref: refs/heads/main\n");
-    writeFileSync(join(gitDir, "config"), "[core]\n\tworktree = ~\n");
+    writeFileSync(join(gitDir, "config"), "[core]\n\tworktree = ~/\n");
     chmodSync(home, 0o755);
     assert.equal(seaLauncher(seaBinaryIn(join(home, "bin"))), null);
   });
@@ -383,7 +383,7 @@ test("dotfilesRepoFor and dotfilesRepoForSync detect core.worktree past 1 MiB of
     mkdirSync(join(gitDir, "refs"), { recursive: true });
     writeFileSync(join(gitDir, "HEAD"), "ref: refs/heads/main\n");
     const padding = `# ${"a".repeat(200)}\n`.repeat(6000); // > 1.2 MiB
-    writeFileSync(join(gitDir, "config"), `${padding}[core]\n\tworktree = ~\n`);
+    writeFileSync(join(gitDir, "config"), `${padding}[core]\n\tworktree = ~/\n`);
     chmodSync(home, 0o755);
     const execPath = seaBinaryIn(join(home, "bin"));
     assert.equal(await dotfilesRepoFor(execPath), gitDir);
