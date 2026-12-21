@@ -35,7 +35,7 @@ permissions: {}
 # where GitHub keeps only the newest waiting run, so a burst of merges
 # publishes the last of them rather than each in turn.
 concurrency:
-  group: ${{ github.ref_type == 'tag' && 'publish' || 'publish-next' }}
+  group: ${{ github.event_name == 'workflow_dispatch' && format('publish-dry-run-{0}', github.ref) || (github.ref_type == 'tag' && 'publish' || 'publish-next') }}
   cancel-in-progress: false
 
 jobs:

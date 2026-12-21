@@ -421,3 +421,66 @@ test("writeSboms escapes control characters when refusing a non-directory output
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// #281
+test("shown redacts JSON/quoted credentials, userinfo with @, private keys, and handles throwing toStringTag", () => {
+  const secretToken = "quotedSuperSecretToken987";
+  const secretPass = "p@ssw0rd!Secret";
+  const privKey =
+    "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj\n-----END PRIVATE KEY-----";
+  const payloads = [
+    `{"_authToken": "${secretToken}"}`,
+    `_authToken="${secretToken}"`,
+    `{"password": "${secretPass}"}`,
+    `api_key="${secretToken}"`,
+    `Authorization: token ${secretToken}`,
+    `https://alice:${secretPass}@registry.npmjs.org/@aiand/cli`,
+    privKey,
+    `prefix ${"a".repeat(5000)} ${secretToken}`,
+  ];
+  for (const payload of payloads) {
+    const out = shown(payload);
+    assert.ok(!out.includes(secretToken), `leaked token in ${out}`);
+    assert.ok(!out.includes(secretPass), `leaked password in ${out}`);
+    assert.ok(!out.includes("MIIEvQIBADAN"), `leaked private key in ${out}`);
+  }
+  // Scoped package URLs without userinfo are not redacted as credentials.
+  assert.equal(
+    shown("https://registry.npmjs.org/@aiand/cli"),
+    "https://registry.npmjs.org/@aiand/cli",
+  );
+  // Throwing Symbol.toStringTag falls back cleanly instead of throwing.
+  const hostile = {
+    toString: null,
+    get [Symbol.toStringTag]() {
+      throw new Error("boom");
+    },
+  };
+  assert.equal(shown(hostile), "[unprintable]");
+});
+
+// #281
+test("finishSbom refuses empty hash objects and writeSboms rejects invalid package.json JSON", () => {
+  assert.throws(
+    () =>
+      finishSbom(
+        doc({ components: [{ ...TOOL, hashes: [{ alg: "SHA-512", content: "" }] }] }),
+        PKG,
+        {
+          runtime: false,
+        },
+      ),
+    /has no hash/,
+  );
+  assert.throws(
+    () => finishSbom(doc({ components: [{ ...TOOL, hashes: [{}] }] }), PKG, { runtime: false }),
+    /has no hash/,
+  );
+  const dir = mkdtempSync(join(TMP, "aiand-sbom-badjson-"));
+  try {
+    writeFileSync(join(dir, "package.json"), "{not-json");
+    assert.throws(() => writeSboms(dir, join(dir, "out"), () => doc()), /not valid JSON/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

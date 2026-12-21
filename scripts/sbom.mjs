@@ -21,6 +21,7 @@ import {
   closeSync,
   constants,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -44,34 +45,47 @@ const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/;
  */
 export function shown(value) {
   // Coerce defensively: JSON values like Object.create(null) or objects with
-  // a non-callable toString throw under String(value).
+  // a non-callable toString or throwing Symbol.toStringTag throw under String(value).
   let raw;
   try {
     raw = typeof value === "string" ? value : String(value);
   } catch {
-    raw = Object.prototype.toString.call(value);
+    try {
+      raw = Object.prototype.toString.call(value);
+    } catch {
+      raw = "[unprintable]";
+    }
   }
+  // Cap raw input before regex redaction so huge npm stderr cannot stall the process,
+  // while keeping far more than 120 chars so no secret near the visible prefix is split.
+  const clipped = raw.length > 4096;
+  const bounded = clipped ? raw.slice(0, 4096) : raw;
   // "::" and "##[" as release.mjs's releaseErrorValue writes them, so no
   // quoted value reads as a GitHub Actions workflow command in the log.
   // Key-shaped text is redacted first, wherever it sits (no word boundary
   // needed): a quoted value must never carry a key or credential into the log.
-  const text = raw
-    .replace(/\/\/[^/@\s]+@/g, "//[redacted]@")
-    .replace(/(['"])Bearer\s[^'"\r\n]{0,200}\1/gi, "$1Bearer [redacted]$1")
-    .replace(/Bearer\s+(?!\[redacted\])[^\s"'\\,;}]+/gi, "Bearer [redacted]")
+  const text = bounded
+    .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*/g, "[redacted]")
+    .replace(/\/\/[^\s/]+@/g, "//[redacted]@")
+    .replace(/(['"])Bearer\s[^'"\r\n]+\1/gi, "$1Bearer [redacted]$1")
+    .replace(/Bearer\s+(?!\[redacted\])[^\s"'\\,;}\]]+/gi, "Bearer [redacted]")
     .replace(/Basic\s+(?!\[redacted\])[A-Za-z0-9+/=_-]+/gi, "Basic [redacted]")
+    .replace(/(Authorization\s*:\s*(?:token|apikey|api-key)\s+)[^\s"'\\,;}\]]+/gi, "$1[redacted]")
     .replace(/sk-[A-Za-z0-9_-]+/gi, "sk-[redacted]")
     .replace(
-      /(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|npm_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10,})/g,
+      /(?:gh[pousr]_[A-Za-z0-9_-]{16,}|github_pat_[A-Za-z0-9_]{16,}|npm_[A-Za-z0-9_-]{16,}|glpat-[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,})/g,
       "[redacted]",
     )
     .replace(/eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, "[redacted]")
-    .replace(/((?:_authToken|authToken|_auth|password)\s*[=:]\s*)[^\s"'&,;]+/gi, "$1[redacted]")
+    .replace(
+      /((?:["']?(?:_authToken|authToken|_auth|password|passwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|token)["']?)\s*[=:]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'&,;}\]]+)/gi,
+      "$1[redacted]",
+    )
     .replace(/[0-9a-fA-F]{64,}/g, "[redacted]")
     .replace(/[^\x20-\x7e]/gu, (c) => `\\u{${c.codePointAt(0).toString(16)}}`)
     .replaceAll("::", "\\u003a\\u003a")
     .replaceAll("##[", "\\u0023\\u0023\\u005b");
-  return text.length > 120 ? `${text.slice(0, 120)}…` : text;
+  return text.length > 120 || clipped ? `${text.slice(0, 120)}…` : text;
 }
 
 /** The two documents a release carries, by file name. */
@@ -137,7 +151,17 @@ export function finishSbom(raw, pkg, { runtime }) {
     if (typeof c?.purl !== "string" || !c.purl.startsWith("pkg:npm/")) {
       throw new Error(`component ${shown(c?.["bom-ref"] ?? "?")} has no npm purl`);
     }
-    if (!Array.isArray(c.hashes) || c.hashes.length === 0) {
+    if (
+      !Array.isArray(c.hashes) ||
+      c.hashes.length === 0 ||
+      !c.hashes.every(
+        (h) =>
+          typeof h?.alg === "string" &&
+          h.alg.length > 0 &&
+          typeof h?.content === "string" &&
+          h.content.length > 0,
+      )
+    ) {
       throw new Error(`component ${shown(c["bom-ref"])} has no hash`);
     }
   }
@@ -219,13 +243,47 @@ function samePath(a, b) {
   return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
 
-function assertRealDirectory(full) {
+function assertRealDirectory(full, expectedStat = null) {
   refuseLinks(full);
-  if (!lstatSync(full).isDirectory()) throw new Error(`${shown(full)} is not a directory`);
+  const info = lstatSync(full);
+  if (!info.isDirectory()) throw new Error(`${shown(full)} is not a directory`);
   if (!samePath(realpathSync(full), full)) {
     throw new Error(
       `${shown(full)} resolves through a link; write the documents under a path with no links`,
     );
+  }
+  if (expectedStat && (info.dev !== expectedStat.dev || info.ino !== expectedStat.ino)) {
+    throw new Error(`${shown(full)} changed while writing the documents`);
+  }
+  return info;
+}
+
+const MAX_PACKAGE_JSON_BYTES = 1024 * 1024;
+
+function readRegularPackageJson(pkgPath) {
+  const linfo = lstatSync(pkgPath);
+  if (!linfo.isFile()) {
+    throw new Error("package.json is not a regular file");
+  }
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+  const fd = openSync(pkgPath, flags);
+  let raw;
+  try {
+    const finfo = fstatSync(fd);
+    if (!finfo.isFile() || finfo.dev !== linfo.dev || finfo.ino !== linfo.ino) {
+      throw new Error("package.json is not a regular file");
+    }
+    if (finfo.size > MAX_PACKAGE_JSON_BYTES) {
+      throw new Error("package.json is too large");
+    }
+    raw = readFileSync(fd, "utf8");
+  } finally {
+    closeSync(fd);
+  }
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new Error("package.json is not valid JSON");
   }
 }
 
@@ -242,11 +300,7 @@ function writeFileExclusive(filePath, contents) {
 
 /** Write both documents for the package in `cwd` into `outDir`; return their names. */
 export function writeSboms(cwd, outDir, run = npmSbom) {
-  const pkgPath = join(cwd, "package.json");
-  if (!lstatSync(pkgPath).isFile()) {
-    throw new Error("package.json is not a regular file");
-  }
-  const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
+  const pkg = readRegularPackageJson(join(cwd, "package.json"));
   if (!pkg || typeof pkg !== "object" || typeof pkg.name !== "string" || pkg.name.length === 0) {
     throw new Error("package.json names no package");
   }
@@ -260,22 +314,25 @@ export function writeSboms(cwd, outDir, run = npmSbom) {
   const existing = lstatSync(full, { throwIfNoEntry: false });
   if (existing && !existing.isDirectory()) throw new Error(`${shown(full)} is not a directory`);
   if (!existing) mkdirSync(full, { recursive: true });
-  assertRealDirectory(full);
+  const dirStat = assertRealDirectory(full);
   const runtime = finishSbom(run(cwd, true), pkg, { runtime: true });
   const toolchain = finishSbom(run(cwd, false), pkg, { runtime: false });
-  // Re-check after running npm sbom so a directory swapped for a link while
-  // it ran is still refused.
-  assertRealDirectory(full);
+  // Re-check after running npm sbom so a directory swapped for a link or a
+  // different directory while it ran is still refused.
+  assertRealDirectory(full, dirStat);
   const runtimePath = join(full, names.runtime);
   const toolchainPath = join(full, names.toolchain);
   let runtimeWritten = false;
   try {
     writeFileExclusive(runtimePath, runtime);
     runtimeWritten = true;
+    assertRealDirectory(full, dirStat);
     writeFileExclusive(toolchainPath, toolchain);
+    assertRealDirectory(full, dirStat);
   } catch (err) {
     if (runtimeWritten) {
       try {
+        assertRealDirectory(full, dirStat);
         unlinkSync(runtimePath);
       } catch {
         // Best-effort cleanup of the partial pair.
