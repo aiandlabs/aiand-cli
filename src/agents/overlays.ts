@@ -1,9 +1,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import {
-  chmod,
   lstat,
   mkdir,
-  open,
   readdir,
   readFile,
   realpath,
@@ -26,7 +24,24 @@ import {
 } from "../fsutil.js";
 import { DAY_MS } from "../time.js";
 import { restoreShimsFromOverlay } from "./hermes/shims.js";
+import {
+  ensureOverlayKey,
+  ensurePrivateLocksDir,
+  OVERLAY_SWEEP_KEY_BYTES,
+  OVERLAY_SWEEP_KEY_FILE,
+  overlayScopeTag,
+  readSweepKeyState,
+  writePrivateFileExclusive,
+} from "./overlay-key.js";
 import { sakanaFallback } from "./sakana/temp.js";
+
+export {
+  ensureOverlayKey,
+  OVERLAY_SWEEP_KEY_BYTES,
+  OVERLAY_SWEEP_KEY_FILE,
+  overlayScopeTag,
+  writePrivateFileExclusive,
+};
 
 /**
  * Launcher overlays: the throwaway dirs in os.tmpdir() that carry a session
@@ -132,135 +147,6 @@ function isSigned(secret: Buffer, holder: OverlayHolder): boolean {
   return got.length === want.length && timingSafeEqual(got, want);
 }
 
-export const OVERLAY_SWEEP_KEY_FILE = "overlay-key";
-export const OVERLAY_SWEEP_KEY_BYTES = 32;
-
-const sweepKeyPath = (locksDir = join(configDir(), "locks")): string =>
-  join(locksDir, OVERLAY_SWEEP_KEY_FILE);
-
-/**
- * Create a new private file exclusively, restrict its ACL before writing any
- * bytes (Windows), then write `data` and close. On failure, closes and removes
- * the partial file.
- */
-export async function writePrivateFileExclusive(
-  path: string,
-  data: string | Buffer,
-): Promise<void> {
-  const handle = await open(path, "wx", PRIVATE_FILE_MODE);
-  let closed = false;
-  try {
-    if (!(await restrictToOwner(path, { dir: false }))) {
-      throw new Error(`Could not restrict ${path} to its owner`);
-    }
-    await handle.writeFile(data);
-    await handle.close();
-    closed = true;
-  } catch (error) {
-    if (!closed) await handle.close().catch(() => {});
-    await rm(path, { force: true }).catch(() => {});
-    throw error;
-  }
-}
-
-/**
- * Ensure `configDir()/locks` exists as a real directory owned by this user,
- * private on POSIX (`0o700`), and owner-restricted on Windows. A user-owned
- * symlinked `configDir` is followed (matching `writeFileAtomic`); a symlinked
- * or foreign-owned `locks/` is refused.
- */
-async function ensurePrivateLocksDir(cfg = configDir()): Promise<string> {
-  const uid = process.getuid?.();
-  await mkdir(cfg, { recursive: true, mode: PRIVATE_DIR_MODE });
-  const cfgInfo = await stat(cfg);
-  if (!cfgInfo.isDirectory() || (uid !== undefined && cfgInfo.uid !== uid)) {
-    throw new Error(`Config directory is not a directory owned by this user: ${cfg}`);
-  }
-  const locksDir = join(cfg, "locks");
-  await mkdir(locksDir, { recursive: true, mode: PRIVATE_DIR_MODE });
-  const locksInfo = await lstat(locksDir);
-  if (!locksInfo.isDirectory() || (uid !== undefined && locksInfo.uid !== uid)) {
-    throw new Error(`Locks directory is not a directory owned by this user: ${locksDir}`);
-  }
-  if (uid !== undefined && (locksInfo.mode & 0o077) !== 0) {
-    await chmod(locksDir, PRIVATE_DIR_MODE);
-  }
-  if (!(await restrictToOwner(locksDir, { dir: true, force: true }))) {
-    throw new Error(`Could not restrict locks directory to its owner: ${locksDir}`);
-  }
-  return locksDir;
-}
-
-type SweepKeyState = { state: "ok"; key: Buffer } | { state: "missing" } | { state: "invalid" };
-
-async function readSweepKeyState(locksDir = join(configDir(), "locks")): Promise<SweepKeyState> {
-  const uid = process.getuid?.();
-  try {
-    const dirInfo = await lstat(locksDir);
-    if (!dirInfo.isDirectory() || (uid !== undefined && dirInfo.uid !== uid)) {
-      return { state: "invalid" };
-    }
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT"
-      ? { state: "missing" }
-      : { state: "invalid" };
-  }
-  const path = sweepKeyPath(locksDir);
-  let info: Awaited<ReturnType<typeof lstat>>;
-  try {
-    info = await lstat(path);
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT"
-      ? { state: "missing" }
-      : { state: "invalid" };
-  }
-  if (
-    !info.isFile() ||
-    info.nlink !== 1 ||
-    (uid !== undefined && (info.uid !== uid || (info.mode & 0o077) !== 0))
-  ) {
-    return { state: "invalid" };
-  }
-  if (process.platform === "win32" && !(await restrictToOwner(path, { dir: false }))) {
-    return { state: "invalid" };
-  }
-  try {
-    const raw = await readFile(path);
-    return raw.length === OVERLAY_SWEEP_KEY_BYTES
-      ? { state: "ok", key: raw }
-      : { state: "invalid" };
-  } catch {
-    return { state: "invalid" };
-  }
-}
-
-async function readSweepKey(locksDir = join(configDir(), "locks")): Promise<Buffer | null> {
-  const result = await readSweepKeyState(locksDir);
-  return result.state === "ok" ? result.key : null;
-}
-
-export async function ensureOverlayKey(): Promise<Buffer> {
-  const locksDir = await ensurePrivateLocksDir();
-  const existing = await readSweepKey(locksDir);
-  if (existing) return existing;
-  const path = sweepKeyPath(locksDir);
-  const fresh = randomBytes(OVERLAY_SWEEP_KEY_BYTES);
-  try {
-    await writePrivateFileExclusive(path, fresh);
-    return fresh;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
-      const raced = await readSweepKey(locksDir);
-      if (raced) return raced;
-    }
-    throw error;
-  }
-}
-
-/** Short scope tag binding a shared overlay directory name to this config dir's key. */
-export const overlayScopeTag = (key: Buffer): string =>
-  createHmac("sha256", key).update("aiand overlay scope\0").digest("hex").slice(0, 8);
-
 const holderSweepTag = (key: Buffer, dir: string, holder: OverlayHolder): string =>
   createHmac("sha256", key)
     .update(`aiand overlay sweep\0${basename(dir)}\0${holder.pid}\0${holder.since}\0${holder.id}`)
@@ -360,12 +246,13 @@ export async function joinSharedOverlay(
     throw new Error(`Invalid shared overlay name: ${name}`);
   }
   if (secret.length < 16) throw new Error("A shared overlay secret must be at least 16 bytes");
-  // Resolve locks dir and key upfront and capture lockPath so changing
+  // Resolve cfg, locks dir, and key upfront and capture lockPath so changing
   // AIAND_CONFIG_DIR before leave() never targets the wrong config dir.
+  const cfg = configDir();
   let locksDir: string;
   let key: Buffer;
   try {
-    locksDir = await ensurePrivateLocksDir();
+    locksDir = await ensurePrivateLocksDir(cfg);
     key = options?.overlayKey ?? (await ensureOverlayKey());
   } catch {
     return null;
@@ -384,6 +271,18 @@ export async function joinSharedOverlay(
     const now = Date.now();
     return holders.filter((h) => h.id !== self.id && isSigned(secret, h) && isLive(h, now));
   };
+  const addJoinedHere = (key: string): void => {
+    const ids = joinedHere.get(key) ?? new Set<string>();
+    ids.add(self.id);
+    joinedHere.set(key, ids);
+  };
+  const removeJoinedHere = (key: string): void => {
+    const ids = joinedHere.get(key);
+    if (!ids) return;
+    ids.delete(self.id);
+    if (ids.size === 0) joinedHere.delete(key);
+  };
+  let canonDir = dir;
   let joined: boolean;
   try {
     joined = await withFileLock(
@@ -391,14 +290,23 @@ export async function joinSharedOverlay(
       async () => {
         const holders = await claimSharedDir(dir);
         if (holders === null) return false;
-        const others = holdersBesidesSelf(holders);
-        // Listed before the contents land, so a failed fill is never left unmarked.
-        await writeSharedMarker(dir, [...others, self]);
+        canonDir = await realpath(dir).catch(() => dir);
+        // Register while holding the lock so a concurrent same-process sweep
+        // cannot delete this overlay before joinSharedOverlay returns.
+        addJoinedHere(canonDir);
         try {
-          await fill(dir);
+          const others = holdersBesidesSelf(holders);
+          // Listed before the contents land, so a failed fill is never left unmarked.
+          await writeSharedMarker(dir, [...others, self]);
+          try {
+            await fill(dir);
+          } catch (error) {
+            if (others.length === 0) await rm(dir, { recursive: true, force: true });
+            else await writeSharedMarker(dir, others);
+            throw error;
+          }
         } catch (error) {
-          if (others.length === 0) await rm(dir, { recursive: true, force: true });
-          else await writeSharedMarker(dir, others);
+          removeJoinedHere(canonDir);
           throw error;
         }
         return true;
@@ -406,17 +314,21 @@ export async function joinSharedOverlay(
       { acquireTimeoutMs: SHARED_LOCK_TIMEOUT_MS },
     );
   } catch {
+    removeJoinedHere(canonDir);
     return null;
   }
   if (!joined) return null;
-  const ids = joinedHere.get(dir) ?? new Set<string>();
-  ids.add(self.id);
-  joinedHere.set(dir, ids);
   return {
     dir,
     leave: async () => {
-      ids.delete(self.id);
-      if (ids.size === 0 && joinedHere.get(dir) === ids) joinedHere.delete(dir);
+      removeJoinedHere(canonDir);
+      // Refuse a deleted config dir or a symlinked/missing/foreign locks dir so
+      // leave() never follows a swapped symlink or recreates a deleted config dir.
+      const uid = process.getuid?.();
+      const cfgInfo = await stat(cfg).catch(() => null);
+      if (!cfgInfo?.isDirectory() || (uid !== undefined && cfgInfo.uid !== uid)) return;
+      const locksInfo = await lstat(locksDir).catch(() => null);
+      if (!locksInfo?.isDirectory() || (uid !== undefined && locksInfo.uid !== uid)) return;
       // Only this user's own aiand runs can hold the lock. A leave that still
       // misses it leaves the dir to a later sweep: this holder's pid is dead by then.
       await withFileLock(
@@ -431,7 +343,6 @@ export async function joinSharedOverlay(
           }
           // Only a real dir of this user's is removed: never a link put in its place.
           const info = await lstat(dir).catch(() => null);
-          const uid = process.getuid?.();
           if (!info?.isDirectory() || (uid !== undefined && info.uid !== uid)) return;
           await rm(dir, { recursive: true, force: true });
         },
@@ -439,6 +350,14 @@ export async function joinSharedOverlay(
       ).catch(() => {});
     },
   };
+}
+
+async function removeOwnedOverlayDir(dir: string): Promise<"gone" | "removed"> {
+  const info = await lstat(dir).catch(() => null);
+  const uid = process.getuid?.();
+  if (!info?.isDirectory() || (uid !== undefined && info.uid !== uid)) return "gone";
+  await rm(dir, { recursive: true, force: true });
+  return "removed";
 }
 
 /** A shared overlay is judged and removed under its lock, so a launch joining it is never cut off. */
@@ -456,17 +375,19 @@ async function sweepShared(dir: string, result: OverlaySweep): Promise<void> {
           if (marker.pid === process.pid) return "own";
           if (holderAlive(marker.pid) && now - marker.createdAt < ABANDONED_MS) return "inUse";
           if (!(await restoreShimsFromOverlay(dir))) return "hermesHeld";
-          await rm(dir, { recursive: true, force: true });
-          return "removed";
+          return removeOwnedOverlayDir(dir);
         }
         const holders = marker.holders;
-        const mine = joinedHere.get(dir);
+        const canonDir = await realpath(dir).catch(() => dir);
+        const mine = joinedHere.get(canonDir);
         if (holders.some((h) => h.pid === process.pid && mine?.has(h.id))) return "own";
         // Only holders signed with this config dir's sweep key can keep a crashed
         // overlay on disk. An overlay scoped to another config dir (when our key
         // is genuinely missing, or valid with a different scope tag) still spares
-        // a live holder carrying a 64-hex sweepTag, so sweeping under one
-        // AIAND_CONFIG_DIR never removes another's live overlay. A corrupt/invalid
+        // a live overlay whose marker pid is live and not abandoned and that
+        // carries a live holder with a 64-hex sweepTag, so sweeping under one
+        // AIAND_CONFIG_DIR never removes another's live overlay while a forged
+        // sweepTag on a dead/abandoned marker is still swept. A corrupt/invalid
         // local overlay-key never falls back to unverified sweepTags.
         const keyState = await readSweepKeyState(locksDir);
         const dirScope =
@@ -476,7 +397,9 @@ async function sweepShared(dir: string, result: OverlaySweep): Promise<void> {
           (keyState.state === "missing" ||
             (keyState.state === "ok" && dirScope !== overlayScopeTag(keyState.key)));
         const keep = foreignScoped
-          ? holders.some(
+          ? holderAlive(marker.pid) &&
+            now - marker.createdAt < ABANDONED_MS &&
+            holders.some(
               (h) =>
                 h.pid !== process.pid &&
                 isLive(h, now) &&
@@ -491,8 +414,7 @@ async function sweepShared(dir: string, result: OverlaySweep): Promise<void> {
             );
         if (keep) return "inUse";
         if (!(await restoreShimsFromOverlay(dir))) return "hermesHeld";
-        await rm(dir, { recursive: true, force: true });
-        return "removed";
+        return removeOwnedOverlayDir(dir);
       },
       { acquireTimeoutMs: SHARED_LOCK_TIMEOUT_MS },
     );

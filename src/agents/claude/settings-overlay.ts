@@ -24,9 +24,10 @@ const SETTINGS_FILE = "settings.json";
 async function reusable(file: string, text: string): Promise<boolean> {
   const entry = await lstat(file).catch(() => null);
   if (!entry?.isFile()) return false;
-  const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)).catch(
-    () => null,
-  );
+  const handle = await open(
+    file,
+    constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+  ).catch(() => null);
   if (handle === null) return false;
   try {
     const info = await handle.stat();

@@ -563,6 +563,171 @@ describe("claude --settings overlay on resume", () => {
     }
   });
 
+  // #280
+  test("a foreign AIAND_CONFIG_DIR is untouched and falls back to a private overlay", {
+    skip: !POSIX,
+  }, async () => {
+    const foreign = mkdtempSync(join(process.env.AIAND_HOME, "cfg-foreign-"));
+    const locks = join(foreign, "locks");
+    mkdirSync(locks, { mode: 0o755 });
+    writeFileSync(join(foreign, "other.json"), '{"foreign":true}\n');
+    try {
+      await withEnv({ AIAND_CONFIG_DIR: foreign }, async () => {
+        const session = await launch();
+        try {
+          assert.match(basename(dirname(session.args[1])), /^aiand-claude-[A-Za-z0-9]{6}$/);
+          assert.equal(statSync(locks).mode & 0o777, 0o755, "foreign locks dir mode untouched");
+          assert.equal(existsSync(join(locks, "overlay-key")), false, "no overlay-key written");
+          assert.equal(existsSync(join(foreign, ".aiand-config")), false, "no marker written");
+        } finally {
+          await session.cleanup();
+        }
+      });
+    } finally {
+      rmSync(foreign, { recursive: true, force: true });
+    }
+  });
+
+  // #280
+  test("a fresh empty AIAND_CONFIG_DIR stays provable after sessionLaunch so logout --all removes it", async () => {
+    const root = mkdtempSync(join(process.env.AIAND_HOME, "cfg-fresh-home-"));
+    const fresh = join(root, ".config", "aiand");
+    mkdirSync(fresh, { recursive: true });
+    try {
+      const { provesAiandConfigDir } = await import("../dist/auth/config-wipe.js");
+      await withEnv({ HOME: root, USERPROFILE: root, AIAND_CONFIG_DIR: fresh }, async () => {
+        const session = await launch();
+        await session.cleanup();
+        assert.equal(await provesAiandConfigDir(fresh), true);
+        const { logoutAll } = await import("../dist/auth/logout-all.js");
+        await logoutAll({ force: true, json: true });
+      });
+      assert.equal(existsSync(fresh), false, "logout --all removed the fresh config dir");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // #280
+  test("leave() does not follow a symlinked locks dir or recreate a deleted config dir", {
+    skip: !POSIX,
+  }, async () => {
+    const cfg = mkdtempSync(join(process.env.AIAND_HOME, "cfg-leave-sym-"));
+    const foreignLocks = mkdtempSync(join(process.env.AIAND_HOME, "foreign-locks-"));
+    let overlayDir;
+    try {
+      let session;
+      await withEnv({ AIAND_CONFIG_DIR: cfg }, async () => {
+        session = await launch();
+      });
+      overlayDir = dirname(session.args[1]);
+      const lockName = `overlay-${basename(overlayDir).slice(6)}`;
+      const victim = join(foreignLocks, lockName);
+      writeFileSync(victim, `${deadPid()} 0123456789abcdef`);
+      rmSync(join(cfg, "locks"), { recursive: true, force: true });
+      symlinkSync(foreignLocks, join(cfg, "locks"));
+
+      await session.cleanup();
+      assert.equal(existsSync(victim), true, "foreign lock file was not unlinked through symlink");
+
+      // Deleting cfg before leave() must not recreate cfg/locks.
+      const cfgGone = join(process.env.AIAND_HOME, "cfg-leave-gone");
+      let second;
+      await withEnv({ AIAND_CONFIG_DIR: cfgGone }, async () => {
+        second = await launch();
+      });
+      const secondDir = dirname(second.args[1]);
+      rmSync(cfgGone, { recursive: true, force: true });
+      await second.cleanup();
+      assert.equal(existsSync(cfgGone), false, "deleted config dir was not recreated");
+      assert.equal(existsSync(join(cfgGone, "locks")), false);
+      rmSync(secondDir, { recursive: true, force: true });
+    } finally {
+      if (overlayDir) rmSync(overlayDir, { recursive: true, force: true });
+      rmSync(cfg, { recursive: true, force: true });
+      rmSync(foreignLocks, { recursive: true, force: true });
+    }
+  });
+
+  // #280
+  test("a forged 64-hex sweepTag on a dead/abandoned marker is swept even when overlay-key is missing or different", async () => {
+    const cfgMissing = mkdtempSync(join(process.env.AIAND_HOME, "cfg-forged-miss-"));
+    const cfgOther = mkdtempSync(join(process.env.AIAND_HOME, "cfg-forged-other-"));
+    const live = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], {
+      stdio: "ignore",
+    });
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const plant = (suffix) => {
+      const dir = join(tmpdir(), `aiand-claude-${suffix.repeat(32)}`);
+      mkdirSync(dir, { mode: 0o700 });
+      writeFileSync(
+        join(dir, ".aiand-overlay"),
+        JSON.stringify({
+          pid: deadPid(),
+          createdAt: Date.now() - 8 * DAY_MS,
+          holders: [{ pid: live.pid, since: Date.now(), id: "forged", sweepTag: "0".repeat(64) }],
+        }),
+        { mode: 0o600 },
+      );
+      writeFileSync(join(dir, "settings.json"), '{"env":{"ANTHROPIC_AUTH_TOKEN":"sk-dead"}}', {
+        mode: 0o600,
+      });
+      return dir;
+    };
+    const dirA = plant("1");
+    let dirB;
+    try {
+      await withEnv({ AIAND_CONFIG_DIR: cfgMissing }, async () => {
+        const swept = await sweepOverlays();
+        assert.ok(swept.removed.includes(dirA), JSON.stringify(swept));
+        assert.equal(existsSync(dirA), false);
+      });
+      dirB = plant("2");
+      await withEnv({ AIAND_CONFIG_DIR: cfgOther }, async () => {
+        const { ensureOverlayKey } = await import("../dist/agents/overlays.js");
+        await ensureOverlayKey();
+        const swept = await sweepOverlays();
+        assert.ok(swept.removed.includes(dirB), JSON.stringify(swept));
+        assert.equal(existsSync(dirB), false);
+      });
+    } finally {
+      live.kill();
+      rmSync(dirA, { recursive: true, force: true });
+      if (dirB) rmSync(dirB, { recursive: true, force: true });
+      rmSync(cfgMissing, { recursive: true, force: true });
+      rmSync(cfgOther, { recursive: true, force: true });
+    }
+  });
+
+  // #280
+  test("a same-process sweep with canonical TMPDIR keeps a live overlay launched via symlinked TMPDIR", {
+    skip: !POSIX,
+  }, async () => {
+    const realTmp = mkdtempSync(join(process.env.AIAND_HOME, "real-tmp-"));
+    const linkTmp = join(process.env.AIAND_HOME, "link-tmp");
+    symlinkSync(realTmp, linkTmp);
+    const cfg = mkdtempSync(join(process.env.AIAND_HOME, "cfg-tmp-sym-"));
+    try {
+      let session;
+      await withEnv({ AIAND_CONFIG_DIR: cfg, TMPDIR: linkTmp }, async () => {
+        session = await launch();
+      });
+      try {
+        await withEnv({ AIAND_CONFIG_DIR: cfg, TMPDIR: realTmp }, async () => {
+          const swept = await sweepOverlays();
+          assert.equal(swept.removed.length, 0, JSON.stringify(swept));
+          assert.equal(existsSync(session.args[1]), true, "live overlay survived canonical sweep");
+        });
+      } finally {
+        await withEnv({ AIAND_CONFIG_DIR: cfg, TMPDIR: linkTmp }, () => session.cleanup());
+      }
+    } finally {
+      rmSync(linkTmp, { force: true });
+      rmSync(realTmp, { recursive: true, force: true });
+      rmSync(cfg, { recursive: true, force: true });
+    }
+  });
+
   test("sweep: a shared overlay is removed once every holder is gone, kept while one runs", async () => {
     const joined = await joinSharedOverlay("claude-sweeptest", SECRET, async (dir) => {
       writeFileSync(join(dir, "settings.json"), "{}", { mode: 0o600 });
