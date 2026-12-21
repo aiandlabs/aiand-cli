@@ -51,4 +51,10 @@ test("a renamed standalone binary matches when it is the exact absolute command 
     authArguments({ command: "aiand-darwin-arm64", args: ARGS }, "aiand-darwin-arm64"),
     undefined,
   );
+  // Windows Node installs record node.exe; authArguments must still strip dist/index.js
+  // and refuse arbitrary node commands.
+  const winNode = "C:\\Program Files\\nodejs\\node.exe";
+  const winEntry = "D:\\a\\aiand-cli\\dist\\index.js";
+  assert.deepEqual(authArguments({ command: winNode, args: [winEntry, ...ARGS] }, winNode), ARGS);
+  assert.equal(authArguments({ command: winNode, args: ["-e", "1", ...ARGS] }, winNode), undefined);
 });

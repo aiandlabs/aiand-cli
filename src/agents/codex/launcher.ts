@@ -284,15 +284,17 @@ export function authArguments(
   if (!Array.isArray(args)) return undefined;
   const name = programName(auth?.command);
   if (name === AUTH_COMMAND) return args;
+  if (isNodeEntryLaunch(auth?.command, args)) return args.slice(1);
   // A renamed standalone prebuilt is ours when it is this very SEA binary or
   // matches the exact absolute auth command `on` recorded in CodexRecord.
   if (name !== null && matchesRunningSeaExecutable(auth?.command)) return args;
   if (
     recordedCommand !== undefined &&
+    name !== "node" &&
     isAbsoluteCommand(recordedCommand) &&
     auth?.command === recordedCommand
   ) {
     return args;
   }
-  return isNodeEntryLaunch(auth?.command, args) ? args.slice(1) : undefined;
+  return undefined;
 }
