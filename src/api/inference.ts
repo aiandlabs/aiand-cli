@@ -214,6 +214,7 @@ function assertEventStream(response: Response): void {
  * stream that never sends a newline would otherwise grow without bound. */
 const SSE_LINE_MAX_CHARS = 1024 * 1024;
 
+const SSE_READ_TIMEOUT_MS = 30_000;
 const POST_DONE_GRACE_MS = 250;
 
 function finiteMetricNumber(value: unknown): number | undefined {
@@ -242,6 +243,30 @@ function applyMetrics(meta: ChatMeta, payload: string): boolean {
   return true;
 }
 
+function sseLineTooLongError(response: Response): ApiError {
+  return new ApiError(
+    SYNTHETIC_STATUS.BAD_GATEWAY,
+    "The gateway sent a server-sent event line over 1 MiB; stopped reading the stream.",
+    { requestId: response.headers.get(HEADERS.REQUEST_ID) ?? undefined },
+  );
+}
+
+// The cap measures the line, not the CR of a CRLF ending, which belongs to the
+// line break (the SSE spec treats CR LF as one terminator). `end` is the index
+// just past the line: a `\n` index for a complete line, `buffer.length` for the
+// unfinished one.
+function sseLineLength(text: string, end: number): number {
+  return end > 0 && text[end - 1] === "\r" ? end - 1 : end;
+}
+
+// An over-long line is a gateway fault until [DONE]; afterwards the answer is
+// already complete, so it ends the read (bounding memory) instead of failing
+// the command. Returns true when the caller should stop the stream.
+function stopAfterOverLongLine(doneAt: number | undefined, response: Response): boolean {
+  if (doneAt !== undefined) return true;
+  throw sseLineTooLongError(response);
+}
+
 async function* parseSse(response: Response, meta: ChatMeta): AsyncGenerator<StreamChunk> {
   const reader = (response.body as ReadableStream<Uint8Array>).getReader();
   const decoder = new TextDecoder();
@@ -256,8 +281,12 @@ async function* parseSse(response: Response, meta: ChatMeta): AsyncGenerator<Str
       let result: Awaited<ReturnType<typeof reader.read>> | null;
       try {
         if (doneAt === undefined) {
-          // Ordinary completion content has no read timeout.
-          result = await reader.read();
+          result = await Promise.race([
+            reader.read(),
+            new Promise<null>((resolve) => {
+              timer = setTimeout(() => resolve(null), SSE_READ_TIMEOUT_MS);
+            }),
+          ]);
         } else {
           const remaining = POST_DONE_GRACE_MS - (Date.now() - doneAt);
           if (remaining <= 0) return;
@@ -271,8 +300,23 @@ async function* parseSse(response: Response, meta: ChatMeta): AsyncGenerator<Str
       } finally {
         if (timer !== undefined) clearTimeout(timer);
       }
-      // A null race result is the bounded trailer wait expiring, not an abort.
-      if (result === null || result.done) return;
+      // A local read deadline is gateway failure, not a caller's Ctrl-C.
+      if (result === null) {
+        // A trailing CR held at cap+1 only waits for an immediate LF; if no
+        // byte arrives before the deadline, it was content past the cap.
+        if (buffer.length > SSE_LINE_MAX_CHARS && stopAfterOverLongLine(doneAt, response)) return;
+        if (doneAt !== undefined) return;
+        throw gatewayNotJsonError(
+          response,
+          "server-sent event stream made no progress for 30 seconds",
+        );
+      }
+      if (result.done) {
+        buffer += decoder.decode();
+        if (buffer.length > SSE_LINE_MAX_CHARS && stopAfterOverLongLine(doneAt, response)) return;
+        if (doneAt !== undefined) return;
+        throw gatewayNotJsonError(response, "server-sent event stream ended before [DONE]");
+      }
       buffer += decoder.decode(result.value, { stream: true });
 
       // A gateway answering 200 with HTML under an SSE content-type would
@@ -293,6 +337,11 @@ async function* parseSse(response: Response, meta: ChatMeta): AsyncGenerator<Str
       }
 
       for (let newline = buffer.indexOf("\n"); newline !== -1; newline = buffer.indexOf("\n")) {
+        // A line can pass the cap and end within one read, so measure every
+        // complete line too, not only the unfinished one checked below.
+        if (sseLineLength(buffer, newline) > SSE_LINE_MAX_CHARS) {
+          if (stopAfterOverLongLine(doneAt, response)) return;
+        }
         const line = buffer.slice(0, newline).trim();
         buffer = buffer.slice(newline + 1);
 
@@ -335,12 +384,8 @@ async function* parseSse(response: Response, meta: ChatMeta): AsyncGenerator<Str
         if (event.usage) chunk.usage = event.usage;
         if (Object.keys(chunk).length > 0) yield chunk;
       }
-      if (buffer.length > SSE_LINE_MAX_CHARS) {
-        throw new ApiError(
-          SYNTHETIC_STATUS.BAD_GATEWAY,
-          "The gateway sent a server-sent event line over 1 MiB; stopped reading the stream.",
-          { requestId: response.headers.get(HEADERS.REQUEST_ID) ?? undefined },
-        );
+      if (sseLineLength(buffer, buffer.length) > SSE_LINE_MAX_CHARS) {
+        if (stopAfterOverLongLine(doneAt, response)) return;
       }
     }
   } catch (cause) {
@@ -349,7 +394,8 @@ async function* parseSse(response: Response, meta: ChatMeta): AsyncGenerator<Str
     if (cause instanceof Error && cause.name === "AbortError") {
       throw cancelled();
     }
-    throw cause;
+    if (cause instanceof ApiError) throw cause;
+    throw gatewayNotJsonError(response, "could not read the complete server-sent event stream");
   } finally {
     // Early returns after a trailer or grace expiry must not leave the body
     // socket open. Cancellation here is local cleanup, not a SIGINT abort.

@@ -44,6 +44,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveWindowsCommand } from "../dist/cli/win-spawn.js";
 import { resolveAgentRelease } from "./agent-release-channels.mjs";
 import { auditRequestLog, startSmokeDouble } from "./smoke-double.mjs";
 
@@ -135,6 +136,7 @@ try {
   const env = {
     ...process.env,
     HOME: home,
+    USERPROFILE: home,
     AIAND_HOME: home,
     AIAND_CONFIG_DIR: cfg,
     AIAND_API_KEY: "sk-e2e-copilot-smoke-key-00000000",
@@ -165,12 +167,30 @@ try {
   }
 
   mkdirSync(home, { recursive: true });
-  const releaseProbe = spawnSync("copilot", ["--no-auto-update", "--version"], {
-    env: { ...env, NO_COLOR: "1", COPILOT_OFFLINE: "true", CI: "1" },
-    encoding: "utf8",
-    timeout: 180_000,
-    cwd: home,
-  });
+  const releaseArgs = ["--no-auto-update", "--version"];
+  const releaseEnv = { ...env, NO_COLOR: "1", COPILOT_OFFLINE: "true", CI: "1" };
+  let releaseProbe;
+  if (process.platform === "win32") {
+    const resolved = resolveWindowsCommand("copilot", releaseArgs, releaseEnv);
+    releaseProbe = resolved
+      ? spawnSync(resolved.command, resolved.args, {
+          env: resolved.env ?? releaseEnv,
+          encoding: "utf8",
+          timeout: 180_000,
+          cwd: home,
+          windowsVerbatimArguments: resolved.verbatim,
+        })
+      : {
+          error: Object.assign(new Error("spawn copilot ENOENT"), { code: "ENOENT" }),
+        };
+  } else {
+    releaseProbe = spawnSync("copilot", releaseArgs, {
+      env: releaseEnv,
+      encoding: "utf8",
+      timeout: 180_000,
+      cwd: home,
+    });
+  }
   if (releaseProbe.error) {
     throw new Error(`Copilot CLI release check could not execute: ${releaseProbe.error.message}`);
   }
@@ -207,13 +227,27 @@ try {
   //    needed for providers.json (observed) but cuts the run from ~11s to
   //    ~1.4s by skipping network attempts; CI=1 implies
   //    --no-auto-update's default.
-  const run = (args) =>
-    execFileSync("copilot", ["-p", "hi", "-s", "--no-auto-update", ...args], {
-      env: { ...env, NO_COLOR: "1", COPILOT_OFFLINE: "true", CI: "1" },
+  const run = (args) => {
+    const commandArgs = ["-p", "hi", "-s", "--no-auto-update", ...args];
+    const runEnv = { ...env, NO_COLOR: "1", COPILOT_OFFLINE: "true", CI: "1" };
+    if (process.platform === "win32") {
+      const resolved = resolveWindowsCommand("copilot", commandArgs, runEnv);
+      if (!resolved) throw Object.assign(new Error("spawn copilot ENOENT"), { code: "ENOENT" });
+      return execFileSync(resolved.command, resolved.args, {
+        env: resolved.env ?? runEnv,
+        encoding: "utf8",
+        timeout: 180_000,
+        cwd: home,
+        windowsVerbatimArguments: resolved.verbatim,
+      });
+    }
+    return execFileSync("copilot", commandArgs, {
+      env: runEnv,
       encoding: "utf8",
       timeout: 180_000,
       cwd: home,
     });
+  };
   try {
     writeFileSync(requestLog, "");
     const printed = run([]);

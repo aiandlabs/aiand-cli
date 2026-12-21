@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import test from "node:test";
+import { refreshOnce } from "../dist/api/refresh-lock.js";
 import { withEnv, withFetch, withTestEnv } from "./helpers.mjs";
 
 withTestEnv("aiand-client-headers-", (dir) => {
@@ -174,6 +175,162 @@ test("two overlapping 401s send exactly one refresh_token grant", async () => {
       },
     ),
   );
+});
+
+function staleCredentials() {
+  const cfg = process.env.AIAND_CONFIG_DIR;
+  writeFileSync(
+    join(cfg, "credentials.json"),
+    `${JSON.stringify({
+      default: {
+        origin: "device",
+        bound_to: REFRESH_BINDING,
+        expires_at: Math.floor(Date.now() / 1000) + 30 * 24 * 3600,
+        storage: "plaintext",
+      },
+    })}\n`,
+  );
+  writeFileSync(
+    join(cfg, "credentials-plaintext.json"),
+    `${JSON.stringify({ default: JSON.stringify({ access_token: "sk-stale", refresh_token: "rt-stale" }) })}\n`,
+  );
+}
+
+const renewedTokens = () =>
+  new Response(
+    JSON.stringify({
+      access_token: "sk-new",
+      refresh_token: "rt-new",
+      token_type: "Bearer",
+      expires_in: 2592000,
+    }),
+    { status: 200, headers: { "Content-Type": "application/json" } },
+  );
+
+test("a 401 that arrives after another request renewed the login retries without a new grant", async () => {
+  staleCredentials();
+  let refreshGrants = 0;
+  const renewed = Promise.withResolvers();
+  await withEnv(REFRESH_ENV, () =>
+    withFetch(
+      async (url, init) => {
+        const path = new URL(url).pathname;
+        if (path === "/auth/device/token") {
+          refreshGrants += 1;
+          return renewedTokens();
+        }
+        if (new Headers(init?.headers).get("Authorization") === "Bearer sk-new") {
+          if (path === "/api/user") renewed.resolve();
+          return Response.json({ path });
+        }
+        // The second request's 401 arrives only after the first one renewed.
+        if (path === "/api/orgs") await renewed.promise;
+        return new Response("{}", { status: 401 });
+      },
+      async () => {
+        const session = await openSession(config.resolveProfile("default"));
+        const replies = await Promise.all([
+          request(session, { path: "/api/user" }),
+          request(session, { path: "/api/orgs" }),
+        ]);
+        assert.deepEqual(await Promise.all(replies.map((reply) => reply.json())), [
+          { path: "/api/user" },
+          { path: "/api/orgs" },
+        ]);
+        assert.equal(refreshGrants, 1);
+      },
+    ),
+  );
+});
+
+test("a session that ends once the refresh lock is taken sends no refresh grant", async () => {
+  staleCredentials();
+  const lock = join(process.env.AIAND_CONFIG_DIR, "locks", "refresh-default");
+  const controller = new AbortController();
+  const { signal } = controller;
+  const check = signal.throwIfAborted.bind(signal);
+  // End the session right after this process takes the lock.
+  signal.throwIfAborted = () => {
+    check();
+    if (existsSync(lock)) controller.abort();
+  };
+  let refreshGrants = 0;
+  await withEnv(REFRESH_ENV, () =>
+    withFetch(
+      async (url) => {
+        if (new URL(url).pathname === "/auth/device/token") {
+          refreshGrants += 1;
+          return renewedTokens();
+        }
+        return new Response("{}", { status: 401 });
+      },
+      async () => {
+        const session = await openSession(config.resolveProfile("default"));
+        await assert.rejects(request(session, { path: "/api/user", sessionSignal: signal }), {
+          name: "AbortError",
+        });
+        assert.equal(refreshGrants, 0);
+        assert.equal(existsSync(lock), false);
+      },
+    ),
+  );
+});
+
+test("if the session waiting for the refresh lock exits, remaining callers refresh once", async () => {
+  const controller = new AbortController();
+  const login = { token: "renewed", credential: { access_token: "renewed" } };
+  let rotations = 0;
+  const rotate = async () => {
+    rotations++;
+    return login;
+  };
+  const closing = refreshOnce(
+    "waiting",
+    async () => assert.fail("session closed"),
+    controller.signal,
+  );
+  const first = refreshOnce("waiting", rotate);
+  const second = refreshOnce("waiting", rotate, new AbortController().signal);
+  controller.abort();
+  await Promise.all([
+    assert.rejects(closing, { name: "AbortError" }),
+    first.then((result) => assert.equal(result, login)),
+    second.then((result) => assert.equal(result, login)),
+  ]);
+  assert.equal(rotations, 1);
+});
+
+test("a session can stop waiting for another caller without interrupting its refresh", {
+  timeout: 5000,
+}, async () => {
+  const controller = new AbortController();
+  const ready = Promise.withResolvers();
+  const active = refreshOnce("joining", () => ready.promise);
+  const duplicate = async () => assert.fail("already refreshing");
+  const joining = refreshOnce("joining", duplicate, controller.signal);
+  const remaining = refreshOnce("joining", duplicate, new AbortController().signal);
+  controller.abort();
+  try {
+    await assert.rejects(joining, { name: "AbortError" });
+  } finally {
+    ready.resolve({ token: "renewed", credential: { access_token: "renewed" } });
+  }
+  assert.equal(await remaining, await active);
+});
+
+test("a failed refresh is shared even if its session closes during the grant", async () => {
+  const controller = new AbortController();
+  const failure = new Error("try again later");
+  const active = refreshOnce(
+    "failure",
+    async () => {
+      controller.abort();
+      throw failure;
+    },
+    controller.signal,
+  );
+  const joining = refreshOnce("failure", async () => assert.fail("must not retry a failed grant"));
+  await Promise.all([assert.rejects(active, failure), assert.rejects(joining, failure)]);
 });
 
 test("an expiring key another process already rotated is reused, not rotated again", async () => {

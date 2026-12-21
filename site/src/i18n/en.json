@@ -27,7 +27,7 @@
     "title": "ai& code — One sign-in for every coding agent",
     "description": "One sign-in. Every coding agent. Your org's rules. Install aiand to connect Claude Code, OpenCode, Codex, and more to ai& with zero proxies and built-in model policy enforcement.",
     "ogTitle": "ai& code — One sign-in. Every coding agent. Your org's rules.",
-    "ogDescription": "Connect Claude Code, OpenCode, Codex, Pi, Oh My Pi, GitHub Copilot, Hermes Agent, and Jouzu to ai& with one browser login and automatic policy compliance."
+    "ogDescription": "Connect Claude Code, OpenCode, Codex, Pi, Oh My Pi, GitHub Copilot, Hermes Agent, Jouzu, and Sakana Code to ai& with one browser login and automatic policy compliance."
   },
   "a11y": {
     "skipToContent": "Skip to content",
@@ -53,7 +53,7 @@
   "hero": {
     "eyebrow": "ai& CLI v1.0 · Open source · Zero runtime dependencies",
     "title": "One sign-in. Every coding agent. Your org's rules.",
-    "lead": "Install the ai& CLI, sign in through your browser, and wire your coding agents directly to ai& — no proxy, no daemon, no copied API keys, and automatic model-policy enforcement.",
+    "lead": "Install the ai& CLI, sign in through your browser, and connect your coding agents to ai&. The CLI applies your model policy automatically. No need to copy API keys or run a background service.",
     "terminalTitle": "~/your-project",
     "termInstallNote": "Installed aiand 1.0.0 to ~/.aiand/cli",
     "termLoginNote": "Signed in as dev@example.com (Acme Corp)",
@@ -134,6 +134,13 @@
       "quickstartTitle": "Start Jouzu",
       "writes": "Adds the aiand provider to Jouzu's agent/models.json, the key to auth.json, and the default model to settings.json.",
       "docSlug": "jouzu"
+    },
+    "sakana": {
+      "badge": "One session",
+      "command": "aiand sakana",
+      "quickstartTitle": "Start Sakana Code",
+      "writes": "Connects through aiand on this computer for one session. Choose an ai& model with /model.",
+      "docSlug": "sakana-code"
     }
   },
   "install": {

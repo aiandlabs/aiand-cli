@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import {
   existsSync,
   lstatSync,
@@ -13,7 +13,7 @@ import { createServer } from "node:https";
 import { join } from "node:path";
 import test, { after, before, describe } from "node:test";
 import * as tls from "node:tls";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   EXTRA_CA_VAR,
   storeTrustNotes,
@@ -40,6 +40,7 @@ import {
   startMockGateway,
   withTestEnv,
 } from "./helpers.mjs";
+import { HAS_OPENSSL, makePki, needsOpenssl } from "./pki.mjs";
 
 // A company that inspects HTTPS re-signs every site with its own root, which
 // sits in the OS store only. These tests make a throwaway root and a server
@@ -54,108 +55,7 @@ const env = withTestEnv("aiand-system-ca-", (dir) => {
 });
 
 const FAKE_STORE = fileURLToPath(new URL("./fake-system-store.mjs", import.meta.url));
-const HAS_OPENSSL = spawnSync("openssl", ["version"], { stdio: "ignore" }).status === 0;
-const needsOpenssl = HAS_OPENSSL ? {} : { skip: "openssl is not on PATH" };
-
 let pki;
-function openssl(args, cwd) {
-  const r = spawnSync("openssl", args, { cwd, encoding: "utf8" });
-  assert.equal(r.status, 0, r.stderr);
-}
-
-/** A throwaway root and a 127.0.0.1 server certificate it signs. */
-function makePki(dir, cn = "aiand test inspection root") {
-  mkdirSync(dir, { recursive: true });
-  openssl(
-    [
-      "req",
-      "-x509",
-      "-newkey",
-      "rsa:2048",
-      "-nodes",
-      "-days",
-      "2",
-      "-subj",
-      `/CN=${cn}`,
-      "-addext",
-      "basicConstraints=critical,CA:TRUE",
-      "-addext",
-      "keyUsage=critical,keyCertSign,cRLSign",
-      "-keyout",
-      "ca.key",
-      "-out",
-      "ca.pem",
-    ],
-    dir,
-  );
-  openssl(
-    [
-      "req",
-      "-newkey",
-      "rsa:2048",
-      "-nodes",
-      "-subj",
-      "/CN=127.0.0.1",
-      "-keyout",
-      "server.key",
-      "-out",
-      "server.csr",
-    ],
-    dir,
-  );
-  writeFileSync(
-    join(dir, "server.ext"),
-    "subjectAltName=IP:127.0.0.1,DNS:localhost\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n",
-  );
-  openssl(
-    [
-      "x509",
-      "-req",
-      "-in",
-      "server.csr",
-      "-CA",
-      "ca.pem",
-      "-CAkey",
-      "ca.key",
-      "-CAcreateserial",
-      "-days",
-      "2",
-      "-extfile",
-      "server.ext",
-      "-out",
-      "server.pem",
-    ],
-    dir,
-  );
-  openssl(
-    [
-      "req",
-      "-x509",
-      "-newkey",
-      "rsa:2048",
-      "-nodes",
-      "-days",
-      "2",
-      "-subj",
-      "/CN=aiand test unrelated root",
-      "-addext",
-      "basicConstraints=critical,CA:TRUE",
-      "-keyout",
-      "other.key",
-      "-out",
-      "other.pem",
-    ],
-    dir,
-  );
-  return {
-    dir,
-    other: readFileSync(join(dir, "other.pem"), "utf8"),
-    caFile: join(dir, "ca.pem"),
-    ca: readFileSync(join(dir, "ca.pem"), "utf8"),
-    certFile: join(dir, "server.pem"),
-    keyFile: join(dir, "server.key"),
-  };
-}
 
 let server;
 let serverUrl;
@@ -190,6 +90,19 @@ function fetchFromChild(childEnv, url = serverUrl) {
     child.stdout.on("data", (chunk) => (out += chunk));
     child.on("close", (code) => resolve({ code, out: out.trim() }));
   });
+}
+
+function symlinkOrSkip(t, target, path, type) {
+  try {
+    symlinkSync(target, path, type);
+    return true;
+  } catch (error) {
+    if (process.platform === "win32" && (error.code === "EPERM" || error.code === "EACCES")) {
+      t.skip("creating a symlink requires a privilege on Windows");
+      return false;
+    }
+    throw error;
+  }
 }
 
 const fakeApi = (system, calls = []) => ({
@@ -465,7 +378,8 @@ describe("the CLI trusts the store with no flag and no variable", needsOpenssl, 
       }),
     });
   const withStore = (extra = {}) => ({
-    NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import ${JSON.stringify(FAKE_STORE)}`.trim(),
+    NODE_OPTIONS:
+      `${process.env.NODE_OPTIONS ?? ""} --import ${JSON.stringify(pathToFileURL(FAKE_STORE).href)}`.trim(),
     AIAND_TEST_SYSTEM_STORE: storeFile,
     ...extra,
   });
@@ -543,12 +457,7 @@ describe("agents and npm get the store too", () => {
     const outside = join(env.dir, "outside.txt");
     writeFileSync(outside, "original");
     const link = join(env.dir, "linked-bundle.pem");
-    try {
-      symlinkSync(outside, link);
-    } catch {
-      t.skip("this system cannot make symlinks");
-      return;
-    }
+    if (!symlinkOrSkip(t, outside, link, "file")) return;
     const pem = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----";
     const next = await withStoreTrust({}, { certs: [pem], bundlePath: link, platform: "linux" });
     assert.equal(readFileSync(outside, "utf8"), "original");
@@ -712,12 +621,7 @@ describe("agents and npm get the store too", () => {
     const outside = join(env.dir, "linux-combined-outside.txt");
     writeFileSync(outside, "original");
     const link = join(env.dir, "linux-combined-link.pem");
-    try {
-      symlinkSync(outside, link);
-    } catch {
-      t.skip("this system cannot make symlinks");
-      return;
-    }
+    if (!symlinkOrSkip(t, outside, link, "file")) return;
     const userCert = validUserCert;
     const storeCert = "-----BEGIN CERTIFICATE-----\nSTORE-LINK\n-----END CERTIFICATE-----";
     const userFile = join(env.dir, "linux-link-user.pem");
@@ -812,7 +716,7 @@ describe("agents and npm get the store too", () => {
     return new Promise((resolve, reject) => {
       const child = spawn(
         process.execPath,
-        ["--import", FAKE_STORE, "--input-type=module", "-e", script],
+        ["--import", pathToFileURL(FAKE_STORE).href, "--input-type=module", "-e", script],
         {
           env: cliEnv({
             AIAND_TEST_SYSTEM_STORE: storeFile,

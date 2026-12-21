@@ -45,7 +45,7 @@ const box = withTestEnv("aiand-config-drift-", (dir) => {
   const bin = join(dir, "stub-bin");
   plantStub(bin, "claude");
   plantStub(bin, "opencode");
-  process.env.PATH = `${bin}:${process.env.PATH}`;
+  process.env.PATH = `${bin}${delimiter}${process.env.PATH}`;
 });
 
 const { parseVerbosity, resolveVerbosity } = await import("../dist/cli/verbosity.js");
@@ -619,7 +619,7 @@ describe("aiand sync and status compliance CLI", () => {
       AIAND_ALLOW_KEY_TO: CLOSED_URL,
       AIAND_CLAUDE_RELOAD_MS: "0",
       NO_COLOR: "1",
-      PATH: `${bin}:${process.env.PATH}`,
+      PATH: `${bin}${delimiter}${process.env.PATH}`,
     };
 
     // Wire Claude with all models, then restrict the org catalog to NON_CHINESE.
@@ -1202,7 +1202,7 @@ if (existsSync(${JSON.stringify(runningMarker)})) process.stdout.write("github.e
     const bin = join(box.dir, "bin-sync");
     plantStub(bin, "claude");
     const prevPath = process.env.PATH;
-    process.env.PATH = `${bin}:${prevPath}`;
+    process.env.PATH = `${bin}${delimiter}${prevPath}`;
     try {
       await runSync(["--help"]);
       await assert.rejects(

@@ -49,6 +49,7 @@ export const PROXY_SUPPORT: Record<string, ProxySupport> = {
   },
   hermes: { runtime: "Python", ...BUN, systemProxy: "unverified" },
   jouzu: { runtime: "Node.js", ...NODE },
+  sakana: { runtime: "Rust", ...BUN, systemProxy: "unverified" },
 };
 
 /**

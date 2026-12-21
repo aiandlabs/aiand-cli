@@ -6,6 +6,7 @@ import { dirname, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import type { Model } from "../../api/models.js";
+import { safeLine } from "../../cli/output.js";
 import { systemToolEnv } from "../../cli/spawn-env.js";
 import { findWindowsExecutable, type PathLookup } from "../../cli/win-spawn.js";
 import { PRIVATE_FILE_MODE, restrictToOwner } from "../../fsutil.js";
@@ -212,6 +213,11 @@ export function newCopilotProviderId(): string {
   return `${COPILOT_APP_PROVIDER_PREFIX}${randomUUID()}`;
 }
 
+/** True when `id` is a non-empty string with our prefix and no NUL bytes. */
+export function isCopilotProviderId(id: unknown): id is string {
+  return typeof id === "string" && id.startsWith(COPILOT_APP_PROVIDER_PREFIX) && !id.includes("\0");
+}
+
 /** One catalog model rendered for the app's provider_models row shape. */
 export type CopilotAppModel = {
   id: string;
@@ -349,6 +355,13 @@ function desiredPickerRows(catalog: readonly Model[]): PickerRow[] {
       supported_reasoning_efforts: model.reasoningEfforts.trim() || null,
     }))
     .sort((a, b) => a.model_id.localeCompare(b.model_id));
+}
+
+const UNPRINTABLE_ALL = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cs}\u{e0000}-\u{e007f}]/gu;
+
+/** Strip escape sequences, control, bidi, format, private-use, and Unicode tag characters. */
+export function cleanPickerText(value: string): string {
+  return safeLine(value).replace(UNPRINTABLE_ALL, "");
 }
 
 /** Compare stable picked values; only read-only reporting may skip metadata validation. */

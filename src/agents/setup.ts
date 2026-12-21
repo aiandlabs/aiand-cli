@@ -73,6 +73,8 @@ export type AgentStatusResult = {
   slots?: ModelSlots["slots"];
   /** A slot holding a model the user did not choose. */
   warnings?: string[];
+  /** The probe's own notes: a known reason the wired agent still cannot work. */
+  notes?: string[];
   /** Online compliance verification against the org's allowed catalog and managed policy. */
   compliance?: AgentCompliance;
 };
@@ -203,9 +205,15 @@ export async function agentOn(
 
   // Launcher-only adapters have no persistent wiring to turn on.
   if (adapter.launcherOnly) {
-    throw new CliError(`${adapter.label} runs on ai& per session only.`, {
-      hint: `Use: aiand run-agent ${adapter.id}`,
-    });
+    throw new CliError(
+      msg(
+        `${adapter.label} runs on ai& per session only.`,
+        `${adapter.label} はセッションごとに ai& で起動します。`,
+      ),
+      {
+        hint: msg(`Run \`aiand ${adapter.id}\`.`, `\`aiand ${adapter.id}\` を実行してください。`),
+      },
+    );
   }
 
   if (opts.fastModel !== undefined) assertFastModelFlag(adapter);
@@ -398,5 +406,6 @@ export async function agentStatus(adapter: AgentAdapter): Promise<AgentStatusRes
     model: probe.model,
     ...(probe.changedOutsideAiand ? { baseUrl: redactUrl(probe.changedOutsideAiand.baseUrl) } : {}),
     ...(slots ? { slots: slots.slots, warnings: slots.warnings } : {}),
+    ...(probe.warnings?.length ? { notes: probe.warnings } : {}),
   };
 }
