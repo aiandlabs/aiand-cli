@@ -52,6 +52,19 @@ function temporaryDirectory(t) {
   return directory;
 }
 
+function symlinkOrSkip(t, target, path, type) {
+  try {
+    symlinkSync(target, path, type);
+    return true;
+  } catch (error) {
+    if (process.platform === "win32" && (error.code === "EPERM" || error.code === "EACCES")) {
+      t.skip("creating a symlink requires a privilege on Windows");
+      return false;
+    }
+    throw error;
+  }
+}
+
 function stagePrebuiltInputs(directory, version) {
   const inputs = [
     `aiand-cli-${version}.tgz`,
@@ -125,33 +138,37 @@ describe("prebuiltReleaseManifest", () => {
       /aiand-linux-x64.*not a regular file/,
     );
 
-    const symlinkInput = temporaryDirectory(t);
-    stagePrebuiltInputs(symlinkInput, "1.2.3");
-    rmSync(join(symlinkInput, "install.ps1"));
-    symlinkSync("install.sh", join(symlinkInput, "install.ps1"));
-    assert.throws(
-      () => prebuiltReleaseManifest(symlinkInput, "1.2.3"),
-      /install\.ps1.*not a regular file/,
-    );
-
-    const linked = temporaryDirectory(t);
-    const parent = join(linked, "parent");
-    mkdirSync(parent);
-    const nested = join(parent, "assets");
-    mkdirSync(nested);
-    stagePrebuiltInputs(nested, "1.2.3");
-    symlinkSync(parent, join(linked, "alias"));
-    assert.throws(
-      () => prebuiltReleaseManifest(join(linked, "alias", "assets"), "1.2.3"),
-      /symbolic links/,
-    );
-
     const retry = temporaryDirectory(t);
     stagePrebuiltInputs(retry, "1.2.3");
     const expected = prebuiltReleaseManifest(retry, "1.2.3");
     writeFileSync(join(retry, "SHA256SUMS"), "stale contents are ignored\n");
     assert.deepEqual(prebuiltReleaseManifest(retry, "1.2.3"), expected);
     assert.equal(readFileSync(join(retry, "SHA256SUMS"), "utf8"), "stale contents are ignored\n");
+  });
+
+  test("rejects a symbolic link in place of a release asset", (t) => {
+    const directory = temporaryDirectory(t);
+    stagePrebuiltInputs(directory, "1.2.3");
+    rmSync(join(directory, "install.ps1"));
+    if (!symlinkOrSkip(t, "install.sh", join(directory, "install.ps1"), "file")) return;
+    assert.throws(
+      () => prebuiltReleaseManifest(directory, "1.2.3"),
+      /install\.ps1.*not a regular file/,
+    );
+  });
+
+  test("rejects a staging path reached through a symbolic link", (t) => {
+    const directory = temporaryDirectory(t);
+    const parent = join(directory, "parent");
+    mkdirSync(parent);
+    const nested = join(parent, "assets");
+    mkdirSync(nested);
+    stagePrebuiltInputs(nested, "1.2.3");
+    if (!symlinkOrSkip(t, parent, join(directory, "alias"), "dir")) return;
+    assert.throws(
+      () => prebuiltReleaseManifest(join(directory, "alias", "assets"), "1.2.3"),
+      /symbolic links/,
+    );
   });
 
   test("rejects an input with a second hard link", (t) => {

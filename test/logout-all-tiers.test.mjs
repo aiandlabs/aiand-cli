@@ -7,12 +7,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { dirname, join } from "node:path";
 import test, { describe } from "node:test";
 import { pathToFileURL } from "node:url";
 import {
+  CLOSED_URL,
+  hermeticPath,
   plantKeychainStub,
   plantWindowsTools,
+  systemRootEnv,
   withTestEnv,
   writeConfigMarker,
 } from "./helpers.mjs";
@@ -21,7 +24,7 @@ const env = withTestEnv("aiand-logout-tiers-test-", () => {});
 const dist = (rel) => pathToFileURL(join(import.meta.dirname, "..", "dist", rel)).href;
 
 const TIMEOUT_MS = 60_000;
-const BINDING = { auth_url: "https://api.example.test", api_url: "https://api.example.test" };
+const BINDING = { auth_url: CLOSED_URL, api_url: CLOSED_URL };
 
 const POWERSHELL = `
 import { readFileSync } from "node:fs";
@@ -43,7 +46,9 @@ function sandbox() {
   mkdirSync(cfg, { recursive: true });
   // The home directory is where `logout --all` is willing to delete.
   writeConfigMarker(cfg);
-  plantKeychainStub(bin);
+  // hermeticPath keeps setup's fail-closed stubs first, so install the isolated
+  // file-backed keychain there rather than letting its fallback hide this tier.
+  plantKeychainStub(process.env.AIAND_TEST_STUB_BIN ?? bin);
   const sysroot = join(root, "sysroot");
   plantWindowsTools(sysroot, {
     "System32/WindowsPowerShell/v1.0/powershell.exe": POWERSHELL,
@@ -84,8 +89,8 @@ function inChild(box, body, { win32 = false } = {}) {
     AIAND_HOME: box.home,
     AIAND_CONFIG_DIR: box.cfg,
     AIAND_TEST_KEYCHAIN_DIR: box.keychain,
-    PATH: [box.bin, process.env.PATH].join(delimiter),
-    ...(win32 ? { SystemRoot: box.sysroot } : {}),
+    PATH: hermeticPath(box.bin, dirname(process.execPath)),
+    ...(win32 ? systemRootEnv(box.sysroot) : {}),
   });
   const run = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
     env: childEnv,
@@ -108,8 +113,10 @@ const heldSecrets = (box) => ({
   config: existsSync(box.cfg),
 });
 
-describe("logout --all with a secret in every tier", { skip: process.platform === "win32" }, () => {
-  test("keychain, encrypted file, plaintext and a DPAPI record all go, and nothing waits on a lock", () => {
+describe("logout --all with a secret in every tier", () => {
+  test("keychain, encrypted file, plaintext and a DPAPI record all go, and nothing waits on a lock", {
+    skip: process.platform === "win32" && "this scenario requires the POSIX keychain tier",
+  }, () => {
     const box = sandbox();
     const { value } = inChild(
       box,
@@ -197,7 +204,9 @@ describe("logout --all with a secret in every tier", { skip: process.platform ==
     assert.ok(existsSync(join(box.cfg, "secret-store.dpapi.json")));
   });
 
-  test("a revoke that fails keeps one profile and still clears the others from every tier", () => {
+  test("a revoke that fails keeps one profile and still clears the others from every tier", {
+    skip: process.platform === "win32" && "this scenario requires the POSIX keychain tier",
+  }, () => {
     const box = sandbox();
     const { value } = inChild(
       box,
@@ -209,7 +218,7 @@ describe("logout --all with a secret in every tier", { skip: process.platform ==
       const out = [];
       const write = process.stdout.write.bind(process.stdout);
       process.stdout.write = (chunk, ...rest) => { out.push(String(chunk)); return true; };
-      // https://api.example.test is not reachable from the sandbox: every revoke fails.
+      // The closed loopback endpoint refuses every revoke.
       await logoutAll({ force: true, json: true });
       process.stdout.write = write;
       const kept = Object.keys(await config.loadAllCredentials());
@@ -229,7 +238,9 @@ describe("logout --all with a secret in every tier", { skip: process.platform ==
     );
   });
 
-  test("a keychain that keeps a key fails the run and keeps that sign-in for a retry", () => {
+  test("a keychain that keeps a key fails the run and keeps that sign-in for a retry", {
+    skip: process.platform === "win32" && "this scenario requires the POSIX keychain tier",
+  }, () => {
     const box = sandbox();
     const { value } = inChild(
       box,

@@ -34,6 +34,19 @@ function newerVersion(version) {
   return `${major}.${minor}.${patch + 1}`;
 }
 
+function fileSymlinkOrSkip(t, target, path) {
+  try {
+    symlinkSync(target, path, "file");
+    return true;
+  } catch (error) {
+    if (process.platform === "win32" && (error.code === "EPERM" || error.code === "EACCES")) {
+      t.skip("creating a file symlink requires a privilege on Windows");
+      return false;
+    }
+    throw error;
+  }
+}
+
 describe("installPackage", () => {
   test("recognizes pkg only for a SEA binary in the fixed root-owned macOS bin dir", () => {
     const marker = JSON.stringify({ package: "pkg", version: "1.2.3" });
@@ -188,9 +201,9 @@ describe("installPackage", () => {
       installPackage({
         sea: true,
         platform: "win32",
-        execPath: "/var/folders/test/Program Files/aiand/aiand.exe",
-        env: { ProgramFiles: "/var/folders/test/Program Files" },
-        realpath: (p) => p.replace(/^\/var\//, "/private/var/"),
+        execPath: "D:\\Program Files\\aiand\\aiand.exe",
+        env: { ProgramFiles: "D:\\Program Files" },
+        realpath: (p) => p.replace(/^D:\\Program Files/, "C:\\Program Files"),
         lstat: regularRoot,
         readFile: () => JSON.stringify({ package: "msi", version: "1.2.3" }),
       }),
@@ -203,6 +216,21 @@ describe("installPackage", () => {
         execPath: "D:\\Program Files\\aiand\\aiand.exe",
         env: { ProgramFiles: "D:\\Program Files" },
         realpath: (p) => p.replace(/^D:\\Program Files/, "C:\\Users\\evil"),
+        lstat: regularRoot,
+        readFile: () => JSON.stringify({ package: "msi", version: "1.2.3" }),
+      }),
+      undefined,
+    );
+  });
+
+  test("rejects a nested ProgramFiles path that is not a Windows drive root", () => {
+    assert.equal(
+      installPackage({
+        sea: true,
+        platform: "win32",
+        execPath: "/var/folders/test/Program Files/aiand/aiand.exe",
+        env: { ProgramFiles: "/var/folders/test/Program Files" },
+        realpath: (p) => p,
         lstat: regularRoot,
         readFile: () => JSON.stringify({ package: "msi", version: "1.2.3" }),
       }),
@@ -271,8 +299,10 @@ const FAKE_PLATFORM_PRELOAD = `--import=${
 }`;
 const FAKE_TTY_PRELOAD = `--import=${new URL("./fake-tty.mjs", import.meta.url).href}`;
 const FAKE_SEA_PRELOAD = `--import=${new URL("./fake-sea.mjs", import.meta.url).href}`;
+const VIRTUAL_PROGRAM_FILES = "D:\\Program Files";
 
 async function runPackagedUpdateCli({
+  t,
   markerKind,
   symlinkMarker = false,
   sea = true,
@@ -283,7 +313,8 @@ async function runPackagedUpdateCli({
   const home = join(root, "home");
   const cfg = join(root, "config");
   const cwd = join(root, "work");
-  const pkgDir = join(root, "Program Files", "aiand");
+  const hostProgramFiles = join(root, "Program Files");
+  const pkgDir = join(hostProgramFiles, "aiand");
   const sysroot = join(root, "sysroot");
   const regLog = join(root, "reg.log");
   const cache = join(cfg, "update-check.json");
@@ -291,15 +322,15 @@ async function runPackagedUpdateCli({
   for (const dir of [home, cfg, cwd, pkgDir]) mkdirSync(dir, { recursive: true });
   writeFileSync(regLog, "");
 
-  const fakeExe = join(pkgDir, "aiand.exe");
-  writeFileSync(fakeExe, "stub");
+  const fakeExe = `${VIRTUAL_PROGRAM_FILES}\\aiand\\aiand.exe`;
+  writeFileSync(join(pkgDir, "aiand.exe"), "stub");
 
   if (markerKind !== undefined) {
     const markerFile = join(pkgDir, PACKAGE_MARKER);
     if (symlinkMarker) {
       const target = join(root, "outside-marker.json");
       writeFileSync(target, JSON.stringify({ package: markerKind, version: VERSION }));
-      symlinkSync(target, markerFile);
+      if (!fileSymlinkOrSkip(t, target, markerFile)) return undefined;
     } else {
       writeFileSync(markerFile, JSON.stringify({ package: markerKind, version: VERSION }));
     }
@@ -343,6 +374,8 @@ process.exit(2);
       AIAND_API_KEY: undefined,
       AIAND_TEST_PLATFORM: "win32",
       AIAND_TEST_SEA_EXEC: fakeExe,
+      AIAND_TEST_SEA_HOST_ROOT: hostProgramFiles,
+      AIAND_TEST_SEA_VIRTUAL_ROOT: VIRTUAL_PROGRAM_FILES,
       AIAND_TEST_SEA: sea ? "1" : undefined,
       AIAND_UPDATE_CHECK: undefined,
       CI: undefined,
@@ -358,7 +391,7 @@ process.exit(2);
         .filter(Boolean)
         .join(" "),
       PATH: hermeticPath(dirname(process.execPath)),
-      ProgramFiles: join(root, "Program Files"),
+      ProgramFiles: VIRTUAL_PROGRAM_FILES,
       USERPROFILE: home,
       ...systemRootEnv(sysroot),
     }),
@@ -411,8 +444,9 @@ describe("package-marker update gate through the real CLI entry point (dist/inde
     );
   });
 
-  test("ignores a symlinked package marker beside the executable", async () => {
-    const run = await runPackagedUpdateCli({ markerKind: "msi", symlinkMarker: true });
+  test("ignores a symlinked package marker beside the executable", async (t) => {
+    const run = await runPackagedUpdateCli({ t, markerKind: "msi", symlinkMarker: true });
+    if (run === undefined) return;
     assert.equal(run.result.code, 0, run.result.stderr);
     assert.ok(
       run.result.stderr.includes(`Update available: v${VERSION} → v${newerVersion(VERSION)}`),

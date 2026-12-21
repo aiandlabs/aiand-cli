@@ -40,7 +40,7 @@ under the Apache-2.0 license.
   environment.
 - **Next channel (`next`):** built automatically from `main` after CI passes;
   see [docs/release-channels.md](docs/release-channels.md).
-- **Backports:** fixes for a supported major release line land on `main` first.
+- **Backports:** backported fixes land on `main` first.
   A maintainer marks eligible pull requests with `backport-<major>.x` (for
   example, `backport-1.x`), which opens an automated backport pull request
   against `release/<major>.x` subject to the same CI checks.
@@ -49,4 +49,4 @@ under the Apache-2.0 license.
 
 Vulnerability reports are handled privately by maintainers through GitHub
 Security Advisories in accordance with [SECURITY.md](SECURITY.md). Coordinated
-fixes ship on the latest supported release lines per [SUPPORT.md](SUPPORT.md).
+fixes ship on `latest` as described in [SUPPORT.md](SUPPORT.md).

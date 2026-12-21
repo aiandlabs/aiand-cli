@@ -12,6 +12,8 @@ import { configDir, configPath, credentialsPath } from "../dist/config.js";
 import {
   LINUX_POLICY_PATH,
   MACOS_POLICY_PATH,
+  MACOS_USER_POLICY_PATH,
+  readMacOSPolicy,
   WINDOWS_MACHINE_POLICY_KEY,
   WINDOWS_USER_POLICY_KEY,
 } from "../dist/policy.js";
@@ -290,6 +292,7 @@ const stableDispatchManifest = [
   { kind: "agent", name: "copilot-app", aliases: [] },
   { kind: "agent", name: "hermes", aliases: ["hermes-agent"] },
   { kind: "agent", name: "jouzu", aliases: ["jz"] },
+  { kind: "agent", name: "sakana", aliases: [] },
   { kind: "command", name: "sync", aliases: [] },
 ];
 
@@ -625,6 +628,11 @@ const stableFlagManifest = [
   { owner: "agent:jouzu", long: "--profile", short: null, takesValue: true },
   { owner: "agent:jouzu", long: "--base-url", short: null, takesValue: true },
   { owner: "agent:jouzu", long: "--help", short: "-h", takesValue: false },
+  { owner: "agent:sakana", long: "--model", short: null, takesValue: true },
+  { owner: "agent:sakana", long: "--json", short: null, takesValue: false },
+  { owner: "agent:sakana", long: "--profile", short: null, takesValue: true },
+  { owner: "agent:sakana", long: "--base-url", short: null, takesValue: true },
+  { owner: "agent:sakana", long: "--help", short: "-h", takesValue: false },
   // #5086 Config command flags are stable and exercised by the probes below.
   { owner: "command:config", long: "--profile", short: null, takesValue: true },
   { owner: "command:config", long: "--base-url", short: null, takesValue: true },
@@ -908,6 +916,10 @@ const stablePathManifest = [
   },
   { key: "managed-policy.windows-user", path: "HKCU\\Software\\Policies\\aiand\\cli" },
   { key: "managed-policy.windows-machine", path: "HKLM\\Software\\Policies\\aiand\\cli" },
+  {
+    key: "managed-policy.macos-user",
+    path: "/Library/Managed Preferences/<username>/com.aiand.cli.plist",
+  },
 ];
 
 /** @param {string} key */
@@ -1009,6 +1021,33 @@ const pathOwners = {
     path: WINDOWS_MACHINE_POLICY_KEY,
     check: () =>
       assert.equal(documentedPath("managed-policy.windows-machine"), WINDOWS_MACHINE_POLICY_KEY),
+  },
+  "managed-policy.macos-user": {
+    path: MACOS_USER_POLICY_PATH,
+    check: async () => {
+      const effectiveUserPath = "/Library/Managed Preferences/alice/com.aiand.cli.plist";
+      assert.equal(
+        MACOS_USER_POLICY_PATH,
+        "/Library/Managed Preferences/<username>/com.aiand.cli.plist",
+      );
+      const inspected = [];
+      const loaded = await readMacOSPolicy({
+        userInfo: () => ({ username: "alice" }),
+        fileSystem: {
+          lstat(path) {
+            assert.ok(
+              path === effectiveUserPath || path === MACOS_POLICY_PATH,
+              `hermetic filesystem received an unexpected path: ${path}`,
+            );
+            inspected.push(path);
+            throw Object.assign(new Error("not found"), { code: "ENOENT" });
+          },
+        },
+        run: async () => assert.fail("plutil must not run for absent policy files"),
+      });
+      assert.deepEqual(loaded, { settings: {}, sources: {} });
+      assert.deepEqual(inspected, [effectiveUserPath, MACOS_POLICY_PATH]);
+    },
   },
 };
 
@@ -1466,6 +1505,8 @@ const stableJsonManifest = [
   { invocation: "<agent> status --json", field: "slots[].label", type: "string" },
   { invocation: "<agent> status --json", field: "slots[].model", type: "nullable string" },
   { invocation: "<agent> status --json", field: "warnings[]", type: "optional string" },
+  { invocation: "<agent> status --json", field: "notes", type: "optional array" },
+  { invocation: "<agent> status --json", field: "notes[]", type: "optional string" },
   { invocation: "status --json", field: "version", type: "1" },
   { invocation: "status --json", field: "auth", type: "object" },
   { invocation: "status --json", field: "agents", type: "array" },
@@ -1496,6 +1537,8 @@ const stableJsonManifest = [
   { invocation: "status --json", field: "agents[].slots[].label", type: "string" },
   { invocation: "status --json", field: "agents[].slots[].model", type: "nullable string" },
   { invocation: "status --json", field: "agents[].warnings[]", type: "optional string" },
+  { invocation: "status --json", field: "agents[].notes", type: "optional array" },
+  { invocation: "status --json", field: "agents[].notes[]", type: "optional string" },
   { invocation: "status --json", field: "locks.baseUrl", type: "optional string" },
   { invocation: "status --json", field: "locks.allowedModels", type: "optional string" },
   { invocation: "status --json", field: "locks.allowedAgents", type: "optional string" },
