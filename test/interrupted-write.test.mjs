@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { basename, join, relative, sep } from "node:path";
+import {
+  chmodSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, dirname, join, relative, sep } from "node:path";
 import test, { describe } from "node:test";
 import { pathToFileURL } from "node:url";
 import {
@@ -107,11 +116,68 @@ bash: # user shell policy
     - match: "echo *"
       approval: prompt
 `;
+const PREEXISTING_COPILOT_PROVIDERS = `{
+  // Keep the user's provider, model, and unrelated JSONC content.
+  "providers": [
+    {
+      "name": "fireworks",
+      "type": "openai",
+      "baseUrl": "https://api.fireworks.ai/inference/v1",
+      "apiKey": "sk-user-fireworks"
+    }
+  ],
+  "models": [
+    {
+      "id": "kimi",
+      "provider": "fireworks",
+      "wireModel": "kimi-k2",
+      "name": "Kimi"
+    }
+  ],
+  "unrelated": {
+    // This comment and setting belong to the user.
+    "retained": true,
+    "values": [1, 2, 3]
+  }
+}
+`;
+const PREEXISTING_COPILOT_SETTINGS = `{
+  // Keep the user's model and settings, including this JSONC comment.
+  "theme": "dark",
+  "model": "gpt-5.1",
+  "unrelated": {
+    "retained": true,
+    "values": [1, 2, 3]
+  }
+}
+`;
+const PREEXISTING_HERMES_ENV = `# Keep the user's comments, credential, and endpoint.
+USER_KEY=keep
+ANTHROPIC_API_KEY="user-key"
+ANTHROPIC_BASE_URL="https://user.invalid/v1"
+`;
+const PREEXISTING_HERMES_CONFIG = `# Keep the user's model, comments, and sibling settings.
+theme: dark
+model:
+  provider: "auto"
+  default: "user-model"
+  base_url: "https://user.invalid/v1"
+
+unrelated:
+  retained: true
+  values: [1, 2, 3]
+`;
 const USER_NOTES = Buffer.from("Codex notes that aiand does not manage.\n", "utf8");
 const OPENCODE_USER_NOTES = Buffer.from("OpenCode notes that aiand does not manage.\n", "utf8");
 const CLAUDE_USER_NOTES = Buffer.from("Claude Code notes that aiand does not manage.\n", "utf8");
 const PI_USER_NOTES = Buffer.from("Pi notes that aiand does not manage.\n", "utf8");
+const JOUZU_USER_NOTES = Buffer.from("Jouzu notes that aiand does not manage.\n", "utf8");
 const OMP_USER_NOTES = Buffer.from("Oh My Pi notes that aiand does not manage.\n", "utf8");
+const COPILOT_USER_NOTES = Buffer.from(
+  "GitHub Copilot notes that aiand does not manage.\n",
+  "utf8",
+);
+const HERMES_USER_NOTES = Buffer.from("Hermes Agent notes that aiand does not manage.\n", "utf8");
 const SENTINEL = Buffer.from([0, 255, 1, 254, 2, 253, 10, 13, 0]);
 const CODEX_SPEC = {
   id: "codex",
@@ -152,6 +218,18 @@ const PI_SPEC = {
   notes: PI_USER_NOTES,
   stub: "printf 'pi 0.87.1\\n'",
 };
+const JOUZU_SPEC = {
+  id: "jouzu",
+  label: "Jouzu",
+  managedHome: [".jouzu", "agent"],
+  managedFiles: [
+    { name: "models.json", preexisting: PREEXISTING_PI_MODELS },
+    { name: "auth.json", preexisting: PREEXISTING_PI_AUTH },
+    { name: "settings.json", preexisting: PREEXISTING_PI_SETTINGS },
+  ],
+  notes: JOUZU_USER_NOTES,
+  stub: "printf 'jouzu 0.2.5\\n'",
+};
 const OMP_SPEC = {
   id: "omp",
   label: "Oh My Pi",
@@ -160,10 +238,47 @@ const OMP_SPEC = {
     { name: "models.yml", preexisting: PREEXISTING_OMP_MODELS },
     { name: "config.yml", preexisting: PREEXISTING_OMP_CONFIG },
   ],
+  snapshotAdded: { wroteBaseUrl: `${CLOSED_URL}/v1` },
   notes: OMP_USER_NOTES,
   stub: "printf 'omp 18.4.4\\n'",
 };
-const SPECS = [CODEX_SPEC, OPENCODE_SPEC, CLAUDE_SPEC, PI_SPEC, OMP_SPEC];
+const COPILOT_SPEC = {
+  id: "copilot",
+  label: "GitHub Copilot",
+  managedHome: [".copilot"],
+  managedFiles: [
+    { name: "providers.json", preexisting: PREEXISTING_COPILOT_PROVIDERS },
+    { name: "settings.json", preexisting: PREEXISTING_COPILOT_SETTINGS },
+  ],
+  snapshotAdded: { wroteBaseUrl: `${CLOSED_URL}/v1` },
+  notes: COPILOT_USER_NOTES,
+  stub: "printf 'copilot 1.0.89\\n'",
+};
+const HERMES_SPEC = {
+  id: "hermes",
+  label: "Hermes Agent",
+  managedHome: [".hermes"],
+  managedFiles: [
+    { name: ".env", preexisting: PREEXISTING_HERMES_ENV },
+    { name: "config.yaml", preexisting: PREEXISTING_HERMES_CONFIG },
+    { name: "plugins/model-providers/aiand/__init__.py", existed: false },
+    { name: "plugins/model-providers/aiand/plugin.yaml", existed: false },
+  ],
+  profileFile: "config.yaml",
+  snapshotAdded: { wroteBaseUrl: `${CLOSED_URL}/v1` },
+  notes: HERMES_USER_NOTES,
+  stub: "printf 'hermes 0.21.5\\n'",
+};
+const SPECS = [
+  CODEX_SPEC,
+  OPENCODE_SPEC,
+  CLAUDE_SPEC,
+  PI_SPEC,
+  JOUZU_SPEC,
+  OMP_SPEC,
+  COPILOT_SPEC,
+  HERMES_SPEC,
+];
 
 const scratch = withTestEnv("aiand-interrupted-write-", () => {});
 let fixedAssets;
@@ -185,7 +300,7 @@ function pathsFor(root, spec) {
     return {
       ...file,
       path,
-      backupPath: join(stampedCopy, snapshotCopyName(path)),
+      ...(file.existed === false ? {} : { backupPath: join(stampedCopy, snapshotCopyName(path)) }),
     };
   });
   return {
@@ -196,8 +311,9 @@ function pathsFor(root, spec) {
     bin: join(root, "bin"),
     managedHome,
     managedFiles,
-    // Pi lists models.json first: it is the routing generation status observes.
-    profile: managedFiles[0].path,
+    // Pi lists models.json first; Hermes instead routes through config.yaml.
+    profile:
+      managedFiles.find((file) => file.name === spec.profileFile)?.path ?? managedFiles[0].path,
     notes: join(managedHome, "user-notes.txt"),
     sentinel: join(root, "unrelated-sentinel.bin"),
     snapshot,
@@ -224,8 +340,14 @@ function environment(paths) {
     AIAND_TEST_INTERRUPT_WRITE: undefined,
     CLAUDE_CONFIG_DIR: undefined,
     CODEX_HOME: undefined,
+    HERMES_HOME: undefined,
+    COPILOT_HOME: undefined,
+    COPILOT_PROVIDERS_CONFIG: undefined,
+    COPILOT_MODEL: undefined,
+    COPILOT_OFFLINE: undefined,
     CI: "1",
     CLAUDECODE: undefined,
+    JOUZU_HOME: paths.spec.id === "jouzu" ? join(paths.home, ".jouzu") : undefined,
     OMP_PROFILE: undefined,
     OPENCODE: undefined,
     PI_CODING_AGENT_DIR: undefined,
@@ -297,6 +419,8 @@ async function resetFixture(root, spec, verb) {
     writeFileSync(join(paths.config, name), bytes);
   }
   for (const file of paths.managedFiles) {
+    if (file.existed === false) continue;
+    mkdirSync(dirname(file.path), { recursive: true });
     writeFileSync(file.path, file.preexisting);
     writeFileSync(file.backupPath, file.preexisting);
   }
@@ -307,13 +431,13 @@ async function resetFixture(root, spec, verb) {
     `${JSON.stringify(
       {
         createdAt: CREATED_AT,
-        // Keep custom-gateway OMP routing recognizable after models.yml publishes
+        // Keep custom-gateway routing recognizable after the routing file publishes
         // and before this on's added.json replaces the prior publication record.
-        ...(spec.id === "omp" ? { added: { wroteBaseUrl: `${CLOSED_URL}/v1` } } : {}),
+        ...(spec.snapshotAdded ? { added: spec.snapshotAdded } : {}),
         files: paths.managedFiles.map((file) => ({
           path: file.path,
-          backupPath: file.backupPath,
-          existed: true,
+          ...(file.existed === false ? {} : { backupPath: file.backupPath }),
+          existed: file.existed ?? true,
         })),
       },
       null,
@@ -550,8 +674,18 @@ function expectedGenerations(control, selection) {
   }
   for (const key of new Set([...control.starting.files.keys(), ...control.final.files.keys()])) {
     if (atomic.has(key)) continue;
-    if (key === normalized(control.root, control.paths.added) && control.verb === "off") {
-      // clearAddedState removes added.json immediately before its latest.json write.
+    const hermesPluginRemoval =
+      control.spec.id === "hermes" &&
+      control.verb === "off" &&
+      control.paths.managedFiles.some(
+        (file) => file.existed === false && key === normalized(control.root, file.path),
+      );
+    if (
+      (key === normalized(control.root, control.paths.added) && control.verb === "off") ||
+      hermesPluginRemoval
+    ) {
+      // Hermes unlinks its plugins, then clearAddedState removes added.json, before
+      // latest.json opens. Their starting bytes remain required until that write.
       const latestIndex = control.journal.findIndex(
         (entry) => basename(entry.key) === "latest.json",
       );
@@ -695,12 +829,12 @@ async function recordControl(root, spec, verb) {
       "Claude Code uninterrupted off restores exact pre-existing bytes",
     );
   }
-  if (spec.id === "pi" && verb === "off") {
+  if ((spec.id === "pi" || spec.id === "jouzu") && verb === "off") {
     for (const file of paths.managedFiles) {
       assertGeneration(
         final.files.get(normalized(root, file.path)),
         Buffer.from(file.preexisting),
-        `Pi uninterrupted off restores exact pre-existing ${file.name} bytes`,
+        `${spec.label} uninterrupted off restores exact pre-existing ${file.name} bytes`,
       );
     }
   }
@@ -711,6 +845,33 @@ async function recordControl(root, spec, verb) {
         Buffer.from(file.preexisting),
         `Oh My Pi uninterrupted off restores exact pre-existing ${file.name} bytes`,
       );
+    }
+  }
+  if (spec.id === "copilot" && verb === "off") {
+    for (const file of paths.managedFiles) {
+      assertGeneration(
+        final.files.get(normalized(root, file.path)),
+        Buffer.from(file.preexisting),
+        `GitHub Copilot uninterrupted off restores exact pre-existing ${file.name} bytes`,
+      );
+    }
+  }
+  if (spec.id === "hermes" && verb === "off") {
+    for (const file of paths.managedFiles) {
+      const actual = final.files.get(normalized(root, file.path));
+      if (file.existed === false) {
+        assertGeneration(
+          actual,
+          undefined,
+          `Hermes uninterrupted off removes generated ${file.name}`,
+        );
+      } else {
+        assertGeneration(
+          actual,
+          Buffer.from(file.preexisting),
+          `Hermes uninterrupted off restores exact pre-existing ${file.name} bytes`,
+        );
+      }
     }
   }
   return control;
@@ -819,6 +980,92 @@ async function enospcAttempt(control, selection) {
   await ordinary(paths, control.spec, control.verb);
 }
 
+async function readOnlyAttempt(control, selection) {
+  const paths = await resetFixture(control.root, control.spec, control.verb);
+  const starting = inspectTree(control.root);
+  const context = selectionContext(paths, control, selection);
+  for (const [key, bytes] of control.starting.files) {
+    assertGeneration(starting.files.get(key), bytes, `${context}: reset fixture ${key}`);
+  }
+
+  const destination = control.journal[selection.writeIndex].destination;
+  const directory = dirname(destination);
+  const realPermissions = process.platform !== "win32" && process.getuid?.() !== 0;
+  const originalMode = realPermissions ? statSync(directory).mode & 0o7777 : undefined;
+  const timeout = Symbol("timeout");
+  let timer;
+  try {
+    const running = launchInstrumented(paths, { ...selection, fixtureRoot: control.root });
+    let outcome;
+    try {
+      outcome = await Promise.race([
+        running.closed,
+        new Promise((resolve) => {
+          timer = setTimeout(() => resolve(timeout), KILL_TIMEOUT_MS);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+    if (outcome === timeout) {
+      await killTree(running);
+      assert.fail(`${context}: read-only attempt timed out`);
+    }
+    assert.equal(
+      outcome.code,
+      1,
+      `${context}: read-only CLI exit: ${running.stderr()}\n${running.stdout()}`,
+    );
+    assert.equal(outcome.signal, null, `${context}: read-only CLI exited without a signal`);
+
+    const failpoints = running.messages.filter((message) => message?.kind === "boundary");
+    assert.equal(failpoints.length, 1, `${context}: exactly one failpoint fired`);
+    const [selectedEvent] = failpoints;
+    assert.equal(selectedEvent.writeIndex, selection.writeIndex, `${context}: exact write fired`);
+    assert.equal(selectedEvent.boundary, "open", `${context}: exact boundary fired`);
+    assert.equal(selectedEvent.seed, selection.seed, `${context}: exact seed fired`);
+    assert.equal(selectedEvent.verb, selection.verb, `${context}: exact verb fired`);
+    assert.equal(
+      selectedEvent.readOnly,
+      realPermissions ? "permissions" : "injected",
+      `${context}: expected directory permissions or the injected EACCES fault`,
+    );
+    assert.equal(
+      typeof selectedEvent.tempPath,
+      "string",
+      `${context}: failpoint names the temp path`,
+    );
+    assert.equal(
+      dirname(selectedEvent.tempPath),
+      directory,
+      `${context}: failpoint selected the requested destination directory`,
+    );
+    const cachedModelWarning =
+      control.spec.id === "opencode" && control.verb === "on"
+        ? "OpenCode model map unreachable; using the last cached map.\n"
+        : "";
+    assert.equal(
+      running.stderr().trim(),
+      `${cachedModelWarning}Cannot write ${destination}: permission denied.`,
+      `${context}: concise read-only diagnostic names the destination without a stack`,
+    );
+    assert.doesNotMatch(running.stderr(), /Unexpected error:|^\s+at\s/m, context);
+  } finally {
+    if (originalMode !== undefined) chmodSync(directory, originalMode);
+  }
+
+  const report = await localStatus(paths, context);
+  const observed = inspectTree(control.root);
+  assertAgentAgrees(control, report, observed, selection);
+  assert.deepEqual(
+    assertFileGenerations(control, selection, observed),
+    [],
+    `${context}: read-only failure left staging or lock artifacts`,
+  );
+  // Fresh children inherit only the ordinary fixture environment, never the injected child's preload.
+  await ordinary(paths, control.spec, control.verb);
+}
+
 describe("seeded kills during agent on/off leave only complete file generations", () => {
   for (const spec of SPECS) {
     for (const verb of ["on", "off"]) {
@@ -887,7 +1134,7 @@ describe("every observed interruption has a complete-file and status oracle", ()
 test("ENOSPC during temporary-file writes preserves the old target and removes staging files", {
   timeout: 480_000,
 }, async () => {
-  for (const spec of [CODEX_SPEC, OPENCODE_SPEC, CLAUDE_SPEC, PI_SPEC]) {
+  for (const spec of [CODEX_SPEC, OPENCODE_SPEC, CLAUDE_SPEC, PI_SPEC, OMP_SPEC, COPILOT_SPEC]) {
     for (const verb of ["on", "off"]) {
       const control = await recordControl(caseRoot(`${spec.id}-enospc-${verb}`), spec, verb);
       for (const entry of control.journal) {
@@ -897,6 +1144,25 @@ test("ENOSPC during temporary-file writes preserves the old target and removes s
           writeIndex: entry.writeIndex,
           boundary: "write",
           mode: "enospc",
+        });
+      }
+    }
+  }
+});
+
+test("read-only agent and config directories fail without changing other files", {
+  timeout: 480_000,
+}, async () => {
+  for (const spec of [CODEX_SPEC, OPENCODE_SPEC]) {
+    for (const verb of ["on", "off"]) {
+      const control = await recordControl(caseRoot(`${spec.id}-read-only-${verb}`), spec, verb);
+      for (const entry of control.journal) {
+        await readOnlyAttempt(control, {
+          seed: 0,
+          verb,
+          writeIndex: entry.writeIndex,
+          boundary: "open",
+          mode: "read-only",
         });
       }
     }

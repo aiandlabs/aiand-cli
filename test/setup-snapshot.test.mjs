@@ -183,3 +183,26 @@ describe("snapshot hygiene when the Pi config dir moves", () => {
     assert.equal(readFileSync(join(dirA(), "settings.json"), "utf8"), original);
   });
 });
+
+describe("agentStatus notes and warnings", () => {
+  test("the probe's notes stay apart from slot warnings, even for an agent with slots", async () => {
+    const adapter = {
+      id: "stub",
+      label: "Stub",
+      detect: () => ({ installed: true, path: "/bin/stub" }),
+      probe: async () => ({ active: true, model: "m", warnings: ["probe note"] }),
+      modelSlots: async () => ({
+        slots: [{ key: "main", label: "main", model: "m" }],
+        warnings: ["slot warning"],
+      }),
+    };
+    const result = await setup.agentStatus(adapter);
+    assert.deepEqual(result.notes, ["probe note"]);
+    assert.deepEqual(result.warnings, ["slot warning"]);
+    const quiet = await setup.agentStatus({
+      ...adapter,
+      probe: async () => ({ active: true, model: "m" }),
+    });
+    assert.equal(quiet.notes, undefined);
+  });
+});

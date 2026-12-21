@@ -42,8 +42,8 @@ The installers keep both checks and let IT choose where the files come from.
   places (the Windows policy registry keys, the macOS managed preferences,
   a root-owned `/etc/aiand/policy.json`). A `--mirror` that differs from the
   policy is refused. `AIAND_INSTALL_RELEASES_URL` stays the tests'
-  loopback-only override, and `AIAND_INSTALL_POLICY_PATH` (the tests' policy
-  file, without the owner check) may only name a loopback mirror.
+  loopback-only release-location override; no environment variable can select
+  a policy file or replace these administrator-owned policy locations.
 - **Offline bundle.** `--from` names an archive or directory
   holding a release's `SHA256SUMS`, npm tarball, installer scripts and the
   platform's prebuilt when there is one. Nothing is downloaded. Every file

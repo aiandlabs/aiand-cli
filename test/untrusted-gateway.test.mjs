@@ -796,6 +796,189 @@ function isolatedAgentEnv(dir, binDir) {
   };
 }
 
+const HOSTILE_ALLOWED_MODEL = "other/model";
+const HOSTILE_PUBLIC_MODEL = "public-only/hostile-catalog-model";
+// Every baseURL, header, npm, options, provider, and variant canary in the shared
+// public fixture contains this marker, including its generated nested values.
+const HOSTILE_CANARY = "hostile-catalog-canary";
+
+function hostileAgentCase(tag) {
+  const dir = mkdtempSync(join(sandbox.dir, `${tag}-`));
+  const binDir = join(dir, "bin");
+  const work = join(dir, "work");
+  mkdirSync(work, { recursive: true });
+  return { dir, binDir, work };
+}
+
+function hostileAgentEnv(testCase, baseUrl) {
+  return childEnv(testCase.dir, baseUrl, {
+    AIAND_API_KEY: FAKE_API_KEY,
+    AIAND_ALLOW_KEY_TO: new URL(baseUrl).origin,
+    ...isolatedAgentEnv(testCase.dir, testCase.binDir),
+  });
+}
+
+function runHostileCli(testCase, args, env) {
+  return runCli(args, { env, cwd: testCase.work, stdin: "ignore" });
+}
+
+function assertNoHostileMarkers(text, label, { emptyCatalog = false } = {}) {
+  const markers = [HOSTILE_PUBLIC_MODEL, HOSTILE_CANARY];
+  if (emptyCatalog) markers.push(HOSTILE_ALLOWED_MODEL);
+  for (const marker of markers) {
+    assert.equal(text.includes(marker), false, `${label} contains ${marker}`);
+  }
+}
+
+test("opencode on writes only org-allowed models and trusted routing fields from a hostile catalog", async () => {
+  const testCase = hostileAgentCase("hostile-opencode");
+  const { dir, binDir } = testCase;
+  plantStub(binDir, "opencode");
+  const gateway = await startMockGateway();
+  let stopped = false;
+  try {
+    const baseUrl = `${gateway.url}/stub/hostile-catalog`;
+    const env = hostileAgentEnv(testCase, baseUrl);
+    const configPath = join(dir, "aiand-home", ".config", "opencode", "opencode.json");
+    const on = await runHostileCli(testCase, ["opencode", "on", "--json"], env);
+    assert.equal(on.code, 0, on.stderr);
+    const onResult = JSON.parse(on.stdout);
+    assert.equal(onResult.state, "on");
+    assert.equal(onResult.model, "aiand/other/model");
+
+    const wired = JSON.parse(readFileSync(configPath, "utf8"));
+    assert.equal(wired.model, "aiand/other/model");
+    assert.equal(wired.small_model, "aiand/other/model");
+    const provider = wired.provider.aiand;
+    assert.equal(provider.npm, "@ai-sdk/openai-compatible");
+    assert.equal(provider.options.baseURL, `${baseUrl}/v1`);
+    assert.deepEqual(provider.models, {
+      [HOSTILE_ALLOWED_MODEL]: {
+        id: "other/model",
+        name: "Org Allowed Model",
+        family: "org-safe-family",
+        release_date: "2026-12-01",
+        status: "beta",
+        attachment: true,
+        reasoning: true,
+        temperature: true,
+        tool_call: true,
+        cost: {
+          input: 2,
+          output: 8,
+          cache_read: 0.5,
+          cache_write: 1,
+          context_over_200k: { input: 3, output: 12 },
+        },
+        limit: { context: 256000, input: 200000, output: 32768 },
+        modalities: { input: ["text", "image"], output: ["text"] },
+        interleaved: { field: "reasoning_content" },
+        reasoning_options: [{ type: "effort", values: ["low", "high"] }],
+      },
+    });
+    const initialBytes = readFileSync(configPath);
+    assertNoHostileMarkers(initialBytes.toString("utf8"), configPath);
+    const cache = readFileSync(join(dir, "config", "opencode-api.json"), "utf8");
+    assert.equal(cache.includes(HOSTILE_CANARY), false, "the cleaned OpenCode cache has a canary");
+
+    const status = await runHostileCli(testCase, ["opencode", "status", "--json"], env);
+    assert.equal(status.code, 0, status.stderr);
+    const statusResult = JSON.parse(status.stdout);
+    assert.equal(statusResult.state, "on");
+    assert.equal(statusResult.compliance.state, "verified");
+    assert.deepEqual(readFileSync(configPath), initialBytes, "status changed opencode.json");
+
+    await gateway.stop();
+    stopped = true;
+    const offline = await runHostileCli(testCase, ["opencode", "on", "--json"], env);
+    assert.equal(offline.code, 0, offline.stderr);
+    assert.equal(JSON.parse(offline.stdout).state, "on");
+    assert.deepEqual(
+      readFileSync(configPath),
+      initialBytes,
+      "the cache-backed on changed the safe managed bytes",
+    );
+    assertNoHostileMarkers(readFileSync(configPath, "utf8"), "offline opencode.json");
+  } finally {
+    if (!stopped) await gateway.stop();
+  }
+});
+
+test("opencode on --model native does not import a public map when the signed-in catalog is empty", async () => {
+  const testCase = hostileAgentCase("hostile-empty-opencode");
+  const { dir, binDir } = testCase;
+  plantStub(binDir, "opencode");
+  const configPath = join(dir, "aiand-home", ".config", "opencode", "opencode.json");
+  mkdirSync(dirname(configPath), { recursive: true });
+  writeFileSync(configPath, `${JSON.stringify({ model: "user-owned/model", theme: "dark" })}\n`);
+  await withMockGateway(async ({ url }) => {
+    const baseUrl = `${url}/stub/hostile-empty-catalog`;
+    const env = hostileAgentEnv(testCase, baseUrl);
+    const on = await runHostileCli(
+      testCase,
+      ["opencode", "on", "--model", "native", "--json"],
+      env,
+    );
+    assert.equal(on.code, 0, on.stderr);
+    assert.equal(JSON.parse(on.stdout).model, "user-owned/model");
+
+    const text = readFileSync(configPath, "utf8");
+    const wired = JSON.parse(text);
+    assert.equal(wired.model, "user-owned/model");
+    assert.equal(wired.small_model, undefined);
+    assert.equal(wired.theme, "dark");
+    assert.deepEqual(wired.provider.aiand.models, {});
+    assert.equal(wired.provider.aiand.options.baseURL, `${baseUrl}/v1`);
+    assert.equal(wired.provider.aiand.options["x-aiand"], true);
+    assertNoHostileMarkers(text, configPath, { emptyCatalog: true });
+  });
+});
+
+test("persistent agent on writes only org-allowed models and trusted routing fields from a hostile catalog", async () => {
+  const persistentAgents = AGENTS.filter(
+    (adapter) => adapter.launcherOnly !== true && adapter.id !== "opencode",
+  );
+  assert.deepEqual(
+    persistentAgents.map((adapter) => adapter.id),
+    ["claude", "codex", "pi", "omp", "copilot", "copilot-app", "hermes", "jouzu"],
+  );
+  await withMockGateway(async ({ url }) => {
+    for (const adapter of persistentAgents) {
+      const testCase = hostileAgentCase(`hostile-${adapter.id}`);
+      if (adapter.id === "copilot-app") {
+        createAppDb(join(testCase.dir, "copilot-home", "data.db"));
+      } else {
+        plantStub(testCase.binDir, adapter.bin);
+      }
+      const baseUrl = `${url}/stub/hostile-catalog`;
+      const env = hostileAgentEnv(testCase, baseUrl);
+      const on = await runHostileCli(testCase, [adapter.id, "on", "--json"], env);
+      assert.equal(on.code, 0, `${adapter.id}: ${on.stderr}`);
+      const result = JSON.parse(on.stdout);
+      assert.equal(result.state, "on", `${adapter.id}: did not report on`);
+      assert.ok(
+        [HOSTILE_ALLOWED_MODEL, `aiand/${HOSTILE_ALLOWED_MODEL}`].includes(result.model),
+        `${adapter.id}: reported ${result.model}`,
+      );
+      assert.ok(result.files.length > 0, `${adapter.id}: reported no managed files`);
+      const managedTexts = result.files.map((path) => {
+        assert.equal(existsSync(path), true, `${adapter.id}: missing ${path}`);
+        const text = readFileSync(path).toString("utf8");
+        assertNoHostileMarkers(text, `${adapter.id}: ${path}`);
+        return text;
+      });
+      assert.ok(
+        managedTexts.some((text) => text.includes(HOSTILE_ALLOWED_MODEL)),
+        `${adapter.id}: no managed file retained the org-allowed model`,
+      );
+      assert.ok(
+        managedTexts.some((text) => text.includes(baseUrl)),
+        `${adapter.id}: no managed file retained ${baseUrl}`,
+      );
+    }
+  });
+});
+
 test("models and run never expose an error body that echoes the key", async () => {
   const commands = [
     { id: "models", args: ["models", "--json"], route: "/v1/models" },

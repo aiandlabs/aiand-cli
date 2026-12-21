@@ -1,5 +1,5 @@
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
-import { dirname, join, sep, win32 } from "node:path";
+import { dirname, join, win32 } from "node:path";
 import { isSea } from "node:sea";
 
 /** The file the MSI, MSIX and macOS packages put beside the executable. */
@@ -25,12 +25,9 @@ function normalizeWindowsDir(path: string): string {
 }
 
 const DRIVE_PROGRAM_FILES_ROOT = /^[a-z]:\/program files(?: \(x86\))?$/;
-const POSIX_TEST_PROGRAM_FILES_ROOT = /^\/.+\/program files(?: \(x86\))?$/;
 
 function isValidProgramFilesRoot(root: string): boolean {
-  return (
-    DRIVE_PROGRAM_FILES_ROOT.test(root) || (sep === "/" && POSIX_TEST_PROGRAM_FILES_ROOT.test(root))
-  );
+  return DRIVE_PROGRAM_FILES_ROOT.test(root);
 }
 
 function isTrustedWindowsPackageDir(
