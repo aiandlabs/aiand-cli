@@ -1000,4 +1000,52 @@ describe("claude --settings overlay on resume", () => {
     assert.equal(existsSync(dirname(file)), false);
     await first.cleanup();
   });
+
+  // #280
+  test("AIAND_CONFIG_DIR inside a git work tree refuses writing overlay-key and falls back to a private overlay", async () => {
+    const repo = mkdtempSync(join(process.env.AIAND_HOME, "cfg-git-repo-"));
+    const init = spawnSync("git", ["init", "-q", repo], { encoding: "utf8" });
+    assert.equal(init.status, 0, init.stderr);
+    const gitCfg = join(repo, "aiand-cfg");
+    try {
+      await withEnv({ AIAND_CONFIG_DIR: gitCfg }, async () => {
+        const session = await launch();
+        try {
+          assert.match(basename(dirname(session.args[1])), /^aiand-claude-[A-Za-z0-9]{6}$/);
+          assert.equal(existsSync(gitCfg), false, "git work tree config dir was not created");
+        } finally {
+          await session.cleanup();
+        }
+      });
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  // #280
+  test("symlinked overlay-key is never overwritten and falls back to a private overlay", {
+    skip: !POSIX,
+  }, async () => {
+    const cfg = mkdtempSync(join(process.env.AIAND_HOME, "cfg-bad-key-"));
+    const locks = join(cfg, "locks");
+    const outside = mkdtempSync(join(process.env.AIAND_HOME, "outside-key-"));
+    mkdirSync(locks, { mode: 0o700 });
+    const target = join(outside, "real-key");
+    writeFileSync(target, Buffer.alloc(32, 9), { mode: 0o600 });
+    symlinkSync(target, join(locks, "overlay-key"));
+    try {
+      await withEnv({ AIAND_CONFIG_DIR: cfg }, async () => {
+        const session = await launch();
+        try {
+          assert.match(basename(dirname(session.args[1])), /^aiand-claude-[A-Za-z0-9]{6}$/);
+          assert.equal(lstatSync(join(locks, "overlay-key")).isSymbolicLink(), true);
+        } finally {
+          await session.cleanup();
+        }
+      });
+    } finally {
+      rmSync(cfg, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
 });

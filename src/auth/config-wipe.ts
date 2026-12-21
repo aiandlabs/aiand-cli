@@ -32,6 +32,7 @@ import {
 const LOCK_FILE = /^refresh-.+$/;
 /** withFileLock's files in `locks/` for shared Claude settings overlays and `overlay-key`. */
 const OVERLAY_LOCK_FILE = /^overlay-(?:claude-[0-9a-f]{32}|key\.lock)(\.steal)?$/;
+const OVERLAY_KEY_TEMP_FILE = /^overlay-key\.\d+\.[0-9a-f]{12}\.tmp$/;
 const AGENT_LOCK_FILE = /^agent-([a-z0-9][a-z0-9-]*)(\.steal)?$/;
 /** The timestamped capture dirs captureFiles makes inside a snapshot dir. */
 const SNAPSHOT_STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.\d{3}Z$/;
@@ -184,6 +185,15 @@ async function wipeLocks(
         await unlink(path).catch((error: NodeJS.ErrnoException) => {
           if (error.code !== "ENOENT") throw error;
         });
+      }
+    } else if (OVERLAY_KEY_TEMP_FILE.test(name)) {
+      const info = await lstat(path).catch(() => null);
+      if (info?.isFile()) {
+        await unlink(path).catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== "ENOENT") throw error;
+        });
+      } else if (info !== null) {
+        left.push(`locks/${name}`);
       }
     } else {
       left.push(`locks/${name}`);

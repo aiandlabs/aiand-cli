@@ -1,7 +1,9 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { constants } from "node:fs";
 import {
   lstat,
   mkdir,
+  open,
   readdir,
   readFile,
   realpath,
@@ -54,6 +56,7 @@ export {
 
 const OVERLAY_PREFIX = "aiand-";
 const MARKER_FILE = ".aiand-overlay";
+const MAX_MARKER_BYTES = 64 * 1024;
 /** A session older than this is gone even if its pid was reused since. */
 const ABANDONED_MS = 7 * DAY_MS;
 /** The launcher's own sweep leaves anything younger alone. */
@@ -107,8 +110,34 @@ async function readMarker(dir: string): Promise<OverlayMarker | null> {
     if (!dirStat.isDirectory() || (uid !== undefined && dirStat.uid !== uid)) return null;
     const markerPath = join(dir, MARKER_FILE);
     const markerStat = await lstat(markerPath);
-    if (!markerStat.isFile() || (uid !== undefined && markerStat.uid !== uid)) return null;
-    const parsed = JSON.parse(await readFile(markerPath, "utf8")) as Partial<OverlayMarker>;
+    if (
+      !markerStat.isFile() ||
+      markerStat.size > MAX_MARKER_BYTES ||
+      (uid !== undefined && markerStat.uid !== uid)
+    ) {
+      return null;
+    }
+    const handle = await open(
+      markerPath,
+      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+    );
+    let raw: string;
+    try {
+      const finfo = await handle.stat();
+      if (
+        !finfo.isFile() ||
+        finfo.dev !== markerStat.dev ||
+        finfo.ino !== markerStat.ino ||
+        finfo.size > MAX_MARKER_BYTES ||
+        (uid !== undefined && finfo.uid !== uid)
+      ) {
+        return null;
+      }
+      raw = await handle.readFile("utf8");
+    } finally {
+      await handle.close().catch(() => {});
+    }
+    const parsed = JSON.parse(raw) as Partial<OverlayMarker>;
     if (typeof parsed.pid !== "number" || typeof parsed.createdAt !== "number") return null;
     const marker: OverlayMarker = { pid: parsed.pid, createdAt: parsed.createdAt };
     if (parsed.holders !== undefined) {

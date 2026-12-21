@@ -1167,8 +1167,16 @@ ${emit("433a5c55736572735c9363928691be98595c6169616e642d94e996a72d834c815b20484f
           const keyFile = join(locksDir, "overlay-key");
           assert.equal(keyCalls[0]?.argv[0], locksDir);
           assert.equal(keyCalls[0]?.size, "dir");
-          assert.equal(keyCalls[1]?.argv[0], keyFile);
-          assert.equal(keyCalls[1]?.size, 0, "overlay-key restricted before bytes are written");
+          assert.ok(
+            keyCalls[1]?.argv[0].startsWith(`${keyFile}.`),
+            `expected temp key file under ${keyFile}, got ${keyCalls[1]?.argv[0]}`,
+          );
+          assert.equal(
+            keyCalls[1]?.size,
+            0,
+            "overlay-key temp file restricted before bytes are written",
+          );
+          assert.equal(existsSync(keyFile), true, "overlay-key atomically renamed into place");
 
           // Launch 1 creates shared dir, launch 2 recreates it after cleanup — icacls MUST re-run.
           const first = await settingsOverlay(makeText);

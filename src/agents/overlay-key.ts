@@ -1,6 +1,6 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { constants } from "node:fs";
-import { chmod, lstat, mkdir, open, rm, stat } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 
 import { mayMarkConfigDir } from "../config-files.js";
@@ -12,6 +12,7 @@ import {
   restrictToOwner,
   syncConfigMarker,
 } from "../fsutil.js";
+import { refuseGitWorkTree } from "../secrets-git.js";
 
 /**
  * Per-config-dir overlay HMAC key and private `locks/` directory management.
@@ -38,7 +39,9 @@ export async function writePrivateFileExclusive(
   path: string,
   data: string | Buffer,
 ): Promise<void> {
-  const handle = await open(path, "wx", PRIVATE_FILE_MODE);
+  const flags =
+    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
+  const handle = await open(path, flags, PRIVATE_FILE_MODE);
   let closed = false;
   try {
     if (!(await restrictToOwner(path, { dir: false }))) {
@@ -68,6 +71,16 @@ export type InspectedLocksDir =
  */
 export async function inspectPrivateLocksDir(cfg = configDir()): Promise<InspectedLocksDir> {
   const uid = process.getuid?.();
+  const cfgLink = await lstat(cfg).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (cfgLink !== null && uid !== undefined && cfgLink.uid !== uid) {
+    return {
+      state: "invalid",
+      reason: `Config directory entry is not owned by this user: ${cfg}`,
+    };
+  }
   let cfgInfo: Awaited<ReturnType<typeof stat>>;
   try {
     cfgInfo = await stat(cfg);
@@ -105,6 +118,13 @@ export async function inspectPrivateLocksDir(cfg = configDir()): Promise<Inspect
 export async function ensurePrivateLocksDir(cfg = configDir()): Promise<string> {
   const uid = process.getuid?.();
   const isDefaultCfg = cfg === configDir();
+  const cfgLink = await lstat(cfg).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (cfgLink !== null && uid !== undefined && cfgLink.uid !== uid) {
+    throw new Error(`Config directory entry is not owned by this user: ${cfg}`);
+  }
   const existingCfg = await stat(cfg).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return null;
     throw error;
@@ -195,25 +215,38 @@ export async function readSweepKeyState(
   return { state: "ok", key: raw };
 }
 
-async function readSweepKey(locksDir = join(configDir(), "locks")): Promise<Buffer | null> {
-  const result = await readSweepKeyState(locksDir);
-  return result.state === "ok" ? result.key : null;
-}
-
 export async function ensureOverlayKey(): Promise<Buffer> {
-  const locksDir = await ensurePrivateLocksDir();
-  const existing = await readSweepKey(locksDir);
-  if (existing) return existing;
-  // Serialize first-time creation so concurrent cold starts never observe a
-  // 0-byte key while the creator restricts its ACL before writing bytes.
+  const cfg = configDir();
+  await refuseGitWorkTree(sweepKeyPath(join(cfg, "locks")));
+  const locksDir = await ensurePrivateLocksDir(cfg);
+  const existing = await readSweepKeyState(locksDir);
+  if (existing.state === "ok") return existing.key;
+  if (existing.state === "invalid") {
+    throw new Error(`Overlay key in ${locksDir} is invalid`);
+  }
+  // Serialize first-time creation and publish via temp + rename so concurrent
+  // cold starts and sweeps never observe a 0-byte key while ACLs are applied.
   return withFileLock(
     join(locksDir, `${OVERLAY_SWEEP_KEY_FILE}.lock`),
     async () => {
-      const raced = await readSweepKey(locksDir);
-      if (raced) return raced;
+      const raced = await readSweepKeyState(locksDir);
+      if (raced.state === "ok") return raced.key;
+      if (raced.state === "invalid") {
+        throw new Error(`Overlay key in ${locksDir} is invalid`);
+      }
       const path = sweepKeyPath(locksDir);
       const fresh = randomBytes(OVERLAY_SWEEP_KEY_BYTES);
-      await writePrivateFileExclusive(path, fresh);
+      const tmp = join(
+        locksDir,
+        `${OVERLAY_SWEEP_KEY_FILE}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`,
+      );
+      await writePrivateFileExclusive(tmp, fresh);
+      try {
+        await rename(tmp, path);
+      } catch (error) {
+        await rm(tmp, { force: true }).catch(() => {});
+        throw error;
+      }
       return fresh;
     },
     { acquireTimeoutMs: OVERLAY_KEY_LOCK_TIMEOUT_MS },
