@@ -1,6 +1,7 @@
 import { STATUS_CODES } from "node:http";
 import { safeLine, sanitizeForTerminal, TerminalSanitizer } from "../cli/output.js";
 import { redactSecrets } from "../cli/redact.js";
+import { JsonTerminalSanitizer, safeJsonStringify, sanitizeEventValue } from "./event-sanitize.js";
 
 /** Native clients use the delay in seconds. Do not echo arbitrary header text. */
 export function retryAfterSeconds(value: string | null): string | null {
@@ -133,35 +134,14 @@ type ResponseEvent = EventError & {
 
 const MAX_ITEM_CHANNELS = 64;
 
-function escapeLineSeparators(text: string): string {
-  // TerminalSanitizer maps U+2028/U+2029 to a literal LF, which is illegal
-  // inside a JSON string. Escape them as JSON sequences first so valid
-  // tool-call arguments keep parsing while raw ESC/ANSI/C0/C1/bidi go.
-  return text.replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
-}
-
-function sanitizeJsonString(text: string): string {
-  const sanitizer = new TerminalSanitizer();
-  const safe = escapeLineSeparators(text);
-  return sanitizer.push(safe) + sanitizer.flush();
-}
-
 // Keep terminal sanitizer state per channel so escape sequences split across
 // SSE chunks are stripped whole without corrupting sibling items.
 class DisplayChannel {
-  private readonly sanitizer = new TerminalSanitizer();
-  private readonly jsonSafe: boolean;
+  private readonly sanitizer: TerminalSanitizer | JsonTerminalSanitizer;
   private source: ResponseEvent = {};
 
   constructor(jsonSafe = false) {
-    this.jsonSafe = jsonSafe;
-  }
-
-  render(event: ResponseEvent, line: string): string {
-    if (typeof event.delta !== "string") return line;
-    this.record(event);
-    const delta = this.pushDelta(event.delta);
-    return delta === event.delta ? line : `data: ${JSON.stringify({ ...event, delta })}`;
+    this.sanitizer = jsonSafe ? new JsonTerminalSanitizer() : new TerminalSanitizer();
   }
 
   record(event: ResponseEvent): void {
@@ -170,7 +150,7 @@ class DisplayChannel {
   }
 
   pushDelta(delta: string): string {
-    return this.sanitizer.push(this.jsonSafe ? escapeLineSeparators(delta) : delta);
+    return this.sanitizer.push(delta);
   }
 
   matches(itemId?: string, outputIndex?: number): boolean {
@@ -188,39 +168,8 @@ class DisplayChannel {
   }
 }
 
-function sanitizeValue(value: unknown, jsonFields = false): { value: unknown; changed: boolean } {
-  if (typeof value === "string") {
-    const next = jsonFields ? sanitizeJsonString(value) : sanitizeForTerminal(value);
-    return { value: next, changed: next !== value };
-  }
-  if (Array.isArray(value)) {
-    let changed = false;
-    const out = value.map((entry) => {
-      const result = sanitizeValue(entry);
-      if (result.changed) changed = true;
-      return result.value;
-    });
-    return { value: changed ? out : value, changed };
-  }
-  if (typeof value === "object" && value !== null) {
-    const record = value as Record<string, unknown>;
-    const isFunctionCall = record.type === "function_call";
-    let changed = false;
-    const out: Record<string, unknown> = Object.create(null);
-    for (const key of Object.keys(record)) {
-      const safeKey = sanitizeForTerminal(key);
-      const isArgs = key === "arguments" && (isFunctionCall || jsonFields);
-      const entry = sanitizeValue(record[key], isArgs);
-      if (safeKey !== key || entry.changed) changed = true;
-      out[safeKey] = entry.value;
-    }
-    return { value: changed ? out : value, changed };
-  }
-  return { value, changed: false };
-}
-
 function sanitizeEvent(event: ResponseEvent, line: string, channel?: DisplayChannel): string {
-  const isArgsDone = event.type === "response.function_call_arguments.done";
+  const isArgsDone = typeof event.type === "string" && event.type.endsWith("_arguments.done");
   const record = event as Record<string, unknown>;
   let changed = false;
   const out: Record<string, unknown> = Object.create(null);
@@ -232,24 +181,26 @@ function sanitizeEvent(event: ResponseEvent, line: string, channel?: DisplayChan
       if (value !== record.delta) changed = true;
     } else {
       const isArgs = key === "arguments" && isArgsDone;
-      const entry = sanitizeValue(record[key], isArgs);
+      const entry = sanitizeEventValue(record[key], isArgs);
       if (entry.changed) changed = true;
       value = entry.value;
     }
     if (safeKey !== key) changed = true;
-    out[safeKey] = value;
+    if (safeKey === key || !Object.hasOwn(record, safeKey)) {
+      out[safeKey] = value;
+    }
   }
   if (channel) channel.record(out as ResponseEvent);
-  return changed ? `data: ${JSON.stringify(out)}` : line;
+  return changed ? `data: ${safeJsonStringify(out)}` : line;
 }
 
 function itemChannelKey(event: ResponseEvent): string {
   return JSON.stringify([
-    event.type ?? "",
-    event.item_id ?? "",
-    event.output_index ?? "",
-    event.content_index ?? "",
-    event.summary_index ?? "",
+    typeof event.type === "string" ? sanitizeForTerminal(event.type) : "",
+    typeof event.item_id === "string" ? sanitizeForTerminal(event.item_id) : "",
+    typeof event.output_index === "number" ? event.output_index : "",
+    typeof event.content_index === "number" ? event.content_index : "",
+    typeof event.summary_index === "number" ? event.summary_index : "",
   ]);
 }
 
@@ -293,11 +244,11 @@ function agentLine(
     typeof event.type === "string" &&
     /^response\.(?:output_text|refusal)\.delta$/.test(event.type)
   ) {
-    return text.render(event, line);
+    return sanitizeEvent(event, line, typeof event.delta === "string" ? text : undefined);
   }
   switch (event.type) {
     case "response.reasoning_summary_text.delta":
-      return reasoning.render(event, line);
+      return sanitizeEvent(event, line, typeof event.delta === "string" ? reasoning : undefined);
     case "response.completed":
       return flushAll() + sanitizeEvent(event, line);
     case "response.incomplete":
@@ -321,7 +272,7 @@ function agentLine(
               items.delete(oldest);
             }
           }
-          channel = new DisplayChannel(event.type === "response.function_call_arguments.delta");
+          channel = new DisplayChannel(event.type.endsWith("_arguments.delta"));
           items.set(key, channel);
         }
         return prefix + sanitizeEvent(event, line, channel);
@@ -329,7 +280,7 @@ function agentLine(
       let prefix = "";
       if (
         event.type === "response.output_item.done" ||
-        event.type === "response.function_call_arguments.done"
+        (typeof event.type === "string" && event.type.endsWith("_arguments.done"))
       ) {
         const item =
           typeof event.item === "object" && event.item !== null
@@ -362,7 +313,7 @@ function failureLine(event: ResponseEvent, keys: readonly string[]): string {
   const code = event.response?.error?.code ?? event.error?.code ?? event.code;
   const message = event.response?.error?.message ?? event.error?.message ?? event.message;
   // Without a message field, Sakana searches the whole event for overflow.
-  const detail = typeof message === "string" ? message : JSON.stringify(event);
+  const detail = typeof message === "string" ? message : safeJsonStringify(event);
   const error =
     code === FULL_CONTEXT.code || CONTEXT_OVERFLOW.test(detail)
       ? FULL_CONTEXT

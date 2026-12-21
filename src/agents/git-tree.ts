@@ -49,12 +49,7 @@ async function resolveWorktree(
   const declared = coreWorktree(config);
   let tree: string;
   if (declared !== undefined) {
-    tree =
-      declared === "~"
-        ? home
-        : declared.startsWith("~/")
-          ? join(home, declared.slice(2))
-          : declared;
+    tree = declared.startsWith("~/") ? join(home, declared.slice(2)) : declared;
     tree = resolve(gitDir, tree);
   } else if (existsSync(join(gitDir, "index"))) {
     tree = home;

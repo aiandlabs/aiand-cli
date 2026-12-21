@@ -500,6 +500,181 @@ test("Sakana sanitizes nested strings and split escape sequences in non-text str
   }
 });
 
+test("Sakana preserves valid JSON delimiters when sanitizing C1/ESC in tool arguments", async () => {
+  const c1Only = JSON.stringify({ x: "\u009b" });
+  const c1Sibling = JSON.stringify({ x: "\u009b", y: "keep" });
+  const c1EscapedQuote = JSON.stringify({ x: 'a\u009b"b', z: "ok" });
+  const c1EscapedSlash = JSON.stringify({ x: "a\u009b\\b" });
+  const unterminatedOsc = '{"x":"hello\x1b]0;title","y":"stay"}';
+  const rawCrInString = '{"x":"a\rb"}';
+  const events = [
+    {
+      type: "response.function_call_arguments.delta",
+      item_id: "c1",
+      output_index: 0,
+      delta: '{"x":"\u009b',
+    },
+    {
+      type: "response.function_call_arguments.delta",
+      item_id: "c1",
+      output_index: 0,
+      delta: '","y":"ok"}',
+    },
+    {
+      type: "response.function_call_arguments.delta",
+      item_id: "c2",
+      output_index: 1,
+      delta: '{"q":"a\\',
+    },
+    {
+      type: "response.function_call_arguments.delta",
+      item_id: "c2",
+      output_index: 1,
+      delta: '"b"}',
+    },
+    {
+      type: "response.function_call_arguments.done",
+      item_id: "c1",
+      output_index: 0,
+      arguments: c1Only,
+    },
+    {
+      type: "response.mcp_call_arguments.done",
+      item_id: "m1",
+      output_index: 2,
+      arguments: c1Sibling,
+    },
+    {
+      type: "response.output_item.done",
+      output_index: 3,
+      item: { type: "function_call", id: "c3", arguments: c1EscapedQuote },
+    },
+    {
+      type: "response.output_item.done",
+      output_index: 4,
+      item: { type: "mcp_call", id: "m2", arguments: c1EscapedSlash },
+    },
+    {
+      type: "response.completed",
+      response: {
+        output: [
+          { type: "function_call", id: "c4", arguments: unterminatedOsc },
+          { type: "function_call", id: "c5", arguments: rawCrInString },
+        ],
+      },
+    },
+  ];
+  const stream = agentStream(
+    new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("")).body,
+  );
+  const raw = await new Response(stream).text();
+  const parsed = raw
+    .trim()
+    .split("\n\n")
+    .map((frame) => JSON.parse(frame.slice(6)));
+  assert.deepEqual(JSON.parse(parsed[0].delta + parsed[1].delta), { x: "", y: "ok" });
+  assert.deepEqual(JSON.parse(parsed[2].delta + parsed[3].delta), { q: 'a"b' });
+  assert.deepEqual(JSON.parse(parsed[4].arguments), { x: "" });
+  assert.deepEqual(JSON.parse(parsed[5].arguments), { x: "", y: "keep" });
+  assert.deepEqual(JSON.parse(parsed[6].item.arguments), { x: "a", z: "ok" });
+  assert.deepEqual(JSON.parse(parsed[7].item.arguments), { x: "ab" });
+  assert.deepEqual(JSON.parse(parsed[8].response.output[0].arguments), { x: "hello", y: "stay" });
+  assert.deepEqual(JSON.parse(parsed[8].response.output[1].arguments), { x: "a\nb" });
+});
+
+test("Sakana handles deeply nested JSON events without overflowing the call stack", async () => {
+  const depth = 3000;
+  const extremeDepth = 10000;
+  const deepClean = `data: {"type":"response.completed","a":${"[".repeat(depth)}1${"]".repeat(depth)}}\n\n`;
+  const deepDirty = `data: {"type":"response.completed","a":${"[".repeat(depth)}"hi\\u001b[31m!"${"]".repeat(depth)}}\n\n`;
+  const deepObj = `data: {"type":"response.completed","o":${'{"x":'.repeat(depth)}"ok\\u001b[0m"${"}".repeat(depth)}}\n\n`;
+  const extremeDirty = `data: {"type":"response.completed","a":${"[".repeat(extremeDepth)}"hi\\u001b[31m!"${"]".repeat(extremeDepth)}}\n\n`;
+  const extremeObj = `data: {"type":"response.completed","o":${'{"x":'.repeat(extremeDepth)}"ok\\u001b[0m"${"}".repeat(extremeDepth)}}\n\n`;
+  const stream = agentStream(
+    new Response(deepClean + deepDirty + deepObj + extremeDirty + extremeObj).body,
+  );
+  const raw = await new Response(stream).text();
+  const frames = raw.trim().split("\n\n");
+  assert.equal(frames.length, 5);
+  assert.equal(frames[0], deepClean.trim());
+  assert.ok(frames[1].includes('"hi!"'));
+  assert.ok(!frames[1].includes("\x1b"));
+  assert.ok(frames[2].includes('"ok"'));
+  assert.ok(!frames[2].includes("\x1b"));
+  assert.ok(frames[3].includes('"hi!"'));
+  assert.ok(!frames[3].includes("\x1b"));
+  assert.ok(frames[4].includes('"ok"'));
+  assert.ok(!frames[4].includes("\x1b"));
+});
+
+test("Sakana handles unicode escapes, OSC separators, and outside-string C1 in tool JSON", async () => {
+  const events = [
+    {
+      type: "response.function_call_arguments.done",
+      item_id: "u1",
+      output_index: 0,
+      arguments: '{"x":"a\u009b\\u0041ok","y":"b\u009b\\u12z","z":"c\x1b]0;hi\u2028bye\x07end"}',
+    },
+    {
+      type: "response.function_call_arguments.done",
+      item_id: "u2",
+      output_index: 1,
+      arguments: '\u009b{"x":"ok"\u009b}',
+    },
+    {
+      type: "response.function_call_arguments.delta",
+      item_id: "u3",
+      output_index: 2,
+      delta: '{"x":"a\r',
+    },
+    {
+      type: "response.output_item.done",
+      output_index: 2,
+      item: { type: "function_call", id: "u3", arguments: '{"x":"a\\n"}' },
+    },
+  ];
+  const stream = agentStream(
+    new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("")).body,
+  );
+  const raw = await new Response(stream).text();
+  const parsed = raw
+    .trim()
+    .split("\n\n")
+    .map((frame) => JSON.parse(frame.slice(6)));
+  assert.deepEqual(JSON.parse(parsed[0].arguments), { x: "aok", y: "b12z", z: "cend" });
+  assert.deepEqual(JSON.parse(parsed[1].arguments), { x: "ok" });
+  assert.equal(parsed[2].delta, '{"x":"a');
+  assert.equal(parsed[3].delta, "\\n");
+  assert.deepEqual(JSON.parse(parsed[4].item.arguments), { x: "a\n" });
+});
+
+test("Sakana sanitizes metadata on display deltas and stops dirty keys clobbering clean keys", async () => {
+  const events = [
+    {
+      type: "response.output_text.delta",
+      item_id: "msg\x1b[31m_1",
+      delta: "hi",
+      "type\x1b[31m": "fake",
+    },
+    {
+      type: "response.completed",
+      response: { id: "resp_1", "id\x1b[32m": "spoofed", "extra\x1b[33m": "val\x1b[0m" },
+    },
+  ];
+  const stream = agentStream(
+    new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("")).body,
+  );
+  const raw = await new Response(stream).text();
+  const parsed = raw
+    .trim()
+    .split("\n\n")
+    .map((frame) => JSON.parse(frame.slice(6)));
+  assert.equal(parsed[0].type, "response.output_text.delta");
+  assert.equal(parsed[0].item_id, "msg_1");
+  assert.equal(parsed[1].response.id, "resp_1");
+  assert.equal(parsed[1].response.extra, "val");
+});
+
 test("Sakana finishes pending display text before a terminal event", async (t) => {
   const endings = ['{"type":"response.completed"}', "[DONE]"];
   const gateway = await session(t, (_req, res) => {

@@ -115,29 +115,44 @@ function sessionMode(args: string[]): "interactive" | "headless" {
 
 // Critical OS and runtime environment variables that a crafted providers.json
 // must never strip from the Sakana process environment.
-const PROTECTED_ENV = new Set([
+const PROTECTED_ENV_COMMON = [
   "PATH",
   "HOME",
-  "USERPROFILE",
-  "SYSTEMROOT",
   "TMPDIR",
   "TMP",
   "TEMP",
   "SHELL",
   "USER",
   "LOGNAME",
-  "COMSPEC",
-  "PATHEXT",
-  "WINDIR",
-  "APPDATA",
-  "LOCALAPPDATA",
   "XDG_CONFIG_HOME",
   "XDG_DATA_HOME",
   "XDG_CACHE_HOME",
   "XDG_STATE_HOME",
   "LANG",
   "LC_ALL",
+];
+
+const PROTECTED_ENV_POSIX = new Set(PROTECTED_ENV_COMMON);
+
+const PROTECTED_ENV_WIN32 = new Set([
+  ...PROTECTED_ENV_COMMON,
+  "USERPROFILE",
+  "SYSTEMROOT",
+  "COMSPEC",
+  "PATHEXT",
+  "WINDIR",
+  "APPDATA",
+  "LOCALAPPDATA",
 ]);
+
+export function isProtectedEnv(
+  name: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  return platform === "win32"
+    ? PROTECTED_ENV_WIN32.has(name.toUpperCase())
+    : PROTECTED_ENV_POSIX.has(name);
+}
 
 // Sakana normally hides the API-key variables of *all* configured providers
 // from tools. Preserve that protection when replacing the provider file.
@@ -148,7 +163,7 @@ async function providerKeys(home: string): Promise<string[]> {
   if (!Array.isArray(providers)) return [];
   return providers.flatMap((entry) => {
     const name = asObject(asObject(entry)?.env_keys)?.api_key;
-    return typeof name === "string" && !PROTECTED_ENV.has(name.toUpperCase()) ? [name] : [];
+    return typeof name === "string" && !isProtectedEnv(name) ? [name] : [];
   });
 }
 

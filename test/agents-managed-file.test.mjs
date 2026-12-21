@@ -386,6 +386,20 @@ describe("a bare dotfiles repository in HOME (git --git-dir=~/.dotfiles --work-t
       assert.equal(await gitWorkTreeFor(file), null);
     });
   });
+
+  test("core.worktree = ~ is resolved relative to gitDir, not expanded to HOME", async () => {
+    // Git does not tilde-expand core.worktree: a literal `~` names `<gitDir>/~`.
+    const { home, gitDir, file } = bareHome("bare-literal-tilde", {
+      config: "[core]\n\tbare = false\n\tworktree = ~\n",
+      index: true,
+    });
+    const tildeDir = join(gitDir, "~");
+    mkdirSync(tildeDir, { recursive: true });
+    await withHome(home, async () => {
+      assert.equal(await gitWorkTreeFor(file), null);
+      assert.equal((await gitWorkTreeFor(join(tildeDir, "tracked.json")))?.repo, gitDir);
+    });
+  });
 });
 
 describe("a dotfiles manager's repository (yadm, vcsh)", () => {

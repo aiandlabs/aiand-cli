@@ -162,7 +162,7 @@ export async function withLaunchPath(args: string[], launch: () => Promise<void>
     // A project can provide tools anywhere in its work tree.
     const checkout = checkoutRoot(dir);
     if (checkout) roots.add(checkout);
-    if (home && homeDotfiles && pathIsInside(home, dir)) roots.add(home);
+    else if (home && homeDotfiles && pathIsInside(home, dir)) roots.add(home);
   }
   function allowedLocation(path: string, checkoutDir = path): boolean {
     if (isPackageBin(path) || isPackageBin(checkoutDir)) return false;
