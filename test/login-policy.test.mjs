@@ -2121,7 +2121,10 @@ describe("managed already-routed agent allowlists", { concurrency: 1 }, () => {
         const opened = await runCli(["opencode", "--", "--model", model], { env: cli.env });
 
         assert.equal(opened.code, 0, `${kind}: ${opened.stderr}`);
-        assert.deepEqual(capturedAgentArgs(cli), ["--model", model], kind);
+        const expectedArgs = model.startsWith("aiand/")
+          ? ["--standalone", "--model", model]
+          : ["--model", model];
+        assert.deepEqual(capturedAgentArgs(cli), expectedArgs, kind);
         assert.deepEqual(readFileSync(configPath), before.config, kind);
         assert.deepEqual(directorySnapshot(cli.cfg), before.cfg, kind);
       });

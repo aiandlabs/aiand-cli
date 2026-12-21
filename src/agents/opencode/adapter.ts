@@ -6,7 +6,6 @@ import { CliError } from "../../cli/errors.js";
 import { trimSlash, writeFileAtomic } from "../../config.js";
 import { DEFAULT_FILE_MODE, existingFileMode, PRIVATE_FILE_MODE } from "../../fsutil.js";
 import { resolveDefault } from "../catalog.js";
-import { detectBinary } from "../detect.js";
 import { takeFlagValues } from "../launch.js";
 import {
   asObject,
@@ -18,10 +17,9 @@ import {
   writeKeyFile,
 } from "../managed-file.js";
 import { makeOverlayDir } from "../overlays.js";
-import { clearAddedState, fileCreatedByUs, getAddedState, recordAddedState } from "../snapshot.js";
+import { clearAddedState, fileCreatedByUs, recordAddedState } from "../snapshot.js";
 import type {
   AgentAdapter,
-  DetectResult,
   DisableResult,
   EnableInput,
   EnableResult,
@@ -29,6 +27,7 @@ import type {
   ProbeResult,
   SessionLaunchInput,
 } from "../types.js";
+import { stripLegacyConfig } from "./config-path.js";
 import { getApiModels, modelsFromCatalog, type OpencodeModelEntry } from "./models.js";
 import {
   aiandProviderField,
@@ -41,16 +40,23 @@ import {
   OPENCODE_MARKER_KEY,
   OPENCODE_MARKER_PATH,
   OPENCODE_PROVIDER_ID,
-  type OpencodeRecord,
   opencodeConfigPath,
   providerOptions,
   readOpencodeConfig,
+  recordFor,
   withoutApiKey,
 } from "./ownership.js";
 import { inspectOpencodePicker, opencodeModelSlots, refreshModels } from "./refresh.js";
+import {
+  inlineConfig,
+  opencodeNoModelsFetchEnv,
+  opencodeSurfaces,
+  standaloneArgs,
+  usesSharedService,
+  withoutServer,
+} from "./surfaces.js";
 
 const OPENCODE_BASE_URL = "https://api.aiand.com/v1"; // Where OpenCode dials every ai& model.
-
 const OPENCODE_BIN = "opencode";
 const OPENCODE_ZEN_PROVIDER_ID = "opencode"; // Built-in Zen provider, hidden in the launcher.
 
@@ -209,7 +215,7 @@ async function probeDetail(): Promise<ProbeDetail> {
   }
   const active = configIsOurs(parsed);
   const current = String(providerOptions(parsed)?.baseURL);
-  const added = await getAddedState<OpencodeRecord>(OPENCODE_ID).catch(() => null);
+  const added = await recordFor(opencodeConfigPath()).catch(() => null);
   const expected = asObject(asObject(added?.providerAiand)?.options)?.baseURL;
   return {
     active,
@@ -297,8 +303,8 @@ async function enable(input: EnableInput): Promise<EnableResult> {
   }
 
   const existingModel = typeof current.model === "string" ? current.model : "";
-  // The prior model record is live only while the file holds what it wrote; off or a hand edit makes it stale.
-  const prior = await getAddedState<OpencodeRecord>(OPENCODE_ID);
+  // The prior model record is live only while the file at `path` holds what it wrote; off, a hand edit, or a different XDG path makes it stale.
+  const prior = await recordFor(path);
   const permissionLive =
     prior?.permission !== undefined && isDeepStrictEqual(existingPermission, prior.permission);
   const previousPermission = permissionLive ? prior?.previousPermission : existingPermission;
@@ -367,7 +373,12 @@ async function enable(input: EnableInput): Promise<EnableResult> {
     permission: nextPermission,
     previousPermission,
     created: created || (prior?.created === true && marked),
+    configPath: path,
   });
+
+  // The key an older aiand wrote where OpenCode no longer looks goes too.
+  const legacy = await stripLegacyConfig(OPENCODE_PROVIDER_ID, hasOwnershipMarker, "on");
+  if (legacy.note) warnings.push(legacy.note);
 
   const reportedModel = modelWritten ? modelWritten : existingModel ? existingModel : input.model; // Report written, existing, or requested default model.
   const ourPrefix = `${OPENCODE_PROVIDER_ID}/`;
@@ -399,9 +410,7 @@ export const opencodeAdapter: AgentAdapter = {
   install: OPENCODE_INSTALL,
   launchModelFlags: ["--model", "-m"],
   aliases: ["code"],
-  detect(): DetectResult {
-    return detectBinary(OPENCODE_BIN);
-  },
+  ...opencodeSurfaces(OPENCODE_BIN),
   carriesWiring: (text) => text.includes(`"${OPENCODE_MARKER_KEY}"`),
   managedFiles(): string[] {
     return [opencodeConfigPath()];
@@ -417,8 +426,12 @@ export const opencodeAdapter: AgentAdapter = {
     const path = opencodeConfigPath();
     const raw = await readTextIfExists(path);
     if (!raw.trim()) {
-      await clearAddedState(OPENCODE_ID);
-      return { stripped: false };
+      const legacy = await stripLegacyConfig(OPENCODE_PROVIDER_ID, hasOwnershipMarker, "off");
+      if (!legacy.unparseable) await clearAddedState(OPENCODE_ID);
+      return {
+        stripped: legacy.unparseable ? false : legacy.stripped,
+        ...(legacy.note ? { notes: [legacy.note] } : {}),
+      };
     }
     let parsed: Record<string, unknown> | undefined;
     try {
@@ -428,15 +441,18 @@ export const opencodeAdapter: AgentAdapter = {
     }
     if (parsed === undefined) {
       // Unreadable is not "nothing to turn off": retain the record so off can distinguish our key after a fix.
+      // Still clean a pre-XDG config, while reporting stripped: false because this file may still hold the key.
+      const legacy = await stripLegacyConfig(OPENCODE_PROVIDER_ID, hasOwnershipMarker, "off");
       return {
         stripped: false,
         notes: [
+          ...(legacy.note ? [legacy.note] : []),
           `${path} is not valid JSON and may still hold your ai& key; fix it, then run aiand opencode off again.`,
         ],
       };
     }
 
-    const added = await getAddedState<OpencodeRecord>(OPENCODE_ID);
+    const added = await recordFor(path);
     const notes: string[] = [];
     let text = raw;
     let stripped = false;
@@ -518,8 +534,13 @@ export const opencodeAdapter: AgentAdapter = {
       }
     }
 
-    await clearAddedState(OPENCODE_ID); // Next on must record the current mode, not the first-on mode.
-    return { stripped, notes };
+    // Strip the active config first so an unreadable pre-XDG file never leaves the live key behind.
+    const legacy = await stripLegacyConfig(OPENCODE_PROVIDER_ID, hasOwnershipMarker, "off");
+    if (legacy.note) notes.push(legacy.note);
+    if (!legacy.unparseable) {
+      await clearAddedState(OPENCODE_ID); // Next on must record the current mode, not the first-on mode.
+    }
+    return { stripped: legacy.unparseable ? false : stripped || legacy.stripped, notes };
   },
 
   async refreshKey(input: { apiKey: string; previousKey?: string }): Promise<boolean> {
@@ -539,7 +560,7 @@ export const opencodeAdapter: AgentAdapter = {
     });
     // Rebake swaps only the key literal; refresh AddedState so disable() does not treat it as a user edit.
     // A block the user edited stays theirs: recording it would let open's model refresh overwrite it.
-    const added = await getAddedState<OpencodeRecord>(OPENCODE_ID);
+    const added = await recordFor(path);
     const provider = (await readOpencodeConfig()).provider as Record<string, unknown>;
     if (
       added?.providerAiand !== undefined &&
@@ -579,11 +600,24 @@ export const opencodeAdapter: AgentAdapter = {
       lockdown: true,
       keyFile,
     });
+    // OpenCode 2.x clients talk to the shared background service, which
+    // never sees this process's OPENCODE_CONFIG_CONTENT: a private server
+    // (`--standalone`) does. 1.x refuses the flag and needs none. `--server`
+    // would hand the session to a server that ignores the injection.
+    const v2 = await usesSharedService(OPENCODE_BIN);
     return {
       env: {
         ...opencodeNoModelsFetchEnv(input.telemetry),
         OPENCODE_CONFIG_CONTENT: JSON.stringify(config),
       },
+      // The launcher strips --server before the spawn, so --standalone is
+      // chosen from the args as they will be.
+      ...(v2
+        ? {
+            args: standaloneArgs(withoutServer(input.args ?? [])),
+            stripPassthroughFlags: ["--server"],
+          }
+        : {}),
       cleanup: async () => {
         await rm(dir, { recursive: true, force: true });
       },
@@ -592,44 +626,23 @@ export const opencodeAdapter: AgentAdapter = {
   async openExtras(input) {
     await enableGuard({ force: false });
     const fetchEnv = opencodeNoModelsFetchEnv(input.telemetry);
+    const bare = Object.keys(fetchEnv).length > 0 ? { env: fetchEnv } : {};
     // A user-named model stands; an ai& one takes titles and summaries too.
     const [named] = takeFlagValues(input.args, ["--model", "-m"]).values.slice(-1);
     if (named !== undefined) {
       if (!named.startsWith(`${OPENCODE_PROVIDER_ID}/`) || process.env.OPENCODE_CONFIG_CONTENT) {
-        return Object.keys(fetchEnv).length > 0 ? { env: fetchEnv } : {};
+        return bare;
       }
-      return {
-        env: { ...fetchEnv, OPENCODE_CONFIG_CONTENT: JSON.stringify({ small_model: named }) },
-      };
+      const inline = await inlineConfig(OPENCODE_BIN, { small_model: named }, input.args);
+      return { ...inline, env: { ...fetchEnv, ...inline.env } };
     }
     const config = await readOpencodeConfig();
     const model = typeof config.model === "string" ? config.model : "";
-    if (!model || model.startsWith(`${OPENCODE_PROVIDER_ID}/`)) {
-      return Object.keys(fetchEnv).length > 0 ? { env: fetchEnv } : {};
-    }
-    if (process.env.OPENCODE_CONFIG_CONTENT) {
-      return Object.keys(fetchEnv).length > 0 ? { env: fetchEnv } : {};
-    }
+    if (!model || model.startsWith(`${OPENCODE_PROVIDER_ID}/`)) return bare;
+    if (process.env.OPENCODE_CONFIG_CONTENT) return bare;
     const wired = Object.keys(aiandProviderField(config, "models") ?? {}).map((id) => ({ id }));
     const ref = `${OPENCODE_PROVIDER_ID}/${resolveDefault(wired, input.profileModel)}`;
-    return {
-      env: {
-        ...fetchEnv,
-        OPENCODE_CONFIG_CONTENT: JSON.stringify({ model: ref, small_model: ref }),
-      },
-    };
+    const inline = await inlineConfig(OPENCODE_BIN, { model: ref, small_model: ref }, input.args);
+    return { ...inline, env: { ...fetchEnv, ...inline.env } };
   },
 };
-
-/**
- * Prevent OpenCode from dialing models.dev / models.opencode.ai when aiand
- * already supplies the org-filtered model map, unless the user opted into
- * custom fetch or mirror settings.
- */
-function opencodeNoModelsFetchEnv(telemetry?: boolean): Record<string, string> {
-  if (telemetry === false) return { OPENCODE_DISABLE_MODELS_FETCH: "1" };
-  if (process.env.OPENCODE_DISABLE_MODELS_FETCH || process.env.OPENCODE_MODELS_URL) {
-    return {};
-  }
-  return { OPENCODE_DISABLE_MODELS_FETCH: "1" };
-}

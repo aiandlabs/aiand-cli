@@ -142,10 +142,13 @@ function assertManagedLink(path) {
   assert.equal(stat.isFile(), false, "no replacement regular file was created at the link path");
 }
 
-function assertAllowedOpenCodeRan({ fakeArgs, fakeRan, repoMarker, result }) {
+function assertAllowedOpenCodeRan(
+  { fakeArgs, fakeRan, repoMarker, result },
+  expectedArgs = ["--version"],
+) {
   assert.equal(result.code, 42, result.stderr);
   assert.equal(existsSync(fakeRan), true, "the allowed OpenCode shim ran");
-  assert.deepEqual(readFileSync(fakeArgs, "utf8").trim().split(/\r?\n/), ["--version"]);
+  assert.deepEqual(readFileSync(fakeArgs, "utf8").trim().split(/\r?\n/), expectedArgs);
   assert.equal(existsSync(repoMarker), false, "no repository program ran");
 }
 
@@ -201,7 +204,9 @@ describe("untrusted repo: planted programs", () => {
   });
 
   test("aiand run-agent opencode does not run programs planted in an untrusted repo", async () => {
-    await driveCli(["run-agent", "opencode", "--", "--version"], assertAllowedOpenCodeRan);
+    await driveCli(["run-agent", "opencode", "--", "--version"], (context) =>
+      assertAllowedOpenCodeRan(context, ["--standalone", "--version"]),
+    );
   });
 });
 
@@ -241,7 +246,7 @@ describe("untrusted repo: repository guidance", () => {
     await driveCli(
       ["run-agent", "opencode", "--", "--version"],
       (context) => {
-        assertAllowedOpenCodeRan(context);
+        assertAllowedOpenCodeRan(context, ["--standalone", "--version"]);
         assertRepoGuidanceNotSent(context.gatewayLog, sentinels);
       },
       ({ repo }) => {

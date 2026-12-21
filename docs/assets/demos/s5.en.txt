@@ -1,0 +1,17 @@
+# s5.en: `aiand sync --check` finds the drift, `aiand sync --yes` fixes it.
+
+$ aiand sync --check
+AGENT   POLICY   MODEL
+claude  drifted  amazon-fmr/ergo
+Your model policy changed since Claude Code was last configured (blocked by your organization's model policy (Settings → Models)).
+  Blocked slots (2): subagent (moonshotai/kimi-k3), fast (haiku) (deepseek-ai/deepseek-v4.1-flash-1017)
+  Picker: 3 disallowed models will be removed.
+Run `aiand sync` to review and update drifted configs.
+[exit 1]
+
+$ aiand sync --yes
+✓ All 7 Claude Code slots verified on amazon-fmr/ergo (org-allowed).
+
+$ aiand sync --check
+AGENT   POLICY    MODEL
+claude  verified  amazon-fmr/ergo

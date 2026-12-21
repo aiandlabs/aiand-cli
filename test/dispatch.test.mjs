@@ -108,6 +108,10 @@ describe("dispatch subprocess", () => {
       PATH: hermeticPath(dirname(process.execPath)),
     });
     assert.equal(r.code, 0, r.stderr);
+    const expectedSurfaces = [
+      { name: "terminal", path: null },
+      ...(process.platform === "darwin" ? [{ name: "desktop", path: null }] : []),
+    ];
     assert.deepEqual(JSON.parse(r.stdout), {
       version: 1,
       agent: "opencode",
@@ -115,6 +119,7 @@ describe("dispatch subprocess", () => {
       binary: null,
       state: "off",
       model: null,
+      surfaces: expectedSurfaces,
     });
   });
 
@@ -123,6 +128,10 @@ describe("dispatch subprocess", () => {
       PATH: hermeticPath(dirname(process.execPath)),
     });
     assert.equal(r.code, 0, r.stderr);
+    const expectedSurfaces = [
+      { name: "terminal", path: null },
+      ...(process.platform === "darwin" ? [{ name: "desktop", path: null }] : []),
+    ];
     assert.deepEqual(JSON.parse(r.stdout), {
       version: 1,
       agent: "opencode",
@@ -130,6 +139,7 @@ describe("dispatch subprocess", () => {
       binary: null,
       state: "off",
       model: null,
+      surfaces: expectedSurfaces,
     });
   });
 
@@ -450,7 +460,9 @@ describe("agent extra positionals", () => {
     assert.equal(status.code, 0, status.stderr);
     assert.equal(
       status.stdout,
-      "agent      opencode\ninstalled  no\nstate      off\nmodel      —\n",
+      process.platform === "darwin"
+        ? "agent     opencode\nterminal  not installed\ndesktop   not installed\nstate     off\nmodel     —\n"
+        : "agent     opencode\nterminal  not installed\nstate     off\nmodel     —\n",
     );
     assert.doesNotMatch(status.stdout, /\bversion\b|"version"\s*:/);
     assert.doesNotMatch(status.stderr, /at most one verb/);

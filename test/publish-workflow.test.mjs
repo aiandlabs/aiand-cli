@@ -557,8 +557,11 @@ function jobsOf(text) {
 const JOBS = jobsOf(workflow);
 
 describe("job layout", () => {
-  test("a v* tag publishes latest, and a push to main publishes next", () => {
-    assert.match(workflow, /\non:\n {2}push:\n {4}tags: \["v\*"\]\n {4}branches: \[main\]\n/);
+  test("a v* tag publishes latest, a push to main publishes next, and workflow_dispatch only runs build", () => {
+    assert.match(
+      workflow,
+      /\non:\n {2}push:\n {4}tags: \["v\*"\]\n {4}branches: \[main\]\n(?: {2}#[^\n]*\n)* {2}workflow_dispatch:\n/,
+    );
     assert.deepEqual(Object.keys(JOBS).sort(), [
       "build",
       "packages",
@@ -566,17 +569,27 @@ describe("job layout", () => {
       "publish-next",
       "publish-next-manifest",
     ]);
-    assert.match(JOBS.packages, /\n {4}if: github\.ref_type == 'tag'\n/);
+    assert.match(
+      JOBS.packages,
+      /\n {4}if: github\.event_name == 'push' && github\.ref_type == 'tag'\n/,
+    );
     assert.match(JOBS.packages, /\n {4}uses: \.\/\.github\/workflows\/packages\.yml\n/);
     assert.match(JOBS.packages, /\n {4}permissions:\n {6}contents: read\n/);
     assert.doesNotMatch(JOBS.packages, /id-token|: write|environment:/);
-    assert.match(JOBS.publish, /\n {4}if: github\.ref_type == 'tag'\n/);
+    assert.match(
+      JOBS.publish,
+      /\n {4}if: github\.event_name == 'push' && github\.ref_type == 'tag'\n/,
+    );
     assert.match(
       JOBS["publish-next"],
-      /\n {4}if: github\.ref_type == 'branch' && vars\.PUBLISH_NEXT == 'true'\n/,
+      /\n {4}if: github\.event_name == 'push' && github\.ref_type == 'branch' && vars\.PUBLISH_NEXT == 'true'\n/,
+    );
+    assert.match(
+      JOBS["publish-next-manifest"],
+      /\n {4}if: github\.event_name == 'push' && github\.ref_type == 'branch' && needs\.publish-next\.outputs\.skipped != '1'\n/,
     );
     assert.match(JOBS.publish, /npm publish "\$TARBALL" --tag "\$DIST_TAG"/);
-    assert.match(JOBS["publish-next"], /npm publish "\$TARBALL" --tag next --provenance/);
+    assert.match(JOBS["publish-next"], /npm_publish "\$TARBALL" --tag next --provenance/);
   });
 
   // Until npm has a trusted publisher for `next`, every push to main failed
@@ -584,12 +597,30 @@ describe("job layout", () => {
   test("a push to main builds and publishes next only once PUBLISH_NEXT is true", () => {
     assert.match(
       JOBS.build,
-      /\n {4}if: github\.ref_type == 'tag' \|\| vars\.PUBLISH_NEXT == 'true'\n/,
+      /\n {4}if: github\.event_name == 'workflow_dispatch' \|\| \(github\.event_name == 'push' && \(github\.ref_type == 'tag' \|\| vars\.PUBLISH_NEXT == 'true'\)\)\n/,
     );
     assert.match(JOBS["publish-next-manifest"], /\n {4}needs: \[build, publish-next\]\n/);
     assert.doesNotMatch(JOBS["publish-next-manifest"], /always\(\)/);
     assert.doesNotMatch(JOBS.publish, /PUBLISH_NEXT/);
     assert.doesNotMatch(JOBS.packages, /PUBLISH_NEXT/);
+  });
+
+  test("the build job generates SBOMs with no publish credential and publish only verifies and attaches them", () => {
+    assert.match(JOBS.build, /- name: Generate the bills of materials\n/);
+    assert.match(JOBS.build, /node scripts\/sbom\.mjs "\$OUT"/);
+    assert.match(JOBS.build, /name: npm-sbom\n/);
+    assert.match(JOBS.build, /runtime-sbom: \$\{\{ steps\.sbom\.outputs\.runtime \}\}/);
+    assert.match(JOBS.build, /toolchain-sbom: \$\{\{ steps\.sbom\.outputs\.toolchain \}\}/);
+    assert.doesNotMatch(JOBS.publish, /scripts\/sbom\.mjs|npm sbom/);
+    assert.match(JOBS.publish, /name: npm-sbom\n/);
+    assert.match(
+      JOBS.publish,
+      /RUNTIME_SHA256: \$\{\{ needs\.build\.outputs\.runtime-sbom-sha256 \}\}/,
+    );
+    assert.match(
+      JOBS.publish,
+      /TOOLCHAIN_SHA256: \$\{\{ needs\.build\.outputs\.toolchain-sbom-sha256 \}\}/,
+    );
   });
 
   test("the build job packs with no publish credential and no write access", () => {
@@ -707,6 +738,7 @@ describe("publish-next step", () => {
     currentNextFails = false,
     alreadyOnNpm = false,
     repoPrivate = false,
+    publishError = "",
   }) {
     assert.ok(PUBLISH_NEXT_STEP, "found the publish-next step in publish.yml");
     const dir = mkdtempSync(join(tmpdir(), "aiand-publish-next-"));
@@ -731,7 +763,9 @@ describe("publish-next step", () => {
         alreadyOnNpm ? `  printf '%s\\n' "${version}"` : "  exit 1",
         "  exit 0",
         "fi",
-        'if [ "$1" = "publish" ]; then exit 0; fi',
+        'if [ "$1" = "publish" ]; then',
+        publishError ? `  printf '%s\\n' "${publishError}" >&2; exit 1` : "  exit 0",
+        "fi",
         "exit 1",
       ].join("\n");
       writeFileSync(join(bin, "npm"), `${npmStub}\n`);
@@ -745,6 +779,7 @@ describe("publish-next step", () => {
           VERSION: version,
           TGZ: tgz,
           REPO_PRIVATE: repoPrivate ? "true" : "false",
+          GITHUB_REPOSITORY: "aiandlabs/aiand-cli",
         }),
       });
       return {
@@ -798,6 +833,39 @@ describe("publish-next step", () => {
       r.calls.join(" | "),
     );
     assert.equal(r.githubOutput, "");
+  });
+
+  // npm 11 falls back to no credential when OIDC exchange fails and reports
+  // only ENEEDAUTH; verbose mode exposes the `npm verbose oidc` reason.
+  test("names the expected trusted publisher and OIDC diagnostics when npm publish fails with ENEEDAUTH", () => {
+    const r = publishNextStep({
+      version: NEWER,
+      currentNext: CURRENT,
+      publishError:
+        "npm verbose oidc Failed token exchange request with body message: not configured\nnpm error code ENEEDAUTH",
+    });
+    assert.notEqual(r.status, 0);
+    assert.ok(
+      r.calls.some((c) => c.startsWith("npm publish --loglevel verbose")),
+      r.calls.join(" | "),
+    );
+    assert.match(r.output, /npm verbose oidc Failed token exchange/);
+    assert.match(r.output, /npm error code ENEEDAUTH/);
+    assert.match(
+      r.output,
+      /::error::npm minted no publish credential.*verify that @aiand\/cli has a trusted publisher for repository aiandlabs\/aiand-cli, workflow publish\.yml, environment next/,
+    );
+  });
+
+  test("fails on any other npm publish error without blaming trusted publishing", () => {
+    const r = publishNextStep({
+      version: NEWER,
+      currentNext: CURRENT,
+      publishError: "npm error code E403",
+    });
+    assert.notEqual(r.status, 0);
+    assert.match(r.output, /npm error code E403/);
+    assert.doesNotMatch(r.output, /trusted publisher/);
   });
 
   test("does not re-publish a version already on npm and lets downstream checks run", () => {
@@ -868,5 +936,96 @@ describe("check-artifact.sh", () => {
     const r = check({ "x.tgz": "honest bytes" }, { name: "x.tgz" });
     assert.notEqual(r.status, 0);
     assert.match(r.stdout, /not an aiand-cli-<version>\.tgz/);
+  });
+});
+
+describe("sbom publish step", () => {
+  const SBOM_STEP =
+    /- name: Add the bills of materials to the release files\n {8}run: \|\n([\s\S]*?)\n {8}env:/
+      .exec(workflow)?.[1]
+      .replace(/^ {10}/gm, "");
+  const RUNTIME = "aiand-cli-1.2.3.sbom.cdx.json";
+  const TOOLCHAIN = "aiand-cli-1.2.3.toolchain.sbom.cdx.json";
+  const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+
+  function runSbomStep({
+    files = { [RUNTIME]: "runtime-sbom", [TOOLCHAIN]: "toolchain-sbom" },
+    runtimeName = RUNTIME,
+    toolchainName = TOOLCHAIN,
+    runtimeDigest = sha256("runtime-sbom"),
+    toolchainDigest = sha256("toolchain-sbom"),
+  } = {}) {
+    assert.ok(SBOM_STEP, "found the SBOM step in publish.yml");
+    const dir = mkdtempSync(join(tmpdir(), "aiand-publish-sbom-"));
+    try {
+      const bin = join(dir, "bin");
+      const out = join(dir, "release");
+      const sbomDir = join(dir, "sbom");
+      mkdirSync(bin);
+      mkdirSync(out);
+      mkdirSync(sbomDir);
+      writeFileSync(join(out, "SHA256SUMS"), "");
+      writeFileSync(join(dir, "packages.list"), "");
+      for (const [name, content] of Object.entries(files)) {
+        writeFileSync(join(sbomDir, name), content);
+      }
+      plantSha256sum(bin);
+      const run = spawnSync("bash", ["-c", SBOM_STEP], {
+        encoding: "utf8",
+        env: publishEnv(dir, {
+          GITHUB_REF_NAME: "v1.2.3",
+          RUNNER_TEMP: dir,
+          RUNTIME_SBOM: runtimeName,
+          RUNTIME_SHA256: runtimeDigest,
+          TOOLCHAIN_SBOM: toolchainName,
+          TOOLCHAIN_SHA256: toolchainDigest,
+        }),
+      });
+      return {
+        status: run.status,
+        output: run.stderr + run.stdout,
+        sums: readFileSync(join(out, "SHA256SUMS"), "utf8"),
+        list: readFileSync(join(dir, "packages.list"), "utf8").split("\n").filter(Boolean),
+      };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  test("attaches both SBOMs when their names and sha256 digests match the build outputs", () => {
+    const r = runSbomStep();
+    assert.equal(r.status, 0, r.output);
+    assert.deepEqual(r.list, [RUNTIME, TOOLCHAIN]);
+    // Git Bash's sha256sum emits " *" (binary mode) on Windows when it shadows
+    // the stub in PATH; Linux GNU coreutils emits "  ".
+    assert.equal(
+      r.sums.replace(/^([0-9a-f]{64}) \*/gm, "$1  "),
+      `${sha256("runtime-sbom")}  ${RUNTIME}\n${sha256("toolchain-sbom")}  ${TOOLCHAIN}\n`,
+    );
+  });
+
+  test("stops when an SBOM digest disagrees with the build job output", () => {
+    const r = runSbomStep({
+      files: { [RUNTIME]: "tampered", [TOOLCHAIN]: "toolchain-sbom" },
+    });
+    assert.notEqual(r.status, 0);
+    assert.match(r.output, /is not the file the build job generated/);
+    assert.deepEqual(r.list, []);
+  });
+
+  test("stops on an extra file in the npm-sbom artifact", () => {
+    const r = runSbomStep({
+      files: { [RUNTIME]: "runtime-sbom", [TOOLCHAIN]: "toolchain-sbom", "extra.json": "{}" },
+    });
+    assert.notEqual(r.status, 0);
+    assert.match(r.output, /must hold only .* it holds 3 entries/);
+    assert.deepEqual(r.list, []);
+  });
+
+  test("stops when the build job names unexpected SBOM files", () => {
+    const r = runSbomStep({ runtimeName: "aiand-cli-9.9.9.sbom.cdx.json" });
+    assert.notEqual(r.status, 0);
+    assert.match(r.output, /unexpected SBOM files/);
+    assert.deepEqual(r.list, []);
   });
 });
