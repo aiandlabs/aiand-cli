@@ -510,34 +510,72 @@ describe("claude --settings overlay on resume", () => {
     }
   });
 
-  test("a corrupt local overlay-key never falls back to trusting an unverified 64-hex sweepTag", async () => {
+  // #280
+  test("an invalid local overlay-key reports failed for a live overlay and still sweeps dead overlays", async () => {
     const cfg = mkdtempSync(join(process.env.AIAND_HOME, "cfg-corrupt-key-"));
     const locks = join(cfg, "locks");
     mkdirSync(locks, { mode: 0o700 });
     writeFileSync(join(locks, "overlay-key"), "not-a-valid-key", { mode: 0o600 });
-    const dir = join(tmpdir(), `aiand-claude-${"f".repeat(32)}`);
-    mkdirSync(dir, { mode: 0o700 });
+    const liveDir = join(tmpdir(), `aiand-claude-${"f".repeat(32)}`);
+    const deadDir = join(tmpdir(), `aiand-claude-${"e".repeat(32)}`);
+    mkdirSync(liveDir, { mode: 0o700 });
+    mkdirSync(deadDir, { mode: 0o700 });
     const live = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], {
       stdio: "ignore",
     });
     try {
       writeFileSync(
-        join(dir, ".aiand-overlay"),
+        join(liveDir, ".aiand-overlay"),
         JSON.stringify({
           pid: live.pid,
           createdAt: Date.now(),
-          holders: [{ pid: live.pid, since: Date.now(), id: "forged", sweepTag: "0".repeat(64) }],
+          holders: [{ pid: live.pid, since: Date.now(), id: "live", sweepTag: "0".repeat(64) }],
+        }),
+        { mode: 0o600 },
+      );
+      writeFileSync(
+        join(deadDir, ".aiand-overlay"),
+        JSON.stringify({
+          pid: deadPid(),
+          createdAt: Date.now(),
+          holders: [{ pid: deadPid(), since: Date.now(), id: "dead", sweepTag: "0".repeat(64) }],
         }),
         { mode: 0o600 },
       );
       await withEnv({ AIAND_CONFIG_DIR: cfg }, async () => {
         const swept = await sweepOverlays();
-        assert.ok(swept.removed.includes(dir), JSON.stringify(swept));
-        assert.equal(existsSync(dir), false);
+        assert.equal(swept.removed.includes(liveDir), false, JSON.stringify(swept));
+        assert.equal(swept.inUse.includes(liveDir), false, JSON.stringify(swept));
+        assert.ok(
+          swept.failed.some(
+            (entry) => entry.dir === liveDir && /invalid or unreadable/.test(entry.reason),
+          ),
+          JSON.stringify(swept),
+        );
+        assert.equal(existsSync(liveDir), true, "live overlay must not be deleted");
+        assert.ok(swept.removed.includes(deadDir), JSON.stringify(swept));
+        assert.equal(existsSync(deadDir), false, "dead overlay is still swept");
       });
+      // A lax mode (0o644) on overlay-key is also treated as invalid and spares live holders.
+      if (POSIX) {
+        const validKey = Buffer.alloc(32, 9);
+        writeFileSync(join(locks, "overlay-key"), validKey, { mode: 0o644 });
+        chmodSync(join(locks, "overlay-key"), 0o644);
+        await withEnv({ AIAND_CONFIG_DIR: cfg }, async () => {
+          const swept = await sweepOverlays();
+          assert.ok(
+            swept.failed.some(
+              (entry) => entry.dir === liveDir && /invalid or unreadable/.test(entry.reason),
+            ),
+            JSON.stringify(swept),
+          );
+          assert.equal(existsSync(liveDir), true);
+        });
+      }
     } finally {
       live.kill();
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(liveDir, { recursive: true, force: true });
+      rmSync(deadDir, { recursive: true, force: true });
       rmSync(cfg, { recursive: true, force: true });
     }
   });
@@ -650,22 +688,70 @@ describe("claude --settings overlay on resume", () => {
   });
 
   // #280
-  test("a forged 64-hex sweepTag on a dead/abandoned marker is swept even when overlay-key is missing or different", async () => {
+  test("a foreign-scoped overlay stays inUse while an older holder lives even if the newest holder crashed", async () => {
+    const cfgA = mkdtempSync(join(process.env.AIAND_HOME, "cfg-older-live-a-"));
+    const cfgB = mkdtempSync(join(process.env.AIAND_HOME, "cfg-older-live-b-"));
+    const live = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], {
+      stdio: "ignore",
+    });
+    let dir;
+    try {
+      const { ensureOverlayKey, overlayScopeTag } = await import("../dist/agents/overlays.js");
+      let scopeA;
+      await withEnv({ AIAND_CONFIG_DIR: cfgA }, async () => {
+        scopeA = overlayScopeTag(await ensureOverlayKey());
+      });
+      dir = join(tmpdir(), `aiand-claude-${scopeA}${"a".repeat(24)}`);
+      mkdirSync(dir, { mode: 0o700 });
+      const olderSince = Date.now() - 10_000;
+      const newerDeadSince = Date.now();
+      writeFileSync(
+        join(dir, ".aiand-overlay"),
+        JSON.stringify({
+          pid: deadPid(),
+          createdAt: newerDeadSince,
+          holders: [
+            { pid: live.pid, since: olderSince, id: "older-live", sweepTag: "1".repeat(64) },
+            { pid: deadPid(), since: newerDeadSince, id: "newer-dead", sweepTag: "2".repeat(64) },
+          ],
+        }),
+        { mode: 0o600 },
+      );
+      writeFileSync(join(dir, "settings.json"), '{"env":{"ANTHROPIC_AUTH_TOKEN":"sk-live"}}', {
+        mode: 0o600,
+      });
+      await withEnv({ AIAND_CONFIG_DIR: cfgB }, async () => {
+        await ensureOverlayKey();
+        const swept = await sweepOverlays();
+        assert.ok(swept.inUse.includes(dir), JSON.stringify(swept));
+        assert.equal(existsSync(dir), true, "older live holder kept the overlay alive");
+      });
+    } finally {
+      live.kill();
+      if (dir) rmSync(dir, { recursive: true, force: true });
+      rmSync(cfgA, { recursive: true, force: true });
+      rmSync(cfgB, { recursive: true, force: true });
+    }
+  });
+
+  // #280
+  test("a forged 64-hex sweepTag on a same-config-dir overlay and dead foreign-scoped overlays are swept", async () => {
+    const cfgSame = mkdtempSync(join(process.env.AIAND_HOME, "cfg-forged-same-"));
     const cfgMissing = mkdtempSync(join(process.env.AIAND_HOME, "cfg-forged-miss-"));
     const cfgOther = mkdtempSync(join(process.env.AIAND_HOME, "cfg-forged-other-"));
     const live = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], {
       stdio: "ignore",
     });
     const DAY_MS = 24 * 60 * 60 * 1000;
-    const plant = (suffix) => {
-      const dir = join(tmpdir(), `aiand-claude-${suffix.repeat(32)}`);
+    const plant = (name, pid) => {
+      const dir = join(tmpdir(), name);
       mkdirSync(dir, { mode: 0o700 });
       writeFileSync(
         join(dir, ".aiand-overlay"),
         JSON.stringify({
-          pid: deadPid(),
+          pid,
           createdAt: Date.now() - 8 * DAY_MS,
-          holders: [{ pid: live.pid, since: Date.now(), id: "forged", sweepTag: "0".repeat(64) }],
+          holders: [{ pid, since: Date.now(), id: "holder", sweepTag: "0".repeat(64) }],
         }),
         { mode: 0o600 },
       );
@@ -674,26 +760,37 @@ describe("claude --settings overlay on resume", () => {
       });
       return dir;
     };
-    const dirA = plant("1");
-    let dirB;
+    let dirSame;
+    let dirMissing;
+    let dirOther;
     try {
+      const { ensureOverlayKey, overlayScopeTag } = await import("../dist/agents/overlays.js");
+      await withEnv({ AIAND_CONFIG_DIR: cfgSame }, async () => {
+        const scope = overlayScopeTag(await ensureOverlayKey());
+        dirSame = plant(`aiand-claude-${scope}${"1".repeat(24)}`, live.pid);
+        const swept = await sweepOverlays();
+        assert.ok(swept.removed.includes(dirSame), JSON.stringify(swept));
+        assert.equal(existsSync(dirSame), false);
+      });
+      dirMissing = plant(`aiand-claude-${"2".repeat(32)}`, deadPid());
       await withEnv({ AIAND_CONFIG_DIR: cfgMissing }, async () => {
         const swept = await sweepOverlays();
-        assert.ok(swept.removed.includes(dirA), JSON.stringify(swept));
-        assert.equal(existsSync(dirA), false);
+        assert.ok(swept.removed.includes(dirMissing), JSON.stringify(swept));
+        assert.equal(existsSync(dirMissing), false);
       });
-      dirB = plant("2");
+      dirOther = plant(`aiand-claude-${"3".repeat(32)}`, deadPid());
       await withEnv({ AIAND_CONFIG_DIR: cfgOther }, async () => {
-        const { ensureOverlayKey } = await import("../dist/agents/overlays.js");
         await ensureOverlayKey();
         const swept = await sweepOverlays();
-        assert.ok(swept.removed.includes(dirB), JSON.stringify(swept));
-        assert.equal(existsSync(dirB), false);
+        assert.ok(swept.removed.includes(dirOther), JSON.stringify(swept));
+        assert.equal(existsSync(dirOther), false);
       });
     } finally {
       live.kill();
-      rmSync(dirA, { recursive: true, force: true });
-      if (dirB) rmSync(dirB, { recursive: true, force: true });
+      for (const d of [dirSame, dirMissing, dirOther]) {
+        if (d) rmSync(d, { recursive: true, force: true });
+      }
+      rmSync(cfgSame, { recursive: true, force: true });
       rmSync(cfgMissing, { recursive: true, force: true });
       rmSync(cfgOther, { recursive: true, force: true });
     }

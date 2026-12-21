@@ -361,7 +361,7 @@ async function removeOwnedOverlayDir(dir: string): Promise<"gone" | "removed"> {
   return "removed";
 }
 
-type SharedSweepOutcome = "gone" | "own" | "inUse" | "removed" | "hermesHeld";
+type SharedSweepOutcome = "gone" | "own" | "inUse" | "removed" | "hermesHeld" | "keyInvalid";
 
 async function evaluateSharedSweep(
   dir: string,
@@ -380,25 +380,26 @@ async function evaluateSharedSweep(
   const canonDir = await realpath(dir).catch(() => dir);
   const mine = joinedHere.get(canonDir);
   if (holders.some((h) => h.pid === process.pid && mine?.has(h.id))) return "own";
-  // Only holders signed with this config dir's sweep key can keep a crashed
-  // overlay on disk. An overlay scoped to another config dir (when our key
-  // is genuinely missing, or valid with a different scope tag) still spares
-  // a live overlay whose marker pid is live and not abandoned and that
-  // carries a live holder with a 64-hex sweepTag, so sweeping under one
-  // AIAND_CONFIG_DIR never removes another's live overlay while a forged
-  // sweepTag on a dead/abandoned marker is still swept. A corrupt/invalid
-  // local overlay-key never falls back to unverified sweepTags.
+  // If our local overlay-key exists but is invalid/unreadable, we cannot verify
+  // signatures: report failed instead of deleting a live holder's overlay, while
+  // still removing overlays whose holders are all dead.
   const keyState =
     locksDir === null ? { state: "missing" as const } : await readSweepKeyState(locksDir);
+  if (keyState.state === "invalid") {
+    if (holders.some((h) => h.pid !== process.pid && isLive(h, now))) return "keyInvalid";
+    if (!(await restoreShimsFromOverlay(dir))) return "hermesHeld";
+    return removeOwnedOverlayDir(dir);
+  }
+  // Only holders signed with this config dir's sweep key can keep a crashed
+  // overlay on disk. An overlay scoped to another config dir (when our key
+  // is genuinely missing, or valid with a different scope tag) spares any
+  // live holder carrying a 64-hex sweepTag, even if a newer holder crashed.
   const dirScope = /^aiand-claude-([0-9a-f]{8})[0-9a-f]{24}$/.exec(basename(dir))?.[1] ?? null;
   const foreignScoped =
     dirScope !== null &&
-    (keyState.state === "missing" ||
-      (keyState.state === "ok" && dirScope !== overlayScopeTag(keyState.key)));
+    (keyState.state === "missing" || dirScope !== overlayScopeTag(keyState.key));
   const keep = foreignScoped
-    ? holderAlive(marker.pid) &&
-      now - marker.createdAt < ABANDONED_MS &&
-      holders.some(
+    ? holders.some(
         (h) =>
           h.pid !== process.pid &&
           isLive(h, now) &&
@@ -432,13 +433,19 @@ async function sweepShared(dir: string, result: OverlaySweep): Promise<void> {
         locks.locksDir,
         `overlay-${basename(dir).slice(OVERLAY_PREFIX.length)}`,
       );
+      let locked = false;
       try {
-        outcome = await withFileLock(lockPath, () => evaluateSharedSweep(dir, locks.locksDir), {
-          acquireTimeoutMs: SHARED_LOCK_TIMEOUT_MS,
-        });
+        outcome = await withFileLock(
+          lockPath,
+          () => {
+            locked = true;
+            return evaluateSharedSweep(dir, locks.locksDir);
+          },
+          { acquireTimeoutMs: SHARED_LOCK_TIMEOUT_MS },
+        );
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
-        if (code === "EACCES" || code === "EROFS") {
+        if (!locked && (code === "EACCES" || code === "EROFS")) {
           outcome = await evaluateSharedSweep(dir, locks.locksDir);
         } else {
           throw error;
@@ -454,6 +461,9 @@ async function sweepShared(dir: string, result: OverlaySweep): Promise<void> {
   if (outcome === "inUse") result.inUse.push(dir);
   else if (outcome === "removed") result.removed.push(dir);
   else if (outcome === "hermesHeld") result.failed.push({ dir, reason: HERMES_SHIM_HELD });
+  else if (outcome === "keyInvalid") {
+    result.failed.push({ dir, reason: "overlay sweep key is invalid or unreadable" });
+  }
 }
 
 export type OverlaySweep = {
