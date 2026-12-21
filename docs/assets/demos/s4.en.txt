@@ -30,7 +30,7 @@ source   pasted-key
 storage  keychain
 
 AGENT        STATE  MODEL            POLICY      BINARY
-opencode     off    —                —           /home/demo/.local/bin/opencode
+opencode     off    —                —           terminal: /home/demo/.local/bin/opencode
 claude       on     amazon-fmr/ergo  needs sync  /home/demo/.local/bin/claude
 codex        off    —                —           /home/demo/.local/bin/codex
 pi           off    —                —           /home/demo/.local/bin/pi
