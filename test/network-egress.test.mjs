@@ -106,7 +106,7 @@ function namedIn(files) {
     readFileSync(file, "utf8")
       .split("\n")
       .forEach((line, index) => {
-        const where = `${relative(ROOT, file)}:${index + 1}`;
+        const where = `${relative(ROOT, file).replaceAll("\\", "/")}:${index + 1}`;
         const named = namesIn(codeOf(line, file));
         for (const host of named.hosts) if (!notEgress(host)) add(hosts, host, where);
         for (const fragment of named.fragments)

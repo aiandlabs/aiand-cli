@@ -9,6 +9,8 @@ import type { LoadedPolicy } from "../policy.js";
 
 export type ResolvedSession = {
   key: string;
+  /** The profile and endpoints checked when this key was loaded. */
+  profile: Session["profile"];
   /** Null under AIAND_API_KEY: the key is the user's own and goes where they point it. */
   credential: Session["credential"];
 };
@@ -32,6 +34,7 @@ export async function requireSessionKey(profileOverride?: string): Promise<Resol
   const profile = resolveProfile(profileOverride);
   const toKey = (session: Session): ResolvedSession => ({
     key: session.token,
+    profile: session.profile,
     credential: session.credential,
   });
 

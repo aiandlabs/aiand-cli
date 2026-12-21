@@ -2,18 +2,11 @@
 // local bare "origin", and a stub `gh` that records what it was asked to do.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import test, { describe } from "node:test";
+import { harnessEnv, plantStub } from "./helpers.mjs";
 
 const SCRIPT = join(import.meta.dirname, "..", ".github", "scripts", "backport.sh");
 
@@ -25,12 +18,28 @@ function sandbox(t) {
     gitconfig,
     "[user]\n\tname = Test\n\temail = test@example.invalid\n[init]\n\tdefaultBranch = main\n[commit]\n\tgpgsign = false\n",
   );
+  const home = join(dir, "home");
+  const userProfile = join(dir, "user-profile");
+  const aiandHome = join(dir, "aiand-home");
+  const config = join(dir, "aiand-config");
+  for (const directory of [home, userProfile, aiandHome, config]) mkdirSync(directory);
   const env = {
+    ...harnessEnv(),
     PATH: process.env.PATH,
-    HOME: dir,
+    HOME: home,
+    USERPROFILE: userProfile,
+    AIAND_HOME: aiandHome,
+    AIAND_CONFIG_DIR: config,
     GIT_CONFIG_GLOBAL: gitconfig,
     GIT_CONFIG_NOSYSTEM: "1",
+    GIT_ALLOW_PROTOCOL: "file",
   };
+  assert.equal(env.AIAND_API_KEY, undefined);
+  assert.equal(env.AIAND_PROFILE, undefined);
+  if (process.platform === "win32") {
+    assert.ok(env.SystemRoot);
+    assert.equal(env.SystemRoot, process.env.SystemRoot);
+  }
   const git = (cwd, ...args) =>
     execFileSync("git", args, {
       cwd,
@@ -84,10 +93,10 @@ function runBackport(
   const comments = join(s.dir, "comments.log");
   rmSync(log, { force: true });
   rmSync(comments, { force: true });
-  writeFileSync(
-    join(bin, "gh"),
+  plantStub(
+    bin,
+    "gh",
     [
-      "#!/bin/sh",
       // One line per call: a comment body's own lines must not read as calls.
       `printf 'gh %s\\n' "$(printf '%s' "$*" | tr '\\n' ' ')" >> "${log}"`,
       'case "$1 $2" in',
@@ -102,13 +111,12 @@ function runBackport(
       "esac",
     ].join("\n"),
   );
-  chmodSync(join(bin, "gh"), 0o755);
   const run = spawnSync("bash", [SCRIPT], {
     cwd: work,
     encoding: "utf8",
     env: {
       ...s.env,
-      PATH: `${bin}:${s.env.PATH}`,
+      PATH: [bin, s.env.PATH].filter(Boolean).join(delimiter),
       GH_TOKEN: "stub",
       REPO: "o/r",
       PR: "7",
@@ -145,6 +153,7 @@ function runBackport(
 describe("backport.sh", () => {
   test("a merge commit is picked onto release/1.x and a pull request is opened there", (t) => {
     const s = sandbox(t);
+    assert.equal(s.env.GIT_ALLOW_PROTOCOL, "file");
     const sha = mergeFeature(s);
     const r = runBackport(s, { mergeSha: sha });
     assert.equal(r.status, 0, r.output);

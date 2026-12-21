@@ -9,7 +9,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
-  symlinkSync,
+  statSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -19,6 +19,7 @@ import {
   assertMode,
   enableInput as baseEnableInput,
   catalogModel,
+  symlinkOrSkip,
   withTestEnv,
 } from "./helpers.mjs";
 
@@ -39,6 +40,7 @@ const { withPiKeyExportGuard, withoutPiKeyExportGuard } = await import(
   "../dist/agents/pi/ownership.js"
 );
 const { buildPiProvider, piModelEntry } = await import("../dist/agents/pi/provider.js");
+const { parseJsonc } = await import("../dist/agents/managed-file.js");
 const { snapshotFiles, restoreSnapshot } = await import("../dist/agents/snapshot.js");
 const { CliError } = await import("../dist/cli/errors.js");
 const { lockHost } = await import("../dist/filelock.js");
@@ -559,14 +561,14 @@ describe("pi adapter", () => {
     assert.equal(existsSync(outside), false);
   });
 
-  test("the agent lock refuses a symlinked locks directory and writes nothing through it", async () => {
+  test("the agent lock refuses a symlinked locks directory and writes nothing through it", async (t) => {
     const { withAgentConfigLock } = await import("../dist/agents/pi/lock.js");
     const locks = join(process.env.AIAND_CONFIG_DIR, "locks");
     const elsewhere = join(resolve(process.env.AIAND_CONFIG_DIR), "..", "elsewhere-locks");
     rmSync(locks, { recursive: true, force: true });
     rmSync(elsewhere, { recursive: true, force: true });
     mkdirSync(elsewhere);
-    symlinkSync(elsewhere, locks);
+    if (!symlinkOrSkip(t, elsewhere, locks, "dir")) return;
     try {
       let ran = false;
       await assert.rejects(
@@ -1697,5 +1699,267 @@ describe("pi sessionLaunch native", () => {
     } finally {
       await launch.cleanup();
     }
+  });
+});
+
+describe("pi picker inspection and refresh", () => {
+  const NEW_MODEL = "openai/gpt-picker-new";
+  const REFRESH_CATALOG = [CATALOG[0], catalogModel(NEW_MODEL)];
+  const readModels = () => parseJsonc(readFileSync(modelsPath(), "utf8"));
+
+  function resetPickerFiles() {
+    rmSync(agentDir(), { recursive: true, force: true });
+    rmSync(join(process.env.AIAND_CONFIG_DIR, "snapshots", "pi"), {
+      recursive: true,
+      force: true,
+    });
+    rmSync(join(process.env.AIAND_CONFIG_DIR, "locks", "agent-pi"), {
+      recursive: true,
+      force: true,
+    });
+    mkdirSync(agentDir(), { recursive: true });
+  }
+
+  function pickerSnapshot() {
+    return Object.fromEntries(
+      [modelsPath(), authPath(), settingsPath(), addedRecord()].map((path) => [
+        path,
+        existsSync(path) ? readFileSync(path) : null,
+      ]),
+    );
+  }
+
+  function assertPickerSnapshot(before) {
+    for (const [path, bytes] of Object.entries(before)) {
+      if (bytes === null) {
+        assert.equal(existsSync(path), false, `${path} was recreated`);
+      } else {
+        assert.equal(readFileSync(path).equals(bytes), true, `${path} changed`);
+      }
+    }
+  }
+
+  function dropOwnershipMarker() {
+    const auth = readJson(authPath());
+    delete auth.aiand.managedBy;
+    writeJson(authPath(), auth);
+  }
+
+  test("inspectPicker() and refreshModels() replace only the owned models array", async () => {
+    seedUserFiles();
+    const seededModels = readJson(modelsPath());
+    seededModels.providers.foreign = {
+      name: "Foreign",
+      baseUrl: "https://foreign.example/v1",
+      models: [{ id: "foreign/model" }],
+    };
+    seededModels.userCatalogSetting = { keep: [1, 2, 3] };
+    writeJson(modelsPath(), seededModels);
+    await piAdapter.enable(enableInput());
+
+    let commented = readFileSync(modelsPath(), "utf8");
+    for (const [from, to] of [
+      ['  "providers": {', '  // Keep the providers comment.\n  "providers": {'],
+      ['    "openai": {', '    // Keep the foreign provider comment.\n    "openai": {'],
+      [
+        '    "aiand": {',
+        '    // Keep the aiand provider comment.\n    "aiand": {\n      "userProviderSetting": "keep me",',
+      ],
+      ['      "models": [', '      // Keep the comment beside the owned array.\n      "models": ['],
+    ]) {
+      assert.equal(commented.includes(from), true, `missing JSONC anchor: ${from}`);
+      commented = commented.replace(from, to);
+    }
+    writeFileSync(modelsPath(), commented);
+
+    const beforeInspection = pickerSnapshot();
+    assert.deepEqual(await piAdapter.inspectPicker(REFRESH_CATALOG), {
+      disallowedModels: ["qwen/qwen3.8-27b"],
+      stale: true,
+    });
+    assertPickerSnapshot(beforeInspection);
+
+    assert.deepEqual(await piAdapter.refreshModels({ catalog: REFRESH_CATALOG }), []);
+    const refreshed = readModels();
+    assert.deepEqual(
+      refreshed.providers.aiand.models.map((row) => row.id),
+      ["zai-org/glm-5.3", NEW_MODEL],
+    );
+    assert.equal(refreshed.providers.aiand.userProviderSetting, "keep me");
+    assert.deepEqual(refreshed.providers.openai, seededModels.providers.openai);
+    assert.deepEqual(refreshed.providers.foreign, seededModels.providers.foreign);
+    assert.deepEqual(refreshed.userCatalogSetting, { keep: [1, 2, 3] });
+    for (const comment of [
+      "Keep the providers comment.",
+      "Keep the foreign provider comment.",
+      "Keep the aiand provider comment.",
+      "Keep the comment beside the owned array.",
+    ]) {
+      assert.equal(readFileSync(modelsPath(), "utf8").includes(comment), true, comment);
+    }
+
+    const settings = readJson(settingsPath());
+    assert.equal(settings.defaultProvider, "aiand");
+    assert.equal(settings.defaultModel, "zai-org/glm-5.3");
+    assert.equal(settings.theme, "dark");
+    assert.equal(readFileSync(authPath()).equals(beforeInspection[authPath()]), true);
+    assert.equal(readFileSync(settingsPath()).equals(beforeInspection[settingsPath()]), true);
+    assert.equal(readFileSync(addedRecord()).equals(beforeInspection[addedRecord()]), true);
+
+    assert.deepEqual(await piAdapter.inspectPicker(REFRESH_CATALOG), {
+      disallowedModels: [],
+      stale: false,
+    });
+    const beforeNoOp = pickerSnapshot();
+    assert.deepEqual(await piAdapter.refreshModels({ catalog: REFRESH_CATALOG }), []);
+    assertPickerSnapshot(beforeNoOp);
+    assert.deepEqual(await piAdapter.refreshModels(), []);
+    assert.deepEqual(await piAdapter.refreshModels({}), []);
+    assertPickerSnapshot(beforeNoOp);
+  });
+
+  test("refreshModels() notes and preserves foreign or hand-repointed providers", async () => {
+    resetPickerFiles();
+    writeJson(modelsPath(), {
+      providers: {
+        aiand: buildPiProvider({ baseUrl: "https://foreign.example/v1", catalog: CATALOG }),
+      },
+    });
+    writeJson(authPath(), { aiand: { type: "api_key", key: "sk-foreign" } });
+    writeJson(settingsPath(), { defaultProvider: "aiand", defaultModel: CATALOG[0].id });
+    let before = pickerSnapshot();
+    assert.equal(await piAdapter.inspectPicker(REFRESH_CATALOG), undefined);
+    let notes = await piAdapter.refreshModels({ catalog: REFRESH_CATALOG });
+    assert.ok(notes.length > 0 && notes.every((note) => note.length > 0));
+    assertPickerSnapshot(before);
+
+    for (const { dropMarker, edit } of [
+      {
+        dropMarker: false,
+        edit: (provider) => {
+          provider.baseUrl = "https://user-repointed.example/v1";
+        },
+      },
+      {
+        dropMarker: false,
+        edit: (provider) => {
+          provider.api = "openai-responses";
+        },
+      },
+      {
+        dropMarker: true,
+        edit: (provider) => {
+          provider.baseUrl = "https://dropped-marker-repointed.example/v1";
+        },
+      },
+    ]) {
+      resetPickerFiles();
+      seedUserFiles();
+      await piAdapter.enable(enableInput());
+      if (dropMarker) dropOwnershipMarker();
+      const models = readJson(modelsPath());
+      edit(models.providers.aiand);
+      writeJson(modelsPath(), models);
+      before = pickerSnapshot();
+
+      assert.equal(await piAdapter.inspectPicker(REFRESH_CATALOG), undefined);
+      notes = await piAdapter.refreshModels({ catalog: REFRESH_CATALOG });
+      assert.ok(notes.length > 0 && notes.every((note) => note.length > 0));
+      assertPickerSnapshot(before);
+    }
+
+    // A Pi rewrite may drop the marker, but picker drift is not a user edit:
+    // the live routing record still owns this provider and can refresh it.
+    resetPickerFiles();
+    seedUserFiles();
+    await piAdapter.enable(enableInput());
+    dropOwnershipMarker();
+    before = pickerSnapshot();
+    assert.deepEqual(await piAdapter.inspectPicker(REFRESH_CATALOG), {
+      disallowedModels: ["qwen/qwen3.8-27b"],
+      stale: true,
+    });
+    assertPickerSnapshot(before);
+    assert.deepEqual(await piAdapter.refreshModels({ catalog: REFRESH_CATALOG }), []);
+    assert.deepEqual(
+      readModels().providers.aiand.models.map((row) => row.id),
+      ["zai-org/glm-5.3", NEW_MODEL],
+    );
+    assert.equal(readJson(authPath()).aiand.managedBy, undefined);
+    assert.equal(readFileSync(authPath()).equals(before[authPath()]), true);
+    assert.equal(readFileSync(settingsPath()).equals(before[settingsPath()]), true);
+    assert.equal(readFileSync(addedRecord()).equals(before[addedRecord()]), true);
+  });
+
+  test("refreshModels() never throws or rewrites missing or malformed models", async () => {
+    let before = pickerSnapshot();
+    assert.equal(await piAdapter.inspectPicker(REFRESH_CATALOG), undefined);
+    assert.deepEqual(await piAdapter.refreshModels({ catalog: REFRESH_CATALOG }), []);
+    assertPickerSnapshot(before);
+
+    writeJson(modelsPath(), { providers: { other: { name: "Other" } } });
+    before = pickerSnapshot();
+    assert.equal(await piAdapter.inspectPicker(REFRESH_CATALOG), undefined);
+    assert.deepEqual(await piAdapter.refreshModels({ catalog: REFRESH_CATALOG }), []);
+    assertPickerSnapshot(before);
+
+    for (const broken of ["models", "auth", "settings"]) {
+      resetPickerFiles();
+      if (broken === "models") {
+        writeFileSync(modelsPath(), "{broken models");
+        writeFileSync(authPath(), '{"other":{"type":"api_key","key":"sk-other"}}\n');
+        writeFileSync(settingsPath(), '{"theme":"dark"}\n');
+      } else {
+        seedUserFiles();
+        await piAdapter.enable(enableInput());
+        writeFileSync(broken === "auth" ? authPath() : settingsPath(), "{broken");
+      }
+      before = pickerSnapshot();
+      assert.equal(await piAdapter.inspectPicker(REFRESH_CATALOG), undefined);
+      const notes = await piAdapter.refreshModels({ catalog: REFRESH_CATALOG });
+      assert.ok(notes.length > 0 && notes.every((note) => note.length > 0), broken);
+      assertPickerSnapshot(before);
+    }
+
+    resetPickerFiles();
+    seedUserFiles();
+    await piAdapter.enable(enableInput());
+    rmSync(modelsPath());
+    mkdirSync(modelsPath());
+    const addedBefore = readFileSync(addedRecord());
+    const authBefore = readFileSync(authPath());
+    const settingsBefore = readFileSync(settingsPath());
+    assert.equal(await piAdapter.inspectPicker(REFRESH_CATALOG), undefined);
+    let notes = await piAdapter.refreshModels({ catalog: REFRESH_CATALOG });
+    assert.ok(notes.length > 0 && notes.every((note) => note.length > 0));
+    assert.equal(statSync(modelsPath()).isDirectory(), true);
+    assert.deepEqual(readdirSync(modelsPath()), []);
+    assert.equal(readFileSync(authPath()).equals(authBefore), true);
+    assert.equal(readFileSync(settingsPath()).equals(settingsBefore), true);
+    assert.equal(readFileSync(addedRecord()).equals(addedBefore), true);
+
+    resetPickerFiles();
+    seedUserFiles();
+    await piAdapter.enable(enableInput());
+    before = pickerSnapshot();
+    const malformedCatalog = [
+      {
+        get id() {
+          throw new Error("catalog render failed");
+        },
+      },
+    ];
+    notes = await piAdapter.refreshModels({ catalog: malformedCatalog });
+    assert.ok(notes.length > 0 && notes.every((note) => note.length > 0));
+    assertPickerSnapshot(before);
+
+    resetPickerFiles();
+    seedUserFiles();
+    await piAdapter.enable(enableInput());
+    mkdirSync(join(process.env.AIAND_CONFIG_DIR, "locks", "agent-pi"), { recursive: true });
+    before = pickerSnapshot();
+    notes = await piAdapter.refreshModels({ catalog: REFRESH_CATALOG });
+    assert.ok(notes.length > 0 && notes.every((note) => note.length > 0));
+    assertPickerSnapshot(before);
   });
 });

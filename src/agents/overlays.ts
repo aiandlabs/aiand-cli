@@ -14,6 +14,7 @@ import {
 } from "../fsutil.js";
 import { DAY_MS } from "../time.js";
 import { restoreShimsFromOverlay } from "./hermes/shims.js";
+import { sakanaFallback } from "./sakana/temp.js";
 
 /**
  * Launcher overlays: the throwaway dirs in os.tmpdir() that carry a session
@@ -48,13 +49,14 @@ type OverlayHolder = { pid: number; since: number; id: string; tag?: string };
 type OverlayMarker = { pid: number; createdAt: number; holders?: OverlayHolder[] };
 
 /**
- * mkdtemp under os.tmpdir() plus the marker that lets a later sweep claim it.
+ * mkdtemp under the launcher's temp root (by default os.tmpdir()) plus
+ * the marker that lets a later sweep claim it.
  * The dir is owner-only before anything lands in it (Windows: tmp inherits
  * other users' read access, and a grant added once links exist could
  * propagate through them), so every overlay is both marked and private.
  */
-export async function makeOverlayDir(prefix: string): Promise<string> {
-  const dir = await makePrivateTempDir(prefix);
+export async function makeOverlayDir(prefix: string, root?: string): Promise<string> {
+  const dir = await makePrivateTempDir(prefix, root);
   const marker: OverlayMarker = { pid: process.pid, createdAt: Date.now() };
   try {
     const markerPath = join(dir, MARKER_FILE);
@@ -324,8 +326,22 @@ export async function sweepOverlays({
 }: {
   minAgeMs?: number;
 } = {}): Promise<OverlaySweep> {
-  const root = tmpdir();
   const result: OverlaySweep = { removed: [], inUse: [], failed: [] };
+  // Keep the spelling of the original root: Hermes shims refer to it
+  // literally. Only Sakana can have a second, separate temp location.
+  const root = tmpdir();
+  await sweepRoot(root, OVERLAY_PREFIX, minAgeMs, result);
+  const fallback = sakanaFallback(root);
+  if (fallback) await sweepRoot(fallback.root, fallback.prefix, minAgeMs, result);
+  return result;
+}
+
+async function sweepRoot(
+  root: string,
+  prefix: string,
+  minAgeMs: number,
+  result: OverlaySweep,
+): Promise<void> {
   let names: string[];
   try {
     names = await readdir(root);
@@ -333,11 +349,11 @@ export async function sweepOverlays({
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
       result.failed.push({ dir: root, reason: reasonOf(error) });
     }
-    return result;
+    return;
   }
   const now = Date.now();
   for (const name of names) {
-    if (!name.startsWith(OVERLAY_PREFIX)) continue;
+    if (!name.startsWith(prefix)) continue;
     const dir = join(root, name);
     const marker = await readMarker(dir);
     if (marker === null) continue;
@@ -367,7 +383,6 @@ export async function sweepOverlays({
       result.failed.push({ dir, reason: reasonOf(error) });
     }
   }
-  return result;
 }
 
 const SCAN_MAX_DEPTH = 3;

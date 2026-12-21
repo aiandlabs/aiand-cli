@@ -220,8 +220,8 @@ allowedAgents  HKLM\Software\Policies\aiand\cli
 | --- | --- | --- | --- |
 | `baseUrl` | `REG_SZ` | 文字列 | サインインと API 呼び出しに使う ai& API のエンドポイント（例: `https://api.aiand.com`）。https を使い、`/v1` は付けません。 |
 | `allowedModels` | `REG_MULTI_SZ` | 文字列の配列 | `aiand <agent> on` がコーディングエージェントの設定に書き込めるモデル ID。空のリストではどのモデルも選べません。 |
-| `allowedAgents` | `REG_MULTI_SZ` | 文字列の配列 | 設定できるコーディングエージェント（`aiand <agent> on`、`aiand init`、エージェントを開く操作）: `opencode`、`claude`、`codex`、`pi`、`omp`、`copilot`、`copilot-app`、`hermes`、`jouzu`。空のリストではどのエージェントも設定できず、同期時に残っている設定済み配線をすべてオフにします。ID を削除した場合も、次の `aiand sync` でそのエージェントの配線をオフにします。明示的なオフ操作と `aiand status` は引き続き使えます。 |
-| `telemetry` | `REG_DWORD` の `0` または `1` | 真偽値 | `0`／`false` で、`aiand run` と `aiand chat` からオプションの `X-Aiand-Metrics` 推論リクエストメタデータを省略します（CLI には独立したテレメトリ送信機能はありません）。 |
+| `allowedAgents` | `REG_MULTI_SZ` | 文字列の配列 | 設定できるコーディングエージェント（`aiand <agent> on`、`aiand init`、エージェントを開く操作）: `opencode`、`claude`、`codex`、`pi`、`omp`、`copilot`、`copilot-app`、`hermes`、`jouzu`、`sakana`（セッション単位）。空のリストではどのエージェントも設定できず、同期時に残っている設定済み配線をすべてオフにします。ID を削除した場合も、次の `aiand sync` でそのエージェントの配線をオフにします。明示的なオフ操作と `aiand status` は引き続き使えます。 |
+| `telemetry` | `REG_DWORD` の `0` または `1` | 真偽値 | 直接実行する CLI には、独立した自動テレメトリレポーターやテレメトリ送信先はありません。管理ポリシーの `telemetry` が未設定または `true` の場合、`aiand run` と `aiand chat` はオプションの `X-Aiand-Metrics: true` 推論リクエストメタデータを送信します。管理ポリシーの `telemetry: false` はそのヘッダーを省略しますが、`aiand run` と `aiand chat` の推論、および明示的な `aiand usage` の読み取りはブロックしません。管理ポリシーの `telemetry: false` はまた、OpenCode のランチャーセッション(`aiand run-agent opencode`)と、配線済みのエージェントをそのまま開く操作(`aiand opencode`)では、検出を有効にする設定を継承している場合でも `OPENCODE_DISABLE_MODELS_FETCH=1` を設定します。Oh My Pi では、管理ポリシーの `telemetry: false` により、`aiand omp on` と、配線済みのエージェントをそのまま開く操作(`aiand omp`)が `startup.checkUpdate: false` と、次のちょうど 6 つの aiand 管理の追加項目を含む `disabledProviders` リストを永続化します: `alibaba-coding-plan`, `charm-hyper`, `commandcode`, `kilo`, `venice`, `zenmux`。Oh My Pi のランチャーオーバーレイでは、ポリシーの値にかかわらず、これらの制御が維持されます。`aiand omp off` は aiand 所有の追加だけを削除します。これらは対象を限定した抑制であり、エージェント自身のすべての接続を一律にブロックするものではありません。Codex アダプターによる無条件の Statsig/OTEL シャットダウン(`statsig_gates = false` と `metrics_exporter = "none"`)と、Copilot ランチャーの `COPILOT_OFFLINE=true` による保護は、管理ポリシーの `telemetry` が未設定、`true`、`false` のいずれの場合も引き続き有効です。 |
 | `selfUpdate` | `REG_DWORD` の `0` または `1` | 真偽値 | `0`／`false` で更新の通知をオフにします。新しいバージョンは IT が配布します。 |
 | `downloadMirror` | `REG_SZ` | 文字列 | `install.sh` と `install.ps1` がリリースファイルをダウンロードする `https://` のベース URL（例: `https://artifactory.example.com/artifactory/github-aiand-cli/releases`）。認証情報・クエリ・フラグメントは使えません。 |
 | `proxyPac` | `REG_SZ` | 文字列 | すべてのリクエストの経路を決める PAC ファイルの URL（例: https://proxy.example.com/proxy.pac）、または WPAD を使う `auto`。`HTTPS_PROXY` または `HTTP_PROXY` が設定されている間は無視されます。 |
@@ -233,6 +233,12 @@ allowedAgents  HKLM\Software\Policies\aiand\cli
 `aiand status` は、上の設定を指定した時点で固定済みとして表示します。CLI は
 9 つすべての設定を適用し、`install.sh` と `install.ps1` も同じ管理者所有の
 場所から `downloadMirror` を直接読み込みます。
+
+### 新しいエージェントを追加する前に CLI を更新する
+
+すべての対象端末が `sakana` に対応してから、`allowedAgents` に追加してください。
+未対応の ID が 1 つでもあると、古い CLI はリスト全体を拒否し、すべてのエージェントの
+設定と起動をブロックします。このため、サンプルのプロファイルは従来のリストを使っています。
 
 ### `allowedAgents` からエージェントを削除する
 

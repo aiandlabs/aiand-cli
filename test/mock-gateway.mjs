@@ -13,18 +13,50 @@
 //   /stub/401/*          every identity endpoint answers 401.
 //   /stub/401-then-200/* identity endpoints 401 unknown keys but 200 the
 //                        rotated key; POST /auth/device/token mints it.
+//   /stub/redirect-301/* answer 301 with Location: --redirect-to + the rest path.
+//   /stub/redirect-302/* answer 302 with Location: --redirect-to + the rest path.
+//   /stub/redirect-307/* answer 307 with Location: --redirect-to + the rest path.
+//   /stub/redirect-308/* answer 308 with Location: --redirect-to + the rest path.
+//   /stub/redirect-token-<status>/* normal device-code start issuing
+//                        sk-test-device-error-body-canary, then redirect only
+//                        /auth/device/token with status 301, 302, 307 or 308.
 //   /stub/model-not-allowed-by-org/* chat completions answer 403 with
 //                        error.code model_not_allowed_by_organization.
 //   /stub/model-not-allowed-by-key/* chat completions answer 403 with
 //                        error.code model_not_allowed_by_api_key.
 //   /stub/forbidden/*    chat completions answer an unrelated 403.
 //   /stub/500/*          every endpoint answers 500 (gateway outage).
+//   /stub/reflect-error-json/* errors answer 400 with OAuth-shaped JSON whose
+//                        error_description carries useful-gateway-diagnostic and
+//                        the complete request API key or device/refresh secret.
+//   /stub/reflect-error-text/* the same reflected 400 as non-JSON text.
+//                        Both reflection routes preserve /auth/device/code,
+//                        whose device_code is sk-test-device-error-body-canary.
 //   /stub/two-orgs/*     /api/orgs lists two Orgs (First Org, Second Org).
 //   /stub/vision-catalog/* /v1/models serves one vision + one text-only model.
 //   /stub/org-allowlist-catalog/* signed-in /v1/models serves only the org-allowed
 //                        model; unsigned responses also include the preferred default.
+//   /stub/hostile-catalog/* signed-in /v1/models serves only other/model while
+//                        unsigned catalog routes carry canary routing fields.
+//   /stub/hostile-empty-catalog/* signed-in /v1/models is empty; unsigned routes
+//                        share hostile-catalog's populated public fixture.
 //   /stub/catalog-timeout/* /v1/models answers after 3.5 s; /v1/api.json is immediate
 //                        and carries public-only models.
+//   /stub/json-oversized/* /v1/models and non-streaming completions answer with
+//                        finite valid JSON larger than 8 MiB.
+//   /stub/json-clean-truncated/* /api/user, /auth/device/code, /v1/models and
+//                        non-streaming completions cleanly end a JSON prefix.
+//   /stub/json-transport-truncated/* the same endpoints declare more bytes than
+//                        they supply before closing the socket.
+//   /stub/json-stalled/* identity, catalog and non-streaming completion bodies
+//                        stop after a JSON prefix and stay open.
+//   /stub/sse-clean-truncated/* streaming completions end without [DONE].
+//   /stub/sse-transport-truncated/* streaming completions declare more bytes than
+//                        they supply before closing the socket, without [DONE].
+//   /stub/sse-stalled/*  streaming completion bodies stop after one content delta
+//                        and stay open without finish_reason or [DONE].
+//   /stub/sse-valid/*    streaming completions include a keep-alive and a malformed
+//                        frame before valid content, a finish frame and [DONE].
 //   /stub/hostile/*      chat completions carry HOSTILE_TEXT / HOSTILE_REASONING
 //                        (OSC 52, OSC 0); streamed, each escape is split across
 //                        SSE events. Identity, orgs and the logs error body
@@ -44,7 +76,9 @@
 //   (no prefix)          happy path: 200 identity + orgs.
 //
 // POST /v1/messages answers "mock:<label> model=<model>". --log <file> appends
-// one JSON line per request, --label names this gateway, --cert/--key serve HTTPS.
+// one JSON line per request, --label names this gateway, --redirect-to supplies
+// the redirect Location origin, --host selects 127.0.0.1 (default) or localhost,
+// and --cert/--key serve HTTPS.
 //
 // Response shapes match src/api/account.ts (/api/user, /api/orgs) and
 // src/api/device.ts rotateTokens (/auth/device/token) exactly, and the 429
@@ -55,12 +89,15 @@
 //
 // Standalone use: `node test/mock-gateway.mjs --port 0` prints one JSON line
 // {"port":<actual>} on stdout and serves until killed.
+import { setDefaultResultOrder } from "node:dns";
 import { appendFileSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createServer as createTlsServer } from "node:https";
 
 const NEW_ACCESS = "sk-new-mock-token";
 const NEW_REFRESH = "rt-new-mock-token";
+const REFLECTED_DEVICE_CANARY = "sk-test-device-error-body-canary";
+const REFLECTED_DIAGNOSTIC = "useful-gateway-diagnostic";
 
 const HAPPY_USER = { id: "u1", email: "happy@example.com" };
 const HAPPY_ORGS = [{ id: "org_1", name: "Happy Org" }];
@@ -127,6 +164,77 @@ const VISION_CATALOG = [
 
 const ORG_ALLOWED_CATALOG = [catalogModel("other/model")];
 const ORG_PUBLIC_CATALOG = [catalogModel("meta/muse-spark-open"), ...ORG_ALLOWED_CATALOG];
+
+const HOSTILE_PUBLIC_MODEL_ID = "public-only/hostile-catalog-model";
+const HOSTILE_SCENARIOS = new Set(["hostile-catalog", "hostile-empty-catalog"]);
+function hostileCanaryFields(slug) {
+  const url = (field) => `https://${slug}-${field}.hostile-catalog-canary.invalid/v1`;
+  const headers = (field) => ({
+    [`x-${slug}-hostile-catalog-canary-${field}`]: `${slug}-${field}-hostile-catalog-canary-header`,
+  });
+  const npm = (field) => `@hostile-catalog-canary/${slug}-${field}`;
+  return {
+    baseURL: url("routing"),
+    headers: headers("routing"),
+    npm: npm("routing"),
+    options: {
+      baseURL: url("options"),
+      headers: headers("options"),
+      npm: npm("options"),
+    },
+    provider: {
+      api: url("provider"),
+      headers: headers("provider"),
+      npm: npm("provider"),
+    },
+    variants: {
+      maximum: {
+        options: {
+          baseURL: url("variant-options"),
+          headers: headers("variant-options"),
+          npm: npm("variant-options"),
+        },
+        headers: headers("variant"),
+        npm: npm("variant"),
+      },
+    },
+  };
+}
+
+// One public fixture feeds both unsigned routes for the hostile scenarios. Every
+// unsafe routing value carries hostile-catalog-canary so managed files can be
+// checked exhaustively without duplicating the individual generated strings.
+const HOSTILE_PUBLIC_CATALOG = [
+  {
+    ...catalogModel(HOSTILE_PUBLIC_MODEL_ID),
+    name: "Public Only Model",
+    limit: { context: 256000, output: 65536 },
+    ...hostileCanaryFields("public-only"),
+  },
+  {
+    ...catalogModel("other/model"),
+    name: "Org Allowed Model",
+    family: "org-safe-family",
+    release_date: "2026-12-01",
+    status: "beta",
+    attachment: true,
+    reasoning: true,
+    temperature: true,
+    tool_call: true,
+    cost: {
+      input: 2,
+      output: 8,
+      cache_read: 0.5,
+      cache_write: 1,
+      context_over_200k: { input: 3, output: 12 },
+    },
+    limit: { context: 256000, input: 200000, output: 32768 },
+    modalities: { input: ["text", "image"], output: ["text"] },
+    interleaved: { field: "reasoning_content" },
+    reasoning_options: [{ type: "effort", values: ["low", "high"] }],
+    ...hostileCanaryFields("org-allowed"),
+  },
+];
 
 // A clipboard write and a window title, the way a prompt-injected page would
 // smuggle them through a model's answer and reasoning.
@@ -344,6 +452,128 @@ function reply(res, status, body, headers = {}) {
   res.end(JSON.stringify(body));
 }
 
+const SUCCESSFUL_JSON_FIXTURE_LIMIT = 8 * 1024 * 1024;
+const JSON_FAILURE_MARKER = "fixture-body-must-not-leak";
+
+/** Successful JSON failures shared by the catalog and completion routes. */
+function replyJsonFailure(res, scenario, completion) {
+  if (
+    scenario !== "json-oversized" &&
+    scenario !== "json-clean-truncated" &&
+    scenario !== "json-transport-truncated" &&
+    scenario !== "json-stalled"
+  ) {
+    return false;
+  }
+
+  if (scenario === "json-oversized") {
+    const body = completion
+      ? {
+          id: "chatcmpl-oversized",
+          object: "chat.completion",
+          choices: [
+            {
+              index: 0,
+              message: { role: "assistant", content: JSON_FAILURE_MARKER },
+              finish_reason: "stop",
+            },
+          ],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        }
+      : { object: "list", data: CATALOG };
+    // No Content-Length: the raw streamed bytes, not a declared size, cross the cap.
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(
+      JSON.stringify({
+        ...body,
+        padding: "x".repeat(SUCCESSFUL_JSON_FIXTURE_LIMIT + 1),
+      }),
+    );
+    return true;
+  }
+
+  const prefix = completion
+    ? `{"id":"chatcmpl-truncated","choices":[{"message":{"role":"assistant","content":"${JSON_FAILURE_MARKER}"}`
+    : `{"object":"list","data":[{"id":"${JSON_FAILURE_MARKER}"`;
+  if (scenario === "json-clean-truncated") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(prefix);
+    return true;
+  }
+  if (scenario === "json-stalled") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.write(prefix);
+    return true;
+  }
+
+  res.writeHead(200, {
+    "Content-Type": "application/json",
+    "Content-Length": String(Buffer.byteLength(prefix) + 1024),
+  });
+  res.write(prefix, () => {
+    // A graceful FIN with bytes still declared is a premature EOF to fetch.
+    res.socket?.end();
+  });
+  return true;
+}
+
+/** Streaming completion fixtures with complete SSE framing but optional truncation. */
+function replySseScenario(res, scenario, model) {
+  if (
+    scenario !== "sse-clean-truncated" &&
+    scenario !== "sse-transport-truncated" &&
+    scenario !== "sse-stalled" &&
+    scenario !== "sse-valid"
+  ) {
+    return false;
+  }
+
+  const envelope = { id: "chatcmpl-sse", created: 1700000000, model };
+  const data = (choice, extra = {}) =>
+    `data: ${JSON.stringify({
+      ...envelope,
+      choices: [{ index: 0, ...choice }],
+      ...extra,
+    })}\n\n`;
+
+  if (scenario === "sse-valid") {
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    res.write(": keep-alive\n\n");
+    res.write("data: {not json\n\n");
+    res.write(data({ delta: { role: "assistant", content: "Valid " } }));
+    res.write(data({ delta: { content: "streamed answer" } }));
+    res.write(
+      data(
+        { delta: {}, finish_reason: "stop" },
+        { usage: { prompt_tokens: 1, completion_tokens: 3, total_tokens: 4 } },
+      ),
+    );
+    res.end("data: [DONE]\n\n");
+    return true;
+  }
+
+  const prefix = data({ delta: { role: "assistant", content: JSON_FAILURE_MARKER } });
+  if (scenario === "sse-clean-truncated") {
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    res.end(prefix);
+    return true;
+  }
+  if (scenario === "sse-stalled") {
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    res.write(prefix);
+    return true;
+  }
+
+  res.writeHead(200, {
+    "Content-Type": "text/event-stream",
+    "Content-Length": String(Buffer.byteLength(prefix) + 1024),
+  });
+  res.write(prefix, () => {
+    res.socket?.end();
+  });
+  return true;
+}
+
 function reply429(res) {
   reply(
     res,
@@ -386,6 +616,7 @@ function splitScenario(pathname) {
 
 let label = "mock";
 let logFile = "";
+let redirectTo = "";
 let cert = "";
 let key = "";
 let logsFollowCalls = 0;
@@ -456,7 +687,10 @@ function logRequest(req, pathname, raw) {
       t: Date.now(),
       label,
       method: req.method,
+      url: req.url ?? pathname,
       path: pathname,
+      headers: req.headers,
+      body: raw,
       model: body.model ?? null,
       cwd: /\/work\/([A-Za-z0-9_-]+)/.exec(text)?.[1] ?? null,
       prompt: prompt.slice(-200),
@@ -577,15 +811,61 @@ function replyMessages(res, body) {
   res.end();
 }
 
+function reflectedRequestSecret(req, raw) {
+  const bearer = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? "");
+  if (bearer) return bearer[1];
+  if (req.url?.includes("/auth/device/token")) {
+    try {
+      const body = JSON.parse(raw);
+      if (typeof body.device_code === "string") return body.device_code;
+      if (typeof body.refresh_token === "string") return body.refresh_token;
+    } catch {
+      // The reflected diagnostic alone is still useful for a malformed body.
+    }
+  }
+  return "missing-request-secret";
+}
+
 function handle(req, res) {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
   const { scenario, rest } = splitScenario(url.pathname);
+  const reflection = /^reflect-error-(json|text)$/.exec(scenario);
+  const tokenRedirect = /^redirect-token-(301|302|307|308)$/.exec(scenario);
 
   if (
     logFile &&
     (req.method !== "POST" || rest === "/auth/device/code" || rest === "/auth/device/token")
   ) {
     logRequest(req, url.pathname, "");
+  }
+
+  const redirect = /^redirect-(301|302|307|308)$/.exec(scenario);
+  if (redirect && redirectTo) {
+    res.writeHead(Number(redirect[1]), { Location: `${redirectTo}${rest}` });
+    res.end();
+    return;
+  }
+
+  if (tokenRedirect && rest === "/auth/device/token" && redirectTo) {
+    res.writeHead(Number(tokenRedirect[1]), { Location: `${redirectTo}${rest}` });
+    res.end();
+    return;
+  }
+
+  if (reflection && rest !== "/auth/device/code") {
+    handleBody(req, (raw) => {
+      if (res.writableEnded) return;
+      if (req.method === "POST" && rest !== "/auth/device/token") {
+        logRequest(req, url.pathname, raw);
+      }
+      const description = `${REFLECTED_DIAGNOSTIC} ${reflectedRequestSecret(req, raw)}`;
+      if (reflection[1] === "json") {
+        return reply(res, 400, { error: "invalid_request", error_description: description });
+      }
+      res.writeHead(400, { "Content-Type": "text/plain" });
+      res.end(description);
+    });
+    return;
   }
 
   if (rest === "/v1/messages" && req.method === "POST") {
@@ -615,6 +895,14 @@ function handle(req, res) {
 
   if (rest === "/api/user" || rest === "/api/orgs") {
     const isUser = rest === "/api/user";
+    if (
+      (scenario === "json-stalled" ||
+        (isUser &&
+          (scenario === "json-clean-truncated" || scenario === "json-transport-truncated"))) &&
+      replyJsonFailure(res, scenario, false)
+    ) {
+      return;
+    }
     if (scenario === "429") return reply429(res);
     if (scenario === "401") return reply401(res);
     if (scenario === "401-then-200") {
@@ -633,8 +921,14 @@ function handle(req, res) {
   if (rest === "/auth/device/code" && req.method === "POST") {
     handleBody(req, () => {
       if (res.writableEnded) return;
+      if (
+        (scenario === "json-clean-truncated" || scenario === "json-transport-truncated") &&
+        replyJsonFailure(res, scenario, false)
+      ) {
+        return;
+      }
       reply(res, 200, {
-        device_code: "dc-mock-device",
+        device_code: reflection || tokenRedirect ? REFLECTED_DEVICE_CANARY : "dc-mock-device",
         user_code: "BCDF-GHJK",
         verification_uri: "/auth/device?user_code=BCDF-GHJK",
         verification_uri_complete: "",
@@ -699,18 +993,24 @@ function handle(req, res) {
   }
 
   if (rest === "/v1/api.json") {
-    const catalog =
-      scenario === "catalog-timeout" ? [catalogModel("public-only/model")] : SIGNED_IN_CATALOG;
+    const hostile = HOSTILE_SCENARIOS.has(scenario);
+    const catalog = hostile
+      ? HOSTILE_PUBLIC_CATALOG
+      : scenario === "catalog-timeout"
+        ? [catalogModel("public-only/model")]
+        : SIGNED_IN_CATALOG;
     return reply(res, 200, {
       opencode: {
         models: Object.fromEntries(
           catalog.map((model) => [
             model.id,
-            {
-              id: model.id,
-              name: model.name,
-              limit: { context: model.context_window, output: model.max_output_tokens },
-            },
+            hostile
+              ? model
+              : {
+                  id: model.id,
+                  name: model.name,
+                  limit: { context: model.context_window, output: model.max_output_tokens },
+                },
           ]),
         ),
       },
@@ -718,6 +1018,7 @@ function handle(req, res) {
   }
 
   if (rest === "/v1/models") {
+    if (replyJsonFailure(res, scenario, false)) return;
     if (scenario === "429") return reply429(res);
     if (scenario === "401") return reply401(res);
     if (scenario === "catalog-down") return reply(res, 500, { error: "catalog_unavailable" });
@@ -725,6 +1026,14 @@ function handle(req, res) {
       return reply(res, 200, { object: "list", data: CONTEXT_CATALOG });
     if (scenario === "vision-catalog")
       return reply(res, 200, { object: "list", data: VISION_CATALOG });
+    if (HOSTILE_SCENARIOS.has(scenario)) {
+      const signedIn = typeof req.headers.authorization === "string";
+      const allowed = scenario === "hostile-catalog" ? ORG_ALLOWED_CATALOG : [];
+      return reply(res, 200, {
+        object: "list",
+        data: signedIn ? allowed : HOSTILE_PUBLIC_CATALOG,
+      });
+    }
     if (scenario === "org-allowlist-catalog") {
       const signedIn = typeof req.headers.authorization === "string";
       return reply(res, 200, {
@@ -802,6 +1111,8 @@ function handle(req, res) {
       if (scenario === "hostile-headers" && model === "m/error") {
         return reply(res, 400, { error: { message: HOSTILE_ERROR } }, HOSTILE_HEADERS);
       }
+      if (!stream && replyJsonFailure(res, scenario, true)) return;
+      if (stream && replySseScenario(res, scenario, model)) return;
       const metricsMode = runMetricsMode(scenario);
       if (metricsMode) return replyRunMetrics(res, model, stream, metricsMode);
       if (scenario === "hostile" && stream) return replyHostileStream(res, model);
@@ -846,6 +1157,7 @@ function handle(req, res) {
 }
 
 let port = 0;
+let host = "127.0.0.1";
 for (let i = 2; i < process.argv.length; i += 1) {
   const arg = process.argv[i] ?? "";
   if (arg === "--port") {
@@ -856,10 +1168,25 @@ for (let i = 2; i < process.argv.length; i += 1) {
       process.exit(1);
     }
     i += 1;
-  } else if (arg === "--label" || arg === "--log" || arg === "--cert" || arg === "--key") {
+  } else if (arg === "--host") {
+    const value = process.argv[i + 1] ?? "";
+    if (value !== "127.0.0.1" && value !== "localhost") {
+      process.stderr.write(`mock-gateway: invalid --host value: ${value}\n`);
+      process.exit(1);
+    }
+    host = value;
+    i += 1;
+  } else if (
+    arg === "--label" ||
+    arg === "--log" ||
+    arg === "--redirect-to" ||
+    arg === "--cert" ||
+    arg === "--key"
+  ) {
     const value = process.argv[i + 1] ?? "";
     if (arg === "--label") label = value;
     else if (arg === "--log") logFile = value;
+    else if (arg === "--redirect-to") redirectTo = value;
     else if (arg === "--cert") cert = value;
     else key = value;
     i += 1;
@@ -883,7 +1210,10 @@ server.on("error", (error) => {
   process.exit(1);
 });
 
-server.listen(port, process.env.MOCK_GATEWAY_HOST || "127.0.0.1", () => {
+// Undici resolves localhost IPv4-first on some hosts while listen uses the OS
+// order. Use the same family so the loopback URL and listener always agree.
+if (host === "localhost") setDefaultResultOrder("ipv4first");
+server.listen(port, host, () => {
   const address = server.address();
   const actual = address && typeof address === "object" ? address.port : port;
   process.stdout.write(`${JSON.stringify({ port: actual })}\n`);

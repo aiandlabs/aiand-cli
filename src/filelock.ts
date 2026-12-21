@@ -39,6 +39,8 @@ export type FileLockOptions = {
   hungMs?: number;
   unreadableGraceMs?: number;
   acquireTimeoutMs?: number;
+  /** Cancel the wait for a lock. A running operation still owns it until completion. */
+  signal?: AbortSignal;
 };
 
 /** Error code used when a lock is not acquired before the caller's deadline. */
@@ -291,6 +293,7 @@ export async function withFileLock<T>(
   let vanished = 0;
   let stoleLast = false;
   for (;;) {
+    options.signal?.throwIfAborted();
     try {
       const handle = await open(lockPath, "wx", PRIVATE_FILE_MODE);
       await handle.writeFile(ours);
@@ -348,6 +351,7 @@ export async function withFileLock<T>(
   }, heartbeatMs);
   heartbeat.unref();
   try {
+    options.signal?.throwIfAborted();
     return await fn();
   } finally {
     clearInterval(heartbeat);

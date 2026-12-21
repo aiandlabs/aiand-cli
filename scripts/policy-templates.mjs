@@ -97,12 +97,25 @@ export const POLICY_SETTINGS = [
   {
     name: "allowedAgents",
     kind: "list",
-    example: AGENT_IDS,
+    // Clients reject the whole list on an unknown id. Keep deployed examples
+    // stable when an adapter ships, while the editor help lists every choice.
+    example: [
+      "opencode",
+      "claude",
+      "codex",
+      "pi",
+      "omp",
+      "copilot",
+      "copilot-app",
+      "hermes",
+      "jouzu",
+    ],
     en: {
       title: "Coding agents that may be set up",
       label: "Agent ids, one per line",
       explain: [
         `The coding agents that \`aiand <agent> on\`, \`aiand init\` and opening an agent may set up. Enter one agent id per line, with no blank lines: ${AGENT_IDS.join(", ")}.`,
+        "Upgrade all target devices before adding a new id. Older clients block all agent setup if any id is unknown.",
         "Enabled: only these agents can be set up. An empty list blocks all setup. Turning an agent off and `aiand status` stay available.",
         "Disabled or Not configured: every agent.",
         `Registry value: allowedAgents (REG_MULTI_SZ) under ${REGISTRY_KEY}.`,
@@ -113,6 +126,7 @@ export const POLICY_SETTINGS = [
       label: "エージェント ID（1 行に 1 つ）",
       explain: [
         `\`aiand <agent> on\`、\`aiand init\`、エージェントを開く操作で設定できるコーディングエージェントです。1 行に 1 つ、空行を入れずに入力します: ${AGENT_IDS.join(", ")}。`,
+        "新しい ID を追加する前に、すべての対象端末の CLI を更新してください。未対応の ID が 1 つでもあると、古い CLI ではすべてのエージェントの設定がブロックされます。",
         "有効: このエージェントだけを設定できます。空のリストではどのエージェントも設定できません。エージェントをオフにする操作と `aiand status` は引き続き使えます。",
         "無効または未構成: すべてのエージェント。",
         `レジストリ値: ${REGISTRY_KEY} の allowedAgents（REG_MULTI_SZ）。`,

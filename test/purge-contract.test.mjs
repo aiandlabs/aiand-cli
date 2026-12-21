@@ -18,6 +18,7 @@ import {
 } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test, { after, before, describe } from "node:test";
 import { BIN, cliEnv, runCli, withTestEnv } from "./helpers.mjs";
 
@@ -133,6 +134,74 @@ describe("logout --all --force --json, as install.sh reads it", () => {
     );
     assert.equal(report.console_url, "https://console.aiand.com/api-keys");
     assert.deepEqual(installerVerdict(stdout), []);
+  });
+
+  test("logout --all reports a Copilot app key left in data.db through the real CLI", async () => {
+    const box = seed({ default: { origin: "device", refresh: "rt-ok-1" } });
+    const storedBearer = JSON.parse(
+      JSON.parse(readFileSync(join(box.cfg, "credentials-plaintext.json"), "utf8")).default,
+    ).access_token;
+    const copilotHome = mkdtempSync(join(env.dir, "copilot-home-"));
+    const dataDb = join(copilotHome, "data.db");
+    const db = new DatabaseSync(dataDb);
+    try {
+      db.exec(`
+        CREATE TABLE "accounts" (id TEXT PRIMARY KEY NOT NULL);
+        CREATE TABLE "model_providers" (
+          id TEXT PRIMARY KEY NOT NULL,
+          name TEXT NOT NULL,
+          created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+          updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+          type TEXT NOT NULL DEFAULT 'openai',
+          settings_json TEXT NOT NULL DEFAULT '{}',
+          account_id TEXT REFERENCES accounts(id) ON DELETE CASCADE
+        );
+        CREATE TABLE "provider_models" (
+          id TEXT PRIMARY KEY NOT NULL,
+          provider_id TEXT NOT NULL REFERENCES "model_providers"(id) ON DELETE CASCADE,
+          model_id TEXT NOT NULL,
+          wire_model TEXT,
+          display_name TEXT NOT NULL,
+          max_prompt_tokens INTEGER,
+          max_output_tokens INTEGER,
+          wire_api_override TEXT CHECK (wire_api_override IS NULL OR wire_api_override IN ('completions','responses')),
+          created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+          updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+          supported_reasoning_efforts TEXT,
+          UNIQUE (provider_id, model_id)
+        );
+        CREATE INDEX idx_provider_models_provider ON provider_models(provider_id);
+      `);
+      const insertProvider = db.prepare(
+        "INSERT INTO model_providers (id, name, type, settings_json) VALUES (?, 'ai&', 'openai', ?)",
+      );
+      const insertModel = db.prepare(
+        "INSERT INTO provider_models (id, provider_id, model_id, wire_model, display_name) VALUES (?, ?, ?, ?, ?)",
+      );
+      for (const id of ["aiand-purge-one", "aiand-purge-two"]) {
+        const settings = JSON.stringify({
+          authKind: "none",
+          baseUrl: `${baseUrl}/v1`,
+          headersJson: JSON.stringify({ Authorization: `Bearer ${storedBearer}` }),
+          wireApi: "completions",
+        });
+        insertProvider.run(id, settings);
+        insertModel.run(`pm-${id}`, id, `model-${id}`, `model-${id}`, `Model ${id}`);
+      }
+    } finally {
+      db.close();
+    }
+
+    const { code, stdout, stderr } = await cli(box, ["logout", "--all", "--force", "--json"], {
+      COPILOT_HOME: copilotHome,
+    });
+    assert.equal(code, 1, stderr || stdout);
+    const report = JSON.parse(stdout);
+    assert.equal(report.complete, false);
+    assert.deepEqual(report.keys_left_on_disk, [dataDb]);
+    assert.equal(readFileSync(dataDb).includes(storedBearer), true);
+    assert.equal(stdout.includes(storedBearer), false);
+    assert.equal(stderr.includes(storedBearer), false);
   });
 
   test("logout --all removes the key-scoped catalog cache and lets the purge proceed", async () => {
