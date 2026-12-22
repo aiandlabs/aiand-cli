@@ -1,12 +1,13 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { statSync } from "node:fs";
-import { constants, tmpdir } from "node:os";
+import { mkdir, rm } from "node:fs/promises";
+import { constants } from "node:os";
+import { join } from "node:path";
 import { CliError, EXIT } from "../cli/errors.js";
 import { safeLine } from "../cli/output.js";
 import { confirm, isInteractive } from "../cli/prompt.js";
 import { agentPathEnv, childEnv, MASTER_KEY_VAR, scrubAgentEnv } from "../cli/spawn-env.js";
 import { resolveWindowsCommand } from "../cli/win-spawn.js";
-import { agentHome } from "../config.js";
+import { makePrivateTempDir, PRIVATE_DIR_MODE } from "../fsutil.js";
 import { withStoreTrust } from "./ca-trust.js";
 import { findOnPath } from "./detect.js";
 import type { AgentAdapter } from "./types.js";
@@ -117,12 +118,21 @@ export async function installIfMissing(adapter: AgentAdapter): Promise<void> {
       exitCode: EXIT.NOT_FOUND,
       hint: [`Install it yourself with: ${command}`, ...npmInstallHelp(), `See: ${url}`].join("\n"),
     });
-  // Install scripts run third-party code: never hand them the session key or an untrusted repo cwd.
+  // Install scripts run third-party code: never hand them the session key,
+  // an untrusted repo cwd, $HOME, or a shared world-writable temp dir.
   const env = await withStoreTrust(scrubAgentEnv(process.env));
-  const cwd = safeInstallCwd();
-  const npm = await spawnChild(bin, args, { stdio: "inherit", env, cwd }).catch((error: Error) => ({
-    error,
-  }));
+  const cwd = await makePrivateTempDir("aiand-npm-install-");
+  let npm: { status: number | null; signal: NodeJS.Signals | null } | { error: Error };
+  try {
+    // An empty node_modules directory stops npm's ancestor walk from picking up
+    // a package.json or .npmrc planted in a shared parent like /tmp.
+    await mkdir(join(cwd, "node_modules"), { mode: PRIVATE_DIR_MODE });
+    npm = await spawnChild(bin, args, { stdio: "inherit", env, cwd }).catch((error: Error) => ({
+      error,
+    }));
+  } finally {
+    await rm(cwd, { recursive: true, force: true }).catch(() => {});
+  }
   if ("error" in npm) throw failed(npm.error.message);
   if (npm.status !== 0) throw failed(`npm exited with ${npm.status ?? "a signal"}`);
   if (!adapter.detect().installed) {
@@ -193,16 +203,6 @@ export async function runAgentBinary(
       if (lateSignal) process.exitCode = 128 + (constants.signals[lateSignal] ?? 0);
     }
   }
-}
-
-function safeInstallCwd(): string {
-  const home = agentHome();
-  try {
-    if (statSync(home).isDirectory()) return home;
-  } catch {
-    // fall back to tmpdir when the scoped home does not exist yet
-  }
-  return tmpdir();
 }
 
 function spawnChild(

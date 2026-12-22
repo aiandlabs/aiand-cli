@@ -760,29 +760,106 @@ describe("OpenCode 2 pin and 1.x deprecation warning", { skip: !posix }, () => {
 
   // #37
   test("terminalMajor detects npm shim wrappers next to node_modules without spawning", async () => {
-    for (const [pkg, version, major] of [
-      ["opencode-ai", "1.18.32", 1],
-      ["@opencode/cli", "2.3.2", 2],
-    ]) {
+    const cases = [
+      [
+        "opencode-ai",
+        "1.18.32",
+        1,
+        (marker) =>
+          `@ECHO off\r\n"%dp0%\\node_modules\\opencode-ai\\bin\\opencode.exe" %*\r\ntouch "${marker}"\r\n`,
+      ],
+      [
+        "@opencode/cli",
+        "2.3.2",
+        2,
+        (marker) =>
+          `#!/bin/sh\nbasedir=$(dirname "$0")\nexec "$basedir/node_modules/@opencode/cli/bin/opencode" "$@"\ntouch "${marker}"\n`,
+      ],
+    ];
+    for (const [pkg, version, major, renderShim] of cases) {
       const root = join(box.dir, `shim-npm-${major}`);
       const pkgDir = join(root, "node_modules", ...pkg.split("/"));
       const marker = join(root, "ran");
       mkdirSync(pkgDir, { recursive: true });
       writeFileSync(join(pkgDir, "package.json"), JSON.stringify({ name: pkg, version }));
-      const shimRef =
-        pkg === "opencode-ai"
-          ? "node_modules\\opencode-ai\\bin\\opencode.exe"
-          : "node_modules/@opencode/cli/bin/opencode.exe";
-      writeFileSync(
-        join(root, "opencode"),
-        `#!/bin/sh\n# ${shimRef}\ntouch "${marker}"\nexit 1\n`,
-        { mode: 0o755 },
-      );
+      writeFileSync(join(root, "opencode"), renderShim(marker), { mode: 0o755 });
       await withEnv({ PATH: hermeticPath(root, "/usr/bin", "/bin") }, async () => {
         assert.equal(await surfaces.terminalMajor("opencode", { spawn: false }), major, pkg);
       });
       assert.equal(existsSync(marker), false, `${pkg} shim never ran`);
     }
+  });
+
+  // #37
+  test("packageMajor rejects commented, ambiguous, version-manager, or symlink-escaped shims and packages", async () => {
+    // 1) Comment-only reference or unrelated absolute path must not spoof 1.x.
+    for (const [label, script] of [
+      [
+        "comment",
+        '#!/bin/sh\n# migrated from $basedir/node_modules/opencode-ai/bin/opencode\necho "opencode v2.3.2"\n',
+      ],
+      [
+        "ambiguous",
+        '#!/bin/sh\n# $basedir/node_modules/opencode-ai/bin/opencode\nif false; then "$basedir/node_modules/opencode-ai/bin/opencode"; fi\nexec "$basedir/node_modules/@opencode/cli/bin/opencode" "$@"\n',
+      ],
+      [
+        "unrelated-path",
+        '#!/bin/sh\nexec /other/prefix/node_modules/opencode-ai/bin/opencode "$@"\n',
+      ],
+      [
+        "version-manager",
+        '#!/bin/sh\n# mise shim\nexec mise exec -- "$basedir/node_modules/opencode-ai/bin/opencode" "$@"\n',
+      ],
+    ]) {
+      const root = join(box.dir, `shim-reject-${label}`);
+      const pkgDir = join(root, "node_modules", "opencode-ai");
+      mkdirSync(pkgDir, { recursive: true });
+      writeFileSync(
+        join(pkgDir, "package.json"),
+        JSON.stringify({ name: "opencode-ai", version: "1.18.32" }),
+      );
+      writeFileSync(join(root, "opencode"), script, { mode: 0o755 });
+      await withEnv({ PATH: hermeticPath(root, "/usr/bin", "/bin") }, async () => {
+        assert.equal(await surfaces.terminalMajor("opencode", { spawn: false }), null, label);
+      });
+    }
+
+    // 2) Symlinked package.json and symlinked package dir escaping node_modules are refused.
+    const symlinkPkgRoot = join(box.dir, "shim-symlink-pkgjson");
+    const realPkgDir = join(symlinkPkgRoot, "lib", "node_modules", "opencode-ai");
+    const outsidePkgJson = join(symlinkPkgRoot, "outside-package.json");
+    mkdirSync(join(realPkgDir, "bin"), { recursive: true });
+    writeFileSync(outsidePkgJson, JSON.stringify({ name: "opencode-ai", version: "1.18.32" }));
+    symlinkSync(outsidePkgJson, join(realPkgDir, "package.json"));
+    writeFileSync(join(realPkgDir, "bin", "opencode"), '#!/bin/sh\necho "opencode v2.3.2"\n', {
+      mode: 0o755,
+    });
+    mkdirSync(join(symlinkPkgRoot, "bin"), { recursive: true });
+    symlinkSync(join(realPkgDir, "bin", "opencode"), join(symlinkPkgRoot, "bin", "opencode"));
+    await withEnv(
+      { PATH: hermeticPath(join(symlinkPkgRoot, "bin"), "/usr/bin", "/bin") },
+      async () => {
+        assert.equal(await surfaces.terminalMajor("opencode", { spawn: false }), null);
+      },
+    );
+
+    const escapedDirRoot = join(box.dir, "shim-symlink-pkgdir");
+    const outsideDir = join(escapedDirRoot, "outside");
+    mkdirSync(outsideDir, { recursive: true });
+    writeFileSync(
+      join(outsideDir, "package.json"),
+      JSON.stringify({ name: "opencode-ai", version: "1.18.32" }),
+    );
+    mkdirSync(join(escapedDirRoot, "node_modules"), { recursive: true });
+    symlinkSync(outsideDir, join(escapedDirRoot, "node_modules", "opencode-ai"));
+    writeFileSync(
+      join(escapedDirRoot, "opencode"),
+      '#!/bin/sh\nexec "$basedir/node_modules/opencode-ai/bin/opencode" "$@"\n',
+      { mode: 0o755 },
+    );
+    await withEnv({ PATH: hermeticPath(escapedDirRoot, "/usr/bin", "/bin") }, async () => {
+      assert.equal(await surfaces.terminalMajor("opencode", { spawn: false }), null);
+    });
   });
 
   // #37

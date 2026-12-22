@@ -8,7 +8,6 @@ import {
   openSync,
   readSync,
   realpathSync,
-  statSync,
 } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -58,11 +57,21 @@ function desktopAppPath(): string | null {
   return candidates.find((path) => existsSync(path)) ?? null;
 }
 
-/** The two npm packages that ship `opencode`, and the line each carries. */
-const OPENCODE_PACKAGES = new Set(["opencode-ai", "@opencode/cli"]);
+/** The two npm packages that ship `opencode`, and their fixed path segments under `node_modules`. */
+const OPENCODE_PACKAGE_SEGMENTS: Readonly<
+  Record<"opencode-ai" | "@opencode/cli", readonly string[]>
+> = {
+  "opencode-ai": ["opencode-ai"],
+  "@opencode/cli": ["@opencode", "cli"],
+};
+const OPENCODE_PACKAGES = new Set<string>(Object.keys(OPENCODE_PACKAGE_SEGMENTS));
 const MAX_PACKAGE_JSON_BYTES = 64 * 1024;
 const MAX_VERSION_CACHE_BYTES = 4096;
-const NPM_SHIM_PKG_RE = /node_modules[/\\](opencode-ai|@opencode[/\\]cli)[/\\]/i;
+const SEMVER_MAJOR_RE = /^([1-9]\d*)\.\d+\.\d+(?:[-+].*)?$/;
+const NPM_SHIM_HEADER_RE = /^(?:#!|@(?:echo|if|setlocal)\b|\$basedir\s*=)/i;
+const NPM_SHIM_TARGET_RE =
+  /(?:%dp0%[/\\]|%~dp0[/\\]?|\$basedir[/\\])node_modules[/\\](opencode-ai|@opencode[/\\]cli)[/\\]bin[/\\]/gi;
+const VERSION_MANAGER_RE = /\b(?:mise|volta|asdf|rtx|proto|fnm|nvm|nodenv|anyenv|vfox|corepack)\b/i;
 
 /**
  * Read a small regular file safely from a single fd without blocking on FIFOs
@@ -79,6 +88,7 @@ function readBoundedRegularFileSync(
     const flags =
       fsConstants.O_RDONLY |
       (fsConstants.O_NONBLOCK ?? 0) |
+      (fsConstants.O_NOCTTY ?? 0) |
       (noFollow ? (fsConstants.O_NOFOLLOW ?? 0) : 0);
     fd = openSync(filePath, flags);
     const stats = fstatSync(fd);
@@ -121,8 +131,24 @@ function matchesNodeModulesPackage(pkgDir: string, pkgName: string): boolean {
   );
 }
 
-function readPackageMajorFromDir(pkgDir: string, expectedPkg?: string): number | null {
-  const raw = readBoundedRegularFileSync(join(pkgDir, "package.json"), MAX_PACKAGE_JSON_BYTES);
+function readPackageMajorFromDir(
+  pkgDir: string,
+  expectedPkg?: "opencode-ai" | "@opencode/cli",
+): number | null {
+  let realPkgDir: string;
+  try {
+    realPkgDir = realpathSync(pkgDir);
+  } catch {
+    return null;
+  }
+  if (expectedPkg !== undefined && !matchesNodeModulesPackage(realPkgDir, expectedPkg)) {
+    return null;
+  }
+  const raw = readBoundedRegularFileSync(
+    join(realPkgDir, "package.json"),
+    MAX_PACKAGE_JSON_BYTES,
+    true,
+  );
   if (raw === null) return null;
   try {
     const pkg = JSON.parse(raw) as unknown;
@@ -130,12 +156,43 @@ function readPackageMajorFromDir(pkgDir: string, expectedPkg?: string): number |
     const { name, version } = pkg as { name?: unknown; version?: unknown };
     if (typeof name !== "string" || !OPENCODE_PACKAGES.has(name)) return null;
     if (expectedPkg !== undefined && name !== expectedPkg) return null;
-    if (!matchesNodeModulesPackage(pkgDir, name)) return null;
-    const match = typeof version === "string" ? /^([1-9]\d*)\./.exec(version) : null;
-    return match ? Number(match[1]) : null;
+    if (!matchesNodeModulesPackage(realPkgDir, name)) return null;
+    const match = typeof version === "string" ? SEMVER_MAJOR_RE.exec(version) : null;
+    const major = match ? Number(match[1]) : Number.NaN;
+    return Number.isSafeInteger(major) ? major : null;
   } catch {
     return null;
   }
+}
+
+/**
+ * The single npm OpenCode package referenced by an npm `cmd-shim` script
+ * (`.cmd`, `.ps1`, or POSIX sh shim next to `node_modules/<pkg>`), or null
+ * when the file is not an unambiguous npm shim.
+ */
+function npmShimPackage(shimText: string): "opencode-ai" | "@opencode/cli" | null {
+  if (shimText.includes("\0")) return null;
+  const clean = (shimText.startsWith("\uFEFF") ? shimText.slice(1) : shimText).trimStart();
+  if (!NPM_SHIM_HEADER_RE.test(clean) || VERSION_MANAGER_RE.test(clean)) return null;
+  const found = new Set<"opencode-ai" | "@opencode/cli">();
+  for (const line of clean.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (
+      !trimmed ||
+      trimmed.startsWith("#") ||
+      trimmed.startsWith("::") ||
+      /^rem(?:\s|$)/i.test(trimmed)
+    ) {
+      continue;
+    }
+    for (const match of trimmed.matchAll(NPM_SHIM_TARGET_RE)) {
+      const normalized = match[1]!.replaceAll("\\", "/").toLowerCase();
+      if (normalized === "opencode-ai") found.add("opencode-ai");
+      else if (normalized === "@opencode/cli") found.add("@opencode/cli");
+    }
+  }
+  if (found.size !== 1) return null;
+  return found.values().next().value ?? null;
 }
 
 /**
@@ -144,24 +201,20 @@ function readPackageMajorFromDir(pkgDir: string, expectedPkg?: string): number |
  * on POSIX, or an npm shim next to `node_modules/<pkg>` (e.g. Windows `.cmd`)
  * for both `opencode-ai` (1.x) and `@opencode/cli` (2.x).
  */
-function packageMajor(resolved: string): number | null {
+function packageMajor(bin: string, resolved: string): number | null {
   try {
     const real = realpathSync(resolved);
     if (basename(dirname(real)).toLowerCase() === "bin") {
       const direct = readPackageMajorFromDir(dirname(dirname(real)));
       if (direct !== null) return direct;
     }
-    const shimText = readBoundedRegularFileSync(real, MAX_SHIM_SCRIPT_BYTES);
+    if (isVersionManagerPath(bin, resolved, real)) return null;
+    const shimText = readBoundedRegularFileSync(real, MAX_SHIM_SCRIPT_BYTES, true);
     if (shimText !== null) {
-      const match = NPM_SHIM_PKG_RE.exec(shimText);
-      if (match) {
-        const pkgName = match[1]!.replace("\\", "/").toLowerCase();
-        if (OPENCODE_PACKAGES.has(pkgName)) {
-          return readPackageMajorFromDir(
-            join(dirname(real), "node_modules", ...pkgName.split("/")),
-            pkgName,
-          );
-        }
+      const pkgName = npmShimPackage(shimText);
+      if (pkgName !== null) {
+        const segments = OPENCODE_PACKAGE_SEGMENTS[pkgName];
+        return readPackageMajorFromDir(join(dirname(real), "node_modules", ...segments), pkgName);
       }
     }
     return null;
@@ -189,19 +242,13 @@ function hasPathSegment(filePath: string, segments: ReadonlySet<string>): boolea
 function isInsideDir(filePath: string, dir: string | undefined): boolean {
   const trimmed = dir?.trim();
   if (!trimmed) return false;
-  const base = resolve(trimmed);
-  const target = resolve(filePath);
+  const fold = process.platform === "win32";
+  const base = (fold ? resolve(trimmed).toLowerCase() : resolve(trimmed)).replace(/[/\\]+$/, "");
+  const target = fold ? resolve(filePath).toLowerCase() : resolve(filePath);
   return target === base || target.startsWith(`${base}/`) || target.startsWith(`${base}\\`);
 }
 
-/**
- * True when `resolved` looks like a version-manager shim (mise, volta, asdf,
- * proto, scoop, etc.) or a tiny wrapper script that dispatches to another
- * binary. A shim's own realpath, size and mtime never change when the target
- * `opencode` is upgraded, downgraded, or switched per directory, so caching
- * its `--version` answer on disk would go stale.
- */
-function isShimBinary(bin: string, resolved: string, real: string, size: number): boolean {
+function isVersionManagerPath(bin: string, resolved: string, real: string): boolean {
   if (hasPathSegment(resolved, SHIM_DIR_SEGMENTS) || hasPathSegment(real, SHIM_DIR_SEGMENTS)) {
     return true;
   }
@@ -218,9 +265,20 @@ function isShimBinary(bin: string, resolved: string, real: string, size: number)
   const realBase = basename(real)
     .toLowerCase()
     .replace(/\.(?:exe|cmd|bat|ps1)$/, "");
-  if (!realBase.includes(bin.toLowerCase())) return true;
+  return !realBase.includes(bin.toLowerCase());
+}
+
+/**
+ * True when `resolved` looks like a version-manager shim (mise, volta, asdf,
+ * proto, scoop, etc.) or a tiny wrapper script that dispatches to another
+ * binary. A shim's own realpath, size and mtime never change when the target
+ * `opencode` is upgraded, downgraded, or switched per directory, so caching
+ * its `--version` answer on disk would go stale.
+ */
+function isShimBinary(bin: string, resolved: string, real: string, size: number): boolean {
+  if (isVersionManagerPath(bin, resolved, real)) return true;
   if (size > 0 && size <= MAX_SHIM_SCRIPT_BYTES) {
-    const text = readBoundedRegularFileSync(real, MAX_SHIM_SCRIPT_BYTES);
+    const text = readBoundedRegularFileSync(real, MAX_SHIM_SCRIPT_BYTES, true);
     if (
       text !== null &&
       (text.startsWith("#!") || /^@(?:echo|")/i.test(text)) &&
@@ -247,7 +305,7 @@ function cachedMajor(stamp: Omit<VersionCache, "major">): number | undefined {
       cached.ino === stamp.ino;
     return same &&
       typeof cached.major === "number" &&
-      Number.isInteger(cached.major) &&
+      Number.isSafeInteger(cached.major) &&
       cached.major >= 1
       ? cached.major
       : undefined;
@@ -295,7 +353,8 @@ function askVersion(bin: string, resolved: string): number | null {
   });
   if (run.error || run.status !== 0) return null;
   const match = /(?:^|\s|v)([1-9]\d*)\.\d+\.\d+/.exec(run.stdout ?? "");
-  return match ? Number(match[1]) : null;
+  const major = match ? Number(match[1]) : Number.NaN;
+  return Number.isSafeInteger(major) ? major : null;
 }
 
 export const OPENCODE_V1_WARNING =
@@ -317,12 +376,12 @@ export async function terminalMajor(
   const spawn = options?.spawn ?? true;
   const resolved = detectBinary(bin).path;
   if (resolved === null) return null;
-  const fromPackage = packageMajor(resolved);
+  const fromPackage = packageMajor(bin, resolved);
   if (fromPackage !== null) return fromPackage;
   let stamp: Omit<VersionCache, "major">;
   try {
     const path = realpathSync(resolved);
-    const stats = statSync(path);
+    const stats = lstatSync(path);
     if (!stats.isFile()) return null;
     const { mtimeMs, size, ino } = stats;
     stamp = { path, mtimeMs, size, ino };

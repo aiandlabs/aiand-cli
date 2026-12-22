@@ -1,5 +1,14 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, test } from "node:test";
@@ -1391,20 +1400,49 @@ describe("installIfMissing", () => {
   });
 
   // #37
-  test("npm install does not run with an untrusted repository as cwd", async () => {
+  test("npm install runs in a private isolated temp dir with a node_modules boundary and cleans it up", async () => {
     const { adapter, agent, dir } = installable();
     const capturedCwd = join(dir, "npm-cwd");
+    const capturedHasNm = join(dir, "npm-has-nm");
+    const capturedMode = join(dir, "npm-mode");
     const repoDir = mkdtempSync(join(box.dir, "untrusted-install-cwd-"));
     const prevCwd = process.cwd();
     process.chdir(repoDir);
     try {
-      await withNpm(dir, `pwd > "${capturedCwd}"\ntouch "${agent}"`, () =>
-        onTty("", () => installIfMissing(adapter)),
+      await withNpm(
+        dir,
+        [
+          `pwd -P > "${capturedCwd}"`,
+          `[ -d node_modules ] && echo yes > "${capturedHasNm}"`,
+          `(stat -c '%a' . 2>/dev/null || stat -f '%Lp' . 2>/dev/null) > "${capturedMode}"`,
+          `touch "${agent}"`,
+        ].join("\n"),
+        () => onTty("", () => installIfMissing(adapter)),
       );
     } finally {
       process.chdir(prevCwd);
     }
-    assert.notEqual(readFileSync(capturedCwd, "utf8").trim(), repoDir);
+    const installCwd = readFileSync(capturedCwd, "utf8").trim();
+    assert.notEqual(installCwd, realpathSync(repoDir));
+    assert.notEqual(installCwd, realpathSync(tmpdir()));
+    const home = process.env.AIAND_HOME || homedir();
+    assert.notEqual(installCwd, existsSync(home) ? realpathSync(home) : home);
+    assert.equal(readFileSync(capturedHasNm, "utf8").trim(), "yes");
+    if (process.platform !== "win32" && existsSync(capturedMode)) {
+      const mode = readFileSync(capturedMode, "utf8").trim();
+      if (mode) assert.equal(mode, "700");
+    }
+    assert.equal(existsSync(installCwd), false, "private install cwd was cleaned up");
+
+    // Failed install also cleans up the private temp dir.
+    const { adapter: failAdapter, dir: failDir } = installable();
+    const failedCwd = join(failDir, "failed-cwd");
+    await withNpm(failDir, `pwd -P > "${failedCwd}"\nexit 3`, () =>
+      onTty("y", () => assert.rejects(installIfMissing(failAdapter), /npm exited with 3/)),
+    );
+    const failedPath = readFileSync(failedCwd, "utf8").trim();
+    assert.ok(failedPath.length > 0);
+    assert.equal(existsSync(failedPath), false, "private install cwd cleaned up on failure");
   });
 });
 
