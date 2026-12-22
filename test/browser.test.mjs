@@ -101,20 +101,62 @@ test("browserCommand: Windows opens through System32's rundll32 with the URL as 
 });
 
 // #62
-test("browser: isSafeBrowserUrl accepts https and loopback http only", () => {
-  assert.equal(isSafeBrowserUrl("https://example.com/a?b=1"), true);
-  assert.equal(isSafeBrowserUrl("http://localhost:3000"), true);
-  assert.equal(isSafeBrowserUrl("http://127.0.0.1:8080/path"), true);
-  assert.equal(isSafeBrowserUrl("http://[::1]:3000"), true);
+test("browser: isSafeBrowserUrl accepts canonical https and loopback http only", () => {
+  for (const good of [
+    "https://example.com/a?b=1&c=2#frag",
+    "HTTPS://EXAMPLE.COM/Path",
+    "https://example.com/@user",
+    "https://api.aiand.com/auth/authorize?client_id=aiand-cli&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A54321&state=abc_123-XYZ&code_challenge_method=S256&code_challenge=xyz&key_name=aiand%40host",
+    "http://localhost:3000",
+    "http://LOCALHOST:3000",
+    "http://127.0.0.1:8080/path",
+    "http://[::1]:3000",
+    "https://[::1]:8443/",
+  ]) {
+    assert.equal(isSafeBrowserUrl(good), true, `expected safe: ${good}`);
+  }
   for (const bad of [
     "",
     "http://example.com",
+    "http://0.0.0.0:3000",
+    "http://127.0.0.2:3000",
+    "http://[::ffff:127.0.0.1]:3000",
+    "http://localhost.:3000",
+    "http://0177.0.0.1/",
+    "http://0x7f000001/",
+    "http://2130706433/",
+    "http://127.1/",
+    "http://[0:0:0:0:0:0:0:1]:3000/",
+    "http://localhost\\@evil.com",
+    "http://127.0.0.1\\@evil.com",
+    "https:///etc/passwd",
+    "https:////evil.com",
+    "https://\\\\evil.com\\share\\payload.exe",
+    "https://example.com\\foo",
     "file:///etc/passwd",
     "javascript:alert(1)",
     "-a Calculator",
     "https://user:pass@example.com",
+    "https://@example.com",
+    "https://:@example.com",
+    "https://example.com:0/",
+    "https://example.com:080/",
+    "https://example.com:/",
+    "https://example.com:65536/",
     "https://example.com/a b",
     "https://example.com/\r\n",
+    "https://example.com/\u0000",
+    "https://example.com/%00",
+    "https://example.com/\u0085",
+    "https://example.com/\u009b31m",
+    "https://example.com/\u202eevil",
+    'https://example.com/"--gpu-launcher=calc',
+    "https://example.com/'foo'",
+    "https://example.com/`id`",
+    "https://example.com/<a>",
+    "https://example.com/a|b",
+    "https://example.com/a^b",
+    "https://example.com/{a}",
   ]) {
     assert.equal(isSafeBrowserUrl(bad), false, `expected unsafe: ${bad}`);
   }
@@ -122,13 +164,14 @@ test("browser: isSafeBrowserUrl accepts https and loopback http only", () => {
 
 // #62
 test(
-  "browser: openBrowser skips in SSH sessions, refuses unsafe URLs, and scrubs OPENWEBUI_API_KEY",
+  "browser: openBrowser skips in SSH sessions, refuses unsafe URLs, normalizes scheme, and scrubs OPENWEBUI_API_KEY",
   {
     skip,
   },
   () =>
     withOpener(
-      (dir) => `touch "${join(dir, "ran")}"\nenv > "${join(dir, "env")}"\nexit 0`,
+      (dir) =>
+        `printf '%s' "$1" > "${join(dir, "opened")}"\ntouch "${join(dir, "ran")}"\nenv > "${join(dir, "env")}"\nexit 0`,
       async (dir) => {
         process.env.SSH_CONNECTION = "10.0.0.2 50000 10.0.0.1 22";
         assert.equal(await openBrowser("https://example.com", WIDE), false);
@@ -138,11 +181,19 @@ test(
         assert.equal(await openBrowser("file:///etc/passwd", WIDE), false);
         assert.equal(await openBrowser("-a Calculator", WIDE), false);
         assert.equal(await openBrowser("http://example.com", WIDE), false);
+        assert.equal(await openBrowser("http://localhost\\@evil.com", WIDE), false);
+        assert.equal(await openBrowser("http://0177.0.0.1/", WIDE), false);
+        assert.equal(await openBrowser('https://example.com/"--flag', WIDE), false);
         assert.equal(existsSync(join(dir, "ran")), false, "opener must not run for unsafe URLs");
 
         process.env.OPENWEBUI_API_KEY = "sk-test-owui-canary";
         try {
-          assert.equal(await openBrowser("https://example.com", WIDE), true);
+          assert.equal(await openBrowser("HTTPS://example.com/Path", WIDE), true);
+          assert.equal(
+            readFileSync(join(dir, "opened"), "utf8"),
+            "https://example.com/Path",
+            "uppercase scheme must be lowercased before invoking the OS opener",
+          );
           const childEnvText = readFileSync(join(dir, "env"), "utf8");
           assert.equal(
             childEnvText.includes("sk-test-owui-canary"),

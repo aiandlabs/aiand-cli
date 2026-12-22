@@ -1425,8 +1425,13 @@ describe("review follow-ups", () => {
       "file:///etc/passwd",
       "javascript:alert(1)",
       "http://chat.example.com",
+      "http://0177.0.0.1/",
+      "http://localhost\\@evil.com",
+      "https:///etc/passwd",
+      'https://chat.example.com/"--gpu-launcher=calc',
       "-a /System/Applications/Calculator.app",
       "https://user:secret@chat.example.com",
+      "https://@chat.example.com",
       "https://chat.example.com/\x1b]8;;evil\x07",
     ]) {
       await withEnv(

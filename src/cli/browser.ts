@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { isRoutableBaseUrl } from "../config.js";
+import { isLoopbackHost } from "../config.js";
 import { withoutBridge } from "../net/system-bridge.js";
 import { SECOND_MS } from "../time.js";
 import { systemToolEnv } from "./spawn-env.js";
@@ -9,7 +9,15 @@ import { windowsSystemTool } from "./win-spawn.js";
  * stayed open (real browsers outlive login). */
 export const LAUNCH_OK_MS = 2 * SECOND_MS;
 
-const CONTROL_OR_SPACE = /[\u0000-\u001f\u007f\s]/;
+// Printable ASCII only (excludes C0/DEL/C1 controls, whitespace, and raw
+// non-ASCII/BiDi characters) and none of the RFC 3986 unwise/quote characters
+// that can break out of OS opener or Windows ShellExecute quoting.
+const PRINTABLE_ASCII = /^[\x21-\x7e]+$/;
+const UNSAFE_URL_CHARS = /["'\\<>`{}|^]/;
+const ENCODED_NUL = /%00/i;
+const WEB_URL_PREFIX = /^(https?):\/\/([^/?#]+)/i;
+const IPV6_AUTHORITY = /^(\[[^\]]+\])(?::([1-9]\d{0,4}))?$/;
+const HOST_AUTHORITY = /^([^:]+)(?::([1-9]\d{0,4}))?$/;
 
 /** Over SSH a browser opened on this host isn't the user's, and a loopback
  * callback cannot reach the user's machine. */
@@ -19,18 +27,41 @@ export function isSshSession(env: NodeJS.ProcessEnv = process.env): boolean {
 
 /**
  * True when `url` is safe to hand to an OS opener (`open`, `xdg-open`,
- * `rundll32 url.dll,FileProtocolHandler`): an https URL (or loopback http),
- * no control characters or whitespace, no embedded credentials, and starting
- * with an http(s) scheme so it cannot be parsed as an opener flag, file path,
- * or non-web protocol handler.
+ * `rundll32 url.dll,FileProtocolHandler`): an https URL (or canonical loopback
+ * http), printable ASCII with no control, whitespace, quote, backslash, or
+ * shell/URI-delimiter characters, no authority userinfo, and a raw host that
+ * matches WHATWG `URL.hostname` so OS/RFC 3986 parsers cannot disagree with
+ * the validated host or scheme.
  */
 export function isSafeBrowserUrl(url: string): boolean {
-  if (typeof url !== "string" || url.length === 0 || CONTROL_OR_SPACE.test(url)) return false;
-  if (!/^https?:\/\//i.test(url)) return false;
-  if (!isRoutableBaseUrl(url)) return false;
+  if (
+    typeof url !== "string" ||
+    url.length === 0 ||
+    !PRINTABLE_ASCII.test(url) ||
+    UNSAFE_URL_CHARS.test(url) ||
+    ENCODED_NUL.test(url)
+  ) {
+    return false;
+  }
+  const prefix = WEB_URL_PREFIX.exec(url);
+  const authority = prefix?.[2];
+  // Reject any userinfo (including bare `@` or `:@` where URL.username/password are empty).
+  if (!authority || authority.includes("@")) return false;
+
+  const hostMatch = authority.startsWith("[")
+    ? IPV6_AUTHORITY.exec(authority)
+    : HOST_AUTHORITY.exec(authority);
+  const rawHost = hostMatch?.[1]?.toLowerCase();
+  if (!rawHost) return false;
+  const rawPort = hostMatch?.[2];
+  if (rawPort !== undefined && Number(rawPort) > 65_535) return false;
+
   try {
     const parsed = new URL(url);
-    return parsed.username === "" && parsed.password === "";
+    if (parsed.username !== "" || parsed.password !== "") return false;
+    if (parsed.hostname.length === 0 || parsed.hostname !== rawHost) return false;
+    if (parsed.protocol === "https:") return true;
+    return parsed.protocol === "http:" && isLoopbackHost(parsed.hostname);
   } catch {
     return false;
   }
@@ -69,7 +100,8 @@ export function openBrowser(
   if (process.env.AIAND_NO_BROWSER === "1" || isSshSession() || !isSafeBrowserUrl(url)) {
     return Promise.resolve(false);
   }
-  const [command, args] = browserCommand(url, process.platform, process.env);
+  const normalizedUrl = url.replace(/^https?/i, (scheme) => scheme.toLowerCase());
+  const [command, args] = browserCommand(normalizedUrl, process.platform, process.env);
 
   return new Promise<boolean>((resolve) => {
     let settled = false;
