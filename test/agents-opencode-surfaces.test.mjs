@@ -10,6 +10,7 @@ import {
   existsSync,
   linkSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   realpathSync,
   statSync,
@@ -36,6 +37,8 @@ import {
 
 const box = withTestEnv("aiand-oc-surfaces-", (dir) => {
   delete process.env.OPENCODE_CONFIG_CONTENT;
+  delete process.env.OPENCODE_DISABLE_MODELS_FETCH;
+  delete process.env.OPENCODE_MODELS_URL;
   process.env.AIAND_HOME = join(dir, "home");
   process.env.AIAND_CONFIG_DIR = join(dir, "cfg");
   mkdirSync(process.env.AIAND_HOME, { recursive: true });
@@ -822,7 +825,29 @@ describe("OpenCode 2 pin and 1.x deprecation warning", { skip: !posix }, () => {
     assert.equal(readFileSync(calls, "utf8"), "x\n");
   });
 
-  // #37
+  test("a printed path or fallback does not identify the binary a wrapper runs", async () => {
+    const root = join(box.dir, "shim-alternate-path");
+    const pkgDir = join(root, "node_modules", "opencode-ai");
+    mkdirSync(pkgDir, { recursive: true });
+    writeFileSync(
+      join(pkgDir, "package.json"),
+      JSON.stringify({ name: "opencode-ai", version: "1.18.32" }),
+    );
+    const binary = plantStub(root, "opencode-v2", 'echo "opencode v2.3.2"');
+    const legacy = '"$basedir/node_modules/opencode-ai/bin/opencode"';
+    const run = `exec "${binary}" "$@"`;
+    await withEnv({ PATH: hermeticPath(root, "/usr/bin", "/bin") }, async () => {
+      for (const script of [
+        `printf '%s\\n' ${legacy} >&2\n${run}`,
+        `if [ -x "${binary}" ]; then\n  ${run}\nfi\nexec ${legacy} "$@"`,
+      ]) {
+        plantStub(root, "opencode", `basedir=$(dirname "$0")\n${script}`);
+        assert.equal(await surfaces.terminalMajor("opencode", { spawn: false }), null);
+        assert.equal(await surfaces.terminalMajor("opencode"), 2);
+      }
+    });
+  });
+
   test("terminalMajor detects npm shim wrappers next to node_modules without spawning", async () => {
     const cases = [
       [
@@ -839,9 +864,29 @@ describe("OpenCode 2 pin and 1.x deprecation warning", { skip: !posix }, () => {
         (marker) =>
           `#!/bin/sh\nbasedir=$(dirname "$0")\nexec "$basedir/node_modules/@opencode/cli/bin/opencode" "$@"\ntouch "${marker}"\n`,
       ],
+      [
+        "opencode-ai",
+        "1.18.32",
+        1,
+        () =>
+          '@ECHO off\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\opencode-ai\\bin\\opencode" %*\r\n',
+      ],
+      [
+        "@opencode/cli",
+        "2.3.2",
+        2,
+        () =>
+          '#!/usr/bin/env pwsh\n$input | & "$basedir/node$exe" "$basedir/node_modules/@opencode/cli/bin/opencode" $args\n',
+      ],
+      [
+        "opencode-ai",
+        "1.18.32",
+        1,
+        () => '#!/bin/sh\nexec node "$basedir/node_modules/opencode-ai/bin/opencode" "$@"\n',
+      ],
     ];
     for (const [pkg, version, major, renderShim] of cases) {
-      const root = join(box.dir, `shim-npm-${major}`);
+      const root = mkdtempSync(join(box.dir, `shim-npm-${major}-`));
       const pkgDir = join(root, "node_modules", ...pkg.split("/"));
       const marker = join(root, "ran");
       mkdirSync(pkgDir, { recursive: true });
@@ -878,6 +923,12 @@ describe("OpenCode 2 pin and 1.x deprecation warning", { skip: !posix }, () => {
       const root = join(box.dir, `shim-reject-${label}`);
       const pkgDir = join(root, "node_modules", "opencode-ai");
       mkdirSync(pkgDir, { recursive: true });
+      const otherPkg = join(root, "node_modules", "@opencode", "cli");
+      mkdirSync(otherPkg, { recursive: true });
+      writeFileSync(
+        join(otherPkg, "package.json"),
+        JSON.stringify({ name: "@opencode/cli", version: "2.3.2" }),
+      );
       writeFileSync(
         join(pkgDir, "package.json"),
         JSON.stringify({ name: "opencode-ai", version: "1.18.32" }),

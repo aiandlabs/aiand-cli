@@ -32,7 +32,13 @@ const VERSION_CACHE_FILE = "opencode-version.json";
 const SEMVER_MAJOR_RE = /^([1-9]\d*)\.\d+\.\d+(?:[-+].*)?$/;
 const NPM_SHIM_HEADER_RE = /^(?:#!|@(?:echo|if|setlocal)\b|\$basedir\s*=)/i;
 const NPM_SHIM_TARGET_RE =
-  /(?:%dp0%[/\\]|%~dp0[/\\]?|\$basedir[/\\])node_modules[/\\](opencode-ai|@opencode[/\\]cli)[/\\]bin[/\\]opencode(?:\.(?:exe|cmd|bat|ps1|c?m?js)|\$exe)?(?=$|["'\s&|;])/gi;
+  /(?:%dp0%[/\\]|%~dp0[/\\]?|\$basedir[/\\])node_modules[/\\](opencode-ai|@opencode[/\\]cli)[/\\]bin[/\\]opencode(?:\.(?:exe|cmd|bat|ps1|c?m?js)|\$exe)?(?=$|["'\s&|;])/i;
+// npm's cmd-shim invokes the binary directly or through Node, forwarding all args.
+const NPM_SHIM_COMMANDS = [
+  /^exec\s+(?:(?:node|"\$basedir\/node(?:\.exe)?")\s+)?"<target>"\s+"\$@"$/,
+  /^(?:\$input\s*\|\s*)?&\s+(?:"(?:\$basedir\/)?node\$exe"\s+)?"<target>"\s+\$args$/i,
+  /^(?:endLocal & goto #_undefined_# 2>NUL \|\| title %COMSPEC% & )?(?:"%_prog%"\s+)?"<target>"\s+%\*$/i,
+];
 const VERSION_MANAGER_RE = /\b(?:mise|volta|asdf|rtx|proto|fnm|nvm|nodenv|anyenv|vfox|corepack)\b/i;
 
 type ReadRegularFileOptions = {
@@ -222,11 +228,18 @@ function npmShimPackage(shimText: string): "opencode-ai" | "@opencode/cli" | nul
     ) {
       continue;
     }
-    for (const match of trimmed.matchAll(NPM_SHIM_TARGET_RE)) {
-      const normalized = match[1]!.replaceAll("\\", "/").toLowerCase();
-      if (normalized === "opencode-ai") found.add("opencode-ai");
-      else if (normalized === "@opencode/cli") found.add("@opencode/cli");
+    const match = NPM_SHIM_TARGET_RE.exec(trimmed);
+    if (!match) {
+      // The npm package may be a fallback for a different executable.
+      if (/\bexec\s|\$@|\$args\b|%\*/i.test(trimmed)) return null;
+      continue;
     }
+    // Printed paths and other shell expressions tell us nothing about what runs.
+    const command = trimmed.replace(match[0], "<target>");
+    if (!NPM_SHIM_COMMANDS.some((pattern) => pattern.test(command))) return null;
+    const normalized = match[1]!.replaceAll("\\", "/").toLowerCase();
+    if (normalized === "opencode-ai") found.add("opencode-ai");
+    else if (normalized === "@opencode/cli") found.add("@opencode/cli");
   }
   if (found.size !== 1) return null;
   return found.values().next().value ?? null;
