@@ -8,6 +8,7 @@ import { systemToolEnv } from "../../cli/spawn-env.js";
 import { windowsSystemTool } from "../../cli/win-spawn.js";
 import { agentHome, DEFAULT_BASE_URL, isRoutableBaseUrl, trimSlash } from "../../config.js";
 import type { LoadedPolicy } from "../../policy.js";
+import { OFF_AGENT_LOCK_WAIT_MS, withAgentConfigLock } from "../pi/lock.js";
 import { clearAddedState, getAddedState, recordAddedState } from "../snapshot.js";
 import type {
   AgentAdapter,
@@ -33,6 +34,7 @@ import {
 import {
   type AppProviderRow,
   COPILOT_APP_ID,
+  COPILOT_APP_LOCK,
   type CopilotAppRecord,
   finishPendingKey,
   refreshAppKey,
@@ -354,6 +356,10 @@ async function enable(input: EnableInput): Promise<EnableResult> {
       hint: "Open the GitHub Copilot app once so it can create its config database, then run aiand copilot-app on again.",
     });
   }
+  return withAgentConfigLock(COPILOT_APP_LOCK, () => enableLocked(dbPath, input));
+}
+
+async function enableLocked(dbPath: string, input: EnableInput): Promise<EnableResult> {
   const settingsJson = copilotAppSettingsJson(copilotAppBaseUrl(input.baseUrl), input.apiKey);
   // The guarded write returns the row id it committed: the durable
   // ownership proof off deletes by, recorded only
@@ -459,6 +465,10 @@ function rowShapeMatchesOurs(row: Record<string, string | number | null>): boole
 async function disable(): Promise<DisableResult> {
   const dbPath = copilotDataDbPath();
   if (!existsSync(dbPath)) return { stripped: false };
+  return withAgentConfigLock(COPILOT_APP_LOCK, () => disableLocked(dbPath), OFF_AGENT_LOCK_WAIT_MS);
+}
+
+async function disableLocked(dbPath: string): Promise<DisableResult> {
   const result = await guardSchema(async () => {
     const prefixRows = await queryCopilotSql(
       dbPath,

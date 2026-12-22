@@ -12,12 +12,15 @@ import {
 } from "../../config.js";
 import { type LoadedPolicy, readManagedPolicy } from "../../policy.js";
 import { gitWorkTreeFor } from "../managed-file.js";
+import { withAgentConfigLock } from "../pi/lock.js";
 import { getAddedState, recordAddedState } from "../snapshot.js";
 import { KeyRefreshDeferredError } from "../types.js";
 import type { SelectionRecord } from "./app-state.js";
 import { execCopilotSql, isCopilotSchemaError, sqlString, vacuumCopilotSql } from "./sqlite.js";
 
 export const COPILOT_APP_ID = "copilot-app";
+export const COPILOT_APP_LOCK = { id: COPILOT_APP_ID, label: "GitHub Copilot app" } as const;
+const FINISH_LOCK_WAIT_MS = 5_000;
 
 const SCRYPT_BYTES = 32;
 const SCRYPT_SALT_BYTES = 16;
@@ -61,6 +64,7 @@ function matchesStaleHash(key: string, encoded: unknown): boolean {
 type PendingAppKey = {
   staleHash: string;
   nextHash?: string;
+  providerId?: string;
   profile?: string;
   origin?: string;
   dbPath?: string;
@@ -110,6 +114,10 @@ function isSafeProfile(name: unknown): name is string {
   }
 }
 
+function sameFilesystemPath(left: string, right: string): boolean {
+  return process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right;
+}
+
 function parsePendingAppKey(raw: unknown): PendingAppKey | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const record = raw as Record<string, unknown>;
@@ -118,6 +126,9 @@ function parsePendingAppKey(raw: unknown): PendingAppKey | undefined {
     staleHash: record.staleHash,
     ...(typeof record.nextHash === "string" && record.nextHash
       ? { nextHash: record.nextHash }
+      : {}),
+    ...(typeof record.providerId === "string" && record.providerId
+      ? { providerId: record.providerId }
       : {}),
     ...(typeof record.profile === "string" && record.profile ? { profile: record.profile } : {}),
     ...(typeof record.origin === "string" && record.origin ? { origin: record.origin } : {}),
@@ -142,12 +153,13 @@ async function assertSafeCopilotDbFile(dbPath: string): Promise<string> {
     lstat(parent),
     realpath(parent),
   ]);
+  const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
   if (
     !database.isFile() ||
     database.nlink !== 1 ||
-    (typeof process.getuid === "function" && database.uid !== process.getuid()) ||
+    (uid !== undefined && (database.uid !== uid || directory.uid !== uid)) ||
     !directory.isDirectory() ||
-    (realParent !== parent && realParent !== expectedParent)
+    (!sameFilesystemPath(realParent, parent) && !sameFilesystemPath(realParent, expectedParent))
   ) {
     throw new CliError("The Copilot app's provider database is not a regular file.");
   }
@@ -156,45 +168,43 @@ async function assertSafeCopilotDbFile(dbPath: string): Promise<string> {
   }
   const realDb = await realpath(resolvedDb);
   const expectedDb = join(realParent, basename(resolvedDb));
-  const samePath =
-    process.platform === "win32"
-      ? realDb.toLowerCase() === expectedDb.toLowerCase()
-      : realDb === expectedDb;
-  if (!samePath) {
+  if (!sameFilesystemPath(realDb, expectedDb)) {
     throw new CliError("The Copilot app's provider database is not a regular file.");
   }
   return realDb;
 }
 
-async function policyAllowsPendingSwap(
+type ManagedPolicyStatus = "allow" | "defer-blocked" | "deny";
+
+async function managedPolicyStatus(
   wiredOrigin: string,
   readPolicy: () => Promise<LoadedPolicy> = readManagedPolicy,
-): Promise<boolean> {
+): Promise<ManagedPolicyStatus> {
   let policy: LoadedPolicy;
   try {
     policy = await readPolicy();
   } catch {
     // Unreadable or invalid managed policy fails closed.
-    return false;
+    return "deny";
   }
   if (
     policy.settings.allowedAgents !== undefined &&
     !policy.settings.allowedAgents.includes(COPILOT_APP_ID)
   ) {
-    return false;
-  }
-  if (policy.settings.allowedModels !== undefined) {
-    // Managed model allowlists require verified signed-in catalog compliance
-    // (see rebakeForBinding), which local post-command finish cannot prove.
-    return false;
+    return "deny";
   }
   if (
     policy.settings.baseUrl !== undefined &&
     originOfBaseUrl(policy.settings.baseUrl) !== wiredOrigin
   ) {
-    return false;
+    return "deny";
   }
-  return true;
+  if (policy.settings.allowedModels !== undefined) {
+    // Managed model allowlists require verified signed-in catalog compliance
+    // (see rebakeForBinding), which local post-command finish cannot prove.
+    return "defer-blocked";
+  }
+  return "allow";
 }
 
 /** Write `apiKey` as the bearer inside the provider row's settings_json. */
@@ -225,98 +235,128 @@ export async function refreshAppKey(
     dbPath: () => string;
     findProvider: (recordedId?: string) => Promise<AppProviderRow | null>;
     isRunning: () => boolean;
+    readPolicy?: () => Promise<LoadedPolicy>;
   },
 ): Promise<boolean> {
   if (!isValidKeyShape(input.apiKey)) return false;
-  const record = await getAddedState<CopilotAppRecord>(COPILOT_APP_ID);
-  let provider: AppProviderRow | null;
-  try {
-    provider = await deps.findProvider(record?.providerId);
-  } catch {
-    return false;
-  }
-  if (!provider || provider.apiKey === undefined) return false;
-  if (provider.apiKey === input.apiKey) return true;
+  return withAgentConfigLock(COPILOT_APP_LOCK, async () => {
+    const record = await getAddedState<CopilotAppRecord>(COPILOT_APP_ID);
+    let provider: AppProviderRow | null;
+    try {
+      provider = await deps.findProvider(record?.providerId);
+    } catch {
+      return false;
+    }
+    if (!provider?.apiKey || !isValidKeyShape(provider.apiKey)) return false;
+    if (provider.apiKey === input.apiKey) {
+      if (record?.pendingKey) await clearPendingKey(record);
+      return true;
+    }
 
-  const wiredOrigin = originOfBaseUrl(provider.settings.baseUrl);
-  if (wiredOrigin === undefined) return false;
-  const savedPending = parsePendingAppKey(record?.pendingKey);
-  const matchesPending = matchesStaleHash(provider.apiKey, savedPending?.staleHash);
-  const pendingProfile = savedPending?.profile;
-  const sameProfile =
-    isSafeProfile(pendingProfile) &&
-    isSafeProfile(input.profile) &&
-    pendingProfile === input.profile;
-  const sameOrigin = savedPending?.origin !== undefined && savedPending.origin === wiredOrigin;
-  if (matchesPending && pendingProfile !== undefined && input.profile !== pendingProfile) {
-    return false;
-  }
-  // A deferred rotation only chains a later rotation's previousKey when the
-  // stale key, profile, origin, canonical db path, and previous deferred key
-  // all match — never when any binding is missing, and never for an unrelated
-  // previousKey.
-  const chainsPendingKey =
-    matchesPending &&
-    sameProfile &&
-    sameOrigin &&
-    savedPending?.dbPath !== undefined &&
-    input.previousKey !== undefined &&
-    matchesStaleHash(input.previousKey, savedPending.nextHash);
-  if (
-    input.previousKey !== undefined &&
-    provider.apiKey !== input.previousKey &&
-    !chainsPendingKey
-  ) {
-    return false;
-  }
+    const wiredOrigin = originOfBaseUrl(provider.settings.baseUrl);
+    if (wiredOrigin === undefined) return false;
+    const policyStatus = await managedPolicyStatus(wiredOrigin, deps.readPolicy);
+    if (policyStatus === "deny") return false;
 
-  const dbPath = deps.dbPath();
-  const realDb = await assertSafeCopilotDbFile(dbPath);
-  const sameDb = savedPending?.dbPath !== undefined && savedPending.dbPath === realDb;
-  if (
-    input.previousKey !== undefined &&
-    provider.apiKey !== input.previousKey &&
-    !(chainsPendingKey && sameDb)
-  ) {
-    return false;
-  }
+    const savedPending = parsePendingAppKey(record?.pendingKey);
+    const matchesPending = matchesStaleHash(provider.apiKey, savedPending?.staleHash);
+    const pendingProfile = savedPending?.profile;
+    const sameProfile =
+      isSafeProfile(pendingProfile) &&
+      isSafeProfile(input.profile) &&
+      pendingProfile === input.profile;
+    const sameOrigin = savedPending?.origin !== undefined && savedPending.origin === wiredOrigin;
+    const sameProvider =
+      savedPending?.providerId !== undefined && savedPending.providerId === provider.id;
+    if (matchesPending && pendingProfile !== undefined && input.profile !== pendingProfile) {
+      return false;
+    }
+    // A deferred rotation only chains a later rotation's previousKey when the
+    // stale key, provider row, profile, origin, canonical db path, and previous
+    // deferred key all match — never when any binding is missing, and never for
+    // an unrelated previousKey.
+    const chainsPendingKey =
+      matchesPending &&
+      sameProfile &&
+      sameOrigin &&
+      sameProvider &&
+      savedPending?.dbPath !== undefined &&
+      input.previousKey !== undefined &&
+      matchesStaleHash(input.previousKey, savedPending.nextHash);
+    if (
+      input.previousKey !== undefined &&
+      provider.apiKey !== input.previousKey &&
+      !chainsPendingKey
+    ) {
+      return false;
+    }
 
-  // Guard only once a write is due: the app rewrites data.db on exit
-  // and would clobber the swap. Blocked, the rotation is recorded so it
-  // is finished later instead of lost.
-  if (deps.isRunning()) {
-    if (!isSafeProfile(input.profile)) {
-      throw new CliError(
-        "The GitHub Copilot app is open, so it keeps your old ai& key for now. Quit the app and run `aiand copilot-app on`.",
+    const dbPath = deps.dbPath();
+    const realDb = await assertSafeCopilotDbFile(dbPath);
+    const sameDb =
+      savedPending?.dbPath !== undefined && sameFilesystemPath(savedPending.dbPath, realDb);
+    if (
+      input.previousKey !== undefined &&
+      provider.apiKey !== input.previousKey &&
+      !(chainsPendingKey && sameDb)
+    ) {
+      return false;
+    }
+
+    // Guard only once a write is due: the app rewrites data.db on exit
+    // and would clobber the swap. Blocked, the rotation is recorded so it
+    // is finished later instead of lost.
+    if (deps.isRunning()) {
+      if (!isSafeProfile(input.profile) || policyStatus !== "allow") {
+        throw new CliError(
+          "The GitHub Copilot app is open, so it keeps your old ai& key for now. Quit the app and run `aiand copilot-app on`.",
+        );
+      }
+      const reusePending =
+        matchesPending && sameProfile && sameOrigin && sameProvider && sameDb
+          ? savedPending
+          : undefined;
+      await recordAddedState(COPILOT_APP_ID, {
+        ...record,
+        pendingKey: {
+          staleHash: reusePending ? reusePending.staleHash : hashStaleKey(provider.apiKey),
+          nextHash: hashStaleKey(input.apiKey),
+          providerId: provider.id,
+          profile: input.profile,
+          origin: wiredOrigin,
+          dbPath: realDb,
+        },
+      } satisfies CopilotAppRecord);
+      throw new KeyRefreshDeferredError(
+        "The GitHub Copilot app is open, so it keeps your old ai& key for now. Quit the app: the next aiand command you run updates the key (or run `aiand copilot-app on`).",
       );
     }
-    const reusePending =
-      matchesPending && sameProfile && sameOrigin && sameDb ? savedPending : undefined;
-    await recordAddedState(COPILOT_APP_ID, {
-      ...record,
-      pendingKey: {
-        staleHash: reusePending ? reusePending.staleHash : hashStaleKey(provider.apiKey),
-        nextHash: hashStaleKey(input.apiKey),
-        profile: input.profile,
-        origin: wiredOrigin,
-        dbPath: realDb,
-      },
-    } satisfies CopilotAppRecord);
-    throw new KeyRefreshDeferredError(
-      "The GitHub Copilot app is open, so it keeps your old ai& key for now. Quit the app: the next aiand command you run updates the key (or run `aiand copilot-app on`).",
-    );
-  }
-  try {
-    await swapAppKey(dbPath, provider, input.apiKey);
-  } catch (error) {
-    if (isCopilotSchemaError(error)) return false;
-    throw error;
-  }
-  if (record?.pendingKey) await clearPendingKey(record);
-  // The committed replacement is already durable: a vacuum failure must
-  // reject the refresh, not masquerade as an unchanged provider row.
-  await vacuumCopilotSql(dbPath);
-  return true;
+    try {
+      await swapAppKey(realDb, provider, input.apiKey);
+    } catch (error) {
+      if (isCopilotSchemaError(error)) return false;
+      throw error;
+    }
+    if (record?.pendingKey) await clearPendingKey(record);
+    // The committed replacement is already durable: a vacuum failure must
+    // reject the refresh, not masquerade as an unchanged provider row.
+    await vacuumCopilotSql(realDb);
+    return true;
+  });
+}
+
+type CompletePendingAppKey = Required<PendingAppKey>;
+
+function isCompletePendingAppKey(
+  pending: PendingAppKey | undefined,
+): pending is CompletePendingAppKey {
+  return Boolean(
+    pending?.nextHash &&
+      pending.providerId &&
+      isSafeProfile(pending.profile) &&
+      pending.origin &&
+      pending.dbPath,
+  );
 }
 
 /**
@@ -337,8 +377,20 @@ export async function finishPendingKey(deps: {
   const rawPending = record?.pendingKey;
   if (!record || !rawPending) return undefined;
   const pending = parsePendingAppKey(rawPending);
-  if (!pending || !isSafeProfile(pending.profile) || !pending.origin || !pending.dbPath) {
-    await clearPendingKey(record);
+  if (!isCompletePendingAppKey(pending)) {
+    await withAgentConfigLock(
+      COPILOT_APP_LOCK,
+      async () => {
+        const current = await getAddedState<CopilotAppRecord>(COPILOT_APP_ID);
+        if (
+          current?.pendingKey &&
+          !isCompletePendingAppKey(parsePendingAppKey(current.pendingKey))
+        ) {
+          await clearPendingKey(current);
+        }
+      },
+      FINISH_LOCK_WAIT_MS,
+    );
     return undefined;
   }
   const profile = pending.profile;
@@ -350,75 +402,82 @@ export async function finishPendingKey(deps: {
   } catch {
     return undefined;
   }
-  if (realDb !== pending.dbPath) {
+  if (!sameFilesystemPath(realDb, pending.dbPath)) {
     return undefined;
   }
-  return withRefreshLock(profile, async () => {
-    const latestRecord = await getAddedState<CopilotAppRecord>(COPILOT_APP_ID);
-    if (!latestRecord?.pendingKey) return undefined;
-    const latestPending = parsePendingAppKey(latestRecord.pendingKey);
-    if (
-      !latestPending ||
-      !isSafeProfile(latestPending.profile) ||
-      !latestPending.origin ||
-      !latestPending.dbPath
-    ) {
-      await clearPendingKey(latestRecord);
-      return undefined;
-    }
-    if (latestPending.profile !== profile) return undefined;
-    if (deps.isRunning()) return undefined;
-    let provider: AppProviderRow | null;
-    try {
-      provider = await deps.findProvider(latestRecord.providerId);
-    } catch {
-      return undefined;
-    }
-    if (!provider?.apiKey || !matchesStaleHash(provider.apiKey, latestPending.staleHash)) {
-      await clearPendingKey(latestRecord);
-      return undefined;
-    }
-    const wiredOrigin = originOfBaseUrl(provider.settings.baseUrl);
-    if (!wiredOrigin || wiredOrigin !== latestPending.origin) {
-      await clearPendingKey(latestRecord);
-      return undefined;
-    }
-    if (!(await policyAllowsPendingSwap(wiredOrigin, deps.readPolicy))) {
-      return undefined;
-    }
-    let credential: Awaited<ReturnType<typeof loadCredential>>;
-    try {
-      credential = await loadCredential(profile);
-    } catch {
-      return undefined;
-    }
-    const credOrigin = originOfBaseUrl(credential?.bound_to?.api_url);
-    if (
-      !credential?.access_token ||
-      !isValidKeyShape(credential.access_token) ||
-      credential.access_token === provider.apiKey ||
-      !credOrigin ||
-      credOrigin !== latestPending.origin
-    ) {
-      await clearPendingKey(latestRecord);
-      return undefined;
-    }
-    if (deps.isRunning()) return undefined;
-    try {
-      const currentRealDb = await assertSafeCopilotDbFile(dbPath);
-      if (currentRealDb !== latestPending.dbPath) {
-        return undefined;
-      }
-      await swapAppKey(dbPath, provider, credential.access_token);
-    } catch (error) {
-      if (isCopilotSchemaError(error)) {
+  return withRefreshLock(profile, () =>
+    withAgentConfigLock(
+      COPILOT_APP_LOCK,
+      async () => {
+        const latestRecord = await getAddedState<CopilotAppRecord>(COPILOT_APP_ID);
+        if (!latestRecord?.pendingKey) return undefined;
+        const latestPending = parsePendingAppKey(latestRecord.pendingKey);
+        if (!isCompletePendingAppKey(latestPending)) {
+          await clearPendingKey(latestRecord);
+          return undefined;
+        }
+        if (latestPending.profile !== profile) return undefined;
+        if (deps.isRunning()) return undefined;
+        let provider: AppProviderRow | null;
+        try {
+          provider = await deps.findProvider(latestRecord.providerId);
+        } catch {
+          return undefined;
+        }
+        if (
+          !provider?.apiKey ||
+          provider.id !== latestPending.providerId ||
+          !matchesStaleHash(provider.apiKey, latestPending.staleHash)
+        ) {
+          await clearPendingKey(latestRecord);
+          return undefined;
+        }
+        const wiredOrigin = originOfBaseUrl(provider.settings.baseUrl);
+        if (!wiredOrigin || wiredOrigin !== latestPending.origin) {
+          await clearPendingKey(latestRecord);
+          return undefined;
+        }
+        if ((await managedPolicyStatus(wiredOrigin, deps.readPolicy)) !== "allow") {
+          return undefined;
+        }
+        let credential: Awaited<ReturnType<typeof loadCredential>>;
+        try {
+          credential = await loadCredential(profile);
+        } catch {
+          return undefined;
+        }
+        const credOrigin = originOfBaseUrl(credential?.bound_to?.api_url);
+        if (
+          !credential?.access_token ||
+          !isValidKeyShape(credential.access_token) ||
+          credential.access_token === provider.apiKey ||
+          !matchesStaleHash(credential.access_token, latestPending.nextHash) ||
+          !credOrigin ||
+          credOrigin !== latestPending.origin
+        ) {
+          await clearPendingKey(latestRecord);
+          return undefined;
+        }
+        if (deps.isRunning()) return undefined;
+        let currentRealDb: string;
+        try {
+          currentRealDb = await assertSafeCopilotDbFile(dbPath);
+          if (!sameFilesystemPath(currentRealDb, latestPending.dbPath)) {
+            return undefined;
+          }
+          await swapAppKey(currentRealDb, provider, credential.access_token);
+        } catch (error) {
+          if (isCopilotSchemaError(error)) {
+            await clearPendingKey(latestRecord);
+            return undefined;
+          }
+          throw error;
+        }
         await clearPendingKey(latestRecord);
-        return undefined;
-      }
-      throw error;
-    }
-    await clearPendingKey(latestRecord);
-    await vacuumCopilotSql(dbPath);
-    return "Updated the GitHub Copilot app's ai& key, which a key rotation could not reach while the app was open.";
-  });
+        await vacuumCopilotSql(currentRealDb);
+        return "Updated the GitHub Copilot app's ai& key, which a key rotation could not reach while the app was open.";
+      },
+      FINISH_LOCK_WAIT_MS,
+    ),
+  );
 }

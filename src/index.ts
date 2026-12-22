@@ -161,22 +161,35 @@ function shellQuote(value: string): string {
 }
 
 function hasFlagBeforeDoubleDash(args: readonly string[], flags: readonly string[]): boolean {
+  const shortChars = flags.filter((flag) => flag.length === 2 && flag[0] === "-").map((f) => f[1]!);
   for (const arg of args) {
     if (arg === "--") return false;
     if (flags.includes(arg)) return true;
+    if (arg.startsWith("-") && !arg.startsWith("--") && arg.length > 2) {
+      if (shortChars.some((ch) => arg.slice(1).includes(ch))) return true;
+    }
   }
   return false;
 }
 
 /**
  * Finish work an earlier command could not: today, a key rotation the open
- * GitHub Copilot app blocked. Runs after non-teardown, non-help commands,
- * terminal or not, and never fails the command it follows.
+ * GitHub Copilot app blocked. Runs after non-teardown, non-help, non-key
+ * commands outside agent sessions, and never fails the command it follows.
  */
-async function finishPendingWork(): Promise<void> {
-  const { finishPendingAppKey } = await import("./agents/copilot-app/adapter.js");
-  const line = await finishPendingAppKey().catch(() => undefined);
-  if (line) err(style.dim(`[copilot-app] ${line}`));
+async function finishPendingWork(options: { quiet?: boolean } = {}): Promise<void> {
+  if (process.env.AIAND_AGENT_SESSION === "1" || process.env.CLAUDECODE || process.env.OPENCODE) {
+    return;
+  }
+  let line: string | undefined;
+  try {
+    const { finishPendingAppKey } = await import("./agents/copilot-app/adapter.js");
+    line = await finishPendingAppKey();
+  } catch {
+    return;
+  }
+  const quiet = options.quiet === true || process.env.AIAND_VERBOSITY?.trim() === "quiet";
+  if (line && !quiet) err(style.dim(`[copilot-app] ${safeLine(line)}`));
 }
 
 /**
@@ -420,10 +433,11 @@ async function main(): Promise<number> {
     if (agent) {
       const skipPending =
         restArgs[0] === "off" || hasFlagBeforeDoubleDash(restArgs, ["--help", "-h"]);
-      try {
-        await runAgentCommand(agent, restArgs, globalArgs);
-      } finally {
-        if (!skipPending) await finishPendingWork();
+      await runAgentCommand(agent, restArgs, globalArgs);
+      if (!skipPending) {
+        await finishPendingWork({
+          quiet: hasFlagBeforeDoubleDash([...restArgs, ...globalArgs], ["--json", "--quiet", "-q"]),
+        });
       }
       await runSystemHousekeeping();
       return 0;
@@ -448,12 +462,14 @@ async function main(): Promise<number> {
   const skipPending =
     command.name === "logout" ||
     command.name === "restore" ||
+    command.name === "key" ||
     (command.name === "init" && hasFlagBeforeDoubleDash(commandArgs, ["--off"])) ||
     hasFlagBeforeDoubleDash(commandArgs, ["--help", "-h"]);
-  try {
-    await command.run(commandArgs);
-  } finally {
-    if (!skipPending) await finishPendingWork();
+  await command.run(commandArgs);
+  if (!skipPending) {
+    await finishPendingWork({
+      quiet: hasFlagBeforeDoubleDash(commandArgs, ["--json", "--quiet", "-q"]),
+    });
   }
 
   // Housekeeping after a real command's output — never on the --version path,
