@@ -4,6 +4,7 @@
 // A failure here means CLI wording changed since the videos were recorded:
 //   node scripts/demo/run.mjs all --lang all --transcript --write
 // then re-render the media (node scripts/demo/render.mjs, or the Demos workflow).
+// The README's docs/assets/aiand-status.<lang>.svg is drawn by hand: edit its text.
 // The tapes VHS types from are generated from the same scenes and must be current.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -54,8 +55,9 @@ describe("README terminal image", () => {
       const svg = readFileSync(join(ROOT, `docs/assets/aiand-status.${lang}.svg`), "utf8");
       const shown = [...svg.matchAll(/<text[^>]*>(.*?)<\/text>/g)].map(([, text]) =>
         words(
-          text
-            .replace(/<[^>]+>/g, "")
+          [...text.matchAll(/(?:^|>)([^<]*)/g)]
+            .map(([, run]) => run)
+            .join("")
             .replace("❯", "$")
             .replaceAll("&amp;", "&"),
         ),

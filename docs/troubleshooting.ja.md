@@ -12,6 +12,6 @@
 
 **管理された Windows PC で、インストーラーがランチャーを実行できなかったと表示する、または aiand が Windows がプログラムを起動しなかったと表示する。** アプリケーション制御(AppLocker、App Control for Business)が、ユーザープロファイル内のプログラムやスクリプトを拒否しています。インストーラーは、ランチャーなしで aiand を実行するコマンドを表示します。IT 部門が許可すべきものは、[管理された Windows PC 向けの IT 管理者ガイド](it-admin-windows.ja.md)にあります。
 
-**Windows で、`aiand status` が PowerShell は制約付き言語モードで動作していると表示する。** 組織のポリシーにより Windows DPAPI の呼び出しがブロックされているため、aiand は代わりに `%USERPROFILE%\.config\aiand\` 以下の所有者のみが読めるファイルにキーを保存します。サインインやそのほかの機能は問題なく使えます。このファイルを保存時に暗号化するには、`AIAND_SECRET_STORE_MASTER_KEY` を設定してください([API キーの保存場所](signing-in.ja.md#api-キーの保存場所)を参照)。エンドポイントセキュリティが PowerShell をブロックしている場合は、`AIAND_KEY_STORAGE=file` を設定して、aiand が DPAPI を試さないようにしてください。
+**Windows で、`aiand status` が PowerShell は制約付き言語モードで動作していると表示する。** 組織のポリシーにより Windows DPAPI の呼び出しがブロックされているため、aiand は代わりに `%USERPROFILE%\.config\aiand\` 以下の所有者のみが読めるファイルにキーを保存します。サインインやそのほかの機能は問題なく使えます。このファイルを保存時に暗号化するには、`AIAND_SECRET_STORE_MASTER_KEY` を設定してください([API キーの保存場所](signing-in.ja.md#api-キーの保存場所)を参照)。エンドポイントセキュリティが PowerShell をブロックしている場合は、`AIAND_KEY_STORAGE=file` を設定すると、新しいキーの保存に DPAPI を使いません。すでに DPAPI にあるキーを移すには、さらに `AIAND_API_KEY` を未設定にして `aiand login --force` を実行してください。
 
 問題を報告するときは、`aiand --version` と `aiand status` の出力を含めてください。

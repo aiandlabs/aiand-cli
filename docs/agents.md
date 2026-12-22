@@ -36,7 +36,7 @@ turn them off).
 | Agent | Command | What the `on` command changes |
 | --- | --- | --- |
 | [OpenCode](https://opencode.ai) (terminal and Desktop) | `aiand opencode` or `aiand code` | Adds an `aiand` provider to `~/.config/opencode/opencode.json` (or under `$XDG_CONFIG_HOME`) |
-| [Claude Code](https://code.claude.com/docs) | `aiand claude` | Writes an `env` block to `~/.claude/settings.json` |
+| [Claude Code](https://code.claude.com/docs) | `aiand claude on` | Writes an `env` block to `~/.claude/settings.json` |
 | [Codex](https://developers.openai.com/codex/cli) | `aiand codex` | Writes a separate profile, `~/.codex/aiand.config.toml`. Run `codex --profile aiand` |
 | [Pi](https://pi.dev) | `aiand pi` | Adds a provider to `~/.pi/agent/models.json`, the key to `auth.json`, the default to `settings.json` |
 | [Oh My Pi](https://omp.sh) | `aiand omp` | Writes `~/.omp/agent/models.yml` and `config.yml` |
@@ -215,9 +215,9 @@ aiand claude --model <id>                 # pick the ai& model for this session
 ```
 
 `aiand claude` starts one Claude Code session on ai& and writes nothing to your
-Claude Code settings. Plain `claude` sessions in other terminals keep using
-Anthropic's models, before, during and after. Everything after `claude` goes to
-Claude Code as typed, except `--model <id>`, which picks the ai& model for every
+Claude Code settings. Unless `aiand claude on` is in effect, plain `claude`
+sessions in other terminals keep using Anthropic's models, before, during and
+after. Everything after `claude` goes to Claude Code as typed, except `--model <id>`, which picks the ai& model for every
 model slot of the session; `aiand models` lists them.
 
 If you pick an ai& model in `/model` and save it as your default, aiand puts
@@ -247,10 +247,6 @@ aiand claude off                 # back to Anthropic's models
 - **To go back,** run `aiand claude off`. It removes what aiand added and keeps
   your own edits. `aiand restore claude --force` puts back the file exactly as
   it was before aiand first changed it.
-
-The key is stored in `settings.json` while Claude Code is wired. Keep that file
-out of a dotfiles repo. What else `on` changes is
-listed below.
 
 `on` writes an `env` block into `~/.claude/settings.json` (or
 `$CLAUDE_CONFIG_DIR/settings.json`): the gateway URL, your key, and a catalog

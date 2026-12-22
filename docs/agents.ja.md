@@ -24,7 +24,7 @@
 | エージェント | コマンド | `on` コマンドが変更するもの |
 | --- | --- | --- |
 | [OpenCode](https://opencode.ai)(ターミナル版と Desktop) | `aiand opencode` または `aiand code` | `~/.config/opencode/opencode.json`(または `$XDG_CONFIG_HOME` 配下)に `aiand` プロバイダーを追加 |
-| [Claude Code](https://code.claude.com/docs) | `aiand claude` | `~/.claude/settings.json` に `env` ブロックを書き込み |
+| [Claude Code](https://code.claude.com/docs) | `aiand claude on` | `~/.claude/settings.json` に `env` ブロックを書き込み |
 | [Codex](https://developers.openai.com/codex/cli) | `aiand codex` | 別のプロファイル `~/.codex/aiand.config.toml` を作成。`codex --profile aiand` で起動 |
 | [Pi](https://pi.dev) | `aiand pi` | `~/.pi/agent/models.json` にプロバイダー、`auth.json` にキー、`settings.json` に既定値を追加 |
 | [Oh My Pi](https://omp.sh) | `aiand omp` | `~/.omp/agent/models.yml` と `config.yml` を書き込み |
@@ -109,7 +109,7 @@ aiand claude -p "explain this repo"       # Claude Code に引数を渡す
 aiand claude --model <id>                 # このセッションで使う ai& のモデルを選ぶ
 ```
 
-`aiand claude` は Claude Code のセッションを 1 つ ai& で起動し、Claude Code の設定には何も書き込みません。ほかのターミナルで開いた通常の `claude` のセッションは、その前も最中もあとも、Anthropic のモデルを使い続けます。`claude` のあとに続く引数は、そのまま Claude Code に渡されます。ただし `--model <id>` は、このセッションのすべてのモデルのスロットで使う ai& のモデルを選びます。モデルの一覧は `aiand models` で確認できます。
+`aiand claude` は Claude Code のセッションを 1 つ ai& で起動し、Claude Code の設定には何も書き込みません。`aiand claude on` が有効でない限り、ほかのターミナルで開いた通常の `claude` のセッションは、その前も最中もあとも、Anthropic のモデルを使い続けます。`claude` のあとに続く引数は、そのまま Claude Code に渡されます。ただし `--model <id>` は、このセッションのすべてのモデルのスロットで使う ai& のモデルを選びます。モデルの一覧は `aiand models` で確認できます。
 
 `/model` で ai& のモデルを選んで既定として保存した場合、Claude Code が保存した直後に、aiand が元の既定のモデルに戻します。そのため、ai& のセッションがまだ開いているあいだに起動した通常の `claude` でも、使えるモデルで起動します。`aiand claude on` が有効なあいだは、すべての `claude` が ai& で動くため、ai& の既定のモデルはそのまま残ります。
 
@@ -125,8 +125,6 @@ aiand claude off                 # Anthropic のモデルに戻す
 - **`aiand claude on`** は、ゲートウェイの URL、API キー、モデルの設定を `~/.claude/settings.json`(または `$CLAUDE_CONFIG_DIR/settings.json`)に書き込みます。以降は、すべての `claude` が ai& を使います。モデルを選ぶには `--model <id>` を付けます。指定すると、バックグラウンド呼び出しを含め、Claude Code のすべてのリクエストがそのモデルへ送られます。
 - **すでに開いているセッションも切り替わります。** Claude Code は `on` と `off` を実行中のセッションにも反映します。`on` を実行するとすぐに ai& に切り替わり、`off` を実行すると元に戻ります。`off` は、実行中のセッションが設定を読み込み直すまで約 3 秒かかります。それでも ai& から応答するセッションは、`/exit` のあと `claude --continue` で開き直してください。
 - **元に戻すには** `aiand claude off` を実行します。aiand が追加した内容だけを削除し、ご自身の編集は残します。`aiand restore claude --force` を実行すると、aiand が最初に変更する前のファイルにそのまま戻せます。
-
-Claude Code をつないでいる間、API キーは `settings.json` に保存されます。このファイルを dotfiles のリポジトリに含めないでください。`on` が変更するその他の内容は、このあとに記載しています。
 
 `on` は、`env` ブロックを `~/.claude/settings.json`(または `$CLAUDE_CONFIG_DIR/settings.json`)に書き込みます。内容は、ゲートウェイの URL、API キー、そしてすべてのスロットに割り当てるカタログのモデルです。Claude Code は複数のスロットからリクエストを送ります。セッションのタイトルなどのバックグラウンドの処理は `haiku` スロットに、自動モードの安全チェックは Sonnet スロットに送られます。モデルを選んだ場合(`--model <id>` または `aiand config set model <id>`)は、`haiku` スロットも含めてすべてのスロットにそのモデルが割り当てられ、Claude Code はほかのモデルにリクエストを送りません。自動モードの安全チェックも同じです。`on` は `CLAUDE_CODE_AUTO_MODE_MODEL` も書き込むため、シェルで設定した値で安全チェックの送り先が変わることはありません。バックグラウンドの処理と安全チェックに別のモデルを使うには `--fast-model <id>` を追加します。もう一度 `on` を実行しても、また `aiand claude` のセッションでも、`--model` で選んだモデルは維持されます。プロファイルのモデルは、変更されればそれに従います。モデルを選ばなかった場合も、[既定モデルの優先順位](models-and-policy.ja.md#既定モデルの優先順位)から選ばれた既定のモデルがすべてのスロットに割り当てられるため、`--fast-model <id>` を指定しない限り、Claude Code が別のモデルにリクエストを送ることはありません。`aiand claude --model <id>`(1 回のセッション)も、そのセッションで同じように動作します。`aiand claude status` は、すべてのスロットのモデルを表示し、選んだモデルと異なるモデル(手で設定したものなど)を持つスロットがあれば警告します。ai& が提供できない `model` 設定は `off` まで退避されます。提供できるものはそのまま残り、Claude Code はそのモデルで起動します。
 

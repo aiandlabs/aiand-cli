@@ -48,8 +48,12 @@ the key that is already stored keeps it valid.
 Keys expire. aiand rotates one automatically in its last 3 days, or right away
 if the server rejects it.
 
-**CI and scripts:** skip `login` and set `AIAND_API_KEY`. Nothing is written to
-disk.
+**CI and scripts:** skip `login` and set `AIAND_API_KEY`. aiand does not store
+this sign-in. Opening an agent can still write the key to disk: a one-session
+launch (`aiand run-agent <agent>` or `aiand claude`) gives some agents a
+temporary folder only you can read, and `aiand <agent> on` writes to the agent's
+own config. The temporary folder is deleted when the agent exits. A crash can
+leave it behind; `aiand logout --all` deletes it.
 
 ## Where your key is stored
 
@@ -91,7 +95,8 @@ that folder. On Windows, `aiand status` also says why DPAPI was not used.
   revoke it.
 - Each `aiand` run that reads a DPAPI key starts Windows PowerShell once, which
   can take a moment on a cold machine. If your endpoint security blocks that,
-  set `AIAND_KEY_STORAGE=file` to skip DPAPI.
+  set `AIAND_KEY_STORAGE=file` so new keys skip DPAPI. To move a key that is
+  already in DPAPI, also unset `AIAND_API_KEY` and run `aiand login --force`.
 
 Cost, endpoint-security behaviour and a test plan for Windows fleets:
 [windows-key-storage.md](windows-key-storage.md).

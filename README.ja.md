@@ -45,6 +45,8 @@ npm install -g @aiand/cli
 
 ### 2. サインイン
 
+インストーラーの最後にサインインするか聞かれます。あとで行う場合は次のコマンドを実行します。
+
 ```bash
 aiand login
 ```
@@ -57,7 +59,7 @@ aiand login
 aiand claude
 ```
 
-Claude Code が ai& で開きます。ほかのエージェントも使い方は同じです。
+<a id="対応エージェント"></a>Claude Code が ai& で開きます。エージェントごとにコマンドがあります。
 
 | エージェント | コマンド |
 | --- | --- |
@@ -72,7 +74,7 @@ Claude Code が ai& で開きます。ほかのエージェントも使い方は
 | [Jouzu](https://github.com/shisa-ai/jouzu) | `aiand jouzu` |
 | [Sakana Code](https://sakana.ai/code/) | `aiand sakana` |
 
-`aiand claude` は 1 回のセッションだけ有効です。常に ai& を使うには `aiand claude on` を実行します。どのエージェントでも、`aiand <agent> off` は aiand が追加した内容だけを削除します。
+`aiand claude` と `aiand sakana` は 1 回のセッションだけ有効です。ほかのコマンドでは、`aiand <agent> off` を実行するまでエージェントが ai& に接続されたままになります。`off` は aiand が追加した内容を削除します。Claude Code も接続したままにするには、`aiand claude on` を実行します。
 
 ## ドキュメント
 
@@ -80,9 +82,10 @@ Claude Code が ai& で開きます。ほかのエージェントも使い方は
 
 - [ガイド](https://docs.aiand.com/ja/cli/)(docs.aiand.com)
 - [エージェントの詳細](docs/agents.ja.md): エージェントごとに aiand が変更する内容
-- [すべてのコマンド](docs/commands.ja.md): プロンプト、チャット、ログ、使用量、JSON 出力、終了コード
+- <a id="終了コード"></a>[すべてのコマンド](docs/commands.ja.md): プロンプト、チャット、ログ、使用量、JSON 出力、[終了コード](docs/commands.ja.md#終了コード)
 - [サインインと API キー](docs/signing-in.ja.md): キーの保存場所、CI、共用 PC
 - [設定](docs/configuration.ja.md): プロファイル、環境変数、プロキシ
+- [言語設定](docs/language.ja.md): 英語または日本語で表示
 - [更新とアンインストール](docs/install.ja.md)
 - [トラブルシューティング](docs/troubleshooting.ja.md)
 

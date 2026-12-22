@@ -8,8 +8,7 @@ The one-line commands are in the [README](../README.md#1-install). Prebuilt
 installers need no Node.js; installing via npm requires Node.js 22.21 or newer.
 Open a new terminal if `aiand` is not found after installing.
 
-The installer runs on Windows PowerShell 5.1 as well as PowerShell 7. Every
-other PowerShell command on this page is for PowerShell 7 (`pwsh`).
+The installer runs on Windows PowerShell 5.1 as well as PowerShell 7.
 
 No admin rights are needed. Where GitHub and npm are blocked, the
 installers work through a company npm registry and download mirror, or from
@@ -88,6 +87,11 @@ but leaves something behind (a key still in an agent's config, a snapshot an
 agent still needs), the installer names it, keeps the config directory, and
 exits 1. `--force --purge` skips the sign-out and deletes the files anyway, but
 then the keys are not revoked, so revoke them in the console.
+
+For an npm install, run
+`aiand logout --all && npm uninstall -g @aiand/cli` instead. `logout --all` does
+the same sign-out and deletes the config directory. If it leaves anything
+behind, it lists it and the CLI stays installed so you can run it again.
 
 <details>
 <summary>How the installer verifies what it installs</summary>

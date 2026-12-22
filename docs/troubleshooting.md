@@ -40,6 +40,8 @@ in an owner-only file under `%USERPROFILE%\.config\aiand\` instead. Sign-in and
 everything else work. To encrypt that file at rest, set
 `AIAND_SECRET_STORE_MASTER_KEY` (see
 [Where your key is stored](signing-in.md#where-your-key-is-stored)). If your endpoint security
-blocks PowerShell instead, set `AIAND_KEY_STORAGE=file` to stop aiand trying.
+blocks PowerShell instead, set `AIAND_KEY_STORAGE=file` so new keys skip DPAPI.
+To move a key that is already in DPAPI, also unset `AIAND_API_KEY` and run
+`aiand login --force`.
 
 Reporting a problem: include the output of `aiand --version` and `aiand status`.

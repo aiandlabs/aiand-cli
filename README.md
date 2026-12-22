@@ -45,6 +45,8 @@ npm install -g @aiand/cli
 
 ### 2. Sign in
 
+The installer offers to do this at the end. To do it later:
+
 ```bash
 aiand login
 ```
@@ -57,7 +59,7 @@ Your browser opens. Approve, and you're signed in.
 aiand claude
 ```
 
-That opens Claude Code on ai&. Every other agent works the same way:
+<a id="supported-agents"></a>That opens Claude Code on ai&. Each agent has its own command:
 
 | Agent | Command |
 | --- | --- |
@@ -72,8 +74,9 @@ That opens Claude Code on ai&. Every other agent works the same way:
 | [Jouzu](https://github.com/shisa-ai/jouzu) | `aiand jouzu` |
 | [Sakana Code](https://sakana.ai/code/) | `aiand sakana` |
 
-`aiand claude` lasts for one session, and `aiand claude on` makes it permanent.
-For any agent, `aiand <agent> off` removes only what aiand added.
+`aiand claude` and `aiand sakana` last for one session. Every other command keeps
+the agent connected to ai& until you run `aiand <agent> off`, which removes what
+aiand added. To keep Claude Code connected too, run `aiand claude on`.
 
 ## Documentation
 
@@ -81,9 +84,10 @@ For any agent, `aiand <agent> off` removes only what aiand added.
 
 - [Full guide](https://docs.aiand.com/cli/) on docs.aiand.com
 - [Agents in detail](docs/agents.md): exactly what aiand changes for each one
-- [All commands](docs/commands.md): prompts, chat, logs, usage, JSON output, exit codes
+- <a id="exit-codes"></a>[All commands](docs/commands.md): prompts, chat, logs, usage, JSON output, [exit codes](docs/commands.md#exit-codes)
 - [Signing in and keys](docs/signing-in.md): where the key lives, CI, shared computers
 - [Configuration](docs/configuration.md): profiles, environment variables, proxies
+- [Language](docs/language.md): English or Japanese output
 - [Updating and uninstalling](docs/install.md)
 - [Troubleshooting](docs/troubleshooting.md)
 
