@@ -433,6 +433,8 @@ for (const [file, kind, skip] of HOSTS) {
           env: {
             AIAND_INSTALL_NPM_REGISTRY: `${double.base}/npm`,
             AIAND_VERSION: version,
+            HTTP_PROXY: undefined,
+            http_proxy: undefined,
             HTTPS_PROXY: proxyUrl,
             https_proxy: proxyUrl,
             AIAND_TEST_ALLOW_PROXY: proxyUrl,
