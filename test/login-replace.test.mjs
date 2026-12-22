@@ -6,7 +6,6 @@ import { createServer } from "node:http";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import test, { describe } from "node:test";
-import { pathToFileURL } from "node:url";
 import {
   baseUrl,
   captureOutput,
@@ -413,15 +412,11 @@ describe("login replacing a sign-in (serial)", { concurrency: 1 }, () => {
     // The real CLI entry point uses pipes in this test, so mark only this child
     // as interactive. SSH selects the device flow without opening a browser.
     const home = join(dir, "home");
-    const preload = join(dir, "interactive.mjs");
-    writeFileSync(
-      preload,
-      'Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });\n' +
-        'Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });\n',
-    );
+    const fakeTty = new URL("./fake-tty.mjs", import.meta.url).href;
     const child = spawn(process.execPath, [BIN, "login", "--force"], {
       env: cliEnv({
-        NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import=${pathToFileURL(preload).href}`,
+        NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import=${fakeTty}`,
+        AIAND_TEST_FAKE_TTY_STDIN: "1",
         AIAND_CONFIG_DIR: dir,
         AIAND_HOME: home,
         AIAND_BASE_URL: baseUrl,
