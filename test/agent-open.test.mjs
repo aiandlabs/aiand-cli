@@ -32,7 +32,7 @@ const {
   agentBaseEnv,
   installIfMissing,
   npmInstallHelp,
-  resolveInstallCaPaths,
+  resolveNpmInstallPaths,
   runAgentBinary,
   startRefusedError,
   WINDOWS_ADMIN_GUIDE,
@@ -1417,9 +1417,13 @@ describe("installIfMissing", () => {
     }
   });
 
-  test("npm keeps the caller's cafile path and expands its own settings", async () => {
+  test("npm resolves install paths from the caller and expands its own settings", async () => {
     const cases = [
       ["npm_config_cafile", "./corp.pem", resolve("corp.pem")],
+      ["npm_config_userconfig", "./user.npmrc", resolve("user.npmrc")],
+      ["NPM_CONFIG_GLOBALCONFIG", "../global.npmrc", resolve("../global.npmrc")],
+      ["npm_config_prefix", "tools/node", resolve("tools/node")],
+      ["PREFIX", "./tools", resolve("tools")],
       ["NPM_CONFIG_CAFILE", " ../certs/corp.pem ", resolve("../certs/corp.pem")],
       ["npm_config_cafile", "~/corp.pem", "~/corp.pem"],
       ["npm_config_cafile", `\${CA_HOME}/corp.pem`, `\${CA_HOME}/corp.pem`],
@@ -1427,7 +1431,7 @@ describe("installIfMissing", () => {
     ];
     for (const [key, value, expected] of cases) {
       const { adapter, agent, dir } = installable();
-      const captured = join(dir, "cafile");
+      const captured = join(dir, "setting");
       const script = `printf '%s' "$${key}" > "${captured}"\ntouch "${agent}"`;
       await withEnv({ [key]: value, CA_HOME: dir, CA_DIR: "certs/local" }, () =>
         withNpm(dir, script, () => onTty("", () => installIfMissing(adapter))),
@@ -1442,9 +1446,21 @@ describe("installIfMissing", () => {
       { npm_config_cafile: ref, NODE_EXTRA_CA_CERTS: "./corp.pem" },
       { NODE_EXTRA_CA_CERTS: "./corp.pem", npm_config_cafile: ref },
     ]) {
-      resolveInstallCaPaths(env);
+      resolveNpmInstallPaths(env);
       assert.equal(env.NODE_EXTRA_CA_CERTS, resolve("corp.pem"));
       assert.equal(env.npm_config_cafile, ref);
+    }
+  });
+
+  test("npm resolves a config under its prefix regardless of environment order", () => {
+    const ref = `\${npm_config_prefix}/company.npmrc`;
+    for (const env of [
+      { npm_config_userconfig: ref, npm_config_prefix: "tools" },
+      { npm_config_prefix: "tools", npm_config_userconfig: ref },
+    ]) {
+      resolveNpmInstallPaths(env);
+      assert.equal(env.npm_config_prefix, resolve("tools"));
+      assert.equal(env.npm_config_userconfig, ref);
     }
   });
 
@@ -1461,7 +1477,7 @@ describe("installIfMissing", () => {
         PEM: "corp.pem",
         NPM_CONFIG_CAFILE: file,
       };
-      resolveInstallCaPaths(env, "win32", "D:\\project");
+      resolveNpmInstallPaths(env, "win32", "D:\\project");
       assert.equal(env.NPM_CONFIG_CAFILE, expected);
     }
   });

@@ -103,9 +103,9 @@ export function startRefusedError(
   });
 }
 
-// npm changes directories for the install. Keep both certificate settings
-// relative to the directory where the user started aiand.
-export function resolveInstallCaPaths(
+// npm runs in a temporary directory. Resolve the user's config files,
+// certificates and install prefix from the directory where aiand started.
+export function resolveNpmInstallPaths(
   env: NodeJS.ProcessEnv,
   platform: NodeJS.Platform = process.platform,
   cwd = process.cwd(),
@@ -115,21 +115,26 @@ export function resolveInstallCaPaths(
   const envKey = (name: string) =>
     windows ? (Object.keys(env).find((k) => k.toUpperCase() === name.toUpperCase()) ?? name) : name;
 
-  // npm's cafile can refer to NODE_EXTRA_CA_CERTS, so resolve that one first.
-  const extra = envKey(EXTRA_CA_VAR);
-  if (env[extra] && (windows || !path.isAbsolute(env[extra]))) {
-    env[extra] = path.resolve(cwd, env[extra]);
+  // npm settings can refer to these paths or to each other. Resolve plain
+  // paths before looking at references, regardless of environment order.
+  for (const key of [envKey(EXTRA_CA_VAR), envKey("PREFIX")]) {
+    const value = env[key];
+    if (value && (windows || !path.isAbsolute(value))) env[key] = path.resolve(cwd, value);
   }
+  const fromHome = (file: string) => file.startsWith("~/") || (windows && file.startsWith("~\\"));
+  const templates: [string, string][] = [];
   for (const [key, value] of Object.entries(env)) {
-    if (!value || key.toLowerCase() !== "npm_config_cafile") continue;
+    if (!value || !/^npm_config_(cafile|userconfig|globalconfig|prefix)$/i.test(key)) continue;
     const file = value.trim();
+    if (file.includes("${")) templates.push([key, file]);
+    else if (!fromHome(file)) env[key] = path.resolve(cwd, file);
+  }
+  for (const [key, file] of templates) {
     // A leading variable can supply an absolute path or a home directory.
     // Leave substitutions to npm so it expands them before resolving "..".
     const start = file.replace(/^\$\{([^${}]+)\}/, (ref, name: string) => env[envKey(name)] ?? ref);
-    if (start.startsWith("~/") || (windows && start.startsWith("~\\"))) continue;
-    if (!file.includes("${")) {
-      env[key] = path.resolve(cwd, file);
-    } else if (windows && /^[\\/](?![\\/])/.test(start)) {
+    if (fromHome(start)) continue;
+    if (windows && /^[\\/](?![\\/])/.test(start)) {
       // A single leading slash uses the caller's drive.
       env[key] = path.parse(cwd).root.slice(0, -1) + file;
     } else if (!path.isAbsolute(start)) {
@@ -159,7 +164,7 @@ export async function installIfMissing(adapter: AgentAdapter): Promise<void> {
   // Install scripts run third-party code: never hand them the session key,
   // an untrusted repo cwd, $HOME, or a shared world-writable temp dir.
   const env = await withStoreTrust(scrubAgentEnv(process.env));
-  resolveInstallCaPaths(env);
+  resolveNpmInstallPaths(env);
   const cwd = await makePrivateTempDir("aiand-npm-install-");
   let npm: { status: number | null; signal: NodeJS.Signals | null } | { error: Error };
   try {
