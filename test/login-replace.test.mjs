@@ -16,7 +16,7 @@ import {
   state,
   stubBinding,
 } from "./auth-stub.mjs";
-import { cliEnv, harnessEnv, hermeticPath, runCli } from "./helpers.mjs";
+import { cliEnv, hermeticPath, runCli } from "./helpers.mjs";
 
 // `aiand login` replacing a profile's sign-in: the old minted key is revoked
 // where it was issued, after the new tokens arrive and before they are
@@ -754,8 +754,7 @@ describe("login replacing a sign-in (serial)", { concurrency: 1 }, () => {
       );
       const home = join(dir, "home");
       const result = await runCli(["login", "--force"], {
-        env: {
-          ...harnessEnv(),
+        env: cliEnv({
           HOME: home,
           USERPROFILE: home,
           AIAND_CONFIG_DIR: dir,
@@ -763,13 +762,15 @@ describe("login replacing a sign-in (serial)", { concurrency: 1 }, () => {
           AIAND_BASE_URL: baseUrl,
           AIAND_AUTH_URL: baseUrl,
           AIAND_KEY_STORAGE: "plaintext",
+          AIAND_API_KEY: undefined,
+          AIAND_PROFILE: undefined,
           NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${pathToFileURL(preload).href}`]
             .filter(Boolean)
             .join(" "),
           PATH: hermeticPath(dirname(process.execPath)),
           NO_UPDATE_CHECK: "1",
           CI: "1",
-        },
+        }),
       });
 
       assert.equal(result.code, 1, result.stderr);
