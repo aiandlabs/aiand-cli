@@ -1,7 +1,7 @@
 import { msg } from "./i18n.js";
 import { safeLine } from "./output.js";
 
-/** Process exit codes; README "Exit codes" documents each one. */
+/** Process exit codes; docs/commands.md "Exit codes" documents each one. */
 export const EXIT = {
   OK: 0,
   ERROR: 1,

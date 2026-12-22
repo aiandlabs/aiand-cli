@@ -2,7 +2,7 @@
 
 # Windows でのキーの保存: コスト、リスク、テスト計画
 
-Windows の DPAPI 方式がどのように動くかは、`CONTEXT.md`(Storage tier)と README([API キーの保存場所](../README.ja.md#api-キーの保存場所))にあります。このメモは、実際の多数のマシンに展開して運用する方に向けたものです。
+Windows の DPAPI 方式がどのように動くかは、`CONTEXT.md`(Storage tier)と [API キーの保存場所](signing-in.ja.md#api-キーの保存場所)にあります。このメモは、実際の多数のマシンに展開して運用する方に向けたものです。
 
 ## 読み取りのコスト
 

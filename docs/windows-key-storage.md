@@ -2,9 +2,9 @@
 
 # Windows key storage: cost, risks, and a test plan
 
-How the Windows DPAPI tier works is in `CONTEXT.md` (Storage tier) and the
-README (Where your key is stored). This note is for whoever has to run it on a real
-fleet.
+How the Windows DPAPI tier works is in `CONTEXT.md` (Storage tier) and in
+[Where your key is stored](signing-in.md#where-your-key-is-stored). This note is
+for whoever has to run it on a real fleet.
 
 ## What a read costs
 

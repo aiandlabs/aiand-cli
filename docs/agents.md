@@ -2,7 +2,7 @@
 
 # Coding agents on ai&
 
-Per-agent detail for the table in the [README](../README.md#supported-agents).
+Per-agent detail for the table in the [README](../README.md#3-open-your-agent).
 
 Every agent takes the same commands:
 
@@ -30,6 +30,23 @@ make plain `codex` use ai&: it writes a separate profile, so start Codex with
 `aiand code` opens the default agent, OpenCode. `aiand init` detects installed
 agents and wires them in one go (`--all` for every detected agent, `--off` to
 turn them off).
+
+## What `on` changes
+
+| Agent | Command | What the `on` command changes |
+| --- | --- | --- |
+| [OpenCode](https://opencode.ai) (terminal and Desktop) | `aiand opencode` or `aiand code` | Adds an `aiand` provider to `~/.config/opencode/opencode.json` (or under `$XDG_CONFIG_HOME`) |
+| [Claude Code](https://code.claude.com/docs) | `aiand claude` | Writes an `env` block to `~/.claude/settings.json` |
+| [Codex](https://developers.openai.com/codex/cli) | `aiand codex` | Writes a separate profile, `~/.codex/aiand.config.toml`. Run `codex --profile aiand` |
+| [Pi](https://pi.dev) | `aiand pi` | Adds a provider to `~/.pi/agent/models.json`, the key to `auth.json`, the default to `settings.json` |
+| [Oh My Pi](https://omp.sh) | `aiand omp` | Writes `~/.omp/agent/models.yml` and `config.yml` |
+| [GitHub Copilot CLI](https://docs.github.com/en/copilot/get-started/cli-quickstart) | `aiand copilot` | Adds a provider to `~/.copilot/providers.json` and sets the model in `settings.json` |
+| [GitHub Copilot app](https://github.com/features/ai/github-app) | `aiand copilot-app` | Writes provider rows to `~/.copilot/data.db`. aiand wires it; you open the app |
+| [Hermes Agent](https://hermes-agent.nousresearch.com/docs/) | `aiand hermes` | Adds a provider plugin under `~/.hermes/plugins/`, plus `config.yaml` and `.env` |
+| [Jouzu](https://github.com/shisa-ai/jouzu) | `aiand jouzu` or `aiand jz` | Pi's three files, in Jouzu's own config dir: a provider in `agent/models.json`, the key in `auth.json`, the default in `settings.json` |
+| [Sakana Code](https://sakana.ai/code/) | `aiand sakana` | One session on macOS or Linux. Choose an ai& model with `/model` |
+
+Your other providers and your own edits are left alone.
 
 ## How `aiand <agent>` behaves
 
@@ -188,6 +205,52 @@ aiand claude on          # route every claude through ai&
 aiand claude status
 aiand claude off         # back to Anthropic's models
 ```
+
+### For one session only
+
+```bash
+aiand claude                              # open one Claude Code session on ai&
+aiand claude -p "explain this repo"       # pass arguments to Claude Code
+aiand claude --model <id>                 # pick the ai& model for this session
+```
+
+`aiand claude` starts one Claude Code session on ai& and writes nothing to your
+Claude Code settings. Plain `claude` sessions in other terminals keep using
+Anthropic's models, before, during and after. Everything after `claude` goes to
+Claude Code as typed, except `--model <id>`, which picks the ai& model for every
+model slot of the session; `aiand models` lists them.
+
+If you pick an ai& model in `/model` and save it as your default, aiand puts
+your own default back as soon as Claude Code saves it, so a plain `claude`, even
+one started while the ai& session is still open, starts on a model it can use.
+While `aiand claude on` is in effect, an ai& default is left in place, since
+every `claude` runs on ai& then.
+
+### For every session
+
+```bash
+aiand claude on                  # route every claude through ai&
+claude                           # now uses ai&
+aiand claude status              # check what Claude Code is configured to use
+aiand claude off                 # back to Anthropic's models
+```
+
+- **`aiand claude on`** writes the gateway URL, your key and model settings into
+  `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`). After that,
+  every `claude` uses ai&. Pass `--model <id>` to pick a model; Claude Code
+  then sends every request to it, background calls included.
+- **Sessions that are already open switch too.** Claude Code applies `on` and
+  `off` to running sessions: `on` moves them to ai& at once, and `off` moves
+  them back. `off` takes about three seconds while running sessions reload. If
+  a session still answers from ai&, restart it: `/exit`, then
+  `claude --continue`.
+- **To go back,** run `aiand claude off`. It removes what aiand added and keeps
+  your own edits. `aiand restore claude --force` puts back the file exactly as
+  it was before aiand first changed it.
+
+The key is stored in `settings.json` while Claude Code is wired. Keep that file
+out of a dotfiles repo. What else `on` changes is
+listed below.
 
 `on` writes an `env` block into `~/.claude/settings.json` (or
 `$CLAUDE_CONFIG_DIR/settings.json`): the gateway URL, your key, and a catalog

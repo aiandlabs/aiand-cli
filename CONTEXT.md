@@ -373,7 +373,8 @@ with none, the stock binary sends an empty model and every turn is rejected
 
 ## Sources of truth
 
-- Product surface: `README.md`; shipped decisions: `CHANGELOG.md`.
+- Product surface: `README.md` (front page) and `docs/`; the 1.0 contracts are in
+  `docs/commands.md` and `docs/configuration.md`; shipped decisions: `CHANGELOG.md`.
 - Agent matrix: `src/agents/registry.ts`, one `src/agents/<id>/` folder per agent.
 - ADRs: `docs/adr/`, numbered; add one when a decision is load-bearing.
 - This file is the domain model; update it as terms crystallise.

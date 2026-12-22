@@ -44,6 +44,33 @@ function firstDifference(expected, actual) {
   return "";
 }
 
+describe("README terminal image", () => {
+  for (const lang of LANGS) {
+    test(`aiand-status.${lang}.svg shows only lines from the s7 transcript`, () => {
+      const words = (line) => line.trim().replace(/\s+/g, " ");
+      const recorded = readFileSync(transcriptPath(ROOT, "s7", lang), "utf8")
+        .split("\n")
+        .map(words);
+      const svg = readFileSync(join(ROOT, `docs/assets/aiand-status.${lang}.svg`), "utf8");
+      const shown = [...svg.matchAll(/<text[^>]*>(.*?)<\/text>/g)].map(([, text]) =>
+        words(
+          text
+            .replace(/<[^>]+>/g, "")
+            .replace("❯", "$")
+            .replaceAll("&amp;", "&"),
+        ),
+      );
+      assert.ok(shown.length > 0, "the image has text rows");
+      for (const line of shown) {
+        assert.ok(
+          recorded.some((row) => row === line || row.startsWith(`${line} `)),
+          `not in s7.${lang}.txt: ${line}`,
+        );
+      }
+    });
+  }
+});
+
 describe("demo transcripts match the CLI", { skip, concurrency: 4 }, () => {
   for (const sceneId of Object.keys(SCENES)) {
     for (const lang of LANGS) {

@@ -52,7 +52,8 @@ Out of scope:
   access already controls every tool the user runs.
 - reading the encrypted file tier's key: `secret-store.key` sits next to
   `secret-store.json` by design. That tier guards against a casual read, not
-  against someone who can read the config directory (see the README).
+  against someone who can read the config directory (see
+  [Where your key is stored](docs/signing-in.md#where-your-key-is-stored)).
 - the key being readable in an agent's config after `aiand <agent> on`. The
   agent needs it there; `aiand <agent> off` removes it.
 - `AIAND_KEY_STORAGE=plaintext`, which stores the key in plaintext on request
