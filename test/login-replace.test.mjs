@@ -748,7 +748,7 @@ describe("login replacing a sign-in (serial)", { concurrency: 1 }, () => {
       const preload = join(dir, "fail-credential-save.mjs");
       writeFileSync(
         preload,
-        `import fsp from "node:fs/promises";\nimport { syncBuiltinESMExports } from "node:module";\nconst target = ${JSON.stringify(join(dir, "credentials.json"))};\nconst original = fsp.rename;\nfsp.rename = async (from, to, ...rest) => {\n  if (String(to) === target) throw Object.assign(new Error("disk full"), { code: "ENOSPC" });\n  return original(from, to, ...rest);\n};\nsyncBuiltinESMExports();\n`,
+        `import fsp from "node:fs/promises";\nimport { syncBuiltinESMExports } from "node:module";\nconst original = fsp.rename;\nfsp.rename = async (from, to, ...rest) => {\n  if (String(to).endsWith("credentials.json")) throw Object.assign(new Error("disk full"), { code: "ENOSPC" });\n  return original(from, to, ...rest);\n};\nsyncBuiltinESMExports();\n`,
       );
       const home = join(dir, "home");
       const result = await runCli(["login", "--force"], {
