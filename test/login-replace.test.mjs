@@ -188,7 +188,9 @@ describe("login replacing a sign-in (serial)", { concurrency: 1 }, () => {
       [MINTED_REFRESH_TOKEN],
       "the new key is revoked, not left orphaned",
     );
-    assert.match(captured.log.err.join(""), /HTTP 500/);
+    const stderr = captured.log.err.join("");
+    assert.match(stderr, /HTTP 500/);
+    assert.doesNotMatch(stderr, /incoming sign-in was not saved/i);
   });
 
   test("the old key is revoked before the new sign-in is stored", async () => {
