@@ -88,6 +88,19 @@ test("skill descriptions missing from the first request are named", () => {
   assert.equal(report.missingSkills[0], "LSKILL04");
 });
 
+test("truncated skill descriptions carrying only prefixes fail the skills check", () => {
+  const truncated = JSON.stringify(SKILLS.map((s) => `${s.token}: use when...`));
+  const rows = [row("main", 100_000, { body: truncated }), row("main", 115_000)];
+  const report = auditLongSession(rows, { ceiling: 200_000, skills: SKILLS });
+  assert.equal(passed(report).skills, false);
+  assert.equal(report.missingSkills.length, 40);
+  const full = auditLongSession([row("main", 100_000, { body: FULL_BODY }), row("main", 115_000)], {
+    ceiling: 200_000,
+    skills: SKILLS,
+  });
+  assert.equal(passed(full).skills, true);
+});
+
 test("a compaction with no session after it fails the continued check", () => {
   const rows = [
     row("main", 100_000, { body: FULL_BODY }),

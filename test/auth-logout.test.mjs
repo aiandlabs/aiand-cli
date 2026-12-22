@@ -12,6 +12,7 @@ import { plantKeychainStub, withEnv } from "./helpers.mjs";
 const authLogout = await import("../dist/auth/logout.js");
 const config = await import("../dist/config.js");
 const snapshot = await import("../dist/agents/snapshot.js");
+const wired = await import("../dist/agents/wired.js");
 
 registerAuthStub();
 
@@ -73,7 +74,7 @@ describe("auth logout integration (serial)", { concurrency: 1 }, () => {
       assert.ok(await config.loadCredential("default"));
     });
 
-    test("logout of a non-active profile warns the baked key was left in place", async () => {
+    test("logout of a non-active profile strips its baked key", async () => {
       // The pasted key is baked under "other" while "default" stays active.
       const home = process.env.AIAND_HOME;
       const configPath = join(home, ".config", "opencode", "opencode.json");
@@ -81,32 +82,46 @@ describe("auth logout integration (serial)", { concurrency: 1 }, () => {
       writeFileSync(
         configPath,
         `${JSON.stringify({
+          $schema: "https://opencode.ai/config.json",
           provider: {
             aiand: {
               options: { baseURL: "https://api.aiand.com/v1", apiKey: "sk-other", "x-aiand": true },
             },
           },
           model: "aiand/m-default",
+          theme: "dark",
         })}\n`,
       );
+      await config.saveCredential("default", {
+        access_token: "sk-default",
+        origin: "paste",
+        storage: "plaintext",
+      });
       await config.saveCredential("other", {
         access_token: "sk-other",
         origin: "paste",
         storage: "plaintext",
       });
+      await wired.recordWired("opencode", "other", "https://api.aiand.com");
 
       const captured = captureOutput();
       try {
         await authLogout.logout({ profile: "other" });
-        assert.match(captured.log.err.join(""), /not the active profile.*left in place/);
+        assert.doesNotMatch(captured.log.err.join(""), /not the active profile.*left in place/);
       } finally {
         captured.restore();
       }
 
       assert.equal(await config.loadCredential("other"), null);
+      assert.equal((await config.loadCredential("default"))?.access_token, "sk-default");
       assert.deepEqual(state.revocations, []);
-      // The strip was skipped: the baked key is still on disk, still valid.
-      assert.ok(readFileSync(configPath, "utf8").includes("sk-other"));
+      const raw = readFileSync(configPath, "utf8");
+      assert.ok(!raw.includes("sk-other"));
+      assert.deepEqual(JSON.parse(raw), {
+        $schema: "https://opencode.ai/config.json",
+        model: "aiand/m-default",
+        theme: "dark",
+      });
     });
 
     test("logout of the active profile still strips baked keys", async () => {

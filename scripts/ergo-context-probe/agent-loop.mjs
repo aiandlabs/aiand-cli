@@ -13,6 +13,18 @@ const MAX_TOOL_OUTPUT = 30_000;
 const READ_DEFAULT_LIMIT = 400;
 const ALLOWED_COMMANDS = new Set(["git", "ls", "cat", "head", "tail", "wc", "grep", "sed", "find"]);
 const GIT_READ_ONLY = new Set(["show", "log", "diff", "status", "grep", "ls-files", "blame"]);
+const SAFE_FLAGS = {
+  git: /^-(n|-stat|-name-only|-name-status|-oneline|-short|-unified=\d+|-format=[\w%:-]+|\d+|[pnLSU])$/,
+  ls: /^-[alh1RFtSr]+$/,
+  cat: /^-[nbs]+$/,
+  head: /^-(n|\d+)$/,
+  tail: /^-(n|\d+)$/,
+  wc: /^-[lwcLm]+$/,
+  grep: /^-[nIirElHhcwFe]+$/,
+  sed: /^-n$/,
+  find: /^-(name|iname|type|maxdepth|mindepth|path)$/,
+};
+const SED_PRINT_SCRIPT = /^\d+(,\d+)?p$/;
 const SHELL_SYNTAX = /[|;&><`$\\(){}*?!~]/;
 
 const clip = (text) =>
@@ -53,7 +65,12 @@ export function createRepoTools(root) {
     if (name === "Read") {
       const path = inside(input.file_path);
       if (!path || !existsSync(path)) return `Error: file not found: ${input.file_path}`;
-      const lines = readFileSync(path, "utf8").split("\n");
+      let lines;
+      try {
+        lines = readFileSync(path, "utf8").split("\n");
+      } catch (error) {
+        return `Error: cannot read ${input.file_path}: ${error.code ?? error.message}`;
+      }
       const from = Math.max(1, Number(input.offset) || 1);
       const limit = Math.max(1, Math.min(Number(input.limit) || READ_DEFAULT_LIMIT, 2000));
       return clip(
@@ -71,6 +88,7 @@ export function createRepoTools(root) {
         "-n",
         "-I",
         "-E",
+        "-e",
         String(input.pattern ?? ""),
         "--",
         relative(realRoot, path) || ".",
@@ -86,9 +104,19 @@ export function createRepoTools(root) {
         return `Error: ${program} is not available in this review session.`;
       if (program === "git" && !GIT_READ_ONLY.has(args[0]))
         return `Error: git ${args[0]} is not available.`;
-      if (program === "sed" && !args.includes("-n")) return "Error: only sed -n is available.";
-      if (program === "find" && args.some((a) => /^-(exec|delete|ok)/.test(a)))
-        return "Error: find actions are not available.";
+      const flagPattern = SAFE_FLAGS[program];
+      const optionArgs = program === "git" ? args.slice(1) : args;
+      for (const arg of optionArgs) {
+        if (program !== "find" && program !== "sed" && arg === "--") break;
+        if (arg.startsWith("-") && !flagPattern.test(arg))
+          return `Error: that ${program} option is not available.`;
+      }
+      if (program === "sed") {
+        if (!args.includes("-n")) return "Error: only sed -n is available.";
+        const positionals = args.filter((a) => !a.startsWith("-"));
+        if (positionals.length < 2 || !SED_PRINT_SCRIPT.test(positionals[0]))
+          return "Error: only sed -n N,Mp is available.";
+      }
       for (const arg of args) {
         if (!arg.startsWith("-") && /[/.]/.test(arg) && !inside(arg))
           return "Error: path outside the repository";
@@ -182,6 +210,10 @@ export async function runAgentLoop({
         role: "assistant",
         content: [{ type: "output_text", text: state.text }],
       });
+    }
+    if (state.toolCalls.length === 0 && state.stopReason === "max_output_tokens") {
+      ended = "truncated";
+      break;
     }
     if (state.toolCalls.length === 0) {
       ended = "answered";

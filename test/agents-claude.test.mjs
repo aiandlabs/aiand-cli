@@ -1083,12 +1083,33 @@ describe("claude effective context", () => {
     assert.equal(await at(4_000_000), "1048576");
   });
 
-  for (const value of [null, 0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, "150000"]) {
+  for (const value of [
+    null,
+    0,
+    -1,
+    1.5,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    "150000",
+    1,
+    1000,
+    32768,
+    33000,
+    39999,
+  ]) {
     test(`an unusable effective_context_window ${String(value)} is ignored`, async () => {
       const hint = await hintAt([published({ effective_context_window: value })], PUBLISHED);
       assert.equal(hint, "1048576");
     });
   }
+
+  test("an inherited effective_context_window is ignored", () => {
+    const inherited = Object.assign(Object.create({ effective_context_window: 160000 }), {
+      ...catalogModel(PUBLISHED, { context_window: 1048576 }),
+    });
+    assert.equal(contextTokens([inherited], PUBLISHED), "1048576");
+    assert.equal(contextTokens([inherited], undefined), undefined);
+  });
 
   test("the hint follows the startup model, not --fast-model", async () => {
     const launch = await claudeAdapter.sessionLaunch({

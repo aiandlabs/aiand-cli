@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
@@ -21,6 +22,7 @@ import {
   hermeticPath,
   plantStub,
   runCli,
+  withEnv,
   withMockGateway,
   withTestEnv,
 } from "./helpers.mjs";
@@ -471,6 +473,227 @@ describe("codex on, the profile's own shapes", () => {
     assert.equal(existsSync(profilePath()), false);
   });
 
+  test("logging out another profile leaves an unpinned profile that follows the active profile alone", async () => {
+    const isolatedConfig = join(process.env.AIAND_CONFIG_DIR, "unpinned-logout");
+    await withEnv({ AIAND_CONFIG_DIR: isolatedConfig }, async () => {
+      const config = await import("../dist/config.js");
+      await config.saveConfig({ profile: "work", profiles: { default: {}, work: {} } });
+      await codexAdapter.enable(enableInput({ profileName: "work" }));
+      assert.match(readProfile(), authArgsPattern("--for", "https://api.aiand.com"));
+
+      assert.equal((await codexAdapter.disable({ loggingOut: "default" })).stripped, false);
+      assert.equal(existsSync(profilePath()), true);
+      assert.equal((await codexAdapter.disable({ loggingOut: "work" })).stripped, true);
+      assert.equal(existsSync(profilePath()), false);
+    });
+  });
+
+  test("logging out a pinned profile refuses to strip when the wired origin disagrees", async () => {
+    await codexAdapter.enable(enableInput({ profileName: "work" }));
+    assert.equal(
+      (
+        await codexAdapter.disable({
+          loggingOut: "work",
+          loggingOutOrigin: "https://other.example.com",
+        })
+      ).stripped,
+      false,
+    );
+    assert.equal(existsSync(profilePath()), true);
+    assert.equal(
+      (
+        await codexAdapter.disable({
+          loggingOut: "work",
+          loggingOutOrigin: "https://api.aiand.com",
+        })
+      ).stripped,
+      true,
+    );
+    assert.equal(existsSync(profilePath()), false);
+  });
+
+  test("logging out a pinned profile refuses to strip when neither --for nor base_url proves the origin", async () => {
+    seed(
+      [
+        "[model_providers.aiand.auth]",
+        'command = "aiand"',
+        'args = ["key", "export", "--profile", "work"]',
+        "",
+      ].join("\n"),
+    );
+    assert.equal(
+      (
+        await codexAdapter.disable({
+          loggingOut: "work",
+          loggingOutOrigin: "https://api.aiand.com",
+        })
+      ).stripped,
+      false,
+    );
+    assert.equal(existsSync(profilePath()), true);
+  });
+
+  test("logging out a pinned profile refuses to strip when base_url disagrees with loggingOutOrigin", async () => {
+    await codexAdapter.enable(enableInput({ profileName: "work" }));
+    seed(readProfile().replace("https://api.aiand.com/v1", "https://other.example.com/v1"));
+    assert.equal(
+      (
+        await codexAdapter.disable({
+          loggingOut: "work",
+          loggingOutOrigin: "https://api.aiand.com",
+        })
+      ).stripped,
+      false,
+    );
+    assert.equal(existsSync(profilePath()), true);
+  });
+
+  test("logging out a pinned profile refuses to strip when base_url is non-routable", async () => {
+    await codexAdapter.enable(enableInput({ profileName: "work" }));
+    seed(readProfile().replace("https://api.aiand.com/v1", "http://other.example.com/v1"));
+    assert.equal(
+      (
+        await codexAdapter.disable({
+          loggingOut: "work",
+          loggingOutOrigin: "https://api.aiand.com",
+        })
+      ).stripped,
+      false,
+    );
+    assert.equal(existsSync(profilePath()), true);
+  });
+
+  test("logging out a non-active profile does not clear added state for an unmarked config", async () => {
+    const snapshot = await import("../dist/agents/snapshot.js");
+    await codexAdapter.enable(enableInput({ profileName: "work" }));
+    seed("# user-owned config\n");
+    assert.ok(await snapshot.getAddedState("codex"));
+
+    assert.equal((await codexAdapter.disable({ loggingOut: "work" })).stripped, false);
+    assert.ok(await snapshot.getAddedState("codex"));
+
+    assert.equal((await codexAdapter.disable({ loggingOut: "default" })).stripped, false);
+    assert.equal(await snapshot.getAddedState("codex"), null);
+  });
+
+  // #255
+  test("codex off still works when config.json is corrupt", async () => {
+    const isolatedConfig = join(process.env.AIAND_CONFIG_DIR, "corrupt-config-off");
+    await withEnv({ AIAND_CONFIG_DIR: isolatedConfig }, async () => {
+      await codexAdapter.enable(enableInput());
+      writeFileSync(join(isolatedConfig, "config.json"), "{ not json");
+      assert.equal((await codexAdapter.disable()).stripped, true);
+      assert.equal(existsSync(profilePath()), false);
+    });
+  });
+
+  // #255
+  test("logging out a non-active profile refuses to strip dotted, inline, duplicate, or non-routable origins", async () => {
+    const cases = [
+      [
+        "[model_providers]",
+        'aiand.base_url = "https://other.example.com/v1"',
+        "",
+        "[model_providers.aiand.auth]",
+        'command = "aiand"',
+        'args = ["key", "export", "--profile", "work", "--for", "https://api.aiand.com"]',
+        "",
+      ].join("\n"),
+      [
+        'model_providers.aiand."base_url" = "https://other.example.com/v1"',
+        "",
+        "[model_providers.aiand.auth]",
+        'command = "aiand"',
+        'args = ["key", "export", "--profile", "work", "--for", "https://api.aiand.com"]',
+        "",
+      ].join("\n"),
+      [
+        "[model_providers]",
+        'aiand = { base_url = "https://other.example.com/v1" }',
+        "",
+        "[model_providers.aiand.auth]",
+        'command = "aiand"',
+        'args = ["key", "export", "--profile", "work", "--for", "https://api.aiand.com"]',
+        "",
+      ].join("\n"),
+      [
+        "[model_providers.aiand]",
+        'base_url = "https://other.example.com/v1"',
+        "",
+        "[model_providers.aiand]",
+        'base_url = "https://api.aiand.com/v1"',
+        "",
+        "[model_providers.aiand.auth]",
+        'command = "aiand"',
+        'args = ["key", "export", "--profile", "work", "--for", "https://api.aiand.com"]',
+        "",
+      ].join("\n"),
+    ];
+    for (const fixture of cases) {
+      seed(fixture);
+      assert.equal(
+        (
+          await codexAdapter.disable({
+            loggingOut: "work",
+            loggingOutOrigin: "https://api.aiand.com",
+          })
+        ).stripped,
+        false,
+      );
+      assert.equal(existsSync(profilePath()), true);
+    }
+    seed(
+      [
+        "[model_providers.aiand.auth]",
+        'command = "aiand"',
+        'args = ["key", "export", "--profile", "work", "--for", "http://other.example.com"]',
+        "",
+      ].join("\n"),
+    );
+    assert.equal(
+      (
+        await codexAdapter.disable({
+          loggingOut: "work",
+          loggingOutOrigin: "http://other.example.com",
+        })
+      ).stripped,
+      false,
+    );
+    assert.equal(existsSync(profilePath()), true);
+  });
+
+  // #255
+  test("logging out a non-active profile refuses to strip a symlinked profile file", {
+    skip: WIN,
+  }, async () => {
+    const target = join(process.env.AIAND_HOME, "elsewhere-codex.toml");
+    writeFileSync(
+      target,
+      [
+        "[model_providers.aiand]",
+        'base_url = "https://api.aiand.com/v1"',
+        "",
+        "[model_providers.aiand.auth]",
+        'command = "aiand"',
+        'args = ["key", "export", "--profile", "work", "--for", "https://api.aiand.com"]',
+        "",
+      ].join("\n"),
+    );
+    mkdirSync(dirname(profilePath()), { recursive: true });
+    symlinkSync(target, profilePath());
+    assert.equal(
+      (
+        await codexAdapter.disable({
+          loggingOut: "work",
+          loggingOutOrigin: "https://api.aiand.com",
+        })
+      ).stripped,
+      false,
+    );
+    assert.equal(existsSync(profilePath()), true);
+    assert.equal(existsSync(target), true);
+  });
+
   test("a header with a trailing comment is not written twice", async () => {
     await codexAdapter.enable(enableInput());
     seed(readProfile().replace("[model_providers.aiand]\n", "[model_providers.aiand] # ai&\n"));
@@ -660,6 +883,16 @@ describe("codex on, the profile's own shapes", () => {
     seed(`${readProfile()}\n${TRUST}`);
     await codexAdapter.disable();
     assert.equal(readProfile(), mine);
+  });
+
+  test("logging out another profile leaves a moved profile for an explicit off", async () => {
+    await codexAdapter.enable(enableInput({ profileName: "work" }));
+    const wired = profilePath();
+    process.env.CODEX_HOME = join(process.env.AIAND_HOME, "elsewhere");
+    assert.equal((await codexAdapter.disable({ loggingOut: "work" })).stripped, false);
+    assert.equal(existsSync(wired), true);
+    assert.equal((await codexAdapter.disable()).stripped, true);
+    assert.equal(existsSync(wired), false);
   });
 
   test("on refuses to move while the profile is still on at another CODEX_HOME, and off finds it", async () => {

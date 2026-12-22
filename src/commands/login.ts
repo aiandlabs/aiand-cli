@@ -1,12 +1,13 @@
 import { CREDENTIAL_SOURCE, classifySource } from "../auth/identity.js";
-import { browserLogin, deviceLogin, type OnReplace, pasteLogin } from "../auth/login.js";
-import { noteReplacedSignIn, type ReplacedSignIn, retireReplacedSignIn } from "../auth/replace.js";
+import { type BeforeSave, browserLogin, deviceLogin, pasteLogin } from "../auth/login.js";
+import { scrubKeyCopies } from "../auth/logout.js";
+import { noteReplacedSignIn, type ReplacedSignIn, retireBeforeSave } from "../auth/replace.js";
 import { bool, parse, str } from "../cli/args.js";
 import { CliError } from "../cli/errors.js";
 import { msg } from "../cli/i18n.js";
 import { json, out, safeLine, style } from "../cli/output.js";
 import { confirm, isInteractive } from "../cli/prompt.js";
-import { loadCredential } from "../config.js";
+import { type LoadedCredential, loadAllCredentials, loadCredential } from "../config.js";
 import { resolveProfileWithPolicy } from "../endpoint-policy.js";
 import { type LoadedPolicy, readManagedPolicy } from "../policy.js";
 
@@ -17,9 +18,9 @@ Usage
 
 Options
   --base-url <url>    point at a different API endpoint
-  --profile <name>    store the session under this profile
-  --force             sign in again even if this profile already has a session
-  --keep-remote       when replacing a session, keep its key valid on the server
+  --profile <name>    store the sign-in under this profile
+  --force             sign in again even if this profile is already signed in
+  --keep-remote       when replacing a sign-in, keep its key valid on the server
   --paste             paste an existing ai& API key (masked input)
   --with-token        read the key from stdin (aiand login --with-token < key.txt)
 
@@ -29,11 +30,14 @@ if that also fails (service unreachable) an interactive terminal offers to
 paste a key instead. Paste paths validate the key against the
 API first; a pasted key is never rotated or revoked by this CLI.
 
-Signing in again replaces the profile's session. Once the new sign-in is
-stored, the key the old session minted is revoked where it was issued, as
-\`aiand logout\` would. A sign-in that fails or is cancelled before the new
-one is stored keeps the old session; a step that fails after that still
-revokes the old key.`;
+Signing in again replaces the profile's sign-in. Before the new sign-in is
+stored, the key the old one minted is revoked where it was issued, as
+\`aiand logout\` would. A sign-in that fails or is cancelled keeps the old
+one. If the old key cannot be revoked (the revoke fails, or there is no
+refresh token or recorded issuer to revoke it with), a terminal asks whether
+to replace the sign-in anyway; no, Ctrl-C, or no terminal keeps the old
+sign-in and revokes the new key. A new key that cannot be revoked is named in
+the error.`;
 
 /** Add the fresh-sign-in JSON schema version at the command boundary, without
  * changing the shared sign-in operations or their human-readable output. */
@@ -136,51 +140,86 @@ export async function run(
   let replaced: ReplacedSignIn | null = existing
     ? await noteReplacedSignIn(profile.name, existing)
     : null;
-  // What the save overwrote, not what was read above: a rotation elsewhere in
-  // between leaves the old refresh token stale and the rotated key live. With
-  // nothing overwritten, a sign-out elsewhere may not have revoked the old key,
-  // so it is still retired; the issuer answers 200 for a token already revoked.
-  const onReplace: OnReplace = async (overwritten) => {
-    if (!replaced || !overwritten) return;
-    if (overwritten.access_token === replaced.previous.access_token) return;
-    try {
-      replaced = await noteReplacedSignIn(profile.name, overwritten);
-    } catch {
-      replaced = { profile: profile.name, previous: overwritten, binding: null };
+
+  let replacedKey: string | undefined;
+  let retired = false;
+  const beforeSave: BeforeSave = async (incoming) => {
+    if (!replaced) {
+      let late: LoadedCredential | null = null;
+      try {
+        late = await loadCredential(profile.name);
+      } catch {
+        // Unreadable store during a fresh login: save will surface it if still broken.
+      }
+      if (!late) return { kind: "save", retired: false };
+      replaced = await noteReplacedSignIn(profile.name, late);
     }
+    const r = await retireBeforeSave(replaced, incoming, {
+      keepRemote: bool(parsed, "keep-remote"),
+    });
+    replacedKey = r.key;
+    retired = r.outcome === "revoked";
+    if (!r.failed) return { kind: "save", retired };
+    const { question, keep } = r.failed;
+    if (!isInteractive() || bool(parsed, "json")) return { kind: "keep", keep };
+    return { kind: "ask", confirm: () => confirm(question, { default: false }), keep };
   };
 
-  // A step that fails after the new sign-in is stored must not skip retiring the old one.
-  let failure: unknown;
   try {
     await signIn();
-  } catch (error) {
-    failure = error;
+  } finally {
+    // The old key's copies in pre-0.8 snapshots would outlive the sign-in it
+    // belonged to, even when a step after the save (the rebake) fails.
+    if (replaced) await scrubReplacedKeys(replaced, replacedKey, retired);
   }
-  if (replaced) await retireReplacedSignIn(replaced, { keepRemote: bool(parsed, "keep-remote") });
-  if (failure !== undefined) throw failure;
 
   async function signIn(): Promise<void> {
     if (pasteMode) {
       await signInWithVersion(pasteLogin, {
         profile: profile.name,
+        beforeSave,
         fromStdin: bool(parsed, "with-token"),
         interactive: bool(parsed, "paste"),
         json: bool(parsed, "json"),
-        onReplace,
       });
     } else if (isInteractive()) {
       await signInWithVersion(browserLogin, {
         profile: profile.name,
         json: bool(parsed, "json"),
-        onReplace,
+        beforeSave,
       });
     } else {
       await signInWithVersion(deviceLogin, {
         profile: profile.name,
         json: bool(parsed, "json"),
-        onReplace,
+        beforeSave,
       });
     }
   }
+}
+
+/** Scrub the replaced sign-in's key copies once it is gone: revoked, or no longer the stored one. */
+async function scrubReplacedKeys(
+  replaced: ReplacedSignIn,
+  replacedKey: string | undefined,
+  retired: boolean,
+): Promise<void> {
+  let current: string | undefined;
+  try {
+    const loaded = await loadCredential(replaced.profile);
+    if (loaded) {
+      current = loaded.access_token;
+    } else if (!retired && Object.hasOwn(await loadAllCredentials(), replaced.profile)) {
+      // The credential entry is still present; only its secret store was unreadable.
+      return;
+    }
+  } catch {
+    if (!retired) return;
+  }
+  const replacedNow = retired || current !== replaced.previous.access_token;
+  if (!replacedNow) return;
+  const keys = [replaced.previous.access_token, replacedKey].filter(
+    (k): k is string => k !== undefined && k !== current,
+  );
+  if (keys.length > 0) await scrubKeyCopies([...new Set(keys)]);
 }

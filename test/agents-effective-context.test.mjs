@@ -58,14 +58,17 @@ describe("effectiveContextWindow", () => {
     }
   });
 
-  test("an unusable published value falls back to the window", () => {
-    for (const value of [null, 0, -5, 1.5, Number.NaN, "200000"]) {
+  test("an unusable or sub-floor published value falls back to the window", () => {
+    for (const value of [null, 0, -5, 1.5, Number.NaN, "200000", 1, 1000, 32768, 33000, 39999]) {
       assert.equal(effectiveContextWindow(ergo({ effective_context_window: value })), 1048576);
       assert.equal(
         effectiveContextWindow(withPublished({ effective_context_window: value })),
         1048576,
       );
     }
+    assert.equal(effectiveContextWindow(ergo({ effective_context_window: 40000 })), 40000);
+    const inherited = Object.assign(Object.create({ effective_context_window: 160000 }), ergo());
+    assert.equal(effectiveContextWindow(inherited), 1048576);
   });
 });
 
@@ -123,6 +126,21 @@ describe("opencode", () => {
     assert.equal(withEffectiveLimits(served)["vendor/published"].limit.input, undefined);
     const ergoServed = { [ERGO]: { limit: { context: 1048576, output: 131072 } } };
     assert.equal(withEffectiveLimits(ergoServed, CATALOG)[ERGO].limit.input, undefined);
+  });
+
+  test("prototype-polluting model ids are skipped by omp and opencode", () => {
+    const evil = catalogModel("__proto__", {
+      context_window: 1048576,
+      effective_context_window: 160000,
+    });
+    const block = buildOmpProviderBlock({ apiKey: "sk-x", catalog: [evil] });
+    assert.equal(block.modelOverrides, undefined);
+    const served = Object.defineProperty({}, "__proto__", {
+      value: { limit: { context: 1048576, output: 8192 } },
+      enumerable: true,
+      configurable: true,
+    });
+    assert.deepEqual(withEffectiveLimits(served, [evil]), {});
   });
 });
 

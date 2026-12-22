@@ -280,6 +280,7 @@ export function withEffectiveLimits(
 ): Record<string, OpencodeModelEntry> {
   const out: Record<string, OpencodeModelEntry> = {};
   for (const [id, entry] of Object.entries(models)) {
+    if (Object.hasOwn(Object.prototype, id)) continue;
     const limit = asObject(entry.limit);
     const window = limit?.context;
     const served = catalog.find((model) => model.id === id);
@@ -287,7 +288,9 @@ export function withEffectiveLimits(
       typeof window === "number"
         ? effectiveContextWindow({
             context_window: window,
-            effective_context_window: served?.effective_context_window,
+            ...(served && Object.hasOwn(served, "effective_context_window")
+              ? { effective_context_window: served.effective_context_window }
+              : {}),
           })
         : undefined;
     const input = typeof limit?.input === "number" ? limit.input : window;

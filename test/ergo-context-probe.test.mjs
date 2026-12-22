@@ -380,9 +380,16 @@ test("the spend guard refuses a sweep over --max-usd before sending anything", a
   });
 });
 
-test("--max-tokens is capped", async () => {
+test("--max-tokens is capped and --max-usd / --harvest-reasoning validate inputs", async () => {
   await assert.rejects(run(process.execPath, [SCRIPT, "--max-tokens", "131072"]), (error) =>
     /capped at 16000/.test(error.stderr),
+  );
+  await assert.rejects(run(process.execPath, [SCRIPT, "--max-usd", "1O"]), (error) =>
+    /--max-usd must be a positive number/.test(error.stderr),
+  );
+  await assert.rejects(
+    run(process.execPath, [SCRIPT, "--harvest-reasoning", join(tmpdir(), "out.json")]),
+    (error) => /--harvest-reasoning sends requests; add --live/.test(error.stderr),
   );
 });
 
@@ -449,6 +456,16 @@ test("a run with no reasoning is unmeasured, not clean", () => {
     inputTokens: 150_000,
   };
   assert.match(summaryTable([row]), /\| messages \| 150K \| 150000 \| unmeasured \|/);
+  const failedTable = summaryTable([
+    { wire: "messages", targetTokens: 270_000, run: 1, error: "context_length", costUsd: 0 },
+  ]);
+  assert.ok(!failedTable.includes("Infinity"), failedTable);
+  assert.match(
+    failedTable,
+    /\| messages \| 270K \| – \| unmeasured \| – \| – \| 0\/0 \| 0\/0 \| – \| – \| – \| 0\.000 \|/,
+  );
+  const nullTtftTable = summaryTable([{ ...row, ttftMs: null }]);
+  assert.match(nullTtftTable, /\| – \| 4\.0 \|/);
 });
 
 // Carried reasoning (length held equal, with and without), to tell context

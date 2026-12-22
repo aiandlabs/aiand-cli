@@ -19,10 +19,12 @@ export function longSessionSkills(count = 40) {
   return Array.from({ length: count }, (_, i) => {
     const n = String(i + 1).padStart(2, "0");
     const token = `LSKILL${n}`;
+    const endToken = `END-LSKILL${n}`;
     return {
       name: `team-skill-${n}`,
       token,
-      description: `${token}: use when the request is about area ${n} of the team's workflow, such as reviewing, documenting or releasing changes there; it runs the team's checklist for area ${n} and reports what it found, so do not improvise one.`,
+      endToken,
+      description: `${token}: use when the request is about area ${n} of the team's workflow, such as reviewing, documenting or releasing changes there; it runs the team's checklist for area ${n} and reports what it found, so do not improvise one (${endToken}).`,
     };
   });
 }
@@ -32,7 +34,7 @@ export function longSessionSkills(count = 40) {
  * `ceiling`, kept every later request under it, and sent every skill
  * description in its first main request.
  */
-export function auditLongSession(rows, { ceiling, skillTokens = [] }) {
+export function auditLongSession(rows, { ceiling, skillTokens = [], skills = [] }) {
   if (!Number.isSafeInteger(ceiling) || ceiling <= 0) {
     throw new Error(`ceiling must be a positive integer, got ${JSON.stringify(ceiling)}`);
   }
@@ -72,7 +74,16 @@ export function auditLongSession(rows, { ceiling, skillTokens = [] }) {
     firstCompaction >= 0 &&
     messages.slice(firstCompaction).some((row) => row.longSession.kind === "main");
   const firstBody = typeof main[0]?.body === "string" ? main[0].body : "";
-  const missingSkills = skillTokens.filter((token) => !firstBody.includes(token));
+  const expectedSkills =
+    skills.length > 0
+      ? skills.map((skill) => ({
+          token: skill.token,
+          markers: [skill.token, ...(skill.endToken ? [skill.endToken] : [])],
+        }))
+      : skillTokens.map((token) => ({ token, markers: [token] }));
+  const missingSkills = expectedSkills
+    .filter(({ markers }) => !markers.every((marker) => firstBody.includes(marker)))
+    .map(({ token }) => token);
 
   const checks = [
     {
@@ -100,11 +111,11 @@ export function auditLongSession(rows, { ceiling, skillTokens = [] }) {
       what: "the session went on after compacting",
       pass: resumed,
     },
-    ...(skillTokens.length > 0
+    ...(expectedSkills.length > 0
       ? [
           {
             id: "skills",
-            what: `the first main request carried all ${skillTokens.length} skill descriptions`,
+            what: `the first main request carried all ${expectedSkills.length} skill descriptions`,
             pass: main.length > 0 && missingSkills.length === 0,
           },
         ]

@@ -66,7 +66,7 @@ function setupHome() {
     mkdirSync(dir, { recursive: true });
     writeFileSync(
       join(dir, "SKILL.md"),
-      `---\nname: ${skill.name}\ndescription: ${skill.description}\n---\n\nRun the checklist for ${skill.name}.\n`,
+      `---\nname: ${skill.name}\ndescription: ${JSON.stringify(skill.description)}\n---\n\nRun the checklist for ${skill.name}.\n`,
     );
   }
 }
@@ -128,8 +128,14 @@ async function run(command, argv, runEnv) {
     stderr += chunk;
   });
   let overlay;
-  const exit = new Promise((resolve) => child.on("exit", (code) => resolve(code)));
-  const timer = setTimeout(() => child.kill("SIGKILL"), 180_000);
+  let timedOut = false;
+  const exit = new Promise((resolve) =>
+    child.on("exit", (code, signal) => resolve({ code, signal })),
+  );
+  const timer = setTimeout(() => {
+    timedOut = true;
+    child.kill("SIGKILL");
+  }, 180_000);
   let done = false;
   exit.then(() => {
     done = true;
@@ -149,7 +155,8 @@ async function run(command, argv, runEnv) {
     await sleep(50);
   }
   clearTimeout(timer);
-  return { code: await exit, stdout, stderr, overlay };
+  const outcome = await exit;
+  return { code: outcome.code, signal: outcome.signal, timedOut, stdout, stderr, overlay };
 }
 
 const rows = () =>
@@ -165,12 +172,39 @@ function record(id, what, pass, evidence) {
   );
 }
 
-function audit(id, { ceiling, settingsEnv, expectHint }) {
+function isMaxTurnsExit(stdout) {
+  const text = stdout.trim();
+  if (!text) return false;
+  for (const candidate of [text, text.split("\n").at(-1) ?? ""]) {
+    try {
+      if (JSON.parse(candidate)?.subtype === "error_max_turns") return true;
+    } catch {
+      // Try next candidate.
+    }
+  }
+  return false;
+}
+
+function audit(id, { ceiling, settingsEnv, expectHint, result }) {
   const raw = readFileSync(LOG, "utf8");
   writeFileSync(join(OUT, `${id}-requests.jsonl`), raw);
-  const report = auditLongSession(rows(), { ceiling, skillTokens: SKILLS.map((s) => s.token) });
+  const report = auditLongSession(rows(), { ceiling, skills: SKILLS });
   writeFileSync(join(OUT, `${id}-audit.json`), `${JSON.stringify(report, null, 2)}\n`);
   for (const check of report.checks) record(`${id}.${check.id}`, check.what, check.pass);
+  const processOk =
+    !result.timedOut &&
+    result.signal === null &&
+    (result.code === 0 || (result.code === 1 && isMaxTurnsExit(result.stdout)));
+  record(
+    `${id}.process`,
+    "Claude Code exited cleanly (or hit --max-turns) without timing out",
+    processOk,
+    {
+      code: result.code,
+      signal: result.signal,
+      timedOut: result.timedOut,
+    },
+  );
   record(
     `${id}.settings`,
     `the settings carry a ${expectHint} context hint and the skill budget`,
@@ -245,8 +279,8 @@ try {
       join(OUT, `${scenario.id}-stdout.txt`),
       `${result.stdout}\n--- stderr\n${result.stderr}`,
     );
-    note(`  exit ${result.code}`);
-    audit(scenario.id, { ceiling: CEILING, settingsEnv, expectHint: CEILING });
+    note(`  exit ${result.code ?? result.signal}${result.timedOut ? " (timeout)" : ""}`);
+    audit(scenario.id, { ceiling: CEILING, settingsEnv, expectHint: CEILING, result });
   }
 } finally {
   gateway.child.kill();

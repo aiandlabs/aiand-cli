@@ -755,13 +755,15 @@ export function summaryTable(results) {
     const v = xs.filter((x) => typeof x === "number").sort((a, b) => a - b);
     return v.length ? v[Math.floor(v.length / 2)] : null;
   };
+  const minOf = (xs) => (xs.length ? Math.min(...xs) : null);
+  const maxOf = (xs) => (xs.length ? Math.max(...xs) : null);
   for (const [key, runs] of groups) {
     const [wire, target] = key.split("|");
     const ok = runs.filter((r) => !r.error);
     const kept = ok.flatMap((r) => Object.values(r.rules ?? {}).filter((v) => v !== null));
     const fmt = (v, d = 0) => (v === null || v === undefined ? "–" : Number(v).toFixed(d));
     rows.push(
-      `| ${wire} | ${Math.round(Number(target) / 1000)}K | ${fmt(median(ok.map((r) => r.inputTokens)))} | ${ok.some((r) => r.paras > 0) ? `${ok.filter((r) => r.looping).length}/${ok.filter((r) => r.paras > 0).length}` : "unmeasured"} | ${fmt(Math.min(...ok.map((r) => r.uniquePct)))} | ${fmt(Math.max(...ok.map((r) => r.noParas)))} | ${kept.filter(Boolean).length}/${kept.length} | ${ok.filter((r) => r.skill?.matched).length}/${ok.length} | ${fmt(median(ok.map((r) => r.ttftMs / 1000)), 1)} | ${fmt(median(ok.map((r) => r.wallMs / 1000)), 1)} | ${fmt(Math.max(...ok.map((r) => r.outputTokens ?? 0)))} | ${runs.reduce((n, r) => n + r.costUsd, 0).toFixed(3)} |`,
+      `| ${wire} | ${Math.round(Number(target) / 1000)}K | ${fmt(median(ok.map((r) => r.inputTokens)))} | ${ok.some((r) => r.paras > 0) ? `${ok.filter((r) => r.looping).length}/${ok.filter((r) => r.paras > 0).length}` : "unmeasured"} | ${fmt(minOf(ok.map((r) => r.uniquePct)))} | ${fmt(maxOf(ok.map((r) => r.noParas)))} | ${kept.filter(Boolean).length}/${kept.length} | ${ok.filter((r) => r.skill?.matched).length}/${ok.length} | ${fmt(median(ok.map((r) => (r.ttftMs == null ? null : r.ttftMs / 1000))), 1)} | ${fmt(median(ok.map((r) => (r.wallMs == null ? null : r.wallMs / 1000))), 1)} | ${fmt(maxOf(ok.map((r) => r.outputTokens ?? 0)))} | ${runs.reduce((n, r) => n + r.costUsd, 0).toFixed(3)} |`,
     );
   }
   return rows.join("\n");

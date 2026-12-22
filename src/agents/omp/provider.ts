@@ -46,6 +46,7 @@ export function buildOmpProviderBlock({
 } {
   const overrides: { [id: string]: YamlValue } = {};
   for (const model of catalog) {
+    if (Object.hasOwn(Object.prototype, model.id)) continue;
     const effective = effectiveContextWindow(model);
     if (effective !== undefined && effective < model.context_window) {
       overrides[model.id] = { contextWindow: effective };

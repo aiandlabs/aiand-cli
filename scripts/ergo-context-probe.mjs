@@ -85,8 +85,8 @@ function parseArgs(argv) {
     else if (arg === "--model") options.model = value();
     else if (arg === "--base-url") options.baseUrl = value().replace(/\/+$/, "");
     else if (arg === "--out") options.out = value();
-    else if (arg === "--max-usd") options.maxUsd = Number(value());
-    else if (arg === "--chars-per-token") options.charsPerToken = Number(value());
+    else if (arg === "--max-usd") options.maxUsd = positiveNumber(value(), arg);
+    else if (arg === "--chars-per-token") options.charsPerToken = positiveNumber(value(), arg);
     else if (arg === "--no-thinking") options.thinking = false;
     else if (arg === "--task") options.task = value();
     else if (arg === "--no-calibrate") options.calibrate = false;
@@ -129,6 +129,12 @@ function sizeToTokens(text) {
 function positive(text, name) {
   const n = Number(text);
   if (!Number.isSafeInteger(n) || n <= 0) throw new Error(`${name} must be a positive integer`);
+  return n;
+}
+
+function positiveNumber(text, name) {
+  const n = Number(text);
+  if (!Number.isFinite(n) || n <= 0) throw new Error(`${name} must be a positive number`);
   return n;
 }
 
@@ -281,12 +287,17 @@ async function agentLoops(options, files, finalTask, reasoningFor, apiKey) {
         send: async (request) => {
           if (spent >= options.maxUsd)
             return { error: `spend guard reached ($${spent.toFixed(2)})` };
-          const outcome = await send({
-            baseUrl: options.baseUrl,
-            wire: "responses",
-            body: request,
-            apiKey,
-          });
+          let outcome;
+          try {
+            outcome = await send({
+              baseUrl: options.baseUrl,
+              wire: "responses",
+              body: request,
+              apiKey,
+            });
+          } catch (error) {
+            return { error: String(error?.message ?? error) };
+          }
           spent += outcome.state?.usage ? costUsd(outcome.state.usage) : 0;
           return outcome;
         },
@@ -310,19 +321,27 @@ async function agentLoops(options, files, finalTask, reasoningFor, apiKey) {
   );
 }
 
+function loadReviewDiff() {
+  for (const rev of [REVIEW_COMMIT, "HEAD"]) {
+    try {
+      const diff = execFileSync("git", ["show", "--format=", rev, "--", "src"], {
+        cwd: ROOT,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
+      if (diff) return diff;
+    } catch {
+      // Shallow CI clones may omit REVIEW_COMMIT; fall back to HEAD or a static diff.
+    }
+  }
+  return "diff --git a/src/example.ts b/src/example.ts\n--- a/src/example.ts\n+++ b/src/example.ts\n@@ -1 +1 @@\n-export const ok = false;\n+export const ok = true;";
+}
+
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   const files = sourceFiles();
   // The review task hands over a real public diff of this repository's src.
-  const finalTask =
-    options.task === "review"
-      ? reviewTask(
-          execFileSync("git", ["show", "--format=", REVIEW_COMMIT, "--", "src"], {
-            cwd: ROOT,
-            encoding: "utf8",
-          }).trim(),
-        )
-      : undefined;
+  const finalTask = options.task === "review" ? reviewTask(loadReviewDiff()) : undefined;
   // Reasoning harvested from Ergo for each transcript turn, carried back in
   // the history as Codex does (one string per turn, in transcript order).
   const carried = options.carryReasoning
@@ -332,7 +351,10 @@ async function main() {
     throw new Error("--carry-reasoning wants a JSON array of reasoning strings");
   }
   const reasoningFor = carried ? (index) => carried[index] : undefined;
-  if (options.harvestReasoning) return harvest(options, files);
+  if (options.harvestReasoning) {
+    if (!options.live) throw new Error("--harvest-reasoning sends requests; add --live");
+    return harvest(options, files);
+  }
   const estimate = estimateSweepCost({
     sizes: options.sizes,
     runs: options.runs,

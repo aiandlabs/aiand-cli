@@ -17,11 +17,17 @@ after(() => rmSync(root, { recursive: true, force: true }));
 const tools = createRepoTools(root);
 
 describe("createRepoTools", () => {
-  test("Read numbers lines and honours offset and limit", () => {
+  test("Read numbers lines, honours offset and limit, and rejects directories", () => {
     assert.equal(
       tools("Read", { file_path: "src/a.ts", offset: 2, limit: 1 }),
       "     2\texport const b = 2;",
     );
+    assert.match(tools("Read", { file_path: "src" }), /^Error: cannot read src:/);
+  });
+
+  test("Grep passes dash-prefixed patterns literally with -e", () => {
+    const out = tools("Grep", { pattern: "-f/etc/passwd", path: "." });
+    assert.ok(!out.includes("root:"), out);
   });
 
   test("nothing outside the repository can be read", () => {
@@ -33,6 +39,10 @@ describe("createRepoTools", () => {
 
   test("Bash runs only simple read-only commands", () => {
     assert.match(tools("Bash", { command: "wc -l src/a.ts" }), /3 src\/a\.ts/);
+    assert.equal(
+      tools("Bash", { command: "sed -n 1,2p src/a.ts" }).trim(),
+      "export const a = 1;\nexport const b = 2;",
+    );
     for (const command of [
       "rm -rf src",
       "cat src/a.ts | head",
@@ -41,8 +51,16 @@ describe("createRepoTools", () => {
       "cat $(echo src/a.ts)",
       "git push",
       "git checkout .",
+      "git diff --output=src/x",
+      "git log --output=x",
       "sed -i s/a/b/ src/a.ts",
+      "sed -n wsrc/x src/a.ts",
+      "sed -n w/tmp/x src/a.ts",
+      "sed -n 1e src/a.ts",
       "find . -delete",
+      "find . -fprint x",
+      "find . -fprintf x %p",
+      "find . -fls x",
       "ls src/*",
       "curl https://example.com",
     ]) {
@@ -142,6 +160,13 @@ describe("runAgentLoop", () => {
     });
     assert.equal(failed.ended, "error");
     assert.equal(failed.steps[0].error, "spend guard reached");
+    const truncated = await runAgentLoop({
+      body,
+      send: scripted([{ ...state({ text: "partial" }), stopReason: "max_output_tokens" }]).send,
+      executeTool: tools,
+    });
+    assert.equal(truncated.ended, "truncated");
+    assert.equal(truncated.finalAnswerChars, 0);
   });
 });
 

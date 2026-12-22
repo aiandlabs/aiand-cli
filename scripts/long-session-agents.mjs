@@ -111,10 +111,14 @@ function run(command, argv, { env, cwd }) {
     child.stderr.on("data", (chunk) => {
       output += chunk;
     });
-    const timer = setTimeout(() => child.kill("SIGKILL"), RUN_TIMEOUT_MS);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGKILL");
+    }, RUN_TIMEOUT_MS);
     child.on("exit", (code, signal) => {
       clearTimeout(timer);
-      resolve({ code, signal, output });
+      resolve({ code, signal, timedOut, output });
     });
   });
 }
@@ -190,7 +194,14 @@ async function runAgent(id, options, out) {
     writeFileSync(join(out, `${id}-output.txt`), result.output);
     const report = auditLongSession(readRows(log), { ceiling: CEILING });
     writeFileSync(join(out, `${id}-audit.json`), `${JSON.stringify(report, null, 2)}\n`);
-    return { agent: id, exit: result.code, signal: result.signal, report };
+    return {
+      agent: id,
+      exit: result.code,
+      signal: result.signal,
+      timedOut: result.timedOut,
+      processOk: !result.timedOut && result.signal === null && result.code === 0,
+      report,
+    };
   } finally {
     gateway.child.kill();
     // An agent's background helpers can still be writing here as it exits.
@@ -234,12 +245,16 @@ async function main() {
     for (const check of result.report.checks)
       console.log(`${check.pass ? "PASS" : "FAIL"} ${id}.${check.id} ${check.what}`);
     console.log(
+      `${result.processOk ? "PASS" : "FAIL"} ${id}.process exited cleanly without timeout (exit ${result.exit ?? result.signal}${result.timedOut ? ", timed out" : ""})`,
+    );
+    console.log(
       `  ${id}: exit ${result.exit ?? result.signal}, peak ${result.report.peak} (ceiling ${CEILING}), ${result.report.mainRequests} main requests, ${result.report.compactions} compactions, timeline ${timeline(result.report)}`,
     );
   }
   writeFileSync(join(out, "results.json"), `${JSON.stringify(results, null, 2)}\n`);
   const failed = results.filter(
-    (r) => r.error || (r.report && !r.report.ok) || (options.require && r.skipped),
+    (r) =>
+      r.error || (r.report && (!r.report.ok || !r.processOk)) || (options.require && r.skipped),
   );
   const ran = results.filter((r) => r.report);
   console.log(

@@ -308,7 +308,8 @@ export function slotReport(
  * lower `effective_context_window` when the gateway publishes one.
  */
 export function contextTokens(catalog: Model[], id: string | undefined): string | undefined {
-  const model = catalog.find((entry) => entry.id === id);
+  if (id === undefined) return undefined;
+  const model = catalog.find((entry) => entry != null && entry.id === id);
   const tokens = model === undefined ? undefined : effectiveContextWindow(model);
   return tokens === undefined ? undefined : String(tokens);
 }
