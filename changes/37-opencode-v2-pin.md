@@ -5,4 +5,4 @@
 
 ### Fixed
 
-- OpenCode 2's `serve` and `pair` commands no longer get a flag they reject. Commands that can start the shared service, such as `pair`, no longer pass it settings meant for one session.
+- OpenCode 2's `serve` and `pair` commands now run without `--standalone`, which both reject. aiand keeps temporary session settings out of these commands.

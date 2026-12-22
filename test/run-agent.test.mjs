@@ -168,6 +168,23 @@ describe("run-agent launcher", () => {
     }
   });
 
+  test("opencode serve uses its own config and gets the original arguments", async () => {
+    plantCaptureStub("opencode");
+    const capture = captureDir();
+    const args = ["serve", "--port", "4096"];
+    const { code, stderr } = await stubCli(
+      ["opencode", "--", ...args],
+      { OPENCODE_CONFIG_CONTENT: '{"theme":"mine"}' },
+      capture,
+    );
+    assert.equal(code, 42, stderr);
+    assert.deepEqual(readFileSync(join(capture, "capture.args"), "utf8").trim().split("\n"), args);
+    assert.doesNotMatch(
+      readFileSync(join(capture, "capture.env"), "utf8"),
+      /^OPENCODE_CONFIG_CONTENT=/m,
+    );
+  });
+
   test("a leading --json still reaches the agent last, and a leading --profile stays with aiand", async () => {
     plantCaptureStub("opencode");
     const capture = captureDir();

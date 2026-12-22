@@ -311,19 +311,13 @@ describe("opencode launches on each line", { skip: !posix }, () => {
     });
   });
 
-  test("serve gets session settings, but the shared service does not", async () => {
+  test("server and management commands never get one-session settings", async () => {
     const { bin } = npmInstall(join(box.dir, "commands-2"), "@opencode/cli", "2.3.2");
     await withEnv({ PATH: hermeticPath(bin, "/usr/bin", "/bin") }, async () => {
-      const server = await launch(["serve"]);
-      try {
-        assert.deepEqual(server.args, []);
-        assert.ok(server.env.OPENCODE_CONFIG_CONTENT);
-      } finally {
-        await server.cleanup();
-      }
-
       for (const args of [
         ["pair"],
+        ["serve"],
+        ["serve", "--port", "4096"],
         ["serve", "--service"],
         ["serve", "--service=true"],
         ["service", "status"],

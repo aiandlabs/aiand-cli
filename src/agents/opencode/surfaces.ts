@@ -46,9 +46,10 @@ function desktopAppPath(): string | null {
   return candidates.find((path) => existsSync(path)) ?? null;
 }
 
-// These commands can start or manage the shared service. Some older 2.x
-// releases also reject --standalone for mcp, plugin and debug.
+// A server can handle more than one session, even when it runs in the
+// foreground. Older 2.x releases also reject --standalone for mcp, plugin and debug.
 const NO_INLINE_CONFIG = new Set([
+  "serve",
   "pair",
   "acp",
   "mcp",
@@ -111,10 +112,6 @@ function firstPositional(args: string[]): string | undefined {
 export function v2Launch(args: string[]): { args: string[]; inline: boolean } {
   const command = firstPositional(args);
   if (command !== undefined && NO_INLINE_CONFIG.has(command)) return { args: [], inline: false };
-  if (command === "serve") {
-    const service = args.some((arg) => arg === "--service" || arg === "--service=true");
-    return { args: [], inline: !service };
-  }
   if (
     args.some((arg) => arg === "--standalone" || arg === "--server" || arg.startsWith("--server="))
   ) {

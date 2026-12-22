@@ -171,9 +171,8 @@ read that one `opencode.json`. What each command affects:
 
 OpenCode 2.x and Desktop share a background service. When aiand passes a
 model or key for one session, it adds `--standalone` so that session gets
-its own server. Plain `serve` runs in the foreground and needs no flag.
-Commands that use the shared service, such as `pair` and `serve --service`,
-get no session settings from aiand.
+its own server. Commands like `serve` and `pair` can affect other sessions.
+They use OpenCode’s normal configuration, without a temporary ai& key.
 
 `aiand opencode on` warns if it recognizes OpenCode 1.x from the npm package
 or a cached version. It never starts OpenCode to check. If you installed

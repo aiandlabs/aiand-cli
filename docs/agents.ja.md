@@ -71,7 +71,7 @@ OpenCode には、ターミナル版の `opencode` と OpenCode Desktop があ�
 | `aiand opencode`、`aiand code` | 起動する | アプリは起動しない。アプリだけがインストールされている場合は、設定を書き込み、アプリを開くよう案内する |
 | `aiand run-agent opencode` | 1 回のセッション | 影響なし |
 
-OpenCode 2.x と Desktop はバックグラウンドサービスを共有します。aiand が 1 回のセッションだけにモデルやキーを渡すときは、`--standalone` を付けて専用のサーバーを起動します。`serve` はフォアグラウンドで動くため、このフラグは不要です。`pair` や `serve --service` など共有サービスを使うコマンドには、セッションの設定を渡しません。
+OpenCode 2.x と Desktop はバックグラウンドサービスを共有します。aiand が 1 回のセッションだけにモデルやキーを渡すときは、`--standalone` を付けて専用のサーバーを起動します。`serve` や `pair` はほかのセッションにも影響するため、一時的な ai& キーを渡さず、OpenCode の通常の設定を使います。
 
 `aiand opencode on` は、npm パッケージかキャッシュから OpenCode 1.x と判別できた場合に警告を表示します。バージョンの確認のために OpenCode を起動することはありません。npm で 1.x をインストールした場合は、先に `opencode-ai` を削除してから `@opencode/cli` をインストールしてください。どちらも `opencode` という名前のコマンドをインストールするためです。
 
