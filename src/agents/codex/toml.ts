@@ -134,6 +134,34 @@ export function originalHeader(section: TomlSection): string {
   return `${firstLine}${eol}`;
 }
 
+const DOTTED_KEY = /^(\s*)([A-Za-z0-9_.-]+)\.([A-Za-z0-9_-]+)(\s*=)/;
+
+/** Fold root dotted keys for `ownedTables` into their matching `[table]` sections. */
+export function foldDottedKeys(
+  sections: TomlSection[],
+  ownedTables: ReadonlySet<string>,
+): TomlSection[] {
+  const moved = new Map<string, string>();
+  const root = logicalLines(sections[0]!.text).filter((line) => {
+    const dotted = DOTTED_KEY.exec(line);
+    if (!dotted || !ownedTables.has(dotted[2]!)) return true;
+    const body = line.replace(DOTTED_KEY, "$1$3$4");
+    moved.set(
+      dotted[2]!,
+      `${moved.get(dotted[2]!) ?? ""}${body.endsWith("\n") ? body : `${body}\n`}`,
+    );
+    return false;
+  });
+  if (moved.size === 0) return sections;
+  const folded = [{ name: "", text: root.join("") }, ...sections.slice(1)];
+  for (const [name, lines] of moved) {
+    const section = folded.find((entry) => entry.name === name);
+    if (section) section.text = `${section.text.replace(/\n*$/, "\n")}${lines}`;
+    else folded.push({ name, text: `[${name}]\n${lines}` });
+  }
+  return folded;
+}
+
 export function readKeys(sections: TomlSection[]): Record<string, Record<string, unknown>> {
   const keys: Record<string, Record<string, unknown>> = Object.create(null) as Record<
     string,
@@ -167,4 +195,38 @@ export function readKeys(sections: TomlSection[]): Record<string, Record<string,
     keys[section.name] = table;
   }
   return keys;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** Collect every `base_url` defined for `provider` across table and dotted forms; null on ambiguous/inline definitions. */
+export function providerBaseUrls(
+  sections: TomlSection[],
+  keys: Record<string, Record<string, unknown>>,
+  provider: string,
+): unknown[] | null {
+  const providerTable = `model_providers.${provider}`;
+  const authTable = `${providerTable}.auth`;
+  if (sections.filter((s) => s.name === providerTable).length > 1) return null;
+  if (sections.filter((s) => s.name === authTable).length > 1) return null;
+  if (sections.filter((s) => s.name === "model_providers").length > 1) return null;
+  const bases: unknown[] = [];
+  const direct = keys[providerTable];
+  if (direct) {
+    if ("auth" in direct) return null;
+    if ("base_url" in direct) bases.push(direct.base_url);
+  }
+  const inspectContainer = (container: unknown): boolean => {
+    if (container === undefined) return true;
+    if (!isRecord(container)) return false;
+    if (!(provider in container)) return true;
+    const entry = container[provider];
+    if (!isRecord(entry) || "auth" in entry) return false;
+    if ("base_url" in entry) bases.push(entry.base_url);
+    return true;
+  };
+  if (!inspectContainer(keys.model_providers)) return null;
+  if (!inspectContainer(keys[""]?.model_providers)) return null;
+  return bases;
 }

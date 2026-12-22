@@ -1,7 +1,7 @@
 import { sweepOverlays } from "../agents/overlays.js";
 import { AGENTS, wiringCheckFor } from "../agents/registry.js";
 import { scrubSnapshotKeys } from "../agents/snapshot.js";
-import { forgetWired } from "../agents/wired.js";
+import { forgetWired, wiredFor } from "../agents/wired.js";
 import { withRefreshLock } from "../api/client.js";
 import { revokeTokens } from "../api/device.js";
 import { CliError } from "../cli/errors.js";
@@ -17,6 +17,7 @@ import {
   loadAllCredentials,
   loadConfig,
   loadCredential,
+  normalizeBaseUrl,
   redactUrl,
   resolveProfile,
   unprovenIssuer,
@@ -191,6 +192,7 @@ export async function logout(opts: LogoutOptions = {}): Promise<void> {
         );
       }
     }
+    const credOrigin = (await issuerBinding(profile.name, credential))?.api_url;
     // A secret a tier would not give up keeps the sign-in, but the agents
     // below are still stripped of the key before logout reports it.
     let secretLeft: SecretLeftError | null = null;
@@ -200,21 +202,95 @@ export async function logout(opts: LogoutOptions = {}): Promise<void> {
       if (!(error instanceof SecretLeftError)) throw error;
       secretLeft = error;
     }
-    return { credential, revoked, keepRemote, pasted, secretLeft };
+    return { credential, credOrigin, revoked, keepRemote, pasted, secretLeft };
   });
   if (!signedOut) return noCredential();
-  const { credential, revoked, keepRemote, pasted, secretLeft } = signedOut;
+  const { credential, credOrigin, revoked, keepRemote, pasted, secretLeft } = signedOut;
 
-  // Strip aiand's writes from every agent without holding the refresh lock,
-  // so no baked key lingers. disable() checks the marker itself, so it runs even
-  // when probe() reads inactive (a marked config with a bad baseURL still
-  // holds our key). Teardown follows the stored active profile, which is
-  // what the rebake baked; AIAND_PROFILE only targets commands. A strip
+  // Strip aiand's writes without holding the refresh lock. disable() checks
+  // the marker itself, so it runs even when probe() reads inactive (a marked
+  // config with a bad baseURL still holds our key). Codex follows the stored
+  // active profile when unpinned; AIAND_PROFILE only targets commands. A strip
   // failure is a stderr hint, never fatal.
-  if (profile.name === loadConfig().profile) {
+  const activeProfile = loadConfig().profile;
+  if (profile.name === activeProfile) {
     for (const adapter of AGENTS) {
       if (adapter.launcherOnly) continue;
       try {
+        const result = await adapter.disable({ loggingOut: profile.name });
+        if (result?.stripped || !(await adapter.probe()).active) await forgetWired(adapter.id);
+      } catch (error) {
+        err(
+          style.dim(
+            `[${adapter.id}] Could not strip its key: ${redactSecrets(safeLine((error as Error).message ?? String(error)))} Re-run \`aiand ${adapter.id} off\`.`,
+          ),
+        );
+      }
+    }
+  } else {
+    // A recorded candidate may have been rebaked since it was wired. Prove
+    // that it still holds this exact credential before stripping it; the
+    // profile in wired.json does not establish ownership. Codex holds no key,
+    // so its disable() checks the profile stored in its auth command instead.
+    const candidates = new Map(
+      (await wiredFor(profile.name)).map(({ agent, apiUrl }) => [agent, apiUrl]),
+    );
+    let leftInPlace = candidates.size === 0;
+    const envKey = process.env.AIAND_API_KEY?.trim();
+    let keyUnique =
+      candidates.size > 0 && Boolean(credential.access_token) && envKey !== credential.access_token;
+    if (keyUnique) {
+      try {
+        const all = await loadAllCredentials();
+        for (const name of Object.keys(all)) {
+          if (name === profile.name) continue;
+          const other = await loadCredential(name);
+          // Fail closed if another profile shares this token or cannot be read.
+          if (!other || other.access_token === credential.access_token) {
+            keyUnique = false;
+            break;
+          }
+        }
+      } catch {
+        keyUnique = false;
+      }
+    }
+    for (const adapter of AGENTS) {
+      if (adapter.launcherOnly) continue;
+      const wiredOrigin = candidates.get(adapter.id);
+      if (wiredOrigin === undefined) continue;
+      if (
+        credOrigin === undefined ||
+        normalizeBaseUrl(wiredOrigin) !== normalizeBaseUrl(credOrigin)
+      ) {
+        leftInPlace = true;
+        continue;
+      }
+      try {
+        if (adapter.id === "codex") {
+          const result = await adapter.disable({
+            loggingOut: profile.name,
+            loggingOutOrigin: wiredOrigin,
+          });
+          if (result?.stripped) await forgetWired(adapter.id);
+          else leftInPlace = true;
+          continue;
+        }
+        // A key shared with another profile or AIAND_API_KEY (or when another
+        // profile's secret cannot be read) cannot prove this wiring belongs to
+        // the profile being logged out.
+        if (!keyUnique) {
+          leftInPlace = true;
+          continue;
+        }
+        const ownsKey = await adapter.refreshKey?.({
+          apiKey: credential.access_token,
+          previousKey: credential.access_token,
+        });
+        if (!ownsKey) {
+          leftInPlace = true;
+          continue;
+        }
         await adapter.disable({ loggingOut: profile.name });
         await forgetWired(adapter.id);
       } catch (error) {
@@ -225,27 +301,18 @@ export async function logout(opts: LogoutOptions = {}): Promise<void> {
         );
       }
     }
-  } else {
-    // The strip above only covers the stored active profile; switching to a
-    // signed-out profile can leave another profile's key baked on disk.
-    err(
-      style.dim(
-        `Profile "${profile.name}" is not the active profile ("${loadConfig().profile}"); baked keys were left in place in agent configs. Switch to it and log out again to strip them.`,
-      ),
-    );
+    if (leftInPlace) {
+      err(
+        style.dim(
+          `Profile "${profile.name}" is not the active profile ("${activeProfile}"); baked keys were left in place in agent configs. Switch to it and log out again to strip them.`,
+        ),
+      );
+    }
   }
 
   // A snapshot taken by an older aiand may have copied a file that already
   // held this key; the copy would outlive logout. Best-effort, like the strip.
-  try {
-    await scrubSnapshotKeys([credential.access_token], wiringCheckFor);
-  } catch (error) {
-    err(
-      style.dim(
-        `Could not scrub snapshot copies: ${redactSecrets(safeLine((error as Error).message ?? String(error)))}`,
-      ),
-    );
-  }
+  await scrubKeyCopies([credential.access_token]);
 
   // A launcher session killed before its cleanup left its key in tmp.
   await sweepOverlays().catch(() => {});
@@ -289,6 +356,22 @@ export async function logout(opts: LogoutOptions = {}): Promise<void> {
     out(
       style.dim(
         `No refresh token was stored, so the key was only removed locally. Revoke it at ${CONSOLE_KEYS_URL} if this machine is untrusted.`,
+      ),
+    );
+  }
+}
+
+/**
+ * Remove copies of `keys` from pre-0.8 agent snapshots, which would outlive the
+ * sign-in that minted them. Best-effort: a failure is a dim note, never an error.
+ */
+export async function scrubKeyCopies(keys: string[]): Promise<void> {
+  try {
+    await scrubSnapshotKeys(keys, wiringCheckFor);
+  } catch (error) {
+    err(
+      style.dim(
+        `Could not scrub snapshot copies: ${redactSecrets(safeLine((error as Error).message ?? String(error)))}`,
       ),
     );
   }
