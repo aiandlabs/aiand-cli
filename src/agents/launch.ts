@@ -1,7 +1,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { mkdir, rm } from "node:fs/promises";
 import { constants } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { join, posix, win32 } from "node:path";
 import { CliError, EXIT } from "../cli/errors.js";
 import { safeLine } from "../cli/output.js";
 import { confirm, isInteractive } from "../cli/prompt.js";
@@ -103,6 +103,44 @@ export function startRefusedError(
   });
 }
 
+// npm changes directories for the install. Keep both certificate settings
+// relative to the directory where the user started aiand.
+export function resolveInstallCaPaths(
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+  cwd = process.cwd(),
+): void {
+  const windows = platform === "win32";
+  const path = windows ? win32 : posix;
+  const envKey = (name: string) =>
+    windows ? (Object.keys(env).find((k) => k.toUpperCase() === name.toUpperCase()) ?? name) : name;
+
+  // npm's cafile can refer to NODE_EXTRA_CA_CERTS, so resolve that one first.
+  const extra = envKey(EXTRA_CA_VAR);
+  if (env[extra] && (windows || !path.isAbsolute(env[extra]))) {
+    env[extra] = path.resolve(cwd, env[extra]);
+  }
+  for (const [key, value] of Object.entries(env)) {
+    if (!value || key.toLowerCase() !== "npm_config_cafile") continue;
+    const file = value.trim();
+    // A leading variable can supply an absolute path or a home directory.
+    // Leave substitutions to npm so it expands them before resolving "..".
+    const start = file.replace(/^\$\{([^${}]+)\}/, (ref, name: string) => env[envKey(name)] ?? ref);
+    if (start.startsWith("~/") || (windows && start.startsWith("~\\"))) continue;
+    if (!file.includes("${")) {
+      env[key] = path.resolve(cwd, file);
+    } else if (windows && /^[\\/](?![\\/])/.test(start)) {
+      // A single leading slash uses the caller's drive.
+      env[key] = path.parse(cwd).root.slice(0, -1) + file;
+    } else if (!path.isAbsolute(start)) {
+      const drive = path.parse(start).root;
+      const relative = drive ? start.slice(drive.length) : file;
+      // A backslash before a variable would escape it in npm's config parser.
+      env[key] = `${path.resolve(cwd, drive)}/${relative}`;
+    }
+  }
+}
+
 export async function installIfMissing(adapter: AgentAdapter): Promise<void> {
   if (adapter.detect().installed) return;
   const { command, url } = adapter.install;
@@ -121,15 +159,7 @@ export async function installIfMissing(adapter: AgentAdapter): Promise<void> {
   // Install scripts run third-party code: never hand them the session key,
   // an untrusted repo cwd, $HOME, or a shared world-writable temp dir.
   const env = await withStoreTrust(scrubAgentEnv(process.env));
-  // npm changes directories, but a relative CA file belongs to the caller's cwd.
-  const caKey =
-    process.platform === "win32"
-      ? Object.keys(env).find((key) => key.toUpperCase() === EXTRA_CA_VAR)
-      : EXTRA_CA_VAR;
-  // On Windows even a rooted path like \certs\corp.pem needs the original drive.
-  if (caKey && env[caKey] && (process.platform === "win32" || !isAbsolute(env[caKey]))) {
-    env[caKey] = resolve(env[caKey]);
-  }
+  resolveInstallCaPaths(env);
   const cwd = await makePrivateTempDir("aiand-npm-install-");
   let npm: { status: number | null; signal: NodeJS.Signals | null } | { error: Error };
   try {

@@ -32,6 +32,7 @@ const {
   agentBaseEnv,
   installIfMissing,
   npmInstallHelp,
+  resolveInstallCaPaths,
   runAgentBinary,
   startRefusedError,
   WINDOWS_ADMIN_GUIDE,
@@ -1416,6 +1417,55 @@ describe("installIfMissing", () => {
     }
   });
 
+  test("npm keeps the caller's cafile path and expands its own settings", async () => {
+    const cases = [
+      ["npm_config_cafile", "./corp.pem", resolve("corp.pem")],
+      ["NPM_CONFIG_CAFILE", " ../certs/corp.pem ", resolve("../certs/corp.pem")],
+      ["npm_config_cafile", "~/corp.pem", "~/corp.pem"],
+      ["npm_config_cafile", `\${CA_HOME}/corp.pem`, `\${CA_HOME}/corp.pem`],
+      ["npm_config_cafile", `\${CA_DIR}/../corp.pem`, `${process.cwd()}/\${CA_DIR}/../corp.pem`],
+    ];
+    for (const [key, value, expected] of cases) {
+      const { adapter, agent, dir } = installable();
+      const captured = join(dir, "cafile");
+      const script = `printf '%s' "$${key}" > "${captured}"\ntouch "${agent}"`;
+      await withEnv({ [key]: value, CA_HOME: dir, CA_DIR: "certs/local" }, () =>
+        withNpm(dir, script, () => onTty("", () => installIfMissing(adapter))),
+      );
+      assert.equal(readFileSync(captured, "utf8"), expected, value);
+    }
+  });
+
+  test("npm can reference the Node CA file regardless of environment order", () => {
+    const ref = `\${NODE_EXTRA_CA_CERTS}`;
+    for (const env of [
+      { npm_config_cafile: ref, NODE_EXTRA_CA_CERTS: "./corp.pem" },
+      { NODE_EXTRA_CA_CERTS: "./corp.pem", npm_config_cafile: ref },
+    ]) {
+      resolveInstallCaPaths(env);
+      assert.equal(env.NODE_EXTRA_CA_CERTS, resolve("corp.pem"));
+      assert.equal(env.npm_config_cafile, ref);
+    }
+  });
+
+  test("Windows npm paths keep their drive and match variable names regardless of case", () => {
+    for (const [file, expected] of [
+      [`\${userprofile}/corp.pem`, `\${userprofile}/corp.pem`],
+      [`D:certs/\${PEM}`, `D:\\project/certs/\${PEM}`],
+      [`\${DIR}/\${PEM}`, `D:\\project/certs/\${PEM}`],
+      [`/certs/\${PEM}`, `D:/certs/\${PEM}`],
+    ]) {
+      const env = {
+        USERPROFILE: "D:\\home",
+        DIR: "D:certs",
+        PEM: "corp.pem",
+        NPM_CONFIG_CAFILE: file,
+      };
+      resolveInstallCaPaths(env, "win32", "D:\\project");
+      assert.equal(env.NPM_CONFIG_CAFILE, expected);
+    }
+  });
+
   test("npm install runs in a private isolated temp dir with a node_modules boundary and cleans it up", async () => {
     const { adapter, agent, dir } = installable();
     const capturedCwd = join(dir, "npm-cwd");
@@ -1444,9 +1494,8 @@ describe("installIfMissing", () => {
     const home = process.env.AIAND_HOME || homedir();
     assert.notEqual(installCwd, existsSync(home) ? realpathSync(home) : home);
     assert.equal(readFileSync(capturedHasNm, "utf8").trim(), "yes");
-    if (process.platform !== "win32" && existsSync(capturedMode)) {
-      const mode = readFileSync(capturedMode, "utf8").trim();
-      if (mode) assert.equal(mode, "700");
+    if (process.platform !== "win32") {
+      assert.equal(readFileSync(capturedMode, "utf8").trim(), "700");
     }
     assert.equal(existsSync(installCwd), false, "private install cwd was cleaned up");
 
