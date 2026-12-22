@@ -496,8 +496,8 @@
       "required": false,
       "contact": "agent",
       "purpose": {
-        "en": "The models.dev model catalog, at startup when not cached and then hourly. OpenCode falls back to its bundled copy.",
-        "ja": "models.dev のモデルカタログ。キャッシュがない場合は起動時に、その後は 1 時間ごとに取得します。取得できない場合は同梱のコピーを使います。"
+        "en": "OpenCode checks for a new model catalog at startup and every five minutes. It can also use a cached or bundled copy.",
+        "ja": "OpenCode は起動時と、その後 5 分ごとにモデルカタログの更新を確認します。キャッシュや同梱のカタログも使えます。"
       },
       "source": "https://github.com/anomalyco/opencode/blob/v2.3.2/packages/core/src/models-dev.ts",
       "disable": {
@@ -506,18 +506,33 @@
       }
     },
     {
+      "host": "opencode.ai",
+      "component": "opencode",
+      "required": false,
+      "contact": "agent",
+      "purpose": {
+        "en": "OpenCode checks for updates at `/update/api/` and sends its current version.",
+        "ja": "OpenCode は `/update/api/` に現在のバージョンを送信し、更新を確認します。"
+      },
+      "source": "https://github.com/anomalyco/opencode/blob/v2.3.2/packages/cli/src/services/updater.ts",
+      "disable": {
+        "en": "Set `\"autoupdate\": false` in `opencode.json` or set `OPENCODE_DISABLE_AUTOUPDATE=1`.",
+        "ja": "`opencode.json` で `\"autoupdate\": false` を設定するか、`OPENCODE_DISABLE_AUTOUPDATE=1` を設定します。"
+      }
+    },
+    {
       "host": "registry.npmjs.org",
       "component": "opencode",
       "required": false,
       "contact": "agent",
       "purpose": {
-        "en": "OpenCode's update check and automatic upgrade, and a background install of its plugin package into the config directory.",
-        "ja": "OpenCode の更新確認と自動アップグレード、および設定ディレクトリへのプラグインパッケージのバックグラウンドインストール。"
+        "en": "OpenCode downloads upgrades and plugin packages from npm.",
+        "ja": "OpenCode は更新用のパッケージとプラグインを npm からダウンロードします。"
       },
-      "source": "https://github.com/anomalyco/opencode/blob/v2.3.2/packages/opencode/src/installation/index.ts",
+      "source": "https://github.com/anomalyco/opencode/blob/v2.3.2/packages/cli/src/services/updater.ts",
       "disable": {
-        "en": "`\"autoupdate\": false` in `opencode.json`, or `OPENCODE_DISABLE_AUTOUPDATE=1`. The plugin install has no switch; when it fails OpenCode only logs a warning.",
-        "ja": "`opencode.json` の `\"autoupdate\": false`、または `OPENCODE_DISABLE_AUTOUPDATE=1`。プラグインのインストールを止める方法はありませんが、失敗しても OpenCode は警告を記録するだけです。"
+        "en": "Turn off automatic updates and avoid npm plugins, or configure a registry mirror.",
+        "ja": "自動更新を無効にして npm のプラグインを使わないか、レジストリのミラーを設定します。"
       }
     },
     {
