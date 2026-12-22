@@ -25,6 +25,7 @@ import {
 } from "./env.js";
 import { HERMES_INSTALL } from "./install.js";
 import { buildHermesOverlay } from "./overlay.js";
+import { inspectHermesPicker, refreshHermesModels } from "./picker.js";
 import {
   buildHermesWrites,
   dropStaleModelBaseUrl,
@@ -487,6 +488,8 @@ export const hermesAdapter: AgentAdapter = {
     return [hermesEnvPath(), hermesConfigPath(), hermesInitPyPath(), hermesPluginYamlPath()];
   },
   probe,
+  inspectPicker: inspectHermesPicker,
+  refreshModels: refreshHermesModels,
   bakedBaseUrl: async () => (await probeDetail()).baseUrl,
   enable,
   disable,
