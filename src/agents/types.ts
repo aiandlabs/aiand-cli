@@ -61,6 +61,7 @@ export type EnableResult = {
 
 export type DisableInput = {
   loggingOut?: string; // the aiand profile being logged out, when logout calls
+  loggingOutOrigin?: string; // the wired API origin for a non-active logout check
   lockWaitMs?: number; // give up on a busy agent lock after this long; unset uses the agent's default
 };
 
