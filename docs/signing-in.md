@@ -53,7 +53,9 @@ this sign-in. Opening an agent can still write the key to disk: a one-session
 launch (`aiand run-agent <agent>` or `aiand claude`) gives some agents a
 temporary folder only you can read, and `aiand <agent> on` writes to the agent's
 own config. The temporary folder is deleted when the agent exits. A crash can
-leave it behind; `aiand logout --all` deletes it.
+leave it behind. On a CI runner, `aiand logout --all --force` deletes it, along
+with everything else aiand stored for that account. Check the exit code: `1` means
+something was left, and the output [names it](#shared-and-loaner-computers).
 
 ## Where your key is stored
 
@@ -96,7 +98,9 @@ that folder. On Windows, `aiand status` also says why DPAPI was not used.
 - Each `aiand` run that reads a DPAPI key starts Windows PowerShell once, which
   can take a moment on a cold machine. If your endpoint security blocks that,
   set `AIAND_KEY_STORAGE=file` so new keys skip DPAPI. To move a key that is
-  already in DPAPI, also unset `AIAND_API_KEY` and run `aiand login --force`.
+  already in DPAPI, also unset `AIAND_API_KEY` and run `aiand login --force`. If
+  PowerShell is blocked, aiand cannot read the old key, so it does not revoke it:
+  revoke it in the [console](https://console.aiand.com/api-keys).
 
 Cost, endpoint-security behaviour and a test plan for Windows fleets:
 [windows-key-storage.md](windows-key-storage.md).

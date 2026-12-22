@@ -24,7 +24,7 @@ aiand login --with-token < key.txt # 標準入力から読み込む
 
 キーには有効期限があります。aiand は期限の最後の 3 日間に自動でローテーションし、サーバーがキーを拒否した場合はすぐにローテーションします。
 
-**CI とスクリプト:** `login` は不要です。`AIAND_API_KEY` を設定してください。aiand はこのサインインを保存しません。ただし、エージェントを開くとキーがディスクに書き込まれることがあります。1 回のセッションの起動(`aiand run-agent <agent>` または `aiand claude`)では、一部のエージェントに所有者のみが読める一時フォルダーを使い、`aiand <agent> on` はエージェント自身の設定に書き込みます。一時フォルダーはエージェントの終了時に削除されます。クラッシュで残った場合は、`aiand logout --all` で削除できます。
+**CI とスクリプト:** `login` は不要です。`AIAND_API_KEY` を設定してください。aiand はこのサインインを保存しません。ただし、エージェントを開くとキーがディスクに書き込まれることがあります。1 回のセッションの起動(`aiand run-agent <agent>` または `aiand claude`)では、一部のエージェントに所有者のみが読める一時フォルダーを使い、`aiand <agent> on` はエージェント自身の設定に書き込みます。一時フォルダーはエージェントの終了時に削除されます。クラッシュすると残ることがあります。CI ランナーでは `aiand logout --all --force` で削除できます。このコマンドは、そのアカウントに aiand が保存したほかの内容もすべて削除します。終了コードを確認してください。`1` の場合は何かが残っており、[その内容が表示されます](#共用-pc-と貸出-pc)。
 
 ## API キーの保存場所
 
@@ -47,7 +47,7 @@ aiand login --with-token < key.txt # 標準入力から読み込む
 - `AIAND_SECRET_STORE_MASTER_KEY` でファイル形式の暗号鍵を自分で指定すると、フォルダーのコピーに対してファイルが保存時に暗号化されます。表示は `file (encrypted; key held outside the config folder)` になります。Windows で所有者のみのアクセス権(ACL)を設定できなかった場合(`icacls` が失敗した場合。理由は `AIAND_DEBUG=1` で確認できます)は、表示に `not owner-only` と付きます。
 - Windows でファイル形式に保存されたキーは、aiand が次に読み込んだときに DPAPI に移ります。PowerShell に接続できない場合(応答しない、タイムアウトする、失敗する)は、キーはファイルに残り、`aiand status` がその理由を表示します。読み取りでは 10 分間再試行しないので、応答しない PowerShell の待ち時間は、`aiand` のプロセスごとではなく 1 回で済みます。次のサインインでは、すぐに DPAPI を試します。
 - Windows で aiand をダウングレードする前に、`aiand logout` を実行してください。古いバージョンは、DPAPI に移ったキーを見つけられないため、サインアウトも revoke もできません。
-- DPAPI のキーを読む `aiand` の実行ごとに、Windows PowerShell が 1 回起動します。起動直後のマシンでは少し時間がかかることがあります。エンドポイントセキュリティがこれをブロックする場合は、`AIAND_KEY_STORAGE=file` を設定すると、新しいキーの保存に DPAPI を使いません。すでに DPAPI にあるキーを移すには、さらに `AIAND_API_KEY` を未設定にして `aiand login --force` を実行してください。
+- DPAPI のキーを読む `aiand` の実行ごとに、Windows PowerShell が 1 回起動します。起動直後のマシンでは少し時間がかかることがあります。エンドポイントセキュリティがこれをブロックする場合は、`AIAND_KEY_STORAGE=file` を設定すると、新しいキーの保存に DPAPI を使いません。すでに DPAPI にあるキーを移すには、さらに `AIAND_API_KEY` を未設定にして `aiand login --force` を実行してください。PowerShell がブロックされていると、aiand は古いキーを読み取れないため無効化しません。[コンソール](https://console.aiand.com/api-keys)で無効化してください。
 
 Windows 環境の多数のマシンに展開する場合のコスト、エンドポイントセキュリティの挙動、テスト計画: [windows-key-storage.ja.md](windows-key-storage.ja.md)
 

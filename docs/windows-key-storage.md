@@ -99,6 +99,8 @@ Mitigations that exist:
   tier when it signs in. To move a profile off DPAPI, unset `AIAND_API_KEY`,
   set `AIAND_KEY_STORAGE=file`, and run `aiand login --force` for that
   profile. The sign-in can still start PowerShell once, to read the old key.
+  If PowerShell is blocked, that read fails and the old key is not revoked: revoke
+  it in the [console](https://console.aiand.com/api-keys).
 - The command line is stable and identifiable: always
   `<SystemRoot>\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile
   -NonInteractive -Command <dpapiScript>`, never `-ExecutionPolicy Bypass`,

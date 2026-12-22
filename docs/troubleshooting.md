@@ -42,6 +42,7 @@ everything else work. To encrypt that file at rest, set
 [Where your key is stored](signing-in.md#where-your-key-is-stored)). If your endpoint security
 blocks PowerShell instead, set `AIAND_KEY_STORAGE=file` so new keys skip DPAPI.
 To move a key that is already in DPAPI, also unset `AIAND_API_KEY` and run
-`aiand login --force`.
+`aiand login --force`. aiand cannot read the old key while PowerShell is blocked, so
+it does not revoke it: revoke it in the [console](https://console.aiand.com/api-keys).
 
 Reporting a problem: include the output of `aiand --version` and `aiand status`.
