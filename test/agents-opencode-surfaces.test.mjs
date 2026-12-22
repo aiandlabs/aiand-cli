@@ -8,8 +8,10 @@ import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
+  linkSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   statSync,
   symlinkSync,
   utimesSync,
@@ -860,6 +862,113 @@ describe("OpenCode 2 pin and 1.x deprecation warning", { skip: !posix }, () => {
     await withEnv({ PATH: hermeticPath(escapedDirRoot, "/usr/bin", "/bin") }, async () => {
       assert.equal(await surfaces.terminalMajor("opencode", { spawn: false }), null);
     });
+
+    // 3) Symlinked package dir whose target ALSO ends with node_modules/opencode-ai,
+    //    or symlinked node_modules dir itself, must still be rejected.
+    const spoofedTargetRoot = join(box.dir, "shim-symlink-same-tail");
+    const evilPkgDir = join(spoofedTargetRoot, "evil", "node_modules", "opencode-ai");
+    mkdirSync(evilPkgDir, { recursive: true });
+    writeFileSync(
+      join(evilPkgDir, "package.json"),
+      JSON.stringify({ name: "opencode-ai", version: "1.18.32" }),
+    );
+    const victimDir = join(spoofedTargetRoot, "victim");
+    mkdirSync(join(victimDir, "node_modules"), { recursive: true });
+    symlinkSync(evilPkgDir, join(victimDir, "node_modules", "opencode-ai"));
+    writeFileSync(
+      join(victimDir, "opencode"),
+      '#!/bin/sh\nbasedir=$(dirname "$0")\nexec "$basedir/node_modules/opencode-ai/bin/opencode" "$@"\n',
+      { mode: 0o755 },
+    );
+    await withEnv({ PATH: hermeticPath(victimDir, "/usr/bin", "/bin") }, async () => {
+      assert.equal(
+        await surfaces.terminalMajor("opencode", { spawn: false }),
+        null,
+        "symlink to .../node_modules/opencode-ai",
+      );
+    });
+
+    const symlinkNmVictim = join(spoofedTargetRoot, "victim-nm");
+    mkdirSync(symlinkNmVictim, { recursive: true });
+    symlinkSync(
+      join(spoofedTargetRoot, "evil", "node_modules"),
+      join(symlinkNmVictim, "node_modules"),
+    );
+    writeFileSync(
+      join(symlinkNmVictim, "opencode"),
+      '#!/bin/sh\nbasedir=$(dirname "$0")\nexec "$basedir/node_modules/opencode-ai/bin/opencode" "$@"\n',
+      { mode: 0o755 },
+    );
+    await withEnv({ PATH: hermeticPath(symlinkNmVictim, "/usr/bin", "/bin") }, async () => {
+      assert.equal(
+        await surfaces.terminalMajor("opencode", { spawn: false }),
+        null,
+        "symlinked node_modules dir",
+      );
+    });
+
+    // 4) Cross-directory symlink to a shim, echo-only/unrelated bin targets, or world-writable package.json are refused.
+    const crossDirRoot = join(box.dir, "shim-cross-dir");
+    const linkDir = join(crossDirRoot, "link-bin");
+    const targetDir = join(crossDirRoot, "target-bin");
+    mkdirSync(linkDir, { recursive: true });
+    mkdirSync(join(targetDir, "node_modules", "opencode-ai"), { recursive: true });
+    writeFileSync(
+      join(targetDir, "node_modules", "opencode-ai", "package.json"),
+      JSON.stringify({ name: "opencode-ai", version: "1.18.32" }),
+    );
+    writeFileSync(
+      join(targetDir, "opencode"),
+      '#!/bin/sh\nbasedir=$(dirname "$0")\nexec "$basedir/node_modules/opencode-ai/bin/opencode" "$@"\n',
+      { mode: 0o755 },
+    );
+    symlinkSync(join(targetDir, "opencode"), join(linkDir, "opencode"));
+    await withEnv({ PATH: hermeticPath(linkDir, "/usr/bin", "/bin") }, async () => {
+      assert.equal(
+        await surfaces.terminalMajor("opencode", { spawn: false }),
+        null,
+        "cross-directory symlinked shim",
+      );
+    });
+
+    for (const [label, script] of [
+      ["echo-only", '#!/bin/sh\necho "$basedir/node_modules/opencode-ai/bin/opencode"\nexit 0\n'],
+      [
+        "non-opencode-bin",
+        '#!/bin/sh\nbasedir=$(dirname "$0")\nexec "$basedir/node_modules/opencode-ai/bin/other" "$@"\n',
+      ],
+    ]) {
+      const root = join(box.dir, `shim-reject-${label}`);
+      const pkgDir = join(root, "node_modules", "opencode-ai");
+      mkdirSync(pkgDir, { recursive: true });
+      writeFileSync(
+        join(pkgDir, "package.json"),
+        JSON.stringify({ name: "opencode-ai", version: "1.18.32" }),
+      );
+      writeFileSync(join(root, "opencode"), script, { mode: 0o755 });
+      await withEnv({ PATH: hermeticPath(root, "/usr/bin", "/bin") }, async () => {
+        assert.equal(await surfaces.terminalMajor("opencode", { spawn: false }), null, label);
+      });
+    }
+
+    const wwRoot = join(box.dir, "shim-world-writable-pkg");
+    const wwPkgDir = join(wwRoot, "node_modules", "opencode-ai");
+    mkdirSync(wwPkgDir, { recursive: true });
+    const wwPkgJson = join(wwPkgDir, "package.json");
+    writeFileSync(wwPkgJson, JSON.stringify({ name: "opencode-ai", version: "1.18.32" }));
+    chmodSync(wwPkgJson, 0o666);
+    writeFileSync(
+      join(wwRoot, "opencode"),
+      '#!/bin/sh\nbasedir=$(dirname "$0")\nexec "$basedir/node_modules/opencode-ai/bin/opencode" "$@"\n',
+      { mode: 0o755 },
+    );
+    await withEnv({ PATH: hermeticPath(wwRoot, "/usr/bin", "/bin") }, async () => {
+      assert.equal(
+        await surfaces.terminalMajor("opencode", { spawn: false }),
+        null,
+        "world-writable package.json",
+      );
+    });
   });
 
   // #37
@@ -904,7 +1013,7 @@ describe("OpenCode 2 pin and 1.x deprecation warning", { skip: !posix }, () => {
     mkdirSync(cfg, { recursive: true });
     plantStub(bin, "opencode", 'echo "opencode v2.3.2"');
 
-    const real = join(bin, "opencode");
+    const real = realpathSync(join(bin, "opencode"));
     const st = statSync(real);
     const decoy = join(root, "decoy.json");
     const decoyContent = JSON.stringify({
@@ -914,7 +1023,8 @@ describe("OpenCode 2 pin and 1.x deprecation warning", { skip: !posix }, () => {
       ino: st.ino,
       major: 1,
     });
-    writeFileSync(decoy, decoyContent);
+    writeFileSync(decoy, decoyContent, { mode: 0o600 });
+    chmodSync(decoy, 0o600);
     const cacheFile = join(cfg, "opencode-version.json");
     symlinkSync(decoy, cacheFile);
 
@@ -929,17 +1039,151 @@ describe("OpenCode 2 pin and 1.x deprecation warning", { skip: !posix }, () => {
 
     // Non-positive cached major (0) must be ignored instead of disabling --standalone.
     const cfg2 = join(root, "cfg2");
-    mkdirSync(cfg2, { recursive: true });
+    mkdirSync(cfg2, { recursive: true, mode: 0o700 });
+    const zeroCache = join(cfg2, "opencode-version.json");
     writeFileSync(
-      join(cfg2, "opencode-version.json"),
+      zeroCache,
       JSON.stringify({ path: real, mtimeMs: st.mtimeMs, size: st.size, ino: st.ino, major: 0 }),
+      { mode: 0o600 },
     );
+    chmodSync(zeroCache, 0o600);
     await withEnv(
       { AIAND_HOME: home, AIAND_CONFIG_DIR: cfg2, PATH: hermeticPath(bin, "/usr/bin", "/bin") },
       async () => {
         assert.equal(await surfaces.terminalMajor("opencode", { spawn: false }), null);
         assert.equal(await surfaces.terminalMajor("opencode"), 2);
       },
+    );
+
+    // Lax-mode (0644/0666) or hard-linked cache files must be ignored so another user cannot poison major=1.
+    const cfgLax = join(root, "cfg-lax");
+    mkdirSync(cfgLax, { recursive: true, mode: 0o700 });
+    const laxCache = join(cfgLax, "opencode-version.json");
+    writeFileSync(laxCache, decoyContent);
+    chmodSync(laxCache, 0o644);
+    await withEnv(
+      { AIAND_HOME: home, AIAND_CONFIG_DIR: cfgLax, PATH: hermeticPath(bin, "/usr/bin", "/bin") },
+      async () => {
+        assert.equal(
+          await surfaces.terminalMajor("opencode", { spawn: false }),
+          null,
+          "0644 cache ignored",
+        );
+        assert.equal(await surfaces.terminalMajor("opencode"), 2);
+        assert.equal(statSync(laxCache).mode & 0o777, 0o600, "rewritten cache is 0600");
+      },
+    );
+
+    const cfgHardlink = join(root, "cfg-hardlink");
+    mkdirSync(cfgHardlink, { recursive: true, mode: 0o700 });
+    const hardlinkSrc = join(root, "hardlink-src.json");
+    writeFileSync(hardlinkSrc, decoyContent, { mode: 0o600 });
+    chmodSync(hardlinkSrc, 0o600);
+    linkSync(hardlinkSrc, join(cfgHardlink, "opencode-version.json"));
+    await withEnv(
+      {
+        AIAND_HOME: home,
+        AIAND_CONFIG_DIR: cfgHardlink,
+        PATH: hermeticPath(bin, "/usr/bin", "/bin"),
+      },
+      async () => {
+        assert.equal(
+          await surfaces.terminalMajor("opencode", { spawn: false }),
+          null,
+          "hard-linked cache ignored",
+        );
+      },
+    );
+
+    // Symlinked or world-writable configDir, or a file at AIAND_CONFIG_DIR, must never be trusted or crash.
+    const cfgTarget = join(root, "cfg-target");
+    mkdirSync(cfgTarget, { recursive: true, mode: 0o700 });
+    const targetCache = join(cfgTarget, "opencode-version.json");
+    writeFileSync(targetCache, decoyContent, { mode: 0o600 });
+    chmodSync(targetCache, 0o600);
+    const cfgSymlink = join(root, "cfg-symlink");
+    symlinkSync(cfgTarget, cfgSymlink);
+    await withEnv(
+      {
+        AIAND_HOME: home,
+        AIAND_CONFIG_DIR: cfgSymlink,
+        PATH: hermeticPath(bin, "/usr/bin", "/bin"),
+      },
+      async () => {
+        assert.equal(
+          await surfaces.terminalMajor("opencode", { spawn: false }),
+          null,
+          "symlinked configDir ignored",
+        );
+        assert.equal(await surfaces.terminalMajor("opencode"), 2);
+      },
+    );
+    assert.equal(
+      readFileSync(targetCache, "utf8"),
+      decoyContent,
+      "symlinked configDir was not written through",
+    );
+
+    const cfgWorldWritable = join(root, "cfg-ww");
+    mkdirSync(cfgWorldWritable, { recursive: true });
+    chmodSync(cfgWorldWritable, 0o777);
+    const wwCache = join(cfgWorldWritable, "opencode-version.json");
+    writeFileSync(wwCache, decoyContent, { mode: 0o600 });
+    chmodSync(wwCache, 0o600);
+    await withEnv(
+      {
+        AIAND_HOME: home,
+        AIAND_CONFIG_DIR: cfgWorldWritable,
+        PATH: hermeticPath(bin, "/usr/bin", "/bin"),
+      },
+      async () => {
+        assert.equal(
+          await surfaces.terminalMajor("opencode", { spawn: false }),
+          null,
+          "world-writable configDir ignored",
+        );
+        assert.equal(await surfaces.terminalMajor("opencode"), 2);
+      },
+    );
+    assert.equal(
+      readFileSync(wwCache, "utf8"),
+      decoyContent,
+      "world-writable configDir was not written into",
+    );
+
+    const cfgFile = join(root, "cfg-is-a-file");
+    writeFileSync(cfgFile, "not a dir");
+    await withEnv(
+      { AIAND_HOME: home, AIAND_CONFIG_DIR: cfgFile, PATH: hermeticPath(bin, "/usr/bin", "/bin") },
+      async () => {
+        assert.equal(
+          await surfaces.terminalMajor("opencode", { spawn: false }),
+          null,
+          "non-directory configDir does not throw",
+        );
+        assert.equal(await surfaces.terminalMajor("opencode"), 2);
+      },
+    );
+
+    const xdgOutside = join(root, "xdg-outside");
+    mkdirSync(xdgOutside, { recursive: true });
+    const xdgLink = join(root, "xdg-link");
+    symlinkSync(xdgOutside, xdgLink);
+    await withEnv(
+      {
+        AIAND_HOME: home,
+        AIAND_CONFIG_DIR: undefined,
+        XDG_CONFIG_HOME: xdgLink,
+        PATH: hermeticPath(bin, "/usr/bin", "/bin"),
+      },
+      async () => {
+        assert.equal(await surfaces.terminalMajor("opencode"), 2);
+      },
+    );
+    assert.equal(
+      existsSync(join(xdgOutside, "aiand")),
+      false,
+      "symlinked XDG_CONFIG_HOME ancestor was not written into",
     );
 
     // FIFO at opencode-version.json or package.json must never block terminalMajor.
