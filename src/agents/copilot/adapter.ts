@@ -129,8 +129,8 @@ async function pickerOperation(allowedCatalog: readonly Model[], refresh = false
       rows.some((model) => typeof model.id !== "string" || !model.id.trim())
     )
       return;
-    const allowed = new Set(allowedCatalog.map((model) => model.id));
-    const desired = buildCopilotModelEntries([...allowedCatalog]);
+    const desired = buildCopilotModelEntries(allowedCatalog);
+    const allowed = new Set(desired.map((model) => String(model.id)));
     const disallowedModels = rows.map((model) => String(model.id)).filter((id) => !allowed.has(id));
     const stale = !isDeepStrictEqual(rows, desired);
     if (refresh && stale) {

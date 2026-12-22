@@ -16,15 +16,42 @@ import { withAgentConfigLock } from "../pi/lock.js";
 import { getAddedState, recordAddedState } from "../snapshot.js";
 import { KeyRefreshDeferredError } from "../types.js";
 import type { SelectionRecord } from "./app-state.js";
-import { execCopilotSql, isCopilotSchemaError, sqlString, vacuumCopilotSql } from "./sqlite.js";
+import {
+  assertRegularSidecars,
+  execCopilotSql,
+  isCopilotProviderId,
+  isCopilotSchemaError,
+  vacuumCopilotSql,
+} from "./sqlite.js";
 
 export const COPILOT_APP_ID = "copilot-app";
 export const COPILOT_APP_LOCK = { id: COPILOT_APP_ID, label: "GitHub Copilot app" } as const;
+const COPILOT_APP_PROVIDER_NAME = "ai&";
 const FINISH_LOCK_WAIT_MS = 5_000;
+const MAX_KEY_LENGTH = 4096;
 
 const SCRYPT_BYTES = 32;
 const SCRYPT_SALT_BYTES = 16;
 const HEX_PATTERN = /^[0-9a-f]+$/i;
+
+function isValidPendingKey(key: unknown): key is string {
+  return typeof key === "string" && key.length <= MAX_KEY_LENGTH && isValidKeyShape(key);
+}
+
+function isValidScryptHash(encoded: unknown): encoded is string {
+  if (typeof encoded !== "string" || !encoded) return false;
+  const parts = encoded.split("$");
+  if (parts.length !== 3 || parts[0] !== "scrypt") return false;
+  const [, saltHex, hashHex] = parts;
+  return Boolean(
+    saltHex &&
+      hashHex &&
+      saltHex.length === SCRYPT_SALT_BYTES * 2 &&
+      hashHex.length === SCRYPT_BYTES * 2 &&
+      HEX_PATTERN.test(saltHex) &&
+      HEX_PATTERN.test(hashHex),
+  );
+}
 
 function hashStaleKey(key: string): string {
   const salt = randomBytes(SCRYPT_SALT_BYTES);
@@ -33,22 +60,10 @@ function hashStaleKey(key: string): string {
 }
 
 function matchesStaleHash(key: string, encoded: unknown): boolean {
-  if (typeof encoded !== "string" || !encoded) return false;
-  const parts = encoded.split("$");
-  if (parts.length !== 3 || parts[0] !== "scrypt") return false;
-  const [, saltHex, hashHex] = parts;
-  if (
-    !saltHex ||
-    !hashHex ||
-    saltHex.length !== SCRYPT_SALT_BYTES * 2 ||
-    hashHex.length !== SCRYPT_BYTES * 2 ||
-    !HEX_PATTERN.test(saltHex) ||
-    !HEX_PATTERN.test(hashHex)
-  ) {
-    return false;
-  }
-  const salt = Buffer.from(saltHex, "hex");
-  const expected = Buffer.from(hashHex, "hex");
+  if (!isValidPendingKey(key) || !isValidScryptHash(encoded)) return false;
+  const [, saltHex, hashHex] = encoded.split("$");
+  const salt = Buffer.from(saltHex!, "hex");
+  const expected = Buffer.from(hashHex!, "hex");
   if (salt.length !== SCRYPT_SALT_BYTES || expected.length !== SCRYPT_BYTES) return false;
   const actual = scryptSync(key, salt, SCRYPT_BYTES);
   return timingSafeEqual(actual, expected);
@@ -118,22 +133,39 @@ function sameFilesystemPath(left: string, right: string): boolean {
   return process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right;
 }
 
+function ownNonEmptyString(record: Record<string, unknown>, key: string): string | undefined {
+  if (!Object.hasOwn(record, key)) return undefined;
+  const value = record[key];
+  return typeof value === "string" && value ? value : undefined;
+}
+
 function parsePendingAppKey(raw: unknown): PendingAppKey | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const record = raw as Record<string, unknown>;
-  if (typeof record.staleHash !== "string" || !record.staleHash) return undefined;
+  const staleHash = ownNonEmptyString(record, "staleHash");
+  if (!staleHash) return undefined;
+  const nextHash = ownNonEmptyString(record, "nextHash");
+  const providerId = ownNonEmptyString(record, "providerId");
+  const profile = ownNonEmptyString(record, "profile");
+  const origin = ownNonEmptyString(record, "origin");
+  const dbPath = ownNonEmptyString(record, "dbPath");
   return {
-    staleHash: record.staleHash,
-    ...(typeof record.nextHash === "string" && record.nextHash
-      ? { nextHash: record.nextHash }
-      : {}),
-    ...(typeof record.providerId === "string" && record.providerId
-      ? { providerId: record.providerId }
-      : {}),
-    ...(typeof record.profile === "string" && record.profile ? { profile: record.profile } : {}),
-    ...(typeof record.origin === "string" && record.origin ? { origin: record.origin } : {}),
-    ...(typeof record.dbPath === "string" && record.dbPath ? { dbPath: record.dbPath } : {}),
+    staleHash,
+    ...(nextHash ? { nextHash } : {}),
+    ...(providerId ? { providerId } : {}),
+    ...(profile ? { profile } : {}),
+    ...(origin ? { origin } : {}),
+    ...(dbPath ? { dbPath } : {}),
   };
+}
+
+function isOwnedProviderShape(provider: AppProviderRow): boolean {
+  return (
+    isCopilotProviderId(provider.id) &&
+    provider.name === COPILOT_APP_PROVIDER_NAME &&
+    provider.settings.authKind === "none" &&
+    provider.settings.wireApi === "completions"
+  );
 }
 
 /**
@@ -163,13 +195,22 @@ async function assertSafeCopilotDbFile(dbPath: string): Promise<string> {
   ) {
     throw new CliError("The Copilot app's provider database is not a regular file.");
   }
-  if ((await gitWorkTreeFor(resolvedDb)) !== null) {
-    throw new CliError("The Copilot app's provider database is inside a git work tree.");
-  }
   const realDb = await realpath(resolvedDb);
   const expectedDb = join(realParent, basename(resolvedDb));
   if (!sameFilesystemPath(realDb, expectedDb)) {
     throw new CliError("The Copilot app's provider database is not a regular file.");
+  }
+  if ((await gitWorkTreeFor(resolvedDb)) !== null || (await gitWorkTreeFor(realDb)) !== null) {
+    throw new CliError("The Copilot app's provider database is inside a git work tree.");
+  }
+  try {
+    await assertRegularSidecars(realDb);
+  } catch (error) {
+    throw new CliError(
+      error instanceof Error
+        ? error.message
+        : "The Copilot app's provider database sidecar is not a regular file.",
+    );
   }
   return realDb;
 }
@@ -216,10 +257,16 @@ async function swapAppKey(dbPath: string, provider: AppProviderRow, apiKey: stri
     );
   }
   const headers = parsed as Record<string, unknown>;
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === "authorization") delete headers[key];
+  }
   headers.Authorization = `Bearer ${apiKey}`;
   const settings = { ...provider.settings, headersJson: JSON.stringify(headers) };
   await execCopilotSql(dbPath, [
-    `UPDATE model_providers SET settings_json = ${sqlString(JSON.stringify(settings))} WHERE id = ${sqlString(provider.id)};`,
+    {
+      sql: "UPDATE model_providers SET settings_json = ? WHERE id = ?;",
+      params: [JSON.stringify(settings), provider.id],
+    },
   ]);
 }
 
@@ -238,18 +285,40 @@ export async function refreshAppKey(
     readPolicy?: () => Promise<LoadedPolicy>;
   },
 ): Promise<boolean> {
-  if (!isValidKeyShape(input.apiKey)) return false;
+  if (!isValidPendingKey(input.apiKey)) return false;
   return withAgentConfigLock(COPILOT_APP_LOCK, async () => {
     const record = await getAddedState<CopilotAppRecord>(COPILOT_APP_ID);
+    const dbPath = deps.dbPath();
+    let realDb: string;
+    try {
+      realDb = await assertSafeCopilotDbFile(dbPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      if (record === null) return false;
+      throw error;
+    }
     let provider: AppProviderRow | null;
     try {
       provider = await deps.findProvider(record?.providerId);
     } catch {
       return false;
     }
-    if (!provider?.apiKey || !isValidKeyShape(provider.apiKey)) return false;
+    if (!provider || !isOwnedProviderShape(provider) || !isValidPendingKey(provider.apiKey)) {
+      return false;
+    }
+    const savedPending = parsePendingAppKey(record?.pendingKey);
+    const matchesPending = matchesStaleHash(provider.apiKey, savedPending?.staleHash);
+    const pendingProfile = savedPending?.profile;
     if (provider.apiKey === input.apiKey) {
-      if (record?.pendingKey) await clearPendingKey(record);
+      if (
+        record?.pendingKey &&
+        (!isCompletePendingAppKey(savedPending) ||
+          !matchesPending ||
+          input.profile === undefined ||
+          input.profile === pendingProfile)
+      ) {
+        await clearPendingKey(record);
+      }
       return true;
     }
 
@@ -258,9 +327,6 @@ export async function refreshAppKey(
     const policyStatus = await managedPolicyStatus(wiredOrigin, deps.readPolicy);
     if (policyStatus === "deny") return false;
 
-    const savedPending = parsePendingAppKey(record?.pendingKey);
-    const matchesPending = matchesStaleHash(provider.apiKey, savedPending?.staleHash);
-    const pendingProfile = savedPending?.profile;
     const sameProfile =
       isSafeProfile(pendingProfile) &&
       isSafeProfile(input.profile) &&
@@ -275,12 +341,14 @@ export async function refreshAppKey(
     // stale key, provider row, profile, origin, canonical db path, and previous
     // deferred key all match — never when any binding is missing, and never for
     // an unrelated previousKey.
+    const sameDb =
+      savedPending?.dbPath !== undefined && sameFilesystemPath(savedPending.dbPath, realDb);
     const chainsPendingKey =
       matchesPending &&
       sameProfile &&
       sameOrigin &&
       sameProvider &&
-      savedPending?.dbPath !== undefined &&
+      sameDb &&
       input.previousKey !== undefined &&
       matchesStaleHash(input.previousKey, savedPending.nextHash);
     if (
@@ -291,23 +359,15 @@ export async function refreshAppKey(
       return false;
     }
 
-    const dbPath = deps.dbPath();
-    const realDb = await assertSafeCopilotDbFile(dbPath);
-    const sameDb =
-      savedPending?.dbPath !== undefined && sameFilesystemPath(savedPending.dbPath, realDb);
-    if (
-      input.previousKey !== undefined &&
-      provider.apiKey !== input.previousKey &&
-      !(chainsPendingKey && sameDb)
-    ) {
-      return false;
-    }
-
     // Guard only once a write is due: the app rewrites data.db on exit
     // and would clobber the swap. Blocked, the rotation is recorded so it
     // is finished later instead of lost.
     if (deps.isRunning()) {
-      if (!isSafeProfile(input.profile) || policyStatus !== "allow") {
+      const hasRecordedOwnership =
+        record !== null &&
+        isCopilotProviderId(record.providerId) &&
+        record.providerId === provider.id;
+      if (!hasRecordedOwnership || !isSafeProfile(input.profile) || policyStatus !== "allow") {
         throw new CliError(
           "The GitHub Copilot app is open, so it keeps your old ai& key for now. Quit the app and run `aiand copilot-app on`.",
         );
@@ -331,8 +391,12 @@ export async function refreshAppKey(
         "The GitHub Copilot app is open, so it keeps your old ai& key for now. Quit the app: the next aiand command you run updates the key (or run `aiand copilot-app on`).",
       );
     }
+    const currentRealDb = await assertSafeCopilotDbFile(dbPath);
+    if (!sameFilesystemPath(currentRealDb, realDb)) {
+      throw new CliError("The Copilot app's provider database changed during key refresh.");
+    }
     try {
-      await swapAppKey(realDb, provider, input.apiKey);
+      await swapAppKey(currentRealDb, provider, input.apiKey);
     } catch (error) {
       if (isCopilotSchemaError(error)) return false;
       throw error;
@@ -340,7 +404,7 @@ export async function refreshAppKey(
     if (record?.pendingKey) await clearPendingKey(record);
     // The committed replacement is already durable: a vacuum failure must
     // reject the refresh, not masquerade as an unchanged provider row.
-    await vacuumCopilotSql(realDb);
+    await vacuumCopilotSql(currentRealDb);
     return true;
   });
 }
@@ -351,10 +415,13 @@ function isCompletePendingAppKey(
   pending: PendingAppKey | undefined,
 ): pending is CompletePendingAppKey {
   return Boolean(
-    pending?.nextHash &&
-      pending.providerId &&
+    pending &&
+      isValidScryptHash(pending.staleHash) &&
+      isValidScryptHash(pending.nextHash) &&
+      isCopilotProviderId(pending.providerId) &&
       isSafeProfile(pending.profile) &&
-      pending.origin &&
+      pending.origin !== undefined &&
+      originOfBaseUrl(pending.origin) === pending.origin &&
       pending.dbPath,
   );
 }
@@ -417,7 +484,22 @@ export async function finishPendingKey(deps: {
           return undefined;
         }
         if (latestPending.profile !== profile) return undefined;
+        if (
+          !isCopilotProviderId(latestRecord.providerId) ||
+          latestRecord.providerId !== latestPending.providerId
+        ) {
+          await clearPendingKey(latestRecord);
+          return undefined;
+        }
         if (deps.isRunning()) return undefined;
+        try {
+          const lockedRealDb = await assertSafeCopilotDbFile(dbPath);
+          if (!sameFilesystemPath(lockedRealDb, latestPending.dbPath)) {
+            return undefined;
+          }
+        } catch {
+          return undefined;
+        }
         let provider: AppProviderRow | null;
         try {
           provider = await deps.findProvider(latestRecord.providerId);
@@ -425,7 +507,9 @@ export async function finishPendingKey(deps: {
           return undefined;
         }
         if (
-          !provider?.apiKey ||
+          !provider ||
+          !isOwnedProviderShape(provider) ||
+          !isValidPendingKey(provider.apiKey) ||
           provider.id !== latestPending.providerId ||
           !matchesStaleHash(provider.apiKey, latestPending.staleHash)
         ) {
@@ -449,7 +533,7 @@ export async function finishPendingKey(deps: {
         const credOrigin = originOfBaseUrl(credential?.bound_to?.api_url);
         if (
           !credential?.access_token ||
-          !isValidKeyShape(credential.access_token) ||
+          !isValidPendingKey(credential.access_token) ||
           credential.access_token === provider.apiKey ||
           !matchesStaleHash(credential.access_token, latestPending.nextHash) ||
           !credOrigin ||

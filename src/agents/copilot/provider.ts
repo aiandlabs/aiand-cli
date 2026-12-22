@@ -1,6 +1,6 @@
 import type { Model } from "../../api/models.js";
-import { safeLine } from "../../cli/output.js";
 import { DEFAULT_BASE_URL, trimSlash } from "../../config.js";
+import { cleanPickerText, isSafeModelId } from "./picker-text.js";
 
 /** Provider name in providers.json and the qualifier in every model selection. */
 export const COPILOT_PROVIDER_NAME = "aiand";
@@ -61,31 +61,55 @@ const COPILOT_REASONING_LEVELS = new Set([
  * - `vision` marks image input. Without it the CLI treats a BYOK model as
  *   text-only and drops images that tools return.
  */
-export function buildCopilotModelEntries(catalog: Model[]): Record<string, unknown>[] {
-  return catalog.map((model) => {
-    const levels = Array.isArray(model.reasoning_efforts)
+export function buildCopilotModelEntries(catalog: readonly Model[]): Record<string, unknown>[] {
+  if (!Array.isArray(catalog)) return [];
+  const seen = new Set<string>();
+  const entries: Record<string, unknown>[] = [];
+  for (const model of catalog) {
+    if (!model || typeof model !== "object" || Array.isArray(model)) continue;
+    const rawId = Object.hasOwn(model, "id") ? model.id : undefined;
+    if (!isSafeModelId(rawId) || seen.has(rawId)) continue;
+    seen.add(rawId);
+
+    const rawEfforts = Object.hasOwn(model, "reasoning_efforts")
+      ? model.reasoning_efforts
+      : undefined;
+    const levels = Array.isArray(rawEfforts)
       ? [
           ...new Set(
-            model.reasoning_efforts.filter(
+            rawEfforts.filter(
               (level): level is string =>
                 typeof level === "string" && COPILOT_REASONING_LEVELS.has(level),
             ),
           ),
         ]
       : [];
-    const vision = Array.isArray(model.capabilities) && model.capabilities.includes("vision");
+    const rawCapabilities = Object.hasOwn(model, "capabilities") ? model.capabilities : undefined;
+    const vision = Array.isArray(rawCapabilities) && rawCapabilities.includes("vision");
     const supports = {
       ...(levels.length > 0 ? { reasoning_effort: levels } : {}),
       ...(vision ? { vision: true } : {}),
     };
-    return {
-      id: model.id,
+
+    const rawName = Object.hasOwn(model, "name") ? model.name : undefined;
+    const name = (typeof rawName === "string" ? cleanPickerText(rawName) : "") || rawId;
+
+    const rawWindow = Object.hasOwn(model, "context_window") ? model.context_window : undefined;
+    const contextWindow =
+      typeof rawWindow === "number" && Number.isFinite(rawWindow) && rawWindow > 0
+        ? Math.trunc(rawWindow)
+        : undefined;
+
+    entries.push({
+      id: rawId,
       provider: COPILOT_PROVIDER_NAME,
-      wireModel: model.id,
-      name: typeof model.name === "string" ? safeLine(model.name) : model.id,
-      maxPromptTokens: model.context_window,
-      maxContextWindowTokens: model.context_window,
+      wireModel: rawId,
+      name,
+      ...(contextWindow !== undefined
+        ? { maxPromptTokens: contextWindow, maxContextWindowTokens: contextWindow }
+        : {}),
       ...(Object.keys(supports).length > 0 ? { capabilities: { supports } } : {}),
-    };
-  });
+    });
+  }
+  return entries;
 }

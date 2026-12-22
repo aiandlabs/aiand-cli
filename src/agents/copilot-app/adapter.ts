@@ -368,19 +368,21 @@ async function refreshModels(input?: RefreshModelsInput): Promise<string[]> {
   const catalog = input?.catalog;
   if (!catalog) return [];
   try {
-    const inspection = await ownedPickerInspection(catalog);
-    if (!inspection?.stale) return [];
-    // Only a write needs the desktop app to be quit. No bearer material is
-    // replaced here, so unlike off/key rotation this must not VACUUM.
-    await refuseRunningApp({ force: false });
-    await guardSchema(() =>
-      replaceCopilotAppModels(
-        copilotDataDbPath(),
-        inspection.providerId,
-        copilotAppModels(catalog),
-      ),
-    );
-    return [];
+    return await withAgentConfigLock(COPILOT_APP_LOCK, async () => {
+      const inspection = await ownedPickerInspection(catalog);
+      if (!inspection?.stale) return [];
+      // Only a write needs the desktop app to be quit. No bearer material is
+      // replaced here, so unlike off/key rotation this must not VACUUM.
+      await refuseRunningApp({ force: false });
+      await guardSchema(() =>
+        replaceCopilotAppModels(
+          copilotDataDbPath(),
+          inspection.providerId,
+          copilotAppModels(catalog),
+        ),
+      );
+      return [];
+    });
   } catch (error) {
     const message = cleanPickerText(
       error instanceof Error ? error.message : String(error ?? "unknown error"),

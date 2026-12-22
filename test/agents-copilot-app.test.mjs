@@ -70,6 +70,7 @@ const {
   readCopilotAppModels,
   replaceCopilotAppModels,
   sqlString,
+  withSqliteWarningSuppressed,
 } = await import("../dist/agents/copilot-app/sqlite.js");
 const { buildComplianceContext, inspectAgentCompliance } = await import(
   "../dist/agents/compliance.js"
@@ -77,11 +78,23 @@ const { buildComplianceContext, inspectAgentCompliance } = await import(
 const { KeyRefreshDeferredError } = await import("../dist/agents/types.js");
 
 const dbPath = () => join(process.env.COPILOT_HOME, "data.db");
-// Windows asks `tasklist.exe` under SystemRoot, not a PATH stub: a fake root whose tasklist lists the app.
+// Windows asks `tasklist.exe` and `reg.exe` under SystemRoot, not PATH stubs:
+// a fake root whose tasklist lists the app and whose reg reports no managed policy.
 const runningAppSystemRoot = () =>
   plantWindowsTools(join(process.env.AIAND_HOME, "sysroot"), {
     "System32/tasklist.exe": 'process.stdout.write("github.exe\\r\\n");',
+    "System32/reg.exe": "process.exit(1);",
   });
+
+function withRunningApp(stubBin, fn) {
+  return withEnv(
+    {
+      PATH: [stubBin, process.env.PATH].join(delimiter),
+      SystemRoot: runningAppSystemRoot(),
+    },
+    fn,
+  );
+}
 
 // COPILOT_HOME is relocated (withTestEnv), so detect()'s GUI-install probe
 // never reads the host's absolute paths (/Applications, LOCALAPPDATA) for
@@ -524,34 +537,33 @@ describe("copilot-app adapter", () => {
     plantStub(stubBin, "tasklist", `printf '%s\\n' "github.exe"\nexit 0`);
     const bearer = () =>
       JSON.parse(JSON.parse(ourProviders()[0].settings_json).headersJson).Authorization;
-    const originalPath = process.env.PATH;
     process.env.AIAND_KEY_STORAGE = "plaintext";
     try {
-      process.env.PATH = [stubBin, originalPath].join(delimiter);
-      // Rotation 1 (sk-enable-1 -> sk-r1) hits the open app.
-      await assert.rejects(
-        copilotAppAdapter.refreshKey({
-          apiKey: "sk-r1",
-          previousKey: "sk-enable-1",
-          profile: "default",
-        }),
-        /the next aiand command you run updates the key/,
-      );
-      const record = readFileSync(
-        join(process.env.AIAND_CONFIG_DIR, "snapshots", "copilot-app", "added.json"),
-        "utf8",
-      );
-      assert.doesNotMatch(
-        record,
-        /sk-enable-1|sk-r1/,
-        "the record keeps a fingerprint, never a key",
-      );
-      // Still open: the next run leaves it pending and says nothing.
-      assert.equal(await finishPendingAppKey(), undefined);
-      assert.equal(bearer(), "Bearer sk-enable-1");
+      await withRunningApp(stubBin, async () => {
+        // Rotation 1 (sk-enable-1 -> sk-r1) hits the open app.
+        await assert.rejects(
+          copilotAppAdapter.refreshKey({
+            apiKey: "sk-r1",
+            previousKey: "sk-enable-1",
+            profile: "default",
+          }),
+          /the next aiand command you run updates the key/,
+        );
+        const record = readFileSync(
+          join(process.env.AIAND_CONFIG_DIR, "snapshots", "copilot-app", "added.json"),
+          "utf8",
+        );
+        assert.doesNotMatch(
+          record,
+          /sk-enable-1|sk-r1/,
+          "the record keeps a fingerprint, never a key",
+        );
+        // Still open: the next run leaves it pending and says nothing.
+        assert.equal(await finishPendingAppKey(), undefined);
+        assert.equal(bearer(), "Bearer sk-enable-1");
+      });
 
       // A rotation for another profile must not steal the pending swap or overwrite its profile.
-      process.env.PATH = originalPath;
       assert.equal(
         await copilotAppAdapter.refreshKey({
           apiKey: "sk-other-profile",
@@ -576,11 +588,15 @@ describe("copilot-app adapter", () => {
       assert.equal(await finishPendingAppKey(), undefined, "nothing pending any more");
 
       // Blocked again; then a mismatched bound origin drops instead of writing cross-origin.
-      process.env.PATH = [stubBin, originalPath].join(delimiter);
-      await assert.rejects(
-        copilotAppAdapter.refreshKey({ apiKey: "sk-r3", previousKey: "sk-r2", profile: "default" }),
+      await withRunningApp(stubBin, () =>
+        assert.rejects(
+          copilotAppAdapter.refreshKey({
+            apiKey: "sk-r3",
+            previousKey: "sk-r2",
+            profile: "default",
+          }),
+        ),
       );
-      process.env.PATH = originalPath;
       await saveCredential("default", {
         access_token: "sk-wrong-origin",
         bound_to: { auth_url: "https://other.example", api_url: "https://other.example" },
@@ -590,11 +606,15 @@ describe("copilot-app adapter", () => {
 
       // Blocked again; then the app quits and the next command finishes it
       // from the profile's current key.
-      process.env.PATH = [stubBin, originalPath].join(delimiter);
-      await assert.rejects(
-        copilotAppAdapter.refreshKey({ apiKey: "sk-r3", previousKey: "sk-r2", profile: "default" }),
+      await withRunningApp(stubBin, () =>
+        assert.rejects(
+          copilotAppAdapter.refreshKey({
+            apiKey: "sk-r3",
+            previousKey: "sk-r2",
+            profile: "default",
+          }),
+        ),
       );
-      process.env.PATH = originalPath;
       await saveCredential("default", {
         access_token: "sk-r3",
         bound_to: { auth_url: "https://api.aiand.com", api_url: "https://api.aiand.com" },
@@ -603,7 +623,6 @@ describe("copilot-app adapter", () => {
       assert.equal(bearer(), "Bearer sk-r3");
       assert.equal(await finishPendingAppKey(), undefined);
     } finally {
-      process.env.PATH = originalPath;
       delete process.env.AIAND_KEY_STORAGE;
     }
   });
@@ -614,15 +633,11 @@ describe("copilot-app adapter", () => {
     const stubBin = join(process.env.AIAND_HOME, "stub-bin-open3");
     plantStub(stubBin, "pgrep", `printf '%s\\n' "/opt/GitHub Copilot/GitHub Copilot"\nexit 0`);
     plantStub(stubBin, "tasklist", `printf '%s\\n' "github.exe"\nexit 0`);
-    const originalPath = process.env.PATH;
-    process.env.PATH = [stubBin, originalPath].join(delimiter);
-    try {
-      await assert.rejects(
+    await withRunningApp(stubBin, () =>
+      assert.rejects(
         copilotAppAdapter.refreshKey({ apiKey: "sk-cli-current", profile: "default" }),
-      );
-    } finally {
-      process.env.PATH = originalPath;
-    }
+      ),
+    );
     process.env.AIAND_KEY_STORAGE = "plaintext";
     try {
       await saveCredential("default", { access_token: "sk-cli-current" });
@@ -646,13 +661,9 @@ describe("copilot-app adapter", () => {
     const stubBin = join(process.env.AIAND_HOME, "stub-bin-open2");
     plantStub(stubBin, "pgrep", `printf '%s\\n' "/opt/GitHub Copilot/GitHub Copilot"\nexit 0`);
     plantStub(stubBin, "tasklist", `printf '%s\\n' "github.exe"\nexit 0`);
-    const originalPath = process.env.PATH;
-    process.env.PATH = [stubBin, originalPath].join(delimiter);
-    try {
-      await assert.rejects(copilotAppAdapter.refreshKey({ apiKey: "sk-r1", profile: "default" }));
-    } finally {
-      process.env.PATH = originalPath;
-    }
+    await withRunningApp(stubBin, () =>
+      assert.rejects(copilotAppAdapter.refreshKey({ apiKey: "sk-r1", profile: "default" })),
+    );
     // `on` with the current key rewrites the row and the record.
     await copilotAppAdapter.enable(enableInput({ apiKey: "sk-on-again" }));
     assert.equal(await finishPendingAppKey(), undefined);
@@ -674,17 +685,16 @@ describe("copilot-app adapter", () => {
     const addedPath = join(process.env.AIAND_CONFIG_DIR, "snapshots", "copilot-app", "added.json");
     const bearer = () =>
       JSON.parse(JSON.parse(ourProviders()[0].settings_json).headersJson).Authorization;
-    const originalPath = process.env.PATH;
     try {
-      process.env.PATH = [stubBin, originalPath].join(delimiter);
-      await assert.rejects(
-        copilotAppAdapter.refreshKey({
-          apiKey: "sk-r1",
-          previousKey: "sk-enable-1",
-          profile: "default",
-        }),
+      await withRunningApp(stubBin, () =>
+        assert.rejects(
+          copilotAppAdapter.refreshKey({
+            apiKey: "sk-r1",
+            previousKey: "sk-enable-1",
+            profile: "default",
+          }),
+        ),
       );
-      process.env.PATH = originalPath;
 
       // Missing input.profile must not match a profiled pending rotation.
       assert.equal(
@@ -725,7 +735,6 @@ describe("copilot-app adapter", () => {
       assert.equal(bearer(), "Bearer sk-enable-1");
       assert.doesNotMatch(readFileSync(addedPath, "utf8"), /pendingKey/);
     } finally {
-      process.env.PATH = originalPath;
       delete process.env.AIAND_KEY_STORAGE;
     }
   });
@@ -738,18 +747,17 @@ describe("copilot-app adapter", () => {
     plantStub(stubBin, "tasklist", `printf '%s\\n' "github.exe"\nexit 0`);
     const bearer = () =>
       JSON.parse(JSON.parse(ourProviders()[0].settings_json).headersJson).Authorization;
-    const originalPath = process.env.PATH;
     process.env.AIAND_KEY_STORAGE = "plaintext";
     try {
-      process.env.PATH = [stubBin, originalPath].join(delimiter);
-      await assert.rejects(
-        copilotAppAdapter.refreshKey({
-          apiKey: "sk-r1",
-          previousKey: "sk-enable-1",
-          profile: "default",
-        }),
+      await withRunningApp(stubBin, () =>
+        assert.rejects(
+          copilotAppAdapter.refreshKey({
+            apiKey: "sk-r1",
+            previousKey: "sk-enable-1",
+            profile: "default",
+          }),
+        ),
       );
-      process.env.PATH = originalPath;
       await saveCredential("default", {
         access_token: "sk-r1",
         bound_to: { auth_url: "https://api.aiand.com", api_url: "https://api.aiand.com" },
@@ -774,7 +782,6 @@ describe("copilot-app adapter", () => {
       );
       assert.equal(bearer(), "Bearer sk-r1");
     } finally {
-      process.env.PATH = originalPath;
       delete process.env.AIAND_KEY_STORAGE;
     }
   });
@@ -787,18 +794,17 @@ describe("copilot-app adapter", () => {
     plantStub(stubBin, "tasklist", `printf '%s\\n' "github.exe"\nexit 0`);
     const bearer = () =>
       JSON.parse(JSON.parse(ourProviders()[0].settings_json).headersJson).Authorization;
-    const originalPath = process.env.PATH;
     process.env.AIAND_KEY_STORAGE = "plaintext";
     try {
-      process.env.PATH = [stubBin, originalPath].join(delimiter);
-      await assert.rejects(
-        copilotAppAdapter.refreshKey({
-          apiKey: "sk-r1",
-          previousKey: "sk-enable-1",
-          profile: "default",
-        }),
+      await withRunningApp(stubBin, () =>
+        assert.rejects(
+          copilotAppAdapter.refreshKey({
+            apiKey: "sk-r1",
+            previousKey: "sk-enable-1",
+            profile: "default",
+          }),
+        ),
       );
-      process.env.PATH = originalPath;
       await saveCredential("default", {
         access_token: "sk-r1",
         bound_to: { auth_url: "https://api.aiand.com", api_url: "https://api.aiand.com" },
@@ -811,7 +817,7 @@ describe("copilot-app adapter", () => {
       assert.equal(bearer(), "Bearer sk-enable-1");
       rmSync(gitMarker, { recursive: true, force: true });
 
-      // Symlinked data.db: refused without following or mutating target.
+      // Symlinked data.db and WAL sidecar: refused without following or mutating target.
       if (process.platform !== "win32") {
         const realTarget = join(process.env.AIAND_HOME, "real-data.db");
         writeFileSync(realTarget, readFileSync(dbPath()));
@@ -821,6 +827,15 @@ describe("copilot-app adapter", () => {
         rmSync(dbPath());
         writeFileSync(dbPath(), readFileSync(realTarget));
         rmSync(realTarget, { force: true });
+        assert.equal(bearer(), "Bearer sk-enable-1");
+
+        const walTarget = join(process.env.AIAND_HOME, "wal-target.txt");
+        writeFileSync(walTarget, "untouched");
+        symlinkSync(walTarget, `${dbPath()}-wal`);
+        assert.equal(await finishPendingAppKey(), undefined);
+        assert.equal(readFileSync(walTarget, "utf8"), "untouched");
+        rmSync(`${dbPath()}-wal`, { force: true });
+        rmSync(walTarget, { force: true });
         assert.equal(bearer(), "Bearer sk-enable-1");
       }
 
@@ -832,7 +847,6 @@ describe("copilot-app adapter", () => {
       assert.equal(await finishPendingAppKey(), undefined);
       assert.equal(bearer(), "Bearer sk-enable-1");
     } finally {
-      process.env.PATH = originalPath;
       delete process.env.AIAND_KEY_STORAGE;
     }
   });
@@ -846,85 +860,98 @@ describe("copilot-app adapter", () => {
     const addedPath = join(process.env.AIAND_CONFIG_DIR, "snapshots", "copilot-app", "added.json");
     const bearer = () =>
       JSON.parse(JSON.parse(ourProviders()[0].settings_json).headersJson).Authorization;
-    const originalPath = process.env.PATH;
     process.env.AIAND_KEY_STORAGE = "plaintext";
     try {
-      process.env.PATH = [stubBin, originalPath].join(delimiter);
+      await withRunningApp(stubBin, async () => {
+        // Missing profile while open must not claim a deferred auto-update or record pendingKey.
+        await assert.rejects(
+          copilotAppAdapter.refreshKey({ apiKey: "sk-no-profile" }),
+          (error) =>
+            !(error instanceof KeyRefreshDeferredError) &&
+            error.message.includes("The GitHub Copilot app is open") &&
+            !error.message.includes("the next aiand command you run updates the key"),
+        );
+        assert.doesNotMatch(readFileSync(addedPath, "utf8"), /pendingKey/);
 
-      // Missing profile while open must not claim a deferred auto-update or record pendingKey.
-      await assert.rejects(
-        copilotAppAdapter.refreshKey({ apiKey: "sk-no-profile" }),
-        (error) =>
-          !(error instanceof KeyRefreshDeferredError) &&
-          error.message.includes("The GitHub Copilot app is open") &&
-          !error.message.includes("the next aiand command you run updates the key"),
-      );
-      assert.doesNotMatch(readFileSync(addedPath, "utf8"), /pendingKey/);
+        // Invalid key shape is refused before recording or writing.
+        assert.equal(
+          await copilotAppAdapter.refreshKey({ apiKey: "sk-bad\r\nheader", profile: "default" }),
+          false,
+        );
+        assert.doesNotMatch(readFileSync(addedPath, "utf8"), /pendingKey/);
 
-      // Invalid key shape is refused before recording or writing.
-      assert.equal(
-        await copilotAppAdapter.refreshKey({ apiKey: "sk-bad\r\nheader", profile: "default" }),
-        false,
-      );
-      assert.doesNotMatch(readFileSync(addedPath, "utf8"), /pendingKey/);
-
-      // Git work tree while open must fail closed without recording pendingKey.
-      const gitMarker = join(process.env.COPILOT_HOME, ".git");
-      mkdirSync(gitMarker, { recursive: true });
-      await assert.rejects(
-        copilotAppAdapter.refreshKey({
-          apiKey: "sk-r1",
-          previousKey: "sk-enable-1",
-          profile: "default",
-        }),
-        /inside a git work tree/,
-      );
-      assert.doesNotMatch(readFileSync(addedPath, "utf8"), /pendingKey/);
-      rmSync(gitMarker, { recursive: true, force: true });
-
-      // Symlinked and hardlinked data.db while open must fail closed without recording pendingKey.
-      if (process.platform !== "win32") {
-        const realTarget = join(process.env.AIAND_HOME, "symlink-open-data.db");
-        writeFileSync(realTarget, readFileSync(dbPath()));
-        rmSync(dbPath());
-        symlinkSync(realTarget, dbPath());
+        // Git work tree while open must fail closed without recording pendingKey.
+        const gitMarker = join(process.env.COPILOT_HOME, ".git");
+        mkdirSync(gitMarker, { recursive: true });
         await assert.rejects(
           copilotAppAdapter.refreshKey({
             apiKey: "sk-r1",
             previousKey: "sk-enable-1",
             profile: "default",
           }),
-          /not a regular file/,
+          /inside a git work tree/,
         );
         assert.doesNotMatch(readFileSync(addedPath, "utf8"), /pendingKey/);
-        rmSync(dbPath());
-        writeFileSync(dbPath(), readFileSync(realTarget));
-        rmSync(realTarget, { force: true });
+        rmSync(gitMarker, { recursive: true, force: true });
 
-        const hardlink = join(process.env.AIAND_HOME, "hardlink-open-data.db");
-        linkSync(dbPath(), hardlink);
+        // Symlinked/hardlinked data.db and symlinked WAL sidecar while open must fail closed without recording pendingKey.
+        if (process.platform !== "win32") {
+          const realTarget = join(process.env.AIAND_HOME, "symlink-open-data.db");
+          writeFileSync(realTarget, readFileSync(dbPath()));
+          rmSync(dbPath());
+          symlinkSync(realTarget, dbPath());
+          await assert.rejects(
+            copilotAppAdapter.refreshKey({
+              apiKey: "sk-r1",
+              previousKey: "sk-enable-1",
+              profile: "default",
+            }),
+            /not a regular file/,
+          );
+          assert.doesNotMatch(readFileSync(addedPath, "utf8"), /pendingKey/);
+          rmSync(dbPath());
+          writeFileSync(dbPath(), readFileSync(realTarget));
+          rmSync(realTarget, { force: true });
+
+          const hardlink = join(process.env.AIAND_HOME, "hardlink-open-data.db");
+          linkSync(dbPath(), hardlink);
+          await assert.rejects(
+            copilotAppAdapter.refreshKey({
+              apiKey: "sk-r1",
+              previousKey: "sk-enable-1",
+              profile: "default",
+            }),
+            /not a regular file/,
+          );
+          assert.doesNotMatch(readFileSync(addedPath, "utf8"), /pendingKey/);
+          rmSync(hardlink, { force: true });
+
+          const walTarget = join(process.env.AIAND_HOME, "open-wal-target.txt");
+          writeFileSync(walTarget, "untouched");
+          symlinkSync(walTarget, `${dbPath()}-wal`);
+          await assert.rejects(
+            copilotAppAdapter.refreshKey({
+              apiKey: "sk-r1",
+              previousKey: "sk-enable-1",
+              profile: "default",
+            }),
+            /sidecar is not a regular file/,
+          );
+          assert.doesNotMatch(readFileSync(addedPath, "utf8"), /pendingKey/);
+          rmSync(`${dbPath()}-wal`, { force: true });
+          rmSync(walTarget, { force: true });
+        }
+
+        // Record a valid pending rotation, then verify stripping dbPath drops it instead of bypassing pin.
         await assert.rejects(
           copilotAppAdapter.refreshKey({
             apiKey: "sk-r1",
             previousKey: "sk-enable-1",
             profile: "default",
           }),
-          /not a regular file/,
+          (error) => error instanceof KeyRefreshDeferredError,
         );
-        assert.doesNotMatch(readFileSync(addedPath, "utf8"), /pendingKey/);
-        rmSync(hardlink, { force: true });
-      }
-
-      // Record a valid pending rotation, then verify stripping dbPath drops it instead of bypassing pin.
-      await assert.rejects(
-        copilotAppAdapter.refreshKey({
-          apiKey: "sk-r1",
-          previousKey: "sk-enable-1",
-          profile: "default",
-        }),
-        (error) => error instanceof KeyRefreshDeferredError,
-      );
-      process.env.PATH = originalPath;
+      });
       await saveCredential("default", {
         access_token: "sk-r1",
         bound_to: { auth_url: "https://api.aiand.com", api_url: "https://api.aiand.com" },
@@ -962,17 +989,17 @@ describe("copilot-app adapter", () => {
           providerId,
         );
         db.close();
-        process.env.PATH = [stubBin, originalPath].join(delimiter);
-        assert.equal(
-          await copilotAppAdapter.refreshKey({
-            apiKey: "sk-r-bad",
-            previousKey: "sk-enable-1",
-            profile: "default",
-          }),
-          false,
-          `open app must refuse ${badUrl}`,
-        );
-        process.env.PATH = originalPath;
+        await withRunningApp(stubBin, async () => {
+          assert.equal(
+            await copilotAppAdapter.refreshKey({
+              apiKey: "sk-r-bad",
+              previousKey: "sk-enable-1",
+              profile: "default",
+            }),
+            false,
+            `open app must refuse ${badUrl}`,
+          );
+        });
         assert.equal(
           await copilotAppAdapter.refreshKey({
             apiKey: "sk-r-bad",
@@ -985,7 +1012,6 @@ describe("copilot-app adapter", () => {
         assert.equal(bearer(), "Bearer sk-enable-1");
       }
     } finally {
-      process.env.PATH = originalPath;
       delete process.env.AIAND_KEY_STORAGE;
     }
   });
@@ -998,18 +1024,17 @@ describe("copilot-app adapter", () => {
     plantStub(stubBin, "tasklist", `printf '%s\\n' "github.exe"\nexit 0`);
     const bearer = () =>
       JSON.parse(JSON.parse(ourProviders()[0].settings_json).headersJson).Authorization;
-    const originalPath = process.env.PATH;
     process.env.AIAND_KEY_STORAGE = "plaintext";
     try {
-      process.env.PATH = [stubBin, originalPath].join(delimiter);
-      await assert.rejects(
-        copilotAppAdapter.refreshKey({
-          apiKey: "sk-cli-after-skip",
-          previousKey: "sk-enable-1",
-          profile: "default",
-        }),
+      await withRunningApp(stubBin, () =>
+        assert.rejects(
+          copilotAppAdapter.refreshKey({
+            apiKey: "sk-cli-after-skip",
+            previousKey: "sk-enable-1",
+            profile: "default",
+          }),
+        ),
       );
-      process.env.PATH = originalPath;
       await saveCredential("default", {
         access_token: "sk-cli-after-skip",
         bound_to: { auth_url: "https://api.aiand.com", api_url: "https://api.aiand.com" },
@@ -1031,7 +1056,6 @@ describe("copilot-app adapter", () => {
       assert.match(normal.stderr, /\[copilot-app\] Updated the GitHub Copilot app's ai& key/);
       assert.equal(bearer(), "Bearer sk-cli-after-skip");
     } finally {
-      process.env.PATH = originalPath;
       delete process.env.AIAND_KEY_STORAGE;
     }
   });
@@ -1046,7 +1070,6 @@ describe("copilot-app adapter", () => {
     const addedPath = join(process.env.AIAND_CONFIG_DIR, "snapshots", "copilot-app", "added.json");
     const bearer = () =>
       JSON.parse(JSON.parse(ourProviders()[0].settings_json).headersJson).Authorization;
-    const originalPath = process.env.PATH;
     process.env.AIAND_KEY_STORAGE = "plaintext";
     try {
       // Managed policy denials fail closed in refreshAppKey() both open and closed.
@@ -1105,16 +1128,16 @@ describe("copilot-app adapter", () => {
 
       // Defer sk-r1 while open, then replace profile credential with an unapproved key sk-other-org:
       // finishPendingAppKey() must reject the mismatched key and drop the pending note.
-      process.env.PATH = [stubBin, originalPath].join(delimiter);
-      await assert.rejects(
-        copilotAppAdapter.refreshKey({
-          apiKey: "sk-r1",
-          previousKey: "sk-enable-1",
-          profile: "default",
-        }),
-        (error) => error instanceof KeyRefreshDeferredError,
+      await withRunningApp(stubBin, () =>
+        assert.rejects(
+          copilotAppAdapter.refreshKey({
+            apiKey: "sk-r1",
+            previousKey: "sk-enable-1",
+            profile: "default",
+          }),
+          (error) => error instanceof KeyRefreshDeferredError,
+        ),
       );
-      process.env.PATH = originalPath;
       await saveCredential("default", {
         access_token: "sk-other-org",
         bound_to: { auth_url: "https://api.aiand.com", api_url: "https://api.aiand.com" },
@@ -1125,16 +1148,16 @@ describe("copilot-app adapter", () => {
 
       // Stripping providerId or nextHash from pendingKey drops the note instead of writing.
       for (const field of ["providerId", "nextHash"]) {
-        process.env.PATH = [stubBin, originalPath].join(delimiter);
-        await assert.rejects(
-          copilotAppAdapter.refreshKey({
-            apiKey: "sk-r2",
-            previousKey: "sk-enable-1",
-            profile: "default",
-          }),
-          (error) => error instanceof KeyRefreshDeferredError,
+        await withRunningApp(stubBin, () =>
+          assert.rejects(
+            copilotAppAdapter.refreshKey({
+              apiKey: "sk-r2",
+              previousKey: "sk-enable-1",
+              profile: "default",
+            }),
+            (error) => error instanceof KeyRefreshDeferredError,
+          ),
         );
-        process.env.PATH = originalPath;
         await saveCredential("default", {
           access_token: "sk-r2",
           bound_to: { auth_url: "https://api.aiand.com", api_url: "https://api.aiand.com" },
@@ -1147,10 +1170,70 @@ describe("copilot-app adapter", () => {
         assert.equal(bearer(), "Bearer sk-enable-1");
         assert.doesNotMatch(readFileSync(addedPath, "utf8"), /pendingKey/);
       }
+
+      // Unclaimed row (no added.json ownership record) must not defer or create added.json while open.
+      rmSync(addedPath, { force: true });
+      await withRunningApp(stubBin, () =>
+        assert.rejects(
+          copilotAppAdapter.refreshKey({
+            apiKey: "sk-unclaimed",
+            previousKey: "sk-enable-1",
+            profile: "default",
+          }),
+          (error) =>
+            !(error instanceof KeyRefreshDeferredError) &&
+            error.message.includes("Quit the app and run `aiand copilot-app on`"),
+        ),
+      );
+      assert.equal(existsSync(addedPath), false);
+
+      // Drifted provider row shape (wireApi/authKind/name edited) is refused instead of mutated.
+      await copilotAppAdapter.enable(enableInput());
+      const pid = ourProviders()[0].id;
+      const driftedSettings = JSON.parse(ourProviders()[0].settings_json);
+      driftedSettings.wireApi = "responses";
+      const db = new DatabaseSync(dbPath());
+      db.prepare("UPDATE model_providers SET settings_json = ? WHERE id = ?").run(
+        JSON.stringify(driftedSettings),
+        pid,
+      );
+      db.close();
+      assert.equal(
+        await copilotAppAdapter.refreshKey({
+          apiKey: "sk-after-drift",
+          previousKey: "sk-enable-1",
+          profile: "default",
+        }),
+        false,
+      );
+      assert.equal(bearer(), "Bearer sk-enable-1");
     } finally {
-      process.env.PATH = originalPath;
       delete process.env.AIAND_KEY_STORAGE;
     }
+  });
+
+  // #63
+  test("withSqliteWarningSuppressed drops only Node's SQLite ExperimentalWarning", async () => {
+    const seen = [];
+    const listener = (warning) => seen.push(`${warning.name}:${warning.message}`);
+    process.on("warning", listener);
+    try {
+      await withSqliteWarningSuppressed(async () => {
+        process.emitWarning(
+          "SQLite is an experimental feature and might change at any time",
+          "ExperimentalWarning",
+        );
+        process.emitWarning("other experimental warning", "ExperimentalWarning");
+        process.emitWarning("custom warning", "CustomWarning");
+      });
+      await new Promise((resolve) => process.nextTick(resolve));
+    } finally {
+      process.removeListener("warning", listener);
+    }
+    assert.deepEqual(seen, [
+      "ExperimentalWarning:other experimental warning",
+      "CustomWarning:custom warning",
+    ]);
   });
 
   // #63
@@ -1162,19 +1245,18 @@ describe("copilot-app adapter", () => {
     plantStub(stubBin, "tasklist", `printf '%s\\n' "github.exe"\nexit 0`);
     const bearer = () =>
       JSON.parse(JSON.parse(ourProviders()[0].settings_json).headersJson).Authorization;
-    const originalPath = process.env.PATH;
     process.env.AIAND_KEY_STORAGE = "plaintext";
     try {
-      process.env.PATH = [stubBin, originalPath].join(delimiter);
-      await assert.rejects(
-        copilotAppAdapter.refreshKey({
-          apiKey: "sk-cli-guarded",
-          previousKey: "sk-enable-1",
-          profile: "default",
-        }),
-        (error) => error instanceof KeyRefreshDeferredError,
+      await withRunningApp(stubBin, () =>
+        assert.rejects(
+          copilotAppAdapter.refreshKey({
+            apiKey: "sk-cli-guarded",
+            previousKey: "sk-enable-1",
+            profile: "default",
+          }),
+          (error) => error instanceof KeyRefreshDeferredError,
+        ),
       );
-      process.env.PATH = originalPath;
       await saveCredential("default", {
         access_token: "sk-cli-guarded",
         bound_to: { auth_url: "https://api.aiand.com", api_url: "https://api.aiand.com" },
@@ -1214,7 +1296,6 @@ describe("copilot-app adapter", () => {
       assert.equal(jsonRun.stderr, "");
       assert.equal(bearer(), "Bearer sk-cli-guarded");
     } finally {
-      process.env.PATH = originalPath;
       delete process.env.AIAND_KEY_STORAGE;
     }
   });

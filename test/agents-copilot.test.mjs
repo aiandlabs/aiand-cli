@@ -243,6 +243,72 @@ describe("copilot adapter", () => {
     assert.equal(rows[3].capabilities, undefined);
   });
 
+  // #63
+  test("buildCopilotModelEntries: strips invisible/tag chars, rejects unsafe ids, normalizes context_window, and ignores prototype fields", () => {
+    const proto = {
+      name: "ProtoName",
+      capabilities: ["vision"],
+      reasoning_efforts: ["high"],
+      context_window: 999999,
+    };
+    const inherited = Object.assign(Object.create(proto), { id: "safe/inherited" });
+    const oversized = "a".repeat(600);
+    const rows = buildCopilotModelEntries([
+      null,
+      undefined,
+      "not-an-object",
+      [],
+      catalogModel(""),
+      catalogModel("hostile\u{E0000}id"),
+      catalogModel("bad\x1b[31mid"),
+      catalogModel(" leading-space"),
+      catalogModel("safe/unicode-name", {
+        name: "Safe\u{E0000}\u{E0041}\u200b\ufeff\u202eName",
+        context_window: 64000.9,
+      }),
+      catalogModel("safe/empty-after-strip", {
+        name: "\x1b[31m  \u{E0000}\u200b  ",
+        context_window: Number.NaN,
+      }),
+      catalogModel("safe/oversized-name", {
+        name: oversized,
+        context_window: -10,
+      }),
+      catalogModel("safe/infinite-window", {
+        name: "Finite Check",
+        context_window: Number.POSITIVE_INFINITY,
+      }),
+      catalogModel("safe/unicode-name", {
+        name: "Duplicate Should Be Dropped",
+      }),
+      inherited,
+    ]);
+    assert.deepEqual(
+      rows.map((row) => row.id),
+      [
+        "safe/unicode-name",
+        "safe/empty-after-strip",
+        "safe/oversized-name",
+        "safe/infinite-window",
+        "safe/inherited",
+      ],
+    );
+    assert.equal(rows[0].name, "SafeName");
+    assert.equal(rows[0].maxPromptTokens, 64000);
+    assert.equal(rows[0].maxContextWindowTokens, 64000);
+    assert.equal(rows[1].name, "safe/empty-after-strip");
+    assert.equal(rows[1].maxPromptTokens, undefined);
+    assert.equal(rows[1].maxContextWindowTokens, undefined);
+    assert.equal(rows[2].name.length, 512);
+    assert.ok(rows[2].name.endsWith("…"));
+    assert.equal(rows[2].maxPromptTokens, undefined);
+    assert.equal(rows[3].maxPromptTokens, undefined);
+    assert.equal(rows[4].name, "safe/inherited");
+    assert.equal(rows[4].capabilities, undefined);
+    assert.equal(rows[4].maxPromptTokens, undefined);
+    assert.deepEqual(buildCopilotModelEntries(null), []);
+  });
+
   test("bakedBaseUrl(): reads back the URL `on` baked, and nothing once off", async () => {
     seedUserFiles();
     assert.equal(await copilotAdapter.bakedBaseUrl(), undefined, "nothing wired yet");
