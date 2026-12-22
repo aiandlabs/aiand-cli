@@ -1,3 +1,5 @@
+import type { Model } from "../../api/models.js";
+import { effectiveContextWindow } from "../catalog.js";
 import { HERMES_PROVIDER_API_KEY_ENV, HERMES_PROVIDER_BASE_URL_ENV } from "./env.js";
 
 /**
@@ -31,6 +33,26 @@ export function hermesReasoningLevels(
 }
 
 /**
+ * The effective context of every catalog model whose published
+ * `effective_context_window` is below its window, for the generated plugin.
+ * Hermes reads each model's window from `/v1/models` and compresses at half
+ * of it (75% under 512K); the profile reports the effective context instead,
+ * so Hermes compresses before it. A user's own `model.context_length` still
+ * wins.
+ */
+export function hermesContextLengths(
+  catalog: readonly Pick<Model, "id" | "context_window" | "effective_context_window">[],
+): ReadonlyMap<string, number> {
+  const lengths = new Map<string, number>();
+  for (const model of catalog) {
+    const effective = effectiveContextWindow(model);
+    if (effective !== undefined && effective < model.context_window)
+      lengths.set(model.id, effective);
+  }
+  return lengths;
+}
+
+/**
  * The routing's own model provider, shared by overlay and persistent `on`:
  * Hermes has no built-in ai& entry, so routing ships one as a
  * `model-provider` plugin. The profile drops the tool-role `name` before
@@ -45,14 +67,19 @@ export function buildHermesProviderFiles({
   baseUrl,
   model,
   reasoningLevels,
+  contextLengths = new Map(),
 }: {
   baseUrl: string;
   model: string | undefined;
   reasoningLevels: ReadonlyMap<string, readonly string[]>;
+  contextLengths?: ReadonlyMap<string, number>;
 }): { initPy: string; pluginYaml: string } {
   // Sorted keys keep the rendered literal byte-stable for the same catalog.
   const reasoningLiteral = JSON.stringify(
     Object.fromEntries([...reasoningLevels].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
+  );
+  const contextLiteral = JSON.stringify(
+    Object.fromEntries([...contextLengths].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
   );
   const modelIds = model === undefined ? [] : [model];
   const modelValues = modelIds.map((id) => JSON.stringify(id)).join(", ");
@@ -67,6 +94,10 @@ from providers.base import ProviderProfile
 # Each model's published reasoning levels (from the live ai& catalog):
 AIAND_REASONING_LEVELS = ${reasoningLiteral}
 
+# The context Hermes should size compression by, for models that degrade
+# before their published window:
+AIAND_CONTEXT_LENGTHS = ${contextLiteral}
+
 
 class AiandProfile(ProviderProfile):
     def prepare_messages(self, messages):
@@ -80,6 +111,9 @@ class AiandProfile(ProviderProfile):
 
     def supported_reasoning_efforts(self, model):
         return AIAND_REASONING_LEVELS.get(model)
+
+    def get_model_context_length(self, model):
+        return AIAND_CONTEXT_LENGTHS.get(model)
 
     # Unset: no default field at all, so the gateway's own per-model default
     # (reasoning_effort_default) decides. A user-picked level is clamped onto

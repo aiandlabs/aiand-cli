@@ -73,6 +73,15 @@
 //   /stub/logs-follow-json/* /logs serves an empty seed, then one fresh contract entry.
 //   /stub/usage-json/*   analytics endpoints serve populated JSON-contract fixtures.
 //   /stub/usage-empty/*  analytics endpoints serve empty usage fixtures.
+//   /stub/long-session/* a long agent session without a model,
+//                        from test/long-session-double.mjs: /v1/models serves
+//                        Ergo at 1M; /v1/messages, /v1/chat/completions and
+//                        /v1/responses answer each main request with one shell
+//                        tool call and report an input size growing per tool
+//                        result, so the agent's context grows until it
+//                        compacts. A summary request gets a summary. Logged
+//                        rows carry `longSession` {wire, kind, toolResults,
+//                        inputTokens, continued}.
 //   (no prefix)          happy path: 200 identity + orgs.
 //
 // POST /v1/messages answers "mock:<label> model=<model>". --log <file> appends
@@ -93,6 +102,11 @@ import { setDefaultResultOrder } from "node:dns";
 import { appendFileSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createServer as createTlsServer } from "node:https";
+import {
+  createLongSession,
+  LONG_SESSION_CATALOG,
+  replyLongSession,
+} from "./long-session-double.mjs";
 
 const NEW_ACCESS = "sk-new-mock-token";
 const NEW_REFRESH = "rt-new-mock-token";
@@ -620,6 +634,7 @@ let redirectTo = "";
 let cert = "";
 let key = "";
 let logsFollowCalls = 0;
+const longSession = createLongSession();
 
 const MODEL_AUDIT_TOOL_TOKEN = "MODEL_AUDIT_TOOL_CHECK";
 
@@ -670,7 +685,7 @@ function shouldEmitAuditToolCall(body, prompt) {
   return !hasToolResult(body.messages);
 }
 
-function logRequest(req, pathname, raw) {
+function logRequest(req, pathname, raw, extra = {}) {
   if (!logFile) return;
   let body = {};
   try {
@@ -698,6 +713,7 @@ function logRequest(req, pathname, raw) {
       toolCount: Array.isArray(body.tools) ? body.tools.length : 0,
       "x-aiand-metrics": req.headers["x-aiand-metrics"] ?? null,
       auth: (req.headers.authorization ?? req.headers["x-api-key"] ?? "").toString().slice(0, 24),
+      ...extra,
     })}\n`,
   );
 }
@@ -870,14 +886,22 @@ function handle(req, res) {
 
   if (rest === "/v1/messages" && req.method === "POST") {
     handleBody(req, (raw) => {
-      logRequest(req, url.pathname, raw);
-      if (res.writableEnded) return;
-      let body = {};
+      let body;
       try {
         body = JSON.parse(raw);
       } catch {
+        logRequest(req, url.pathname, raw);
+        if (res.writableEnded) return;
         return reply(res, 400, { type: "error", error: { type: "invalid_request_error" } });
       }
+      if (scenario === "long-session") {
+        const turn = longSession.turn("messages", body, raw);
+        logRequest(req, url.pathname, raw, { longSession: turn });
+        if (!res.writableEnded) replyLongSession(res, "messages", body, turn);
+        return;
+      }
+      logRequest(req, url.pathname, raw);
+      if (res.writableEnded) return;
       replyMessages(res, body);
     });
     return;
@@ -1024,6 +1048,11 @@ function handle(req, res) {
     if (scenario === "catalog-down") return reply(res, 500, { error: "catalog_unavailable" });
     if (scenario === "context-catalog")
       return reply(res, 200, { object: "list", data: CONTEXT_CATALOG });
+    if (scenario === "long-session") {
+      // Codex asks with ?client_version= for its own model list; none is served.
+      if (url.searchParams.has("client_version")) return reply(res, 200, { models: [] });
+      return reply(res, 200, { object: "list", data: LONG_SESSION_CATALOG });
+    }
     if (scenario === "vision-catalog")
       return reply(res, 200, { object: "list", data: VISION_CATALOG });
     if (HOSTILE_SCENARIOS.has(scenario)) {
@@ -1050,6 +1079,29 @@ function handle(req, res) {
       return;
     }
     return reply(res, 200, { object: "list", data });
+  }
+
+  if (scenario === "long-session" && rest === "/reset" && req.method === "POST") {
+    longSession.reset();
+    return reply(res, 200, { reset: true });
+  }
+  const longWire =
+    rest === "/v1/chat/completions" ? "chat" : rest === "/v1/responses" ? "responses" : null;
+  if (scenario === "long-session" && longWire !== null && req.method === "POST") {
+    handleBody(req, (raw) => {
+      let body;
+      try {
+        body = JSON.parse(raw);
+      } catch {
+        logRequest(req, url.pathname, raw);
+        if (!res.writableEnded) reply(res, 400, { error: { type: "invalid_request_error" } });
+        return;
+      }
+      const turn = longSession.turn(longWire, body, raw);
+      logRequest(req, url.pathname, raw, { longSession: turn });
+      if (!res.writableEnded) replyLongSession(res, longWire, body, turn);
+    });
+    return;
   }
 
   if (rest === "/v1/chat/completions" && req.method === "POST") {

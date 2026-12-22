@@ -6,7 +6,7 @@ import { CliError } from "../../cli/errors.js";
 import { err, safeLine } from "../../cli/output.js";
 import { configDir, trimSlash, writeFileAtomic } from "../../config.js";
 import { PRIVATE_FILE_MODE } from "../../fsutil.js";
-import { CATALOG_TTL_MS } from "../catalog.js";
+import { CATALOG_TTL_MS, effectiveContextWindow } from "../catalog.js";
 import { asObject } from "../managed-file.js";
 
 // The model map OpenCode's `provider.aiand.models` holds: fetched from the
@@ -263,6 +263,41 @@ export function modelsFromCatalog(catalog: Model[]): Record<string, OpencodeMode
     if (cleanString(model.id) === undefined || Object.hasOwn(Object.prototype, model.id)) continue;
     const entry = cleanModelEntry(modelEntryFromCatalog(model));
     if (entry) out[model.id] = entry;
+  }
+  return withEffectiveLimits(out, catalog);
+}
+
+/**
+ * OpenCode compacts at `limit.input` minus a 20K reserve when it is set, else
+ * at `limit.context` minus the output reserve. For a model whose catalog
+ * publishes an `effective_context_window` below its window, `limit.input`
+ * holds it. Works from each entry's own `limit.context` (a `/v1/api.json`
+ * map with no catalog keeps its limits as served).
+ */
+export function withEffectiveLimits(
+  models: Record<string, OpencodeModelEntry>,
+  catalog: readonly Model[] = [],
+): Record<string, OpencodeModelEntry> {
+  const out: Record<string, OpencodeModelEntry> = {};
+  for (const [id, entry] of Object.entries(models)) {
+    if (Object.hasOwn(Object.prototype, id)) continue;
+    const limit = asObject(entry.limit);
+    const window = limit?.context;
+    const served = catalog.find((model) => model.id === id);
+    const effective =
+      typeof window === "number"
+        ? effectiveContextWindow({
+            context_window: window,
+            ...(served && Object.hasOwn(served, "effective_context_window")
+              ? { effective_context_window: served.effective_context_window }
+              : {}),
+          })
+        : undefined;
+    const input = typeof limit?.input === "number" ? limit.input : window;
+    out[id] =
+      effective !== undefined && typeof input === "number" && effective < input
+        ? { ...entry, limit: { ...limit, input: effective } }
+        : entry;
   }
   return out;
 }

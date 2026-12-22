@@ -37,6 +37,7 @@ import type {
   ProbeResult,
   SessionLaunchInput,
 } from "../types.js";
+import { autoCompactLimit, effortFor } from "./compaction.js";
 import { CODEX_ALL_FEATURE_KEYS, codexFeatures } from "./features.js";
 import {
   foldDottedKeys,
@@ -79,8 +80,6 @@ const AIAND_CREDENTIAL_FILTERS: TomlTable = {
 };
 // Codex's /model writes these into the profile: a pick, not an edit to ai&'s settings.
 const PICK_KEYS = new Set(["model", "model_reasoning_effort", "plan_mode_reasoning_effort"]);
-// Preferred over the catalog default, which can be the model's most expensive level.
-const PREFERRED_EFFORT = "high";
 const isProjectTable = (section: TomlSection): boolean => section.name.startsWith("projects.");
 
 type CodexRecord = {
@@ -152,22 +151,14 @@ function authArguments(auth: Record<string, unknown> | undefined): unknown[] | u
   return isNodeEntryLaunch(auth?.command, args) ? args.slice(1) : undefined;
 }
 
-// `/v1/responses` rejects a level the model does not publish, so one it does is always pinned.
-function effortFor(model: Model | undefined, current?: unknown): string | undefined {
-  const levels = model?.reasoning_efforts ?? [];
-  if (levels.length === 0) return undefined;
-  if (typeof current === "string" && levels.includes(current)) return current;
-  if (levels.includes(PREFERRED_EFFORT)) return PREFERRED_EFFORT;
-  const fallback = model?.reasoning_effort_default;
-  return fallback && levels.includes(fallback) ? fallback : levels[0];
-}
-
 type Session = {
   model: string;
   effort?: string;
   // Plan Mode ignores `model_reasoning_effort` and falls back to `medium`, which most ai& models
   // don't publish.
   planEffort?: string;
+  /** Tokens at which Codex compacts, for a model that degrades before its window. */
+  autoCompact?: number;
   baseUrl?: string;
   auth: { command: string; args: string[] };
 };
@@ -190,6 +181,7 @@ function ownedTables(session: Session): [string, TomlTable][] {
         model: session.model,
         ...(session.effort ? { model_reasoning_effort: session.effort } : {}),
         ...(session.planEffort ? { plan_mode_reasoning_effort: session.planEffort } : {}),
+        ...(session.autoCompact ? { model_auto_compact_token_limit: session.autoCompact } : {}),
         model_provider: PROVIDER_ID,
         ...HOSTED_OFF,
       },
@@ -210,6 +202,7 @@ const OWNED_KEYS = new Map<string, Set<string>>([
       "model",
       "model_reasoning_effort",
       "plan_mode_reasoning_effort",
+      "model_auto_compact_token_limit",
       "model_provider",
       ...Object.keys(HOSTED_OFF),
     ]),
@@ -414,6 +407,7 @@ async function enable(input: EnableInput): Promise<EnableResult> {
     model,
     effort: effortFor(catalogModel, keep ? keys[""]?.model_reasoning_effort : undefined),
     planEffort: effortFor(catalogModel, keep ? keys[""]?.plan_mode_reasoning_effort : undefined),
+    autoCompact: autoCompactLimit(catalogModel),
     baseUrl: input.baseUrl,
     // The active profile is left unpinned, so `aiand config use` and logout carry Codex along.
     auth: {
@@ -611,11 +605,13 @@ export const codexAdapter: AgentAdapter = {
   },
   async sessionLaunch(input: SessionLaunchInput) {
     const model = input.model ?? resolveDefault(input.catalog, input.profileModel);
-    const effort = effortFor(input.catalog.find((entry) => entry.id === model));
+    const catalogModel = input.catalog.find((entry) => entry.id === model);
+    const effort = effortFor(catalogModel);
     const tables = ownedTables({
       model,
       effort,
       planEffort: effort,
+      autoCompact: autoCompactLimit(catalogModel),
       baseUrl: input.baseUrl,
       // This very aiand, so the session works from npx or a checkout with no aiand on PATH.
       auth: {

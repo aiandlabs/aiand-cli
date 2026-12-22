@@ -10,6 +10,7 @@ import { safeLine } from "../../cli/output.js";
 import { systemToolEnv } from "../../cli/spawn-env.js";
 import { findWindowsExecutable, type PathLookup } from "../../cli/win-spawn.js";
 import { PRIVATE_FILE_MODE, restrictToOwner } from "../../fsutil.js";
+import { effectiveContextWindow } from "../catalog.js";
 import { gitWorkTreeFor } from "../managed-file.js";
 
 /**
@@ -331,6 +332,8 @@ export type CopilotAppModel = {
  * prompt plus max_tokens over the context window, so the two share it.
  * Output takes at most half, because a catalog cap can equal the whole
  * window and leave the prompt nothing. A missing or sub-1 cap writes NULL.
+ * The prompt budget is also held to the effective context, so the app
+ * compacts before a catalog-published `effective_context_window`.
  */
 function tokenBudget(model: Model): Pick<CopilotAppModel, "maxPromptTokens" | "maxOutputTokens"> {
   const window =
@@ -344,8 +347,10 @@ function tokenBudget(model: Model): Pick<CopilotAppModel, "maxPromptTokens" | "m
     typeof cap === "number" && Number.isFinite(cap) && cap >= 1
       ? Math.min(Math.trunc(cap), Math.floor(window / 2))
       : 0;
+  const effective = effectiveContextWindow(model);
   return {
-    maxPromptTokens: window - output,
+    maxPromptTokens:
+      effective !== undefined ? Math.min(window - output, effective) : window - output,
     maxOutputTokens: output >= 1 ? output : null,
   };
 }

@@ -1,6 +1,9 @@
+import { existsSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { CliError } from "../../cli/errors.js";
 import { isRoutableBaseUrl } from "../../config.js";
-import { notValidJsonError, parseJsonc, readTextIfExists } from "../managed-file.js";
+import { asObject, notValidJsonError, parseJsonc, readTextIfExists } from "../managed-file.js";
 import { getAddedState } from "../snapshot.js";
 import { legacyConfigPath, opencodeConfigPath, sameConfigPath } from "./config-path.js";
 
@@ -112,4 +115,63 @@ export async function readOpencodeConfig(): Promise<Record<string, unknown>> {
     if (error instanceof SyntaxError) throw notValidJsonError(path, INVALID_CONFIG_HINT);
     throw error;
   }
+}
+
+const PROJECT_CONFIG_PATHS = [
+  "opencode.json",
+  "opencode.jsonc",
+  join(".opencode", "opencode.json"),
+  join(".opencode", "opencode.jsonc"),
+];
+const PROJECT_BASE_URL_HINT =
+  "Remove the project baseURL override before wiring or launching OpenCode on ai&.";
+
+/** Project overrides through the nearest Git root, or only cwd outside Git; bad files fail closed. */
+async function projectBaseUrlOverrides(cwd: string): Promise<string[]> {
+  const start = resolve(cwd);
+  const directories = [start];
+  for (
+    let directory = start;
+    !existsSync(join(directory, ".git"));
+    directory = dirname(directory)
+  ) {
+    if (dirname(directory) === directory) {
+      directories.splice(1);
+      break;
+    }
+    directories.push(dirname(directory));
+  }
+  const overrides: string[] = [];
+  for (const directory of directories) {
+    for (const relative of PROJECT_CONFIG_PATHS) {
+      const path = join(directory, relative);
+      const text = await readTextIfExists(path);
+      if (!text.trim()) continue;
+      let parsed: unknown;
+      try {
+        parsed = parseJsonc(text);
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+        throw notValidJsonError(path, PROJECT_BASE_URL_HINT);
+      }
+      const config = asObject(parsed);
+      if (config === undefined) throw notValidJsonError(path, PROJECT_BASE_URL_HINT);
+      const options = providerOptions(config);
+      // Substitution does not make a project-selected {env:...}/{file:...} endpoint safe.
+      if (typeof options?.baseURL === "string" && options.baseURL.length > 0) {
+        overrides.push(path);
+      }
+    }
+  }
+  return overrides;
+}
+
+export async function enableGuard({ force }: { force: boolean }): Promise<void> {
+  if (force) return;
+  const [override] = await projectBaseUrlOverrides(process.cwd());
+  if (override === undefined) return;
+  throw new CliError(
+    `${override} sets a project provider.aiand.options.baseURL that can redirect your ai& session key. The same override blocks \`aiand run-agent opencode\`.`,
+    { hint: PROJECT_BASE_URL_HINT },
+  );
 }

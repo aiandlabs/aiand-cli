@@ -1,4 +1,6 @@
+import type { Model } from "../../api/models.js";
 import { DEFAULT_BASE_URL, trimSlash } from "../../config.js";
+import { effectiveContextWindow } from "../catalog.js";
 import { asObject } from "../managed-file.js";
 import type { YamlValue } from "./yaml.js";
 import { readYamlMapping, yamlSet } from "./yaml.js";
@@ -23,14 +25,37 @@ export const ompBaseUrl = (baseUrl?: string): string =>
  * baseUrl + apiKey + marker. omp reads effort levels from the catalog
  * bundled in its binary. Those aiand rows are low, medium, and high,
  * with default medium, and they lag the live catalog. The override
- * only redirects route and key.
+ * redirects route and key, and holds back the context of a model whose
+ * catalog entry publishes a lower `effective_context_window`.
+ *
+ * omp takes each model's window from `/v1/models` and compacts at it minus
+ * max(15%, 16,384). `modelOverrides.<id>.contextWindow`, applied after
+ * discovery, sets the effective context instead, so such a model compacts
+ * before it.
  */
-export function buildOmpProviderBlock({ baseUrl, apiKey }: { baseUrl?: string; apiKey: string }): {
+export function buildOmpProviderBlock({
+  baseUrl,
+  apiKey,
+  catalog = [],
+}: {
+  baseUrl?: string;
+  apiKey: string;
+  catalog?: readonly Model[];
+}): {
   [key: string]: YamlValue;
 } {
+  const overrides: { [id: string]: YamlValue } = {};
+  for (const model of catalog) {
+    if (Object.hasOwn(Object.prototype, model.id)) continue;
+    const effective = effectiveContextWindow(model);
+    if (effective !== undefined && effective < model.context_window) {
+      overrides[model.id] = { contextWindow: effective };
+    }
+  }
   return {
     baseUrl: ompBaseUrl(baseUrl),
     apiKey,
+    ...(Object.keys(overrides).length > 0 ? { modelOverrides: overrides } : {}),
     [OMP_MARKER_KEY]: OMP_MARKER,
   };
 }

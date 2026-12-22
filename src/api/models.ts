@@ -15,6 +15,11 @@ export type Model = {
   owned_by: string;
   provider: string;
   context_window: number;
+  /**
+   * The context the model still handles well, when the gateway publishes one
+   * below `context_window`. Read through `effectiveContextWindow`.
+   */
+  effective_context_window?: number | null;
   max_output_tokens: number | null;
   capabilities: string[];
   reasoning_efforts: string[] | null;

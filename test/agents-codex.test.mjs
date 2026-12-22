@@ -115,6 +115,35 @@ beforeEach(() => {
   });
 });
 
+// Codex compacts at 90% of its window, capped by this key at 90% of a
+// catalog-published effective_context_window.
+describe("codex compaction cap", () => {
+  const ERGO = "amazon-fmr/ergo";
+  const PUBLISHED = "vendor/published";
+  const catalog = [
+    ...CATALOG,
+    catalogModel(ERGO, { context_window: 1048576 }),
+    catalogModel(PUBLISHED, { context_window: 1048576, effective_context_window: 160000 }),
+  ];
+
+  test("on writes it for a published value, a re-on onto another model removes it, and off leaves nothing", async () => {
+    await codexAdapter.enable(enableInput({ model: PUBLISHED, pinModel: true, catalog }));
+    assert.match(readProfile(), /^model_auto_compact_token_limit = 144000$/m);
+    await codexAdapter.enable(enableInput({ model: GLM, pinModel: true, catalog }));
+    assert.doesNotMatch(readProfile(), /model_auto_compact_token_limit/);
+    // Ergo publishes none, so it gets no cap built into the CLI.
+    await codexAdapter.enable(enableInput({ model: ERGO, pinModel: true, catalog }));
+    assert.doesNotMatch(readProfile(), /model_auto_compact_token_limit/);
+    await codexAdapter.enable(enableInput({ model: PUBLISHED, pinModel: true, catalog }));
+    assert.match(readProfile(), /^model_auto_compact_token_limit = 144000$/m);
+    await codexAdapter.disable();
+    assert.ok(
+      !existsSync(profilePath()) || !/model_auto_compact_token_limit/.test(readProfile()),
+      "off removes the cap",
+    );
+  });
+});
+
 describe("codex on", () => {
   test("bakedBaseUrl(): reads back the https://api.aiand.com/v1 `on` baked, and nothing once off", async () => {
     assert.equal(await codexAdapter.bakedBaseUrl(), undefined, "nothing wired yet");

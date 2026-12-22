@@ -70,3 +70,9 @@ jobs:
         run: |
           set -euo pipefail
           PATH="$PATH:$HOME/.local/bin" node scripts/hermes-smoke.mjs
+      # a long offline session compacts before the catalog-published
+      # effective context.
+      - name: Long session compacts before the effective context
+        run: |
+          set -euo pipefail
+          PATH="$PATH:$HOME/.local/bin" node scripts/long-session-agents.mjs --require --agent hermes

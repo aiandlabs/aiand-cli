@@ -23,6 +23,37 @@ export function supportsToolCalling(model: Model): boolean {
   return model.capabilities.includes("tool_calling") || model.capabilities.includes("tools");
 }
 
+const positiveTokens = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+
+/**
+ * Smallest `effective_context_window` the CLI will honour from the catalog.
+ * Claude Code reserves up to 33K tokens (min(max output, 20K) + 13K), OpenCode
+ * reserves 20K, and Pi / Oh My Pi reserve 16,384; an effective window at or
+ * below those reserves leaves no usable room before compaction. Models whose
+ * own `context_window` is smaller still keep their `context_window`.
+ */
+const MIN_EFFECTIVE_CONTEXT_WINDOW = 40_000;
+
+/**
+ * The context an agent should let a session grow to on this model before it
+ * compacts: the catalog's `effective_context_window` when the gateway
+ * publishes a usable one, never above `context_window`, else the window
+ * itself. Undefined when the catalog has no usable window.
+ */
+export function effectiveContextWindow(
+  model: Pick<Model, "context_window" | "effective_context_window">,
+): number | undefined {
+  const window = model.context_window;
+  if (!positiveTokens(window)) return undefined;
+  const published = Object.hasOwn(model, "effective_context_window")
+    ? model.effective_context_window
+    : undefined;
+  return positiveTokens(published) && published >= MIN_EFFECTIVE_CONTEXT_WINDOW
+    ? Math.min(window, published)
+    : window;
+}
+
 /** Keep only models that coding agents can use for tool calls, in catalog order. */
 export function toolCallingCatalog(catalog: readonly Model[]): Model[] {
   return catalog.filter(supportsToolCalling);

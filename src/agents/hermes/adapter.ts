@@ -25,6 +25,7 @@ import {
 } from "./env.js";
 import { HERMES_INSTALL } from "./install.js";
 import { buildHermesOverlay } from "./overlay.js";
+import { hermesContextLengths } from "./plugin.js";
 import {
   buildHermesWrites,
   dropStaleModelBaseUrl,
@@ -238,6 +239,7 @@ async function enable(input: EnableInput): Promise<EnableResult> {
     envText: rawEnv,
     configText,
     reasoningLevels: hermesReasoningLevels(input.catalog),
+    contextLengths: hermesContextLengths(input.catalog),
     setAside: "comment",
   });
   if (writes.droppedEnvLines.length > 0) {
@@ -564,6 +566,7 @@ export const hermesAdapter: AgentAdapter = {
       baseUrl,
       model,
       reasoningLevels: hermesReasoningLevels(input.catalog),
+      contextLengths: hermesContextLengths(input.catalog),
     });
     // The overlay carries its own copy of the snapshot, so a sweep that finds
     // it after a crash can still put the shims back before deleting it.

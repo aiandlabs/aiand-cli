@@ -3,7 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import type { Model } from "../../api/models.js";
 import { CliError } from "../../cli/errors.js";
 import { configDir, DEFAULT_BASE_URL, isRoutableBaseUrl, trimSlash } from "../../config.js";
-import { resolveDefault } from "../catalog.js";
+import { effectiveContextWindow, resolveDefault } from "../catalog.js";
 import { asObject, notValidJsonError, parseJsonc, readJsoncObject } from "../managed-file.js";
 import { buildModelPicker } from "./picker.js";
 
@@ -301,12 +301,17 @@ export function slotReport(
   return { slots, warnings };
 }
 
-/** Claude Code exposes one process-wide hint, so size it for the startup model. */
+/**
+ * Claude Code exposes one process-wide hint, so size it for the startup model.
+ * It compacts at this window minus min(max output, 20K) minus 13K, so the hint
+ * is the model's effective context: its catalog window, or the catalog's
+ * lower `effective_context_window` when the gateway publishes one.
+ */
 export function contextTokens(catalog: Model[], id: string | undefined): string | undefined {
-  const window = catalog.find((model) => model.id === id)?.context_window;
-  return typeof window === "number" && Number.isSafeInteger(window) && window > 0
-    ? String(window)
-    : undefined;
+  if (id === undefined) return undefined;
+  const model = catalog.find((entry) => entry != null && entry.id === id);
+  const tokens = model === undefined ? undefined : effectiveContextWindow(model);
+  return tokens === undefined ? undefined : String(tokens);
 }
 
 export function buildClaudeSettings({

@@ -5,7 +5,12 @@ import { PRIVATE_FILE_MODE } from "../../fsutil.js";
 import { asObject, jsoncSet, parseJsonc, readTextIfExists, writeKeyFile } from "../managed-file.js";
 import { getAddedState, recordAddedState } from "../snapshot.js";
 import type { RefreshModelsInput } from "../types.js";
-import { getApiModels, modelsFromCatalog, type OpencodeModelEntry } from "./models.js";
+import {
+  getApiModels,
+  modelsFromCatalog,
+  type OpencodeModelEntry,
+  withEffectiveLimits,
+} from "./models.js";
 import {
   aiandProviderField,
   blockIsRecorded,
@@ -98,7 +103,9 @@ export async function refreshModels(input?: RefreshModelsInput): Promise<string[
       preferCache: true,
       timeoutMs: REFRESH_TIMEOUT_MS,
     }).catch(() => ({}) as Record<string, OpencodeModelEntry>);
-    const models = input?.catalog ? filterToCatalog(rawModels, input.catalog) : rawModels;
+    const models = input?.catalog
+      ? withEffectiveLimits(filterToCatalog(rawModels, input.catalog), input.catalog)
+      : withEffectiveLimits(rawModels);
     if (!input?.catalog && Object.keys(models).length === 0) return [];
     const notes = retiredNotes(current, models);
     const next: OpencodeRecord = { ...added };

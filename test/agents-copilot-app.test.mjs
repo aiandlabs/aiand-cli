@@ -302,6 +302,28 @@ describe("copilot-app adapter", () => {
     }
   });
 
+  // the app compacts against the prompt budget, so it is held to a
+  // catalog-published effective context; Ergo publishes none.
+  test("enable(): the prompt budget is the catalog's effective context", async () => {
+    createAppDb();
+    const catalog = [
+      catalogModel("amazon-fmr/ergo", { context_window: 1048576, max_output_tokens: 131072 }),
+      catalogModel("vendor/published", {
+        context_window: 1048576,
+        max_output_tokens: 32768,
+        effective_context_window: 160000,
+      }),
+      catalogModel("vendor/plain", { context_window: 1048576, max_output_tokens: 32768 }),
+    ];
+    await copilotAppAdapter.enable(enableInput({ catalog }));
+    const budget = Object.fromEntries(
+      ourModels().map((row) => [row.model_id, [row.max_prompt_tokens, row.max_output_tokens]]),
+    );
+    assert.deepEqual(budget["amazon-fmr/ergo"], [1048576 - 131072, 131072]);
+    assert.deepEqual(budget["vendor/published"], [160000, 32768]);
+    assert.deepEqual(budget["vendor/plain"], [1048576 - 32768, 32768]);
+  });
+
   test("enable(): an app without app_state says to pick the model; native says nothing of it", async () => {
     createAppDb();
     const pinned = await copilotAppAdapter.enable(enableInput({ pinModel: true }));

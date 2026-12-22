@@ -1,6 +1,6 @@
 // The CLI takes no runtime dependencies, so this is only the TOML the Codex adapter needs.
 
-export type TomlValue = string | boolean | string[] | { [key: string]: TomlValue };
+export type TomlValue = string | boolean | number | string[] | { [key: string]: TomlValue };
 export type TomlTable = Record<string, TomlValue>;
 
 // A JSON string is a valid TOML basic string.
@@ -12,6 +12,10 @@ const renderKey = (key: string): string => (BARE_KEY.test(key) ? key : renderStr
 export function renderInline(value: TomlValue): string {
   if (typeof value === "string") return renderString(value);
   if (typeof value === "boolean") return String(value);
+  if (typeof value === "number") {
+    if (!Number.isSafeInteger(value)) throw new Error(`TOML integer expected, got ${value}`);
+    return String(value);
+  }
   if (Array.isArray(value)) return `[${value.map(renderString).join(", ")}]`;
   const entries = Object.entries(value).map(
     ([key, inner]) => `${renderKey(key)} = ${renderInline(inner)}`,
