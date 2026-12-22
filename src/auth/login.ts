@@ -42,6 +42,7 @@ import {
   loadCredential,
   maskKey,
   type ResolvedProfile,
+  redactUrl,
   resolveProfile,
   saveConfig,
   saveCredential,
@@ -108,6 +109,29 @@ async function storedRefreshToken(profile: string): Promise<string | undefined> 
   }
 }
 
+/** Revoke an incoming key that will not be stored, without hiding the sign-in error. */
+async function discardNew(incoming: IncomingSignIn): Promise<void> {
+  if (!incoming.refreshToken) return;
+  let status: number | undefined;
+  if (isRoutableBaseUrl(incoming.binding.auth_url)) {
+    try {
+      const result = await revokeTokens(incoming.binding.auth_url, incoming.refreshToken);
+      if (result.revoked) return;
+      status = result.status;
+    } catch (error) {
+      status = error instanceof ApiError && error.status > 0 ? error.status : undefined;
+    }
+  }
+  const httpStatus = status === undefined ? "" : ` (HTTP ${status})`;
+  err(
+    style.yellow(
+      safeLine(
+        `The incoming sign-in was not saved, and its new key could not be revoked${httpStatus}. Revoke that key by hand at ${CONSOLE_KEYS_URL}. The revoke endpoint was ${redactUrl(incoming.binding.auth_url)}.`,
+      ),
+    ),
+  );
+}
+
 /** `error` with a note on the new key added to its hint, keeping its exit code. */
 function withNote(error: unknown, message: string | undefined, note: string): CliError {
   const base = error instanceof Error ? error : new Error(String(error));
@@ -138,9 +162,9 @@ export async function replaceAndSave<T>(
     message?: string,
     skipDiscard = false,
   ): Promise<never> => {
-    const note = skipDiscard ? undefined : await discardIncoming(incoming);
-    if (note === undefined && message === undefined) throw error;
-    throw withNote(error, message, note ?? "");
+    if (!skipDiscard) await discardNew(incoming);
+    if (message === undefined) throw error;
+    throw withNote(error, message, "");
   };
   const attemptSave = (retired: boolean): Promise<SaveOutcome<T>> =>
     attemptCredentialSave(profile, incoming, retired, save);
