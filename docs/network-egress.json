@@ -581,21 +581,6 @@
       }
     },
     {
-      "host": "opncd.ai",
-      "component": "opencode",
-      "required": false,
-      "contact": "agent",
-      "purpose": {
-        "en": "Session sharing, only when someone runs `/share`.",
-        "ja": "セッションの共有。`/share` を実行した場合だけ使われます。"
-      },
-      "source": "https://github.com/anomalyco/opencode/blob/v2.3.2/packages/opencode/src/share/share-next.ts",
-      "disable": {
-        "en": "`\"share\": \"disabled\"` in `opencode.json`, or `OPENCODE_DISABLE_SHARE=1`.",
-        "ja": "`opencode.json` の `\"share\": \"disabled\"`、または `OPENCODE_DISABLE_SHARE=1`。"
-      }
-    },
-    {
       "host": "api.aiand.com",
       "component": "claude",
       "required": true,

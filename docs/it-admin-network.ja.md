@@ -89,7 +89,6 @@ release-assets.githubusercontent.com
 | `github.com` | `PATH` に `rg` がない場合に ripgrep をダウンロードします。 ([出典](https://github.com/anomalyco/opencode/blob/v2.3.2/packages/core/src/ripgrep/binary.ts)) | 任意 | 事前に ripgrep をインストールしてください。 |
 | `release-assets.githubusercontent.com` | GitHub が ripgrep のダウンロードを配信するホスト。 (`github.com` 経由) | 任意 | 事前に ripgrep をインストールしてください。 |
 | `raw.githubusercontent.com` | ターミナル UI の構文ハイライト用文法。初回使用時に取得し、キャッシュします。 ([出典](https://github.com/anomalyco/opencode/blob/v2.3.2/packages/tui/src/parsers-config.ts)) | 任意 | 無効にする方法は見つかっていません。取得できない場合、その言語はハイライトなしで表示されます。 |
-| `opncd.ai` | セッションの共有。`/share` を実行した場合だけ使われます。 ([出典](https://github.com/anomalyco/opencode/blob/v2.3.2/packages/opencode/src/share/share-next.ts)) | 任意 | `opencode.json` の `"share": "disabled"`、または `OPENCODE_DISABLE_SHARE=1`。 |
 
 ### Claude Code
 
@@ -295,7 +294,6 @@ o33249.ingest.us.sentry.io
 omp.sh
 opencode.ai
 openrouter.ai
-opncd.ai
 origin-tracker.githubusercontent.com
 pi.dev
 pypi.org

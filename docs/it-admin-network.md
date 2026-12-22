@@ -89,7 +89,6 @@ Language-server downloads happen only when `lsp` is configured (`OPENCODE_DISABL
 | `github.com` | Downloads ripgrep when `rg` is not on `PATH`. ([source](https://github.com/anomalyco/opencode/blob/v2.3.2/packages/core/src/ripgrep/binary.ts)) | Optional | Install ripgrep beforehand. |
 | `release-assets.githubusercontent.com` | Where GitHub serves the ripgrep download from. (via `github.com`) | Optional | Install ripgrep beforehand. |
 | `raw.githubusercontent.com` | Syntax-highlighting grammars for the terminal UI, fetched on first use and cached. ([source](https://github.com/anomalyco/opencode/blob/v2.3.2/packages/tui/src/parsers-config.ts)) | Optional | No switch found; without it those languages are shown without highlighting. |
-| `opncd.ai` | Session sharing, only when someone runs `/share`. ([source](https://github.com/anomalyco/opencode/blob/v2.3.2/packages/opencode/src/share/share-next.ts)) | Optional | `"share": "disabled"` in `opencode.json`, or `OPENCODE_DISABLE_SHARE=1`. |
 
 ### Claude Code
 
@@ -295,7 +294,6 @@ o33249.ingest.us.sentry.io
 omp.sh
 opencode.ai
 openrouter.ai
-opncd.ai
 origin-tracker.githubusercontent.com
 pi.dev
 pypi.org

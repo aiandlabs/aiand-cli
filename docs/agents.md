@@ -38,7 +38,10 @@ turn them off).
 - If the agent is missing and its install command is an npm install, aiand
   offers to run the command shown by `aiand <agent> --help`. It runs npm in a
   private temporary directory. If you use a registry mirror, set it in your
-  user or global npm config. The project's `.npmrc` doesn't apply.
+  user or global npm config. Use absolute paths inside `.npmrc`.
+  If your version manager picks Node by directory,
+  it may choose a different version there. To use the project's version,
+  decline the prompt and run the displayed command in the project.
   For other installers, aiand prints the command. Without a terminal, aiand
   prints the install command and exits with `127`.
 - If the agent is not wired yet, aiand runs `on`, so the plain `opencode`,
@@ -171,8 +174,10 @@ read that one `opencode.json`. What each command affects:
 
 OpenCode 2.x and Desktop share a background service. When aiand passes a
 model or key for one session, it adds `--standalone` so that session gets
-its own server. Commands like `serve` and `pair` can affect other sessions.
-They use OpenCode’s normal configuration, without a temporary ai& key.
+its own server. `acp` starts its own private server and gets the same session
+settings without the flag. Commands like `serve` and `pair` can affect other
+sessions. They use OpenCode's saved config, so `aiand run-agent` tells you
+when it skips the temporary key and rejects `--model` for those commands.
 
 `aiand opencode on` warns if it recognizes OpenCode 1.x from the npm package
 or a cached version. It never starts OpenCode to check. If you installed
