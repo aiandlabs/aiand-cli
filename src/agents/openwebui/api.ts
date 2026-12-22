@@ -1,4 +1,5 @@
 import { CliError } from "../../cli/errors.js";
+import { OPENWEBUI_API_KEY_VAR } from "../../cli/spawn-env.js";
 import { isRoutableBaseUrl, trimSlash } from "../../config.js";
 import { SECOND_MS } from "../../time.js";
 
@@ -13,7 +14,7 @@ import { SECOND_MS } from "../../time.js";
 export const DEFAULT_OPENWEBUI_URL = "http://localhost:3000";
 
 /** The admin credential's env var. Read per call, never stored or logged. */
-export const ADMIN_KEY_ENV = "OPENWEBUI_API_KEY";
+export const ADMIN_KEY_ENV = OPENWEBUI_API_KEY_VAR;
 
 const REQUEST_TIMEOUT_MS = 15 * SECOND_MS;
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;

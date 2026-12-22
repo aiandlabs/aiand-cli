@@ -25,7 +25,7 @@ import {
 import type { AgentAdapter, Verb } from "../agents/types.js";
 import { applyManagedEndpoint, requireSessionKey } from "../auth/session.js";
 import { bool, type Parsed, parse, str } from "../cli/args.js";
-import { openBrowser } from "../cli/browser.js";
+import { isSafeBrowserUrl, isSshSession, openBrowser } from "../cli/browser.js";
 import { CliError } from "../cli/errors.js";
 import { msg } from "../cli/i18n.js";
 import {
@@ -283,13 +283,17 @@ async function runOpen(
     }
   }
   if (adapter.configOnly && adapter.openConfigured) {
-    const target = await adapter.openConfigured();
-    if (await openBrowser(target.url)) {
-      out(`Opened ${adapter.label} at ${target.url}`);
-    } else {
-      out(`Open ${adapter.label} at ${target.url}`);
+    const openTarget = await adapter.openConfigured();
+    if (!isSafeBrowserUrl(openTarget.url)) {
+      throw new CliError(`Refusing to open an unsafe ${adapter.label} URL.`);
     }
-    if (target.message) err(style.dim(target.message));
+    const safeUrl = safeLine(openTarget.url);
+    if (!isSshSession() && (await openBrowser(openTarget.url))) {
+      out(`Opened ${adapter.label} at ${safeUrl}`);
+    } else {
+      out(`Open ${adapter.label} at ${safeUrl}`);
+    }
+    if (openTarget.message) printNotes([openTarget.message]);
     return;
   }
   if (adapter.configOnly) {

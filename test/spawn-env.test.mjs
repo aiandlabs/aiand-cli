@@ -189,17 +189,35 @@ test(
   },
 );
 
-const { scrubAgentEnv, MASTER_KEY_VAR } = spawnEnv;
+const { scrubAgentEnv, MASTER_KEY_VAR, OPENWEBUI_API_KEY_VAR } = spawnEnv;
 
 test("scrubAgentEnv drops the API key and the store master key, and keeps the rest", () => {
   const env = {
     AIAND_API_KEY: "sk-x",
     [MASTER_KEY_VAR]: "ab".repeat(32),
+    [OPENWEBUI_API_KEY_VAR]: "sk-owui-admin",
     PATH: "/usr/bin",
     HOME: "/home/me",
   };
   assert.deepEqual(scrubAgentEnv(env, "linux"), { PATH: "/usr/bin", HOME: "/home/me" });
   assert.ok("AIAND_API_KEY" in env, "the caller's env is not mutated");
+});
+
+// #62
+test("systemToolEnv and scrubAgentEnv drop OPENWEBUI_API_KEY", () => {
+  assert.deepEqual(
+    systemToolEnv(
+      { PATH: "/usr/bin", OPENWEBUI_API_KEY: "sk-owui-admin", openwebui_api_key: "sk-lower" },
+      "linux",
+    ),
+    { PATH: "/usr/bin" },
+  );
+  assert.deepEqual(
+    scrubAgentEnv({ Path: "C:\\bin", OpenWebUI_Api_Key: "sk-owui-admin" }, "win32"),
+    {
+      Path: "C:\\bin",
+    },
+  );
 });
 
 test("scrubAgentEnv keeps what a child of the agent still needs", () => {

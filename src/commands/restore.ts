@@ -3,7 +3,7 @@ import { discardSnapshot, getRemoteSnapshot, restoreSnapshot } from "../agents/s
 import { forgetWired } from "../agents/wired.js";
 import { bool, parse } from "../cli/args.js";
 import { CliError } from "../cli/errors.js";
-import { err, json, out, safeLine, style } from "../cli/output.js";
+import { json, out, printNotes, safeLine, style } from "../cli/output.js";
 
 export const help = `${style.bold("aiand restore")} -- restore a pre-aiand config snapshot
 
@@ -92,7 +92,7 @@ export async function run(argv: string[]): Promise<void> {
     });
   }
   out(`${adapter.label} config restored from snapshot.`);
-  for (const warning of warnings) err(style.dim(warning));
+  printNotes(warnings);
   for (const path of wired) {
     out(
       style.dim(

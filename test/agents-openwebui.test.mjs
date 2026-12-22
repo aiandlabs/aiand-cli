@@ -1341,4 +1341,148 @@ describe("review follow-ups", () => {
     );
     assert.deepEqual(cleaned.OPENAI_API_CONFIGS, { 0: { n: "b" } });
   });
+
+  // #62
+  test("open scrubs OPENWEBUI_API_KEY from the browser opener env and skips opening over SSH", {
+    skip: process.platform === "win32",
+  }, async () => {
+    const state = freshState();
+    seedTwoUserConnections();
+    await withOpener(
+      (dir) => `printf '%s' "$1" > "${join(dir, "opened")}"\nexport -p > "${join(dir, "env")}"`,
+      async (openerDir) => {
+        const opened = await cli(["openwebui"], state, {
+          PATH: `${openerDir}${delimiter}${hermeticPath(dirname(process.execPath))}`,
+          AIAND_NO_BROWSER: undefined,
+        });
+        assert.equal(opened.code, 0, opened.stderr);
+        assert.match(opened.stdout, new RegExp(`Opened Open WebUI at ${owuiUrl}`));
+        assert.equal(readFileSync(join(openerDir, "opened"), "utf8"), owuiUrl);
+        const childEnvText = readFileSync(join(openerDir, "env"), "utf8");
+        assert.doesNotMatch(childEnvText, /\bOPENWEBUI_API_KEY=/);
+        assert.equal(childEnvText.includes(ADMIN), false, "admin key must not leak to browser env");
+        assert.doesNotMatch(childEnvText, /\bAIAND_API_KEY=/);
+      },
+    );
+
+    await withOpener(
+      (dir) => `touch "${join(dir, "ran")}"\nexit 0`,
+      async (openerDir) => {
+        const overSsh = await cli(["openwebui"], state, {
+          PATH: `${openerDir}${delimiter}${hermeticPath(dirname(process.execPath))}`,
+          AIAND_NO_BROWSER: undefined,
+          SSH_CONNECTION: "10.0.0.2 50000 10.0.0.1 22",
+        });
+        assert.equal(overSsh.code, 0, overSsh.stderr);
+        assert.match(overSsh.stdout, new RegExp(`Open Open WebUI at ${owuiUrl}`));
+        assert.equal(
+          existsSync(join(openerDir, "ran")),
+          false,
+          "browser opener must not run over SSH",
+        );
+      },
+    );
+  });
+
+  // #62
+  test("open refuses a different OPENWEBUI_URL while another instance is wired without leaking the admin key", async () => {
+    const state = freshState();
+    seedTwoUserConnections();
+    assert.equal((await cli(["openwebui", "on"], state)).code, 0);
+    owui.requests = [];
+    const other = owuiUrl.replace("127.0.0.1", "localhost");
+    const result = await cli(["openwebui"], state, {
+      OPENWEBUI_URL: other,
+      OPENWEBUI_API_KEY: "sk-test-other-instance-admin",
+    });
+    assert.equal(result.code, 1);
+    assert.match(result.stderr, /is still wired to ai&/);
+    assert.equal(
+      owui.requests.length,
+      0,
+      "must not send the other instance's admin key to the old instance",
+    );
+  });
+
+  // #62
+  test("runAgentCommand refuses unsafe openConfigured URLs and sanitizes openConfigured output", async () => {
+    const { runAgentCommand } = await import("../dist/commands/agent.js");
+    const state = freshState();
+    const baseAdapter = {
+      id: "mock-web",
+      label: "Mock Web",
+      bin: "mock-web",
+      install: { command: "echo install", url: "https://example.com" },
+      configOnly: true,
+      detect: () => ({ installed: true, path: "https://chat.example" }),
+      managedFiles: () => [],
+      probe: async () => ({ active: true, model: null }),
+      enable: async () => ({ model: "m", filesWritten: [] }),
+      disable: async () => ({ stripped: false }),
+    };
+
+    for (const badUrl of [
+      "file:///etc/passwd",
+      "javascript:alert(1)",
+      "http://chat.example.com",
+      "-a /System/Applications/Calculator.app",
+      "https://user:secret@chat.example.com",
+      "https://chat.example.com/\x1b]8;;evil\x07",
+    ]) {
+      await withEnv(
+        {
+          AIAND_HOME: state.home,
+          AIAND_CONFIG_DIR: state.cfg,
+          AIAND_API_KEY: K1,
+          AIAND_ALLOW_KEY_TO: CLOSED_URL,
+          AIAND_BASE_URL: CLOSED_URL,
+        },
+        async () => {
+          const adapter = {
+            ...baseAdapter,
+            openConfigured: async () => ({ url: badUrl }),
+          };
+          await assert.rejects(
+            () => runAgentCommand(adapter, [], []),
+            /Refusing to open an unsafe Mock Web URL/,
+            `unsafe URL must be rejected: ${badUrl}`,
+          );
+        },
+      );
+    }
+
+    await withEnv(
+      {
+        AIAND_HOME: state.home,
+        AIAND_CONFIG_DIR: state.cfg,
+        AIAND_API_KEY: K1,
+        AIAND_ALLOW_KEY_TO: CLOSED_URL,
+        AIAND_BASE_URL: CLOSED_URL,
+        AIAND_NO_BROWSER: "1",
+      },
+      async () => {
+        const captured = captureStdio();
+        try {
+          await runAgentCommand(
+            {
+              ...baseAdapter,
+              openConfigured: async () => ({
+                url: "https://chat.example",
+                message: "Pick a model\x1b[31m\r\nSPOOF",
+              }),
+            },
+            [],
+            [],
+          );
+        } finally {
+          captured.restore();
+        }
+        const stdout = captured.log.out.join("");
+        const stderr = captured.log.err.join("");
+        assert.match(stdout, /Open Mock Web at https:\/\/chat\.example/);
+        assert.equal(stderr.includes("\x1b[31m"), false, "ANSI escapes must be stripped");
+        assert.equal(stderr.includes("\r"), false, "CR must be sanitized");
+      },
+    );
+  });
 });

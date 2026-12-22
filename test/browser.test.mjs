@@ -2,7 +2,12 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { browserCommand, LAUNCH_OK_MS, openBrowser } from "../dist/cli/browser.js";
+import {
+  browserCommand,
+  isSafeBrowserUrl,
+  LAUNCH_OK_MS,
+  openBrowser,
+} from "../dist/cli/browser.js";
 import { withOpener } from "./helpers.mjs";
 
 const skip = process.platform === "win32";
@@ -94,3 +99,59 @@ test("browserCommand: Windows opens through System32's rundll32 with the URL as 
   assert.deepEqual(browserCommand(url, "darwin", {}), ["open", [url]]);
   assert.deepEqual(browserCommand(url, "linux", {}), ["xdg-open", [url]]);
 });
+
+// #62
+test("browser: isSafeBrowserUrl accepts https and loopback http only", () => {
+  assert.equal(isSafeBrowserUrl("https://example.com/a?b=1"), true);
+  assert.equal(isSafeBrowserUrl("http://localhost:3000"), true);
+  assert.equal(isSafeBrowserUrl("http://127.0.0.1:8080/path"), true);
+  assert.equal(isSafeBrowserUrl("http://[::1]:3000"), true);
+  for (const bad of [
+    "",
+    "http://example.com",
+    "file:///etc/passwd",
+    "javascript:alert(1)",
+    "-a Calculator",
+    "https://user:pass@example.com",
+    "https://example.com/a b",
+    "https://example.com/\r\n",
+  ]) {
+    assert.equal(isSafeBrowserUrl(bad), false, `expected unsafe: ${bad}`);
+  }
+});
+
+// #62
+test(
+  "browser: openBrowser skips in SSH sessions, refuses unsafe URLs, and scrubs OPENWEBUI_API_KEY",
+  {
+    skip,
+  },
+  () =>
+    withOpener(
+      (dir) => `touch "${join(dir, "ran")}"\nenv > "${join(dir, "env")}"\nexit 0`,
+      async (dir) => {
+        process.env.SSH_CONNECTION = "10.0.0.2 50000 10.0.0.1 22";
+        assert.equal(await openBrowser("https://example.com", WIDE), false);
+        assert.equal(existsSync(join(dir, "ran")), false, "opener must not run over SSH");
+        delete process.env.SSH_CONNECTION;
+
+        assert.equal(await openBrowser("file:///etc/passwd", WIDE), false);
+        assert.equal(await openBrowser("-a Calculator", WIDE), false);
+        assert.equal(await openBrowser("http://example.com", WIDE), false);
+        assert.equal(existsSync(join(dir, "ran")), false, "opener must not run for unsafe URLs");
+
+        process.env.OPENWEBUI_API_KEY = "sk-test-owui-canary";
+        try {
+          assert.equal(await openBrowser("https://example.com", WIDE), true);
+          const childEnvText = readFileSync(join(dir, "env"), "utf8");
+          assert.equal(
+            childEnvText.includes("sk-test-owui-canary"),
+            false,
+            "OPENWEBUI_API_KEY must be scrubbed from browser opener env",
+          );
+        } finally {
+          delete process.env.OPENWEBUI_API_KEY;
+        }
+      },
+    ),
+);

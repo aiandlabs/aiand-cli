@@ -167,6 +167,12 @@ async function probe(): Promise<ProbeResult> {
   // No record means nothing of ours to look for: no network call at all.
   const record = await loadRecord();
   if (!record) return { active: false, model: null };
+  const fromEnv = envInstance();
+  if (fromEnv && fromEnv !== record.instanceUrl) {
+    throw new CliError(`Open WebUI at ${record.instanceUrl} is still wired to ai&.`, {
+      hint: `Run \`aiand openwebui off\` first (it unwires ${record.instanceUrl}), then wire ${fromEnv}.`,
+    });
+  }
   const key = adminKey();
   if (!key) {
     throw new CliError(`Set ${ADMIN_KEY_ENV} to check Open WebUI at ${record.instanceUrl}.`, {
@@ -486,9 +492,8 @@ async function remoteSnapshotCovers(snapshot: object): Promise<boolean> {
 }
 
 async function openConfigured(): Promise<OpenTarget> {
-  const record = await loadRecord();
   return {
-    url: record?.instanceUrl ?? (await targetInstance()),
+    url: await targetInstance(),
     message: "Open WebUI picks the model per chat: choose an ai& model when you start one.",
   };
 }
