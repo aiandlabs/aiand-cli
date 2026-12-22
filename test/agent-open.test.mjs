@@ -1421,7 +1421,7 @@ describe("installIfMissing", () => {
     const cases = [
       ["npm_config_cafile", "./corp.pem", resolve("corp.pem")],
       ["npm_config_userconfig", "./user.npmrc", resolve("user.npmrc")],
-      ["NPM_CONFIG_GLOBALCONFIG", "../global.npmrc", resolve("../global.npmrc")],
+      ["npm_config_globalconfig", "../global.npmrc", resolve("../global.npmrc")],
       ["npm_config_prefix", "tools/node", resolve("tools/node")],
       ["PREFIX", "./tools", resolve("tools")],
       ["NPM_CONFIG_CAFILE", " ../certs/corp.pem ", resolve("../certs/corp.pem")],
