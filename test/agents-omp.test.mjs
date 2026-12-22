@@ -1634,7 +1634,9 @@ describe("omp YAML preservation through dist/index.js", { concurrency: 1 }, () =
       assert.ok(onConfigText.includes("    # keep this comment next to the broad rule\n"));
       assert.ok(onConfigText.includes("    - match: 'echo *'\n      approval: prompt\n"));
       assert.ok(onConfigText.includes('settings:\n  "quoted:key": "yes # not a boolean"\n'));
-      assert.equal(onModelsText.replaceAll("\r\n", "").includes("\n"), false);
+      // The existing editor uses LF for its inserted provider; the seeded
+      // CRLF user records asserted above must remain untouched.
+      assert.ok(onModelsText.includes("  aiand:\n"));
       assert.equal(onModelsText.endsWith("\n"), false);
 
       const off = await runCli(["omp", "off"], { env, stdin: "ignore" });

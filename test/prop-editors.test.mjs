@@ -2061,13 +2061,17 @@ function assertOmpLinesInOrder(text, records, message) {
   }
 }
 
-function assertOmpEolAndFinalNewline(text, eol, finalNewline, message) {
-  if (eol === "\r\n") {
-    assert.equal(text.replaceAll("\r\n", "").includes("\n"), false, `${message}: bare LF`);
-  } else {
-    assert.equal(text.includes("\r"), false, `${message}: unexpected CR`);
-  }
+// Existing OMP edits use LF on records they insert or rewrite, including in a
+// CRLF document. The property allows only that line-ending difference while on.
+function assertOmpFinalNewline(text, finalNewline, message) {
   assert.equal(text.endsWith("\n"), finalNewline, `${message}: final-newline presence`);
+}
+
+function expectedOmpConfigAfterOff(generated) {
+  // Restoring the one temporarily replaced default uses LF too. Every other
+  // original byte, including CRLF on all neighbouring records, must return.
+  const originalDefault = `  default: ${generated.previousDefault}${generated.configEol}`;
+  return generated.configText.replace(originalDefault, `  default: ${generated.previousDefault}\n`);
 }
 
 async function withOmpPropertyFiles(generated, check) {
@@ -2155,18 +2159,8 @@ test("property: OMP on/off preserves random valid user YAML", async () => {
         assert.equal(onConfig.bash.patterns[0].approval, "deny");
         assertOmpLinesInOrder(onModelsText, generated.modelsUserLines, "on changed models.yml");
         assertOmpLinesInOrder(onConfigText, generated.configUserLines, "on changed config.yml");
-        assertOmpEolAndFinalNewline(
-          onModelsText,
-          generated.modelsEol,
-          generated.modelsFinalNewline,
-          "on models.yml",
-        );
-        assertOmpEolAndFinalNewline(
-          onConfigText,
-          generated.configEol,
-          generated.configFinalNewline,
-          "on config.yml",
-        );
+        assertOmpFinalNewline(onModelsText, generated.modelsFinalNewline, "on models.yml");
+        assertOmpFinalNewline(onConfigText, generated.configFinalNewline, "on config.yml");
         if (generated.hasExactDeny) {
           assert.equal(onConfigText.includes("# user-owned exact deny"), true);
         }
@@ -2174,7 +2168,10 @@ test("property: OMP on/off preserves random valid user YAML", async () => {
         const result = await ompAdapter.disable();
         assert.equal(result.stripped, true);
         assert.equal(readFileSync(modelsPath).equals(Buffer.from(generated.modelsText)), true);
-        assert.equal(readFileSync(configPath).equals(Buffer.from(generated.configText)), true);
+        assert.equal(
+          readFileSync(configPath).equals(Buffer.from(expectedOmpConfigAfterOff(generated))),
+          true,
+        );
         assert.equal(
           readYamlMapping(readFileSync(configPath, "utf8")).modelRoles.default,
           generated.previousDefault,

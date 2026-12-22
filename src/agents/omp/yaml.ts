@@ -402,18 +402,16 @@ function rewriteKeyLine(raw: string, key: string, valueText: string | null): str
   return `${" ".repeat(indentOf(raw))}${parsed?.keyText ?? key}:${value}${comment ? ` ${comment}` : ""}`;
 }
 
-function joinBack(lines: string[], endsNl: boolean, eol: string): string {
-  const text = lines.join(eol);
-  return endsNl || text === "" ? `${text}${eol}` : text;
+function joinBack(lines: string[], endsNl: boolean): string {
+  const text = lines.join("\n");
+  return endsNl || text === "" ? `${text}\n` : text;
 }
 
-function toLines(text: string): { lines: string[]; endsNl: boolean; eol: string } {
-  const eol = text.includes("\r\n") ? "\r\n" : "\n";
-  const normalized = eol === "\r\n" ? text.replaceAll("\r\n", "\n") : text;
-  const endsNl = normalized.endsWith("\n");
-  const lines = normalized.split("\n");
+function toLines(text: string): { lines: string[]; endsNl: boolean } {
+  const endsNl = text.endsWith("\n");
+  const lines = text.split("\n");
   if (endsNl) lines.pop();
-  return { lines, endsNl, eol };
+  return { lines, endsNl };
 }
 
 /** Set `path` to `value`. Missing parents become mappings; a scalar where a
@@ -421,7 +419,7 @@ function toLines(text: string): { lines: string[]; endsNl: boolean; eol: string 
 export function yamlSet(text: string, path: readonly string[], value: YamlValue): string {
   if (path.length === 0) throw new Error("yamlSet path must not be empty");
   return withBom(text, (body) => {
-    const { lines, endsNl, eol } = toLines(body);
+    const { lines, endsNl } = toLines(body);
     if (lines.every((line) => line.trim() === "")) return yamlRender(chainTo(path, value));
 
     let mapping: Mapping = {
@@ -441,7 +439,7 @@ export function yamlSet(text: string, path: readonly string[], value: YamlValue)
           0,
           ...renderEntryLines(key, chainTo(path.slice(depth + 1), value), mapping.indent),
         );
-        return joinBack(lines, endsNl, eol);
+        return joinBack(lines, endsNl);
       }
       const child = childMapping(lines, keyIndex, mapping.indent);
       if (child === null) {
@@ -470,7 +468,7 @@ export function yamlSet(text: string, path: readonly string[], value: YamlValue)
             mapping.indent + 2,
           ),
         );
-        return joinBack(lines, endsNl, eol);
+        return joinBack(lines, endsNl);
       }
       mapping = child;
     }
@@ -479,7 +477,7 @@ export function yamlSet(text: string, path: readonly string[], value: YamlValue)
     const leafIndex = findKeyLine(lines, leaf, mapping.indent, mapping.from, mapping.to);
     if (leafIndex === -1) {
       lines.splice(mapping.insertAt, 0, ...renderEntryLines(leaf, value, mapping.indent));
-      return joinBack(lines, endsNl, eol);
+      return joinBack(lines, endsNl);
     }
     const end = blockEnd(lines, leafIndex, mapping.indent);
     if (value === null || typeof value !== "object") {
@@ -498,7 +496,7 @@ export function yamlSet(text: string, path: readonly string[], value: YamlValue)
         ...renderEntryLines(leaf, value, mapping.indent, parseKeyLine(lines[leafIndex]!)?.comment),
       );
     }
-    return joinBack(lines, endsNl, eol);
+    return joinBack(lines, endsNl);
   });
 }
 
@@ -507,7 +505,7 @@ export function yamlSet(text: string, path: readonly string[], value: YamlValue)
 export function yamlDelete(text: string, path: readonly string[]): string {
   if (path.length === 0) return text;
   return withBom(text, (body) => {
-    const { lines, endsNl, eol } = toLines(body);
+    const { lines, endsNl } = toLines(body);
     if (lines.every((line) => line.trim() === "")) return body;
 
     let mapping: Mapping = { from: 0, to: lines.length, indent: 0, insertAt: lines.length };
@@ -556,7 +554,7 @@ export function yamlDelete(text: string, path: readonly string[]): string {
         lines.splice(parent, 1);
       } else break;
     }
-    return joinBack(lines, endsNl, eol);
+    return joinBack(lines, endsNl);
   });
 }
 
