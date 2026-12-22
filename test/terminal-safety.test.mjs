@@ -386,6 +386,35 @@ describe("text built from response headers is cleaned", () => {
       assert.match(r.stderr, /cfg--x/, "the path is still shown");
     });
   });
+
+  // #62
+  test("aiand status sanitizes agent probe errors containing terminal escapes and bidi controls", {
+    skip: process.platform === "win32",
+  }, async () => {
+    const hostileClaudeDir = join(env.dir, `claude-\x1b]0;title-pwn\x07-\x1b[31m-\u202e-dir`);
+    const cfgDir = mkdtempSync(join(env.dir, "cfg-status-err-"));
+    const homeDir = join(cfgDir, "home");
+    mkdirSync(hostileClaudeDir, { recursive: true });
+    mkdirSync(homeDir, { recursive: true });
+    // Corrupt JSON so claude's probe surfaces an error quoting the hostile directory path.
+    writeFileSync(join(hostileClaudeDir, "settings.json"), "{ not json\n");
+    const r = await runCli(["status", "--local"], {
+      env: cliEnv({
+        NO_COLOR: "1",
+        CI: "1",
+        AIAND_CONFIG_DIR: cfgDir,
+        AIAND_HOME: homeDir,
+        AIAND_API_KEY: undefined,
+        CLAUDE_CONFIG_DIR: hostileClaudeDir,
+      }),
+      stdin: "ignore",
+    });
+    assertNoControls(r.stdout, "stdout");
+    assertNoControls(r.stderr, "stderr");
+    assert.match(r.stderr, /claude:/);
+    assert.equal(r.stderr.includes("\x1b"), false, "raw ANSI/OSC escapes must be stripped");
+    assert.equal(r.stderr.includes("\u202e"), false, "bidi overrides must be stripped");
+  });
 });
 
 describe("model output through the mock gateway", () => {

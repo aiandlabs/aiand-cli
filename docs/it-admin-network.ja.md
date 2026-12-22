@@ -72,6 +72,7 @@ release-assets.githubusercontent.com
 | `docs.github.com` | GitHub Copilot CLI のドキュメント。 | 任意 | CLI には不要です。利用者にページを開かせない場合はブロックしてください。 |
 | `hermes-agent.nousresearch.com` | Hermes Agent のドキュメント。 | 任意 | CLI には不要です。利用者にページを開かせない場合はブロックしてください。 |
 | `sakana.ai` | Sakana Code のインストール手順。 | 任意 | 手順を開く場合のみ必要です。 |
+| `docs.openwebui.com` | インストールの案内に記載する Open WebUI のクイックスタートドキュメント。 | 任意 | CLI には不要です。利用者にページを開かせない場合はブロックしてください。 |
 
 ### OpenCode
 
@@ -248,6 +249,14 @@ Sakana Code は 127.0.0.1 の一時ポートで aiand に接続します。ai& �
 | `api.aiand.com` | ai& のモデル一覧の取得と推論リクエスト。 | 必須 | 無効にできません |
 | `dl.code.sakana.ai` | Sakana Code のインストーラーと CLI のダウンロード。 | 任意 | Sakana Code のインストールまたは更新時のみ必要です。 |
 
+### Open WebUI
+
+aiand は、すでに稼働している Open WebUI インスタンスを管理 API（`OPENWEBUI_URL`、既定は `http://localhost:3000`）経由で接続設定します。モデル一覧の取得やチャットでは、そのインスタンスが ai& gateway（`api.aiand.com`）へ直接接続します。Open WebUI 自身のサーバー側通信は運用環境と設定に依存します。
+
+| ホスト | 用途 | 要否 | 無効にする方法 |
+| --- | --- | --- | --- |
+| `api.aiand.com` | ai& の gateway。`aiand openwebui on` が Open WebUI インスタンスの OpenAI 接続として登録します。 | 必須 | 無効にできません |
+
 ### すべてのホスト
 
 このガイドに記載したすべてのコンポーネントの、必須・任意を問わないすべてのホストです。
@@ -277,6 +286,7 @@ default.exp-tas.com
 developers.openai.com
 dl.code.sakana.ai
 docs.github.com
+docs.openwebui.com
 downloads.claude.ai
 ffmpeg.martin-riedl.de
 files.pythonhosted.org
@@ -376,6 +386,7 @@ Node.js からは SSPI や GSS-API を呼び出せないため、`aiand` は Neg
 | Hermes Agent (`hermes`) | Python | はい | はい | はい | 未検証 (未計測) | いいえ | いいえ |
 | Jouzu (`jouzu`) | Node.js | はい | `NODE_USE_ENV_PROXY=1` が必要 | はい | いいえ | いいえ | いいえ |
 | Sakana Code (`sakana`) | Rust | はい | はい | はい | 未検証 (未計測) | いいえ | いいえ |
+| Open WebUI (`openwebui`) | Self-hosted web app | いいえ | 未検証 (未計測) | 未検証 (未計測) | 未検証 (未計測) | 未検証 (未計測) | 未検証 (未計測) |
 
 ## コーディングエージェントの独立した通信
 

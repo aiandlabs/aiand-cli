@@ -45,6 +45,8 @@ type SnapshotManifest = {
   createdAt: string;
   files: SnapshotEntry[];
   added?: AddedState;
+  /** An adapter's remote config (snapshotRemote), for adapters with no managed files. */
+  remote?: object;
 };
 
 /**
@@ -149,15 +151,23 @@ async function captureFiles(
  * manifest `restoreSnapshot` replays. Files that do not exist are recorded
  * with `existed: false` so restore deletes them instead of copying; a file
  * that already carries ai& wiring (`guard`) is recorded without a copy.
+ * `remote` is an adapter's capture of a config that lives off this machine
+ * (snapshotRemote); it is stored in the manifest as-is, so it must hold no
+ * key literal.
  * Returns the snapshot directory; each call replaces the previous manifest.
  */
 export async function snapshotFiles(
   agentId: string,
   files: string[],
   guard: SnapshotGuard = {},
+  remote?: object,
 ): Promise<string> {
   const { snapDir, entries } = await captureFiles(agentId, files, guard);
-  const manifest: SnapshotManifest = { createdAt: new Date().toISOString(), files: entries };
+  const manifest: SnapshotManifest = {
+    createdAt: new Date().toISOString(),
+    files: entries,
+    ...(remote === undefined ? {} : { remote }),
+  };
   await writeManifest(agentId, manifest);
   return snapDir;
 }
@@ -288,6 +298,21 @@ export async function restoreSnapshot(
   return true;
 }
 
+/**
+ * The remote capture (snapshotRemote) in this agent's snapshot, or null when
+ * there is no snapshot or it holds none. A non-object capture is corrupt.
+ */
+export async function getRemoteSnapshot(agentId: string): Promise<object | null> {
+  const manifest = await readManifest(agentId);
+  if (!manifest || manifest.remote === undefined) return null;
+  if (typeof manifest.remote !== "object" || manifest.remote === null) {
+    throw new CliError(`${join(snapshotDir(agentId), MANIFEST_FILE)} has a corrupt remote entry.`, {
+      hint: `Delete ${snapshotDir(agentId)} to discard the corrupt snapshot and start over.`,
+    });
+  }
+  return manifest.remote;
+}
+
 /** Whether a file still holds ai& wiring. Without the adapter's check, any file that exists might. */
 async function mayBeWired(
   path: string,
@@ -305,6 +330,27 @@ export async function hasSnapshot(agentId: string): Promise<boolean> {
 }
 
 /** Drop this agent's snapshot dir (manifest, copies, added.json). Used when enable() fails after a fresh snapshot. */
+/**
+ * Remove everything in this agent's snapshot dir except `keep` (the copy
+ * dir the manifest now names) and the manifest: the old copies and the old
+ * added-state record, as discardSnapshot would. Run after a replacement
+ * manifest is written, never before.
+ */
+export async function pruneSnapshots(agentId: string, keep: string): Promise<void> {
+  const dir = snapshotDir(agentId);
+  let entries: string[];
+  try {
+    entries = await readdir(dir);
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    const path = join(dir, entry);
+    if (path === keep || entry === MANIFEST_FILE) continue;
+    await rm(path, { recursive: true, force: true });
+  }
+}
+
 export async function discardSnapshot(agentId: string): Promise<void> {
   await rm(snapshotDir(agentId), { recursive: true, force: true });
 }

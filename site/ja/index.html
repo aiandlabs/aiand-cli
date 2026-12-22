@@ -1049,6 +1049,7 @@
             <button type="button" class="tab" role="tab" id="tab-agent-hermes" aria-selected="false" aria-controls="panel-agent-hermes" tabindex="-1" data-agent-id="hermes"><span>Hermes Agent</span></button>
             <button type="button" class="tab" role="tab" id="tab-agent-jouzu" aria-selected="false" aria-controls="panel-agent-jouzu" tabindex="-1" data-agent-id="jouzu"><span>Jouzu</span></button>
             <button type="button" class="tab" role="tab" id="tab-agent-sakana" aria-selected="false" aria-controls="panel-agent-sakana" tabindex="-1" data-agent-id="sakana"><span>Sakana Code</span></button>
+            <button type="button" class="tab" role="tab" id="tab-agent-openwebui" aria-selected="false" aria-controls="panel-agent-openwebui" tabindex="-1" data-agent-id="openwebui"><span>Open WebUI</span> <span class="tab-tag">デスクトップアプリを設定</span></button>
           </div>
 
           <div class="agent-panels" aria-live="polite">
@@ -1245,6 +1246,26 @@
               </div>
               <div class="agent-links">
                 <a href="https://github.com/aiandlabs/aiand-cli/blob/main/docs/agents.ja.md#sakana-code">エージェントガイド &rarr;</a>
+                <a href="https://docs.aiand.com/ja/cli/#コーディングエージェント">CLI ドキュメント &rarr;</a>
+              </div>
+            </div>
+            <div id="panel-agent-openwebui" class="panel-card agent-panel" role="tabpanel" aria-labelledby="tab-agent-openwebui" hidden>
+              <div class="agent-header">
+                <div class="agent-title-group">
+                  <h3 class="agent-name">Open WebUI</h3>
+                  <span class="badge badge-accent">セルフホスト Web アプリ</span>
+                </div>
+              </div>
+              <div class="cmd">
+                <div class="cmd-text"><span class="prompt" aria-hidden="true">$</span><code id="cmd-agent-openwebui">aiand openwebui</code></div>
+                <button type="button" class="copy" data-target="cmd-agent-openwebui">コピー</button>
+              </div>
+              <div class="agent-meta">
+                <p class="agent-writes inline-code"><strong><code>on</code> が書き込む内容:</strong> 管理 API（OPENWEBUI_URL と OPENWEBUI_API_KEY）経由で Open WebUI インスタンスに ai&amp; の OpenAI 接続を追加します。</p>
+                <p class="agent-desktop-note">GitHub Copilot デスクトップアプリの接続設定のみを行います（CLI からは起動しません）。実行後、ご自身でアプリを開いてください。</p>
+              </div>
+              <div class="agent-links">
+                <a href="https://github.com/aiandlabs/aiand-cli/blob/main/docs/agents.ja.md#open-webui">エージェントガイド &rarr;</a>
                 <a href="https://docs.aiand.com/ja/cli/#コーディングエージェント">CLI ドキュメント &rarr;</a>
               </div>
             </div>
@@ -1538,7 +1559,7 @@ policy     <span class="ok">verified</span>
     </div>
 
     <div id="copy-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
-    <script id="site-config" type="application/json">{"lang":"ja","ui":{"copy":"コピー","copied":"コピー済み","copyFailed":"コピー失敗"},"a11y":{"copySuccess":"クリップボードにコピーしました","copyError":"コピーに失敗しました。コマンドを選択して手動でコピーしてください。","copyRetry":"コピーに失敗しました。表示中のコマンドを選択してもう一度お試しください。"},"agents":{"opencode":{"command":"aiand opencode","quickstartTitle":"OpenCode を起動"},"claude":{"command":"aiand claude","quickstartTitle":"Claude Code を起動"},"codex":{"command":"aiand codex","quickstartTitle":"Codex を起動"},"pi":{"command":"aiand pi","quickstartTitle":"Pi を起動"},"omp":{"command":"aiand omp","quickstartTitle":"Oh My Pi を起動"},"copilot":{"command":"aiand copilot","quickstartTitle":"GitHub Copilot を起動"},"copilot-app":{"command":"aiand copilot-app","quickstartTitle":"GitHub Copilot アプリを設定"},"hermes":{"command":"aiand hermes","quickstartTitle":"Hermes Agent を起動"},"jouzu":{"command":"aiand jouzu","quickstartTitle":"Jouzu を起動"},"sakana":{"command":"aiand sakana","quickstartTitle":"Sakana Code を起動"}},"agentAliases":{"opencode":"opencode","code":"opencode","claude":"claude","claude-code":"claude","codex":"codex","pi":"pi","omp":"omp","oh-my-pi":"omp","copilot":"copilot","copilot-app":"copilot-app","hermes":"hermes","hermes-agent":"hermes","jouzu":"jouzu","jz":"jouzu","sakana":"sakana"}}</script>
+    <script id="site-config" type="application/json">{"lang":"ja","ui":{"copy":"コピー","copied":"コピー済み","copyFailed":"コピー失敗"},"a11y":{"copySuccess":"クリップボードにコピーしました","copyError":"コピーに失敗しました。コマンドを選択して手動でコピーしてください。","copyRetry":"コピーに失敗しました。表示中のコマンドを選択してもう一度お試しください。"},"agents":{"opencode":{"command":"aiand opencode","quickstartTitle":"OpenCode を起動"},"claude":{"command":"aiand claude","quickstartTitle":"Claude Code を起動"},"codex":{"command":"aiand codex","quickstartTitle":"Codex を起動"},"pi":{"command":"aiand pi","quickstartTitle":"Pi を起動"},"omp":{"command":"aiand omp","quickstartTitle":"Oh My Pi を起動"},"copilot":{"command":"aiand copilot","quickstartTitle":"GitHub Copilot を起動"},"copilot-app":{"command":"aiand copilot-app","quickstartTitle":"GitHub Copilot アプリを設定"},"hermes":{"command":"aiand hermes","quickstartTitle":"Hermes Agent を起動"},"jouzu":{"command":"aiand jouzu","quickstartTitle":"Jouzu を起動"},"sakana":{"command":"aiand sakana","quickstartTitle":"Sakana Code を起動"},"openwebui":{"command":"aiand openwebui","quickstartTitle":"Open WebUI を設定"}},"agentAliases":{"opencode":"opencode","code":"opencode","claude":"claude","claude-code":"claude","codex":"codex","pi":"pi","omp":"omp","oh-my-pi":"omp","copilot":"copilot","copilot-app":"copilot-app","hermes":"hermes","hermes-agent":"hermes","jouzu":"jouzu","jz":"jouzu","sakana":"sakana","openwebui":"openwebui"}}</script>
     <script>
       (() => {
         const config = JSON.parse(document.getElementById("site-config").textContent);

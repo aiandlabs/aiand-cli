@@ -44,3 +44,4 @@ copilot-app  off    —                           —         install: Install t
 hermes       off    —                           —         /home/demo/.local/bin/hermes
 jouzu        off    —                           —         /home/demo/.local/bin/jouzu
 sakana       off    —                           —         install: curl -fsSL https://dl.code.sakana.ai/cli/install.sh | sh
+openwebui    off    —                           —         install: pip install open-webui

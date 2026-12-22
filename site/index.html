@@ -1049,6 +1049,7 @@
             <button type="button" class="tab" role="tab" id="tab-agent-hermes" aria-selected="false" aria-controls="panel-agent-hermes" tabindex="-1" data-agent-id="hermes"><span>Hermes Agent</span></button>
             <button type="button" class="tab" role="tab" id="tab-agent-jouzu" aria-selected="false" aria-controls="panel-agent-jouzu" tabindex="-1" data-agent-id="jouzu"><span>Jouzu</span></button>
             <button type="button" class="tab" role="tab" id="tab-agent-sakana" aria-selected="false" aria-controls="panel-agent-sakana" tabindex="-1" data-agent-id="sakana"><span>Sakana Code</span></button>
+            <button type="button" class="tab" role="tab" id="tab-agent-openwebui" aria-selected="false" aria-controls="panel-agent-openwebui" tabindex="-1" data-agent-id="openwebui"><span>Open WebUI</span> <span class="tab-tag">Wires the desktop app</span></button>
           </div>
 
           <div class="agent-panels" aria-live="polite">
@@ -1245,6 +1246,26 @@
               </div>
               <div class="agent-links">
                 <a href="https://github.com/aiandlabs/aiand-cli/blob/main/docs/agents.md#sakana-code">Agent guide &rarr;</a>
+                <a href="https://docs.aiand.com/cli/#coding-agents">CLI docs &rarr;</a>
+              </div>
+            </div>
+            <div id="panel-agent-openwebui" class="panel-card agent-panel" role="tabpanel" aria-labelledby="tab-agent-openwebui" hidden>
+              <div class="agent-header">
+                <div class="agent-title-group">
+                  <h3 class="agent-name">Open WebUI</h3>
+                  <span class="badge badge-accent">Self-hosted web app</span>
+                </div>
+              </div>
+              <div class="cmd">
+                <div class="cmd-text"><span class="prompt" aria-hidden="true">$</span><code id="cmd-agent-openwebui">aiand openwebui</code></div>
+                <button type="button" class="copy" data-target="cmd-agent-openwebui">Copy</button>
+              </div>
+              <div class="agent-meta">
+                <p class="agent-writes inline-code"><strong>What <code>on</code> writes:</strong> Adds an ai&amp; OpenAI connection to your Open WebUI instance through its admin API (OPENWEBUI_URL and OPENWEBUI_API_KEY).</p>
+                <p class="agent-desktop-note">Configures the GitHub Copilot desktop app only — aiand does not launch the GUI. Open the app after running this command.</p>
+              </div>
+              <div class="agent-links">
+                <a href="https://github.com/aiandlabs/aiand-cli/blob/main/docs/agents.md#open-webui">Agent guide &rarr;</a>
                 <a href="https://docs.aiand.com/cli/#coding-agents">CLI docs &rarr;</a>
               </div>
             </div>
@@ -1538,7 +1559,7 @@ policy     <span class="ok">verified</span>
     </div>
 
     <div id="copy-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
-    <script id="site-config" type="application/json">{"lang":"en","ui":{"copy":"Copy","copied":"Copied","copyFailed":"Copy failed"},"a11y":{"copySuccess":"Copied to clipboard","copyError":"Copy failed. Select the command and copy manually.","copyRetry":"Copy failed. Select the current command and try again."},"agents":{"opencode":{"command":"aiand opencode","quickstartTitle":"Start OpenCode"},"claude":{"command":"aiand claude","quickstartTitle":"Start Claude Code"},"codex":{"command":"aiand codex","quickstartTitle":"Start Codex"},"pi":{"command":"aiand pi","quickstartTitle":"Start Pi"},"omp":{"command":"aiand omp","quickstartTitle":"Start Oh My Pi"},"copilot":{"command":"aiand copilot","quickstartTitle":"Start GitHub Copilot"},"copilot-app":{"command":"aiand copilot-app","quickstartTitle":"Wire GitHub Copilot app"},"hermes":{"command":"aiand hermes","quickstartTitle":"Start Hermes Agent"},"jouzu":{"command":"aiand jouzu","quickstartTitle":"Start Jouzu"},"sakana":{"command":"aiand sakana","quickstartTitle":"Start Sakana Code"}},"agentAliases":{"opencode":"opencode","code":"opencode","claude":"claude","claude-code":"claude","codex":"codex","pi":"pi","omp":"omp","oh-my-pi":"omp","copilot":"copilot","copilot-app":"copilot-app","hermes":"hermes","hermes-agent":"hermes","jouzu":"jouzu","jz":"jouzu","sakana":"sakana"}}</script>
+    <script id="site-config" type="application/json">{"lang":"en","ui":{"copy":"Copy","copied":"Copied","copyFailed":"Copy failed"},"a11y":{"copySuccess":"Copied to clipboard","copyError":"Copy failed. Select the command and copy manually.","copyRetry":"Copy failed. Select the current command and try again."},"agents":{"opencode":{"command":"aiand opencode","quickstartTitle":"Start OpenCode"},"claude":{"command":"aiand claude","quickstartTitle":"Start Claude Code"},"codex":{"command":"aiand codex","quickstartTitle":"Start Codex"},"pi":{"command":"aiand pi","quickstartTitle":"Start Pi"},"omp":{"command":"aiand omp","quickstartTitle":"Start Oh My Pi"},"copilot":{"command":"aiand copilot","quickstartTitle":"Start GitHub Copilot"},"copilot-app":{"command":"aiand copilot-app","quickstartTitle":"Wire GitHub Copilot app"},"hermes":{"command":"aiand hermes","quickstartTitle":"Start Hermes Agent"},"jouzu":{"command":"aiand jouzu","quickstartTitle":"Start Jouzu"},"sakana":{"command":"aiand sakana","quickstartTitle":"Start Sakana Code"},"openwebui":{"command":"aiand openwebui","quickstartTitle":"Wire Open WebUI"}},"agentAliases":{"opencode":"opencode","code":"opencode","claude":"claude","claude-code":"claude","codex":"codex","pi":"pi","omp":"omp","oh-my-pi":"omp","copilot":"copilot","copilot-app":"copilot-app","hermes":"hermes","hermes-agent":"hermes","jouzu":"jouzu","jz":"jouzu","sakana":"sakana","openwebui":"openwebui"}}</script>
     <script>
       (() => {
         const config = JSON.parse(document.getElementById("site-config").textContent);

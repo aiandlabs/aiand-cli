@@ -40,6 +40,7 @@ copilot-app   無効  —                —         導入: Install the GitHub 
 hermes        無効  —                —         /home/demo/.local/bin/hermes
 jouzu         無効  —                —         /home/demo/.local/bin/jouzu
 sakana        無効  —                —         導入: curl -fsSL https://dl.code.sakana.ai/cli/install.sh | sh
+openwebui     無効  —                —         導入: pip install open-webui
 Claude Code の前回設定後にモデルポリシーが変更されました（組織のモデルポリシーによりブロック（設定 → モデル））。
   ブロック中のスロット (2 件): subagent (moonshotai/kimi-k3), fast (haiku) (deepseek-ai/deepseek-v4.1-flash-1017)
   ピッカー: 未許可のモデル 3 件を削除します。

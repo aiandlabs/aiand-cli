@@ -59,7 +59,7 @@ Open a new terminal if `aiand` is not found after installing.
 
 ## Supported agents
 
-The ai& CLI works with 9 coding agents plus the GitHub Copilot desktop app:
+The ai& CLI works with 9 coding agents, the GitHub Copilot desktop app, and Open WebUI:
 
 | Agent | Command | What the `on` command changes |
 | --- | --- | --- |
@@ -73,6 +73,7 @@ The ai& CLI works with 9 coding agents plus the GitHub Copilot desktop app:
 | [Hermes Agent](https://hermes-agent.nousresearch.com/docs/) | `aiand hermes` | Adds a provider plugin under `~/.hermes/plugins/`, plus `config.yaml` and `.env` |
 | [Jouzu](https://github.com/shisa-ai/jouzu) | `aiand jouzu` or `aiand jz` | Pi's three files, in Jouzu's own config dir: a provider in `agent/models.json`, the key in `auth.json`, the default in `settings.json` |
 | [Sakana Code](https://sakana.ai/code/) | `aiand sakana` | One session on macOS or Linux. Choose an ai& model with `/model` |
+| [Open WebUI](https://docs.openwebui.com/getting-started/quick-start/) | `aiand openwebui` | Adds an ai& OpenAI connection through the instance's admin API (`OPENWEBUI_URL`, `OPENWEBUI_API_KEY`) |
 
 `aiand <agent>` opens the agent on ai&, signing you in and wiring it first if
 needed. `aiand claude` and `aiand sakana` open one session without changing
@@ -556,6 +557,7 @@ agent and is not part of this contract.
 | agent | `hermes` | `hermes-agent` | Hermes coding agent |
 | agent | `jouzu` | `jz` | Jouzu coding agent |
 | agent | `sakana` | - | Open one Sakana Code session |
+| agent | `openwebui` | - | Open WebUI self-hosted chat web app |
 
 ### Flag contract
 
@@ -736,6 +738,14 @@ and are not yet covered by the 1.0 stability promise.
 | agent:hermes | `--quiet` | `-q` | no | Minimal notices |
 | agent:jouzu | `--verbose` | - | no | Show full compliance and slot details |
 | agent:jouzu | `--quiet` | `-q` | no | Minimal notices |
+| agent:openwebui | `--model` | - | yes | Select the model |
+| agent:openwebui | `--force` | - | no | Proceed despite the applicable guard |
+| agent:openwebui | `--verbose` | - | no | Show full compliance and slot details |
+| agent:openwebui | `--quiet` | `-q` | no | Minimal notices |
+| agent:openwebui | `--json` | - | no | Produce machine-readable output |
+| agent:openwebui | `--profile` | - | yes | Use a stored profile |
+| agent:openwebui | `--base-url` | - | yes | Use a different API endpoint |
+| agent:openwebui | `--help` | `-h` | no | Show help |
 
 ### Running prompts
 
@@ -821,6 +831,8 @@ not stored, so it goes wherever you point it.
 | `AIAND_KEY_STORAGE` | `keychain` (macOS and Linux only), `dpapi` (Windows only), `file`, or `plaintext` |
 | `AIAND_SECRET_STORE_MASTER_KEY` | Supplies the file tier's key from outside the config folder, instead of `secret-store.key` beside the ciphertext. Exactly 64 hex characters (a 32-byte AES-256 key, for example `openssl rand -hex 32`); anything else is an error. Keep it set for every run: without it, or with a different value, the stored key cannot be decrypted |
 | `AIAND_NO_BROWSER=1` | Never open a browser; print the sign-in link instead |
+| `OPENWEBUI_URL` | The Open WebUI instance `aiand openwebui` wires (default `http://localhost:3000`; HTTPS, or HTTP on loopback) |
+| `OPENWEBUI_API_KEY` | An Open WebUI admin's API key for `aiand openwebui`; never stored. Unset it before running `aiand openwebui off --force` if the instance is unreachable |
 | `AIAND_ALLOW_GIT_TRACKED=1` | Let `on` write the key into an agent config that sits inside a git repository (a Stow or chezmoi link into your dotfiles); refused otherwise, gitignored or not. Gitignore the file and set this variable |
 | `AIAND_WIPE_OUTSIDE_HOME=1` | Let `logout --all` delete an `AIAND_CONFIG_DIR` outside your home directory |
 | `AIAND_UPDATE_CHECK=0` or `NO_UPDATE_CHECK=1` | Turn off the update notice (it is also off when `CI` is set) |

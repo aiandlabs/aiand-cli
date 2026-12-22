@@ -11,7 +11,7 @@ import {
   type TokenResponse,
   verificationUrl,
 } from "../api/device.js";
-import { openBrowser } from "../cli/browser.js";
+import { isSshSession, openBrowser } from "../cli/browser.js";
 import { ApiError, CliError, EXIT, loginCancelled, SYNTHETIC_STATUS } from "../cli/errors.js";
 import { link } from "../cli/links.js";
 import {
@@ -326,12 +326,6 @@ async function degradeToPaste(
   });
   if (!ok) throw error;
   return pasteLogin({ ...opts, interactive: true });
-}
-
-/** Over SSH the loopback redirect lands on the laptop's 127.0.0.1, not this
- * machine's listener, so the browser flow could only time out. */
-function isSshSession(): boolean {
-  return Boolean(process.env.SSH_CONNECTION || process.env.SSH_CLIENT || process.env.SSH_TTY);
 }
 
 /** Default interactive sign-in: browser authorization-code + PKCE with a

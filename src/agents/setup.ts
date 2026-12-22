@@ -20,7 +20,13 @@ import type { AgentCompliance } from "./compliance.js";
 import { knownKeys } from "./known-keys.js";
 import { notInstalledError } from "./launch.js";
 import { AGENTS } from "./registry.js";
-import { discardSnapshot, extendSnapshot } from "./snapshot.js";
+import {
+  discardSnapshot,
+  extendSnapshot,
+  getRemoteSnapshot,
+  pruneSnapshots,
+  snapshotFiles,
+} from "./snapshot.js";
 import type { AgentAdapter, ModelSlots } from "./types.js";
 import { forgetWired, recordWired } from "./wired.js";
 
@@ -283,10 +289,26 @@ export async function agentOn(
   // the key past `off` and logout.
   let snapshottedThisCall = false;
   if (!probe.active) {
-    snapshottedThisCall = await extendSnapshot(adapter.id, adapter.managedFiles(), {
+    const guard = {
       keys: await knownKeys(session.key),
       carriesWiring: adapter.carriesWiring?.bind(adapter),
-    });
+    };
+    if (adapter.snapshotRemote) {
+      const existingRemote = await getRemoteSnapshot(adapter.id);
+      const remoteCovered =
+        existingRemote !== null && ((await adapter.remoteSnapshotCovers?.(existingRemote)) ?? true);
+      if (!remoteCovered) {
+        // A remote config (no managed files) is captured by the adapter itself,
+        // before discarding anything: a capture that fails leaves no half-state.
+        // The replacement manifest is committed before the old copies are pruned.
+        const remote = await adapter.snapshotRemote();
+        const kept = await snapshotFiles(adapter.id, adapter.managedFiles(), guard, remote);
+        await pruneSnapshots(adapter.id, kept);
+        snapshottedThisCall = true;
+      }
+    } else {
+      snapshottedThisCall = await extendSnapshot(adapter.id, adapter.managedFiles(), guard);
+    }
   }
 
   try {
@@ -358,7 +380,7 @@ export async function agentOff(
     await adapter.offGuard({ force: opts.force ?? false });
   }
 
-  const result = (await adapter.disable()) ?? { stripped: false };
+  const result = (await adapter.disable({ force: opts.force ?? false })) ?? { stripped: false };
   await forgetWired(adapter.id);
   const notes = result.notes?.filter(Boolean) ?? [];
   if (!result.stripped && notes.length === 0) {

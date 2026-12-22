@@ -7,6 +7,7 @@ import {
 import { formatDriftNotice } from "../agents/drift-ui.js";
 import { AGENTS, findAgent } from "../agents/registry.js";
 import { type AgentStatusResult, agentStatus, resolveSignedInCatalog } from "../agents/setup.js";
+import type { AgentAdapter, DetectResult } from "../agents/types.js";
 import { authStatus } from "../auth/identity.js";
 import { requireSessionKey } from "../auth/session.js";
 import { bool, parse, str } from "../cli/args.js";
@@ -117,7 +118,7 @@ export async function run(
       profile: profileName,
       local,
     }),
-    Promise.all(AGENTS.map((adapter) => agentStatus(adapter))),
+    Promise.all(AGENTS.map((adapter) => agentStatusRow(adapter))),
   ]);
 
   if (!local && auth.signed_in && auth.reachable && agents.some((a) => a.state === "on")) {
@@ -183,6 +184,34 @@ export async function run(
 
   printManagedPolicy(policy);
   printAgents(agents, verbosity);
+}
+
+/**
+ * One agent's row. A probe that cannot answer (an Open WebUI instance that is
+ * down, or no admin key to ask it with) reads `unknown` with the reason,
+ * never aborting the whole status.
+ */
+async function agentStatusRow(adapter: AgentAdapter): Promise<AgentStatusResult> {
+  try {
+    return await agentStatus(adapter);
+  } catch (error) {
+    let detected: DetectResult = { installed: false, path: null };
+    try {
+      detected = adapter.detect();
+    } catch {
+      // A throwing detect() (e.g. invalid OPENWEBUI_API_KEY) still degrades to
+      // `unknown` instead of aborting `aiand status`.
+    }
+    return {
+      version: 1,
+      agent: adapter.id,
+      installed: detected.installed,
+      binary: detected.path,
+      state: "unknown",
+      model: null,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
 }
 
 async function fetchComplianceMap(
@@ -251,7 +280,9 @@ function printAgents(agents: AgentStatusResult[], verbosity: Verbosity): void {
           : styled(style.dim, msg(`install: ${installCmd(a)}`, `導入: ${installCmd(a)}`)),
     },
   ]);
-
+  for (const agent of agents) {
+    if (agent.error) err(style.dim(`${agent.agent}: ${safeLine(agent.error)}`));
+  }
   // A probe's own notes (the Copilot app's access) belong under the table;
   // slot warnings stay in `aiand <agent> status`.
   for (const a of agents) printNotes(a.notes ?? [], `${a.agent}: `);

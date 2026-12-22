@@ -6,6 +6,7 @@ import { hermesAdapter } from "./hermes/adapter.js";
 import { jouzuAdapter } from "./jouzu/adapter.js";
 import { ompAdapter } from "./omp/adapter.js";
 import { opencodeAdapter } from "./opencode/adapter.js";
+import { openwebuiAdapter } from "./openwebui/adapter.js";
 import { piAdapter } from "./pi/adapter.js";
 import { sakanaAdapter } from "./sakana/adapter.js";
 import type { AgentAdapter } from "./types.js";
@@ -22,6 +23,7 @@ const registered: AgentAdapter[] = [
   hermesAdapter,
   jouzuAdapter,
   sakanaAdapter,
+  openwebuiAdapter,
 ];
 
 export const AGENTS: readonly AgentAdapter[] = registered;

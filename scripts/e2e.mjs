@@ -179,6 +179,8 @@ const SCRUB = [
   "COPILOT_PROVIDERS_CONFIG",
   "COPILOT_MODEL",
   "COPILOT_OFFLINE",
+  "OPENWEBUI_URL",
+  "OPENWEBUI_API_KEY",
   "FORCE_COLOR",
   "STUB_EXIT",
   "AIAND_DIR",
@@ -1742,7 +1744,7 @@ INSERT INTO model_providers (id, name, type, settings_json) VALUES ('user-1', 'm
   const { AGENTS } = await import(pathToFileURL(join(ROOT, "dist", "agents", "registry.js")).href);
   const agentIds = AGENTS.map((row) => row.id).sort();
   check(
-    "registry ships exactly claude, codex, copilot, copilot-app, hermes, jouzu, omp, opencode, pi and sakana",
+    "registry ships exactly claude, codex, copilot, copilot-app, hermes, jouzu, omp, opencode, openwebui, pi and sakana",
     JSON.stringify(agentIds) ===
       JSON.stringify([
         "claude",
@@ -1753,6 +1755,7 @@ INSERT INTO model_providers (id, name, type, settings_json) VALUES ('user-1', 'm
         "jouzu",
         "omp",
         "opencode",
+        "openwebui",
         "pi",
         "sakana",
       ]),

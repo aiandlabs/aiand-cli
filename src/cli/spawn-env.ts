@@ -55,8 +55,11 @@ export function protectProcessEnv(
 /** The key that decrypts the file tier of the secret store. */
 export const MASTER_KEY_VAR = "AIAND_SECRET_STORE_MASTER_KEY";
 
+/** The Open WebUI admin API key env var; read per call and never inherited by children. */
+export const OPENWEBUI_API_KEY_VAR = "OPENWEBUI_API_KEY";
+
 /** Secrets the CLI holds in its own environment; no system tool needs them. */
-const SECRET_VARS = ["AIAND_API_KEY", MASTER_KEY_VAR];
+const SECRET_VARS = ["AIAND_API_KEY", MASTER_KEY_VAR, OPENWEBUI_API_KEY_VAR];
 
 /**
  * `env` for an agent (or the `npm install -g` that fetches one), minus the

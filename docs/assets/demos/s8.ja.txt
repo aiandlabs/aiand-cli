@@ -34,6 +34,7 @@ copilot-app   無効  —                —         導入: Install the GitHub 
 hermes        無効  —                —         /home/demo/.local/bin/hermes
 jouzu         無効  —                —         /home/demo/.local/bin/jouzu
 sakana        無効  —                —         導入: curl -fsSL https://dl.code.sakana.ai/cli/install.sh | sh
+openwebui     無効  —                —         導入: pip install open-webui
 [claude] 2 件のスロットが管理ポリシーによりブロック (/etc/aiand/policy.json): meta/muse-spark-open
 設定済みエージェントを確認・更新するには `aiand sync` を実行してください。
 

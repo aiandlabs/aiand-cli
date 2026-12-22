@@ -40,9 +40,11 @@ primary product surface; `init` and the launcher are conveniences layered
 over the same adapters.
 
 **Agent** - a local coding-agent CLI (or desktop app) identified by its short id;
-10 registered adapters ship today — 9 launchable coding agents (`opencode`,
-`claude`, `codex`, `pi`, `omp`, `copilot`, `hermes`, `jouzu`, `sakana`) plus the
-config-only desktop app (`copilot-app`).
+11 registered adapters ship today — 9 launchable coding agents (`opencode`,
+`claude`, `codex`, `pi`, `omp`, `copilot`, `hermes`, `jouzu`, `sakana`), the
+config-only desktop app (`copilot-app`), and Open WebUI (`openwebui`), a chat
+web app wired through a running instance's admin API rather than a local file
+(docs/adr/0005-open-webui-support.md).
 One adapter per agent. _Avoid:_ harness, integration, connector.
 
 **Surface** - one program that reads an adapter's wiring, when an agent
@@ -62,7 +64,8 @@ other hints are printed with no offer), turn it `on` unless it is already
 routed (or a leading `--profile` or `--base-url` names where to route it),
 then run the stock binary with the args verbatim. A config-only adapter
 (copilot-app) instead wires the app and prints how to open it, without
-spawning anything. Only what the binary still needs to
+spawning anything; Open WebUI's adapter also opens the instance in the
+browser (honoring `AIAND_NO_BROWSER`). Only what the binary still needs to
 start on ai& is added, never written: Codex's `--profile aiand` unless the
 args pick a profile or run a management command that refuses one, and for
 OpenCode an ai& model it was wired with, inline, when a model of the user's
@@ -155,7 +158,8 @@ message to that provider instead of ai&, so `on` always makes it the ai& model
 (unless `--model native`), and `off` hands back the one it replaced.
 
 **Snapshot** - the byte-for-byte capture of an agent's managed files, taken
-before the first write to a file we don't own. Backs `restore --force` only;
+before the first write to a file we don't own. For Open WebUI, whose config is
+remote, it is the instance's OpenAI connection list with every key left out. Backs `restore --force` only;
 a re-`on` while still active, or an inactive `on` when a snapshot already
 exists, keeps the first capture. _Avoid:_ backup, checkpoint.
 
@@ -186,7 +190,11 @@ after the app replaced the row, and hands the earlier pick back. For Hermes it i
 on the `providers.aiand` block, with the key in the dedicated
 `AIAND_HERMES_API_KEY` var: Hermes ignores the unknown stamp key, and probe
 and `off` stay tolerant when a Hermes rewrite drops the stamp (the AddedState
-record backstops it). The generated plugin also declares each model's published
+record backstops it). For Open WebUI it is the connection with the recorded
+base URL whose key matches the salted scrypt hash `on` recorded in its
+added-state: the connection editor rebuilds each connection's settings on
+save, so an in-band marker would not survive, and the key itself is never
+recorded. A connection to that URL with another key is the user's. The generated plugin also declares each model's published
 reasoning levels, so Hermes clamps a user's pick onto them and an unset level
 runs at the model's engine default.
 
