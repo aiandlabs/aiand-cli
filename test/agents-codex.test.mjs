@@ -1090,33 +1090,33 @@ args = ["key", "export", "--for", "https://api.aiand.com"]
       }),
       { command: "aiand", lead: [] },
     );
-    const safeBinDir = join(process.env.AIAND_HOME, "private-bin");
-    mkdirSync(safeBinDir, { recursive: true, mode: 0o700 });
-    const safeExec = join(safeBinDir, "aiand-linux-x64");
-    writeFileSync(safeExec, "");
-    chmodSync(safeExec, 0o755);
-    // The harness's TMPDIR may itself sit under /tmp; lift the shared temp
-    // roots so only this fixture's own directories decide.
-    assert.deepEqual(
-      resolveAuthLauncher("linux", () => null, {
-        execPath: safeExec,
-        entry: "/index.js",
-        sea: true,
-        sharedTempRoots: [],
-      }),
-      { command: safeExec, lead: [] },
-    );
-    // A path that does not exist is never baked.
-    assert.equal(
-      resolveAuthLauncher("linux", () => null, {
-        execPath: join(safeBinDir, "missing-aiand"),
-        entry: "/index.js",
-        sea: true,
-        sharedTempRoots: [],
-      }),
-      null,
-    );
     if (process.platform !== "win32") {
+      const safeBinDir = join(process.env.AIAND_HOME, "private-bin");
+      mkdirSync(safeBinDir, { recursive: true, mode: 0o700 });
+      const safeExec = join(safeBinDir, "aiand-linux-x64");
+      writeFileSync(safeExec, "");
+      chmodSync(safeExec, 0o755);
+      // The harness's TMPDIR may itself sit under /tmp; lift the shared temp
+      // roots so only this fixture's own directories decide.
+      assert.deepEqual(
+        resolveAuthLauncher("linux", () => null, {
+          execPath: safeExec,
+          entry: "/index.js",
+          sea: true,
+          sharedTempRoots: [],
+        }),
+        { command: safeExec, lead: [] },
+      );
+      // A path that does not exist is never baked.
+      assert.equal(
+        resolveAuthLauncher("linux", () => null, {
+          execPath: join(safeBinDir, "missing-aiand"),
+          entry: "/index.js",
+          sea: true,
+          sharedTempRoots: [],
+        }),
+        null,
+      );
       assert.equal(
         resolveAuthLauncher("linux", () => null, {
           execPath: "/tmp/aiand-linux-x64",
@@ -1398,9 +1398,11 @@ describe("codex sessionLaunch", () => {
   });
 
   test("off strips a profile wired by a different renamed standalone binary using recorded authCommand", async () => {
+    // Use /usr/... on POSIX: /opt is group/world-writable on GitHub's ubuntu-latest runners,
+    // so isSafePosixRecordedCommand intentionally refuses paths under it.
     const olderBin = WIN
       ? "C:\\Users\\me\\Downloads\\aiand-win32-x64.exe"
-      : "/opt/downloads/aiand-darwin-arm64";
+      : "/usr/aiand/downloads/aiand-darwin-arm64";
     seed(`model = "${GLM}"
 model_provider = "aiand"
 
@@ -1446,7 +1448,7 @@ args = ["key", "export", "--for", "https://api.aiand.com"]
 
     const olderBin = WIN
       ? "C:\\Users\\me\\Downloads\\aiand-win32-x64.exe"
-      : "/opt/downloads/aiand-darwin-arm64";
+      : "/usr/aiand/downloads/aiand-darwin-arm64";
     seed(`model = "${GLM}"
 model_provider = "aiand"
 
@@ -1460,7 +1462,7 @@ command = ${JSON.stringify(olderBin)}
 args = ["key", "export", "--for", "https://api.aiand.com"]
 `);
     await recordAddedState("codex", {
-      path: WIN ? "C:\\other\\aiand.config.toml" : "/opt/other/aiand.config.toml",
+      path: WIN ? "C:\\other\\aiand.config.toml" : "/usr/aiand/other/aiand.config.toml",
       authCommand: olderBin,
     });
     assert.equal((await codexAdapter.probe()).active, false);

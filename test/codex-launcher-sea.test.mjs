@@ -48,10 +48,12 @@ test("another file with the same name, or a link to the binary, is not", () => {
 
 test("a renamed standalone binary matches when it is the exact absolute command recorded by on", () => {
   const win = process.platform === "win32";
-  const older = win ? "C:\\Users\\me\\v1\\aiand-win32-x64.exe" : "/opt/aiand/v1/aiand-darwin-arm64";
+  // Use /usr/... on POSIX: /opt is group/world-writable on GitHub's ubuntu-latest runners,
+  // so isSafePosixRecordedCommand intentionally refuses paths under it.
+  const older = win ? "C:\\Users\\me\\v1\\aiand-win32-x64.exe" : "/usr/aiand/v1/aiand-darwin-arm64";
   const unrelated = win
     ? "C:\\Users\\me\\v0\\aiand-win32-x64.exe"
-    : "/opt/aiand/v0/aiand-darwin-arm64";
+    : "/usr/aiand/v0/aiand-darwin-arm64";
   assert.deepEqual(authArguments({ command: older, args: ARGS }, older), ARGS);
   assert.equal(authArguments({ command: unrelated, args: ARGS }, older), undefined);
   assert.equal(
@@ -84,16 +86,16 @@ test("a renamed standalone binary matches when it is the exact absolute command 
     "C:\\",
     "/usr/bin/nodejs",
     "/usr/bin/node22",
-    "/opt/bin/node-aiand",
+    "/usr/bin/node-aiand",
     "/bin/sh",
     "/usr/bin/python3",
-    "/opt/bin/custom-auth",
-    "/opt/bin/aiand-wrapper.sh",
+    "/usr/bin/custom-auth",
+    "/usr/bin/aiand-wrapper.sh",
     "//evil/share/aiand-linux-x64",
-    "/opt/../tmp/aiand-linux-x64",
+    "/usr/../tmp/aiand-linux-x64",
     "/tmp/aiand-linux-x64",
     "/var/tmp/aiand-linux-x64",
-    "/opt/aiand-linux-x64\0",
+    "/usr/aiand-linux-x64\0",
     "/",
   ]) {
     assert.equal(
