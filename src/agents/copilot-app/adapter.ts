@@ -16,6 +16,7 @@ import type {
   EnableResult,
   ProbeDetail,
   ProbeResult,
+  RefreshModelsInput,
 } from "../types.js";
 import {
   accessWarning,
@@ -32,13 +33,18 @@ import {
 } from "./app-state.js";
 import {
   COPILOT_APP_PROVIDER_PREFIX,
-  type CopilotAppModel,
+  cleanPickerText,
+  compareCopilotAppModels,
+  copilotAppModels,
   copilotModelInsert,
   execCopilotSql,
   isCopilotDbAccessError,
+  isCopilotProviderId,
   isCopilotSchemaError,
   newCopilotProviderId,
   queryCopilotSql,
+  readCopilotAppModels,
+  replaceCopilotAppModels,
   sqlString,
   vacuumCopilotSql,
 } from "./sqlite.js";
@@ -228,10 +234,14 @@ type AppProviderRow = {
  * never wedge half-claimed: the first match must not win when a
  * second could.
  */
-async function findAppProvider(recordedId?: string): Promise<AppProviderRow | null> {
+async function findAppProvider(
+  recordedId?: string,
+  options: { strictSchema?: boolean } = {},
+): Promise<AppProviderRow | null> {
   const rows = await queryCopilotSql(
     copilotDataDbPath(),
     `SELECT id, name, settings_json FROM model_providers WHERE id LIKE '${COPILOT_APP_PROVIDER_PREFIX}%';`,
+    options,
   );
   const ours = rows.filter((row) => rowLooksOurs(row, recordedId));
   if (ours.length !== 1) return null;
@@ -242,16 +252,15 @@ async function findAppProvider(recordedId?: string): Promise<AppProviderRow | nu
  * A corrupt row reads quietly where a mid-write db must not wedge status.
  * With no record, the no-record proof is exactly the shape `off` deletes
  * by (`rowShapeMatchesOurs`): name `ai&` + `authKind: "none"` +
- * `wireApi: "completions"` + routable `baseUrl`. A wider predicate here
- * would read a row active that `off` refuses to remove — stuck on with
- * nothing to turn off.
+ * `wireApi: "completions"` + routable `baseUrl`.
  */
 function rowLooksOurs(
   row: Record<string, string | number | null>,
   recordedId: string | undefined,
 ): boolean {
   if (String(row.id) === recordedId) return true;
-  if (recordedId !== undefined || row.name !== COPILOT_APP_PROVIDER_NAME) return false;
+  const unclaimed = recordedId === undefined && isCopilotProviderId(row.id);
+  if (!unclaimed || row.name !== COPILOT_APP_PROVIDER_NAME) return false;
   try {
     return rowShapeMatchesOurs(row);
   } catch {
@@ -261,10 +270,14 @@ function rowLooksOurs(
   }
 }
 
-/** The row's settings object; a corrupt ours-by-id row fails loud. */
-function parseAppRowSettings(row: Record<string, string | number | null>): Record<string, unknown> {
+/** Parse a JSON object string, throwing the same corrupt-row CliError for bad JSON or non-objects. */
+function parseAppRowJsonObject(raw: unknown): Record<string, unknown> {
   try {
-    return JSON.parse(String(row.settings_json ?? "{}")) as Record<string, unknown>;
+    const parsed: unknown = JSON.parse(String(raw ?? "{}"));
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      throw new Error("expected a JSON object");
+    }
+    return parsed as Record<string, unknown>;
   } catch (error) {
     if (error instanceof CliError) throw error;
     throw new CliError(
@@ -275,6 +288,10 @@ function parseAppRowSettings(row: Record<string, string | number | null>): Recor
     );
   }
 }
+
+/** The row's settings object; a corrupt ours-by-id row fails loud. */
+const parseAppRowSettings = (row: Record<string, string | number | null>) =>
+  parseAppRowJsonObject(row.settings_json);
 
 /**
  * Corrupt JSON in a row that IS ours fails loud: enable must not catch
@@ -285,49 +302,11 @@ function parseAppRowSettings(row: Record<string, string | number | null>): Recor
  */
 function parseAppProviderRow(row: Record<string, string | number | null>): AppProviderRow {
   const settings = parseAppRowSettings(row);
-  let headers: Record<string, unknown>;
-  try {
-    headers = JSON.parse(String(settings.headersJson ?? "{}")) as Record<string, unknown>;
-  } catch (error) {
-    if (error instanceof CliError) throw error;
-    throw new CliError(
-      "The Copilot app's ai& provider row is corrupt (its settings are not valid JSON).",
-      {
-        hint: "Remove it with Settings -> Model providers in the app, then run aiand copilot-app on again.",
-      },
-    );
-  }
+  const headers = parseAppRowJsonObject(settings.headersJson);
   const bearer = (typeof headers.Authorization === "string" ? headers.Authorization : "").match(
     /^Bearer\s+(.*)$/i,
   );
   return { id: String(row.id), name: String(row.name), settings, apiKey: bearer?.[1] };
-}
-
-/**
- * The app sends max_output_tokens as max_tokens, and the gateway rejects a
- * prompt plus max_tokens over the context window, so the two share it.
- * Output takes at most half, because a catalog cap can equal the whole
- * window and leave the prompt nothing. A missing or sub-1 cap writes NULL.
- */
-function tokenBudget(model: Model): Pick<CopilotAppModel, "maxPromptTokens" | "maxOutputTokens"> {
-  const cap = model.max_output_tokens;
-  const output =
-    typeof cap === "number" && cap >= 1 ? Math.min(cap, Math.floor(model.context_window / 2)) : 0;
-  return {
-    maxPromptTokens: model.context_window - output,
-    maxOutputTokens: output >= 1 ? output : null,
-  };
-}
-
-function copilotAppModels(input: EnableInput): CopilotAppModel[] {
-  return input.catalog.map((model) => ({
-    id: model.id,
-    name: model.name,
-    ...tokenBudget(model),
-    // NULL hides the app's effort picker (live-app finding); an empty
-    // JSON array is the honest "no efforts" answer.
-    reasoningEfforts: JSON.stringify(model.reasoning_efforts ?? []),
-  }));
 }
 
 async function probeDetail(): Promise<ProbeDetail> {
@@ -359,6 +338,70 @@ async function probe(): Promise<ProbeResult> {
   // Only a known reason the wired app still cannot work, and only while wired.
   const warning = accessWarning(await copilotAccess(copilotDataDbPath()), "status");
   return { active, model, ...(warning ? { warnings: [warning] } : {}) };
+}
+
+async function ownedPickerInspection(allowedCatalog: readonly Model[], validateMetadata = true) {
+  const recordedId = (await getAddedState<CopilotAppRecord>(COPILOT_APP_ID))?.providerId;
+  if (!isCopilotProviderId(recordedId)) return undefined;
+  const provider = await findAppProvider(recordedId, { strictSchema: true });
+  if (
+    !provider ||
+    provider.name !== COPILOT_APP_PROVIDER_NAME ||
+    !settingsMatchOurs(provider.settings)
+  ) {
+    return undefined;
+  }
+  const rows = await readCopilotAppModels(copilotDataDbPath(), provider.id);
+  return {
+    providerId: provider.id,
+    ...compareCopilotAppModels(rows, allowedCatalog, validateMetadata),
+  };
+}
+
+async function inspectPicker(
+  allowedCatalog: readonly Model[],
+): Promise<{ disallowedModels: string[]; stale: boolean } | undefined> {
+  try {
+    // Report known policy drift even when another column is corrupt; writes
+    // still require every stored value to pass validation.
+    const inspection = await ownedPickerInspection(allowedCatalog, false);
+    if (!inspection) return undefined;
+    const disallowedModels = [
+      ...new Set(inspection.disallowedModels.map(cleanPickerText).filter(Boolean)),
+    ];
+    return { disallowedModels, stale: inspection.stale };
+  } catch {
+    // Unreadable or malformed owned state is unknown, never a safe picker prune.
+    return undefined;
+  }
+}
+
+async function refreshModels(input?: RefreshModelsInput): Promise<string[]> {
+  const catalog = input?.catalog;
+  if (!catalog) return [];
+  try {
+    const inspection = await ownedPickerInspection(catalog);
+    if (!inspection?.stale) return [];
+    // Only a write needs the desktop app to be quit. No bearer material is
+    // replaced here, so unlike off/key rotation this must not VACUUM.
+    await refuseRunningApp({ force: false });
+    await guardSchema(() =>
+      replaceCopilotAppModels(
+        copilotDataDbPath(),
+        inspection.providerId,
+        copilotAppModels(catalog),
+      ),
+    );
+    return [];
+  } catch (error) {
+    const message = cleanPickerText(
+      error instanceof Error ? error.message : String(error ?? "unknown error"),
+    );
+    const hint = error instanceof CliError && error.hint ? cleanPickerText(error.hint) : undefined;
+    return [
+      `Could not refresh the GitHub Copilot app model picker: ${message || "unknown error"}${hint ? ` ${hint}` : ""}`,
+    ];
+  }
 }
 
 async function enable(input: EnableInput): Promise<EnableResult> {
@@ -399,7 +442,7 @@ async function enable(input: EnableInput): Promise<EnableResult> {
       // Replace the whole model set under one transaction; UNIQUE
       // (provider_id, model_id) makes a re-on idempotent.
       `DELETE FROM provider_models WHERE provider_id = ${sqlString(providerId)};`,
-      ...copilotAppModels(input).map((model) => copilotModelInsert(providerId, model)),
+      ...copilotAppModels(input.catalog).map((model) => copilotModelInsert(providerId, model)),
     ];
     // New sessions open on the app's selected model: make it the ai& one,
     // keeping the pick it replaces for off. Re-read on every on, so a pick
@@ -449,13 +492,8 @@ async function enable(input: EnableInput): Promise<EnableResult> {
   };
 }
 
-/**
- * True when a row's settings look like what `on` writes: our settings
- * shape with a routable baseUrl. Used only when no record exists to
- * name the row id — the shape is the last durable proof available.
- */
-function rowShapeMatchesOurs(row: Record<string, string | number | null>): boolean {
-  const settings = parseAppRowSettings(row);
+/** True when settings match what `on` writes: our shape with a routable baseUrl. */
+function settingsMatchOurs(settings: Record<string, unknown>): boolean {
   return (
     settings.authKind === "none" &&
     settings.wireApi === "completions" &&
@@ -464,11 +502,14 @@ function rowShapeMatchesOurs(row: Record<string, string | number | null>): boole
   );
 }
 
+function rowShapeMatchesOurs(row: Record<string, string | number | null>): boolean {
+  return settingsMatchOurs(parseAppRowSettings(row));
+}
+
 /**
- * off removes exactly the row `on` created. The recorded row id is
- * the ownership proof: the `aiand-` prefix is only a
- * naming convention, so a user-made `aiand-` row is never collateral
- * damage.
+ * off removes exactly the row `on` created. The recorded row id is the
+ * ownership proof: the `aiand-` prefix is only a naming convention, so a
+ * user-made `aiand-` row is never collateral damage.
  */
 async function disable(): Promise<DisableResult> {
   const dbPath = copilotDataDbPath();
@@ -480,18 +521,7 @@ async function disable(): Promise<DisableResult> {
     );
     const added = await getAddedState<CopilotAppRecord>(COPILOT_APP_ID);
     const recordedId = added?.providerId;
-    // The `aiand-` prefix is a naming convention, not a proof: a row is
-    // ours only when the record names it, or — with no record (state dir
-    // wiped) — when it is shaped exactly like what `on` writes. A lone
-    // user-made `aiand-` row is therefore never collateral damage, the
-    // same way a foreign block is refused, never overwritten.
-    const ours = prefixRows.filter(
-      (row) =>
-        String(row.id) === recordedId ||
-        (recordedId === undefined &&
-          row.name === COPILOT_APP_PROVIDER_NAME &&
-          rowShapeMatchesOurs(row)),
-    );
+    const ours = prefixRows.filter((row) => rowLooksOurs(row, recordedId));
     // Two unclaimed rows of our exact shape are ambiguous — no record
     // names one, so none is deleted, resolving ambiguity in the user's
     // favour.
@@ -566,6 +596,8 @@ export const copilotAppAdapter: AgentAdapter = {
     return [copilotDataDbPath()];
   },
   probe,
+  inspectPicker,
+  refreshModels,
   bakedBaseUrl: async () => (await probeDetail()).baseUrl,
   enable,
   enableGuard: refuseRunningApp,
