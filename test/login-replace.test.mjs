@@ -762,22 +762,24 @@ describe("login replacing a sign-in (serial)", { concurrency: 1 }, () => {
     };
 
     test("asks with the refresh lock released, and saves on yes", async () => {
-      let lockFreeWhileAsking = false;
+      const lockFreeWhileAsking = [];
       let decisions = 0;
       const saved = await authLogin.replaceAndSave(
         "default",
         incoming(),
         async () => {
           decisions++;
-          if (decisions > 1) return { kind: "save", retired: false };
+          if (decisions > 2) return { kind: "save", retired: false };
           return {
             kind: "ask",
             keep: keep(),
             confirm: async () => {
-              lockFreeWhileAsking = await Promise.race([
-                client.withRefreshLock("default", async () => true),
-                new Promise((resolve) => setTimeout(() => resolve(false), 2000)),
-              ]);
+              lockFreeWhileAsking.push(
+                await Promise.race([
+                  client.withRefreshLock("default", async () => true),
+                  new Promise((resolve) => setTimeout(() => resolve(false), 2000)),
+                ]),
+              );
               return true;
             },
           };
@@ -785,11 +787,11 @@ describe("login replacing a sign-in (serial)", { concurrency: 1 }, () => {
         async () => "saved",
       );
       assert.equal(saved, "saved");
-      assert.equal(decisions, 2);
-      assert.equal(
+      assert.equal(decisions, 3, "another yes revalidates the save decision");
+      assert.deepEqual(
         lockFreeWhileAsking,
-        true,
-        "another process could take the lock during the question",
+        [true, true],
+        "another process could take the lock during each question",
       );
       assert.deepEqual(state.revocations, []);
     });
