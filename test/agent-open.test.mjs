@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -66,6 +66,7 @@ const cli = (args, state, env = {}, cwd) =>
       AIAND_ALLOW_KEY_TO: CLOSED_URL,
       AIAND_BASE_URL: CLOSED_URL,
       AIAND_CAPTURE: state.capture,
+      OPENCODE_CONFIG_CONTENT: undefined,
       PATH: `${binDir}${delimiter}${process.env.PATH}`,
       ...env,
     }),
@@ -1401,7 +1402,20 @@ describe("installIfMissing", () => {
     assert.doesNotMatch(readFileSync(captured, "utf8"), /AIAND_SECRET_STORE_MASTER_KEY/);
   });
 
-  // #37
+  test("npm resolves a relative CA bundle from the original working directory", async () => {
+    const paths = ["./corp.pem"];
+    if (process.platform === "win32") paths.push("\\certs\\corp.pem");
+    for (const path of paths) {
+      const { adapter, agent, dir } = installable();
+      const captured = join(dir, "ca-path");
+      const script = `printf '%s' "$NODE_EXTRA_CA_CERTS" > "${captured}"\ntouch "${agent}"`;
+      await withEnv({ NODE_EXTRA_CA_CERTS: path, AIAND_SYSTEM_CA: "0" }, () =>
+        withNpm(dir, script, () => onTty("", () => installIfMissing(adapter))),
+      );
+      assert.equal(readFileSync(captured, "utf8"), resolve(path));
+    }
+  });
+
   test("npm install runs in a private isolated temp dir with a node_modules boundary and cleans it up", async () => {
     const { adapter, agent, dir } = installable();
     const capturedCwd = join(dir, "npm-cwd");

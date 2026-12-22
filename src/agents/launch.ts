@@ -1,14 +1,14 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { mkdir, rm } from "node:fs/promises";
 import { constants } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { CliError, EXIT } from "../cli/errors.js";
 import { safeLine } from "../cli/output.js";
 import { confirm, isInteractive } from "../cli/prompt.js";
 import { agentPathEnv, childEnv, MASTER_KEY_VAR, scrubAgentEnv } from "../cli/spawn-env.js";
 import { resolveWindowsCommand } from "../cli/win-spawn.js";
 import { makePrivateTempDir, PRIVATE_DIR_MODE } from "../fsutil.js";
-import { withStoreTrust } from "./ca-trust.js";
+import { EXTRA_CA_VAR, withStoreTrust } from "./ca-trust.js";
 import { findOnPath } from "./detect.js";
 import type { AgentAdapter } from "./types.js";
 
@@ -121,6 +121,15 @@ export async function installIfMissing(adapter: AgentAdapter): Promise<void> {
   // Install scripts run third-party code: never hand them the session key,
   // an untrusted repo cwd, $HOME, or a shared world-writable temp dir.
   const env = await withStoreTrust(scrubAgentEnv(process.env));
+  // npm changes directories, but a relative CA file belongs to the caller's cwd.
+  const caKey =
+    process.platform === "win32"
+      ? Object.keys(env).find((key) => key.toUpperCase() === EXTRA_CA_VAR)
+      : EXTRA_CA_VAR;
+  // On Windows even a rooted path like \certs\corp.pem needs the original drive.
+  if (caKey && env[caKey] && (process.platform === "win32" || !isAbsolute(env[caKey]))) {
+    env[caKey] = resolve(env[caKey]);
+  }
   const cwd = await makePrivateTempDir("aiand-npm-install-");
   let npm: { status: number | null; signal: NodeJS.Signals | null } | { error: Error };
   try {
