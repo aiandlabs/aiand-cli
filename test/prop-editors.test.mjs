@@ -6,6 +6,13 @@ import { codexAdapter } from "../dist/agents/codex/adapter.js";
 import { logicalLines, readKeys, splitSections } from "../dist/agents/codex/toml.js";
 import { hermesAdapter } from "../dist/agents/hermes/adapter.js";
 import {
+  readEnvValue,
+  renderHermesEnv,
+  replaceEnvValue,
+  restoreSetAsideEnv,
+  withoutOwnedEnv,
+} from "../dist/agents/hermes/env.js";
+import {
   hasHermesMarker,
   hasProviderAiand,
   INVALID_CONFIG_HINT,
@@ -19,6 +26,7 @@ import {
   setHermesModelProvider,
   stripHermesProvider,
 } from "../dist/agents/hermes/routing.js";
+import { joinYamlLines, splitYamlLines } from "../dist/agents/hermes/yaml.js";
 import { jsoncDelete, jsoncSet, parseJsonc } from "../dist/agents/managed-file.js";
 import { CliError } from "../dist/cli/errors.js";
 import {
@@ -1515,6 +1523,265 @@ test("property: Hermes YAML probes distinguish owned blocks from user lookalikes
           assert.equal(error.hint, INVALID_CONFIG_HINT);
         }
       }
+    },
+  );
+});
+
+const HERMES_DOTENV_KEY = "AIAND_HERMES_API_KEY";
+const HERMES_DOTENV_BASE_URL = "AIAND_HERMES_BASE_URL";
+const HERMES_DOTENV_ASIDE = "# aiand set aside: ";
+
+function hermesDotenvPrefix(random, name) {
+  return (
+    pick(random, ["", " ", "\t"]) +
+    pick(random, ["", "export ", "export\t"]) +
+    name +
+    pick(random, ["", " ", "\t", " \t"]) +
+    "=" +
+    pick(random, ["", " ", "\t"])
+  );
+}
+
+// Each generated assignment records its header prefix, complete raw lines,
+// kind, and independently known value. In particular, continuation decoys
+// never become entries in this reference model.
+function makeHermesDotenvEntry(random, { name, kind, form, tag, decoys = [] }) {
+  const prefix = hermesDotenvPrefix(random, name);
+  let lines;
+  let value;
+  switch (form) {
+    case "bare":
+      lines = [`${prefix}plain-${tag}`];
+      value = `plain-${tag}`;
+      break;
+    case "single":
+      lines = [`${prefix}'single ${tag}'`];
+      value = `single ${tag}`;
+      break;
+    case "double":
+      lines = [`${prefix}"double ${tag}"`];
+      value = `double ${tag}`;
+      break;
+    default: {
+      const quote = form === "multi-single" ? "'" : '"';
+      const body = decoys.length > 0 ? decoys : [`INNER_${tag}=continuation`];
+      lines = [`${prefix}${quote}before ${tag}`, ...body, `after ${tag}${quote}`];
+      value = [`before ${tag}`, ...body.map((line) => line.trim()), `after ${tag}`].join("\n");
+      break;
+    }
+  }
+  return { name, kind, prefix, lines, value };
+}
+
+function makeHermesDotenvCase(random, iteration, { roundTrip = false } = {}) {
+  const eol = (iteration + integer(random, 2)) % 2 === 0 ? "\n" : "\r\n";
+  const trailingNewline = (iteration + integer(random, 2)) % 2 === 0;
+  const tag = `case-${iteration}`;
+  const entries = [];
+  const trivia = (line) => entries.push({ kind: "trivia", lines: [line] });
+  const assignment = (options) => makeHermesDotenvEntry(random, { tag, ...options });
+  const forms = ["bare", "single", "double", "multi-single", "multi-double"];
+
+  trivia(`# independent dotenv case ${iteration}`);
+  trivia("");
+  entries.push(
+    assignment({
+      name: "KEEP_MULTI",
+      kind: "unrelated",
+      form: iteration % 2 === 0 ? "multi-double" : "multi-single",
+      decoys: [
+        `${HERMES_DOTENV_KEY}=decoy-${iteration}`,
+        `export ANTHROPIC_TOKEN = decoy-${iteration}`,
+      ],
+    }),
+  );
+  trivia("# a real assignment decoy ended with its quoted entry");
+
+  const targetPrimary = assignment({
+    name: HERMES_DOTENV_KEY,
+    kind: "owned",
+    form: forms[iteration % forms.length],
+  });
+  const targetDuplicate = assignment({
+    name: HERMES_DOTENV_KEY,
+    kind: "owned",
+    form: forms[(iteration + 2) % forms.length],
+  });
+  const ownedBase = assignment({
+    name: HERMES_DOTENV_BASE_URL,
+    kind: "owned",
+    form: forms[(iteration + 1) % forms.length],
+  });
+  const shadowed = [
+    assignment({
+      name: "ANTHROPIC_API_KEY",
+      kind: "shadowed",
+      form: iteration % 3 === 0 ? "multi-double" : "single",
+      decoys: [`${HERMES_DOTENV_BASE_URL}=shadow-body-${iteration}`],
+    }),
+    assignment({
+      name: "ANTHROPIC_BASE_URL",
+      kind: "shadowed",
+      form: "double",
+    }),
+    assignment({
+      name: "ANTHROPIC_TOKEN",
+      kind: "shadowed",
+      form: iteration % 4 === 0 ? "multi-single" : "bare",
+      decoys: ["ANTHROPIC_API_KEY=shadow-body"],
+    }),
+  ];
+  const unrelated = [
+    assignment({
+      name: `UNRELATED_${iteration}`,
+      kind: "unrelated",
+      form: forms[(iteration + 3) % forms.length],
+    }),
+    assignment({ name: "UNCHANGED", kind: "unrelated", form: "double" }),
+  ];
+  // The round-trip model has no top-level aiand-owned entries. Their names
+  // occur only as continuation data inside KEEP_MULTI's quoted value.
+  const owned = roundTrip ? [] : [targetPrimary, targetDuplicate, ownedBase];
+  entries.push(...shuffled(random, [...owned, ...shadowed, ...unrelated]));
+  trivia("");
+  trivia(`# trailing comment ${iteration}`);
+  const live = assignment({ name: "LIVE_AFTER", kind: "unrelated", form: "bare" });
+  entries.push(live);
+
+  const routing = {
+    apiKey: `sk-property-on-${iteration}`,
+    baseUrl: `${CLOSED_URL}/property/${iteration}/v1`,
+  };
+  return {
+    entries,
+    eol,
+    trailingNewline,
+    text: `${entries.flatMap((entry) => entry.lines).join(eol)}${trailingNewline ? eol : ""}`,
+    targetValue: entries.find((entry) => entry.name === HERMES_DOTENV_KEY)?.value,
+    liveValue: live.value,
+    replacement: `sk-replacement-$&-${iteration}`,
+    routing,
+  };
+}
+
+function referenceHermesDotenvReplacement(generated, name, value) {
+  const lines = generated.entries.flatMap((entry) =>
+    entry.name === name ? [`${entry.prefix}${JSON.stringify(value)}`] : entry.lines,
+  );
+  return `${lines.join(generated.eol)}${generated.trailingNewline ? generated.eol : ""}`;
+}
+
+function referenceHermesDotenvRouting(generated, setAside) {
+  const droppedUserLines = [];
+  const kept = [];
+  for (const entry of generated.entries) {
+    if (entry.kind === "owned") continue;
+    if (entry.kind === "shadowed") {
+      droppedUserLines.push(entry.lines[0]);
+      if (setAside === "comment") {
+        kept.push(...entry.lines.map((line) => HERMES_DOTENV_ASIDE + line));
+      }
+    } else {
+      kept.push(...entry.lines);
+    }
+  }
+  const keptText = kept.length === 0 ? "" : `${kept.join(generated.eol)}${generated.eol}`;
+  return {
+    droppedUserLines,
+    kept,
+    text:
+      `${keptText}${HERMES_DOTENV_KEY}=${JSON.stringify(generated.routing.apiKey)}${generated.eol}` +
+      `${HERMES_DOTENV_BASE_URL}=${JSON.stringify(generated.routing.baseUrl)}${generated.eol}`,
+  };
+}
+
+test("property: Hermes .env reads and replacements stay inside real entries", async () => {
+  await forAll(
+    (random, iteration) => makeHermesDotenvCase(random, iteration),
+    (generated) => {
+      assert.equal(readEnvValue(generated.text, HERMES_DOTENV_KEY), generated.targetValue);
+      assert.equal(readEnvValue(generated.text, "LIVE_AFTER"), generated.liveValue);
+
+      const replaced = replaceEnvValue(generated.text, HERMES_DOTENV_KEY, generated.replacement);
+      assert.equal(
+        replaced,
+        referenceHermesDotenvReplacement(generated, HERMES_DOTENV_KEY, generated.replacement),
+        "a replacement changed bytes outside a real matching entry",
+      );
+      assert.equal(readEnvValue(replaced, HERMES_DOTENV_KEY), generated.replacement);
+      assert.equal(replaceEnvValue(generated.text, "NOT_PRESENT", "unused"), generated.text);
+    },
+  );
+});
+
+test("property: Hermes .env routing removes only owned and shadowed entries", async () => {
+  await forAll(
+    (random, iteration) => makeHermesDotenvCase(random, iteration),
+    (generated) => {
+      const originalLines = generated.entries.flatMap((entry) => entry.lines);
+      assert.deepEqual(
+        withoutOwnedEnv(originalLines),
+        generated.entries.flatMap((entry) => (entry.kind === "owned" ? [] : entry.lines)),
+        "off removed a non-owned entry or a continuation lookalike",
+      );
+
+      for (const setAside of ["comment", "drop"]) {
+        const expected = referenceHermesDotenvRouting(generated, setAside);
+        const rendered = renderHermesEnv(generated.text, generated.routing, { setAside });
+        assert.equal(rendered.text, expected.text, `${setAside} changed unrelated dotenv bytes`);
+        assert.deepEqual(rendered.droppedUserLines, expected.droppedUserLines);
+        assert.equal(readEnvValue(rendered.text, HERMES_DOTENV_KEY), generated.routing.apiKey);
+
+        const onLines = splitYamlLines(rendered.text).lines;
+        assert.deepEqual(
+          withoutOwnedEnv(onLines),
+          expected.kept,
+          `${setAside}: owned removal consumed more than complete owned entries`,
+        );
+        if (setAside === "comment") {
+          assert.deepEqual(
+            restoreSetAsideEnv(expected.kept),
+            generated.entries.flatMap((entry) => (entry.kind === "owned" ? [] : entry.lines)),
+            "restore did not exactly reverse comment mode's prefixes",
+          );
+        }
+      }
+    },
+  );
+});
+
+test("property: Hermes .env on/off restores random valid user bytes", async () => {
+  await forAll(
+    (random, iteration) => makeHermesDotenvCase(random, iteration, { roundTrip: true }),
+    (generated) => {
+      assert.equal(
+        generated.entries.some((entry) => entry.kind === "owned"),
+        false,
+      );
+      assert.equal(
+        generated.entries
+          .flatMap((entry) => entry.lines)
+          .some((line) => line.startsWith(HERMES_DOTENV_ASIDE)),
+        false,
+      );
+
+      const routed = renderHermesEnv(generated.text, generated.routing, { setAside: "comment" });
+      const onLines = splitYamlLines(routed.text);
+      const restoredLines = restoreSetAsideEnv(withoutOwnedEnv(onLines.lines));
+      const restored = joinYamlLines(
+        restoredLines,
+        onLines.trailingNewline && restoredLines.length > 0,
+        onLines.eol,
+      );
+      // The sole accepted normalisation for a non-empty input without a final
+      // line ending is adding one final ending in the file's own EOL style.
+      // Every other byte — comments, quoting, continuations, order, and
+      // CRLF/LF style — remains significant.
+      const expected =
+        generated.text !== "" && !generated.trailingNewline
+          ? `${generated.text}${generated.eol}`
+          : generated.text;
+      assert.equal(restored, expected, "Hermes dotenv on/off changed user bytes");
     },
   );
 });

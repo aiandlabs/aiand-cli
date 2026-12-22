@@ -168,17 +168,13 @@ export function readEnvValue(text: string, name: string): string | undefined {
     `^[ \\t]*(?:export[ \\t]+)?${name}[ \\t]*=[ \\t]*(.*?)[ \\t]*$`,
   );
   const { lines } = splitYamlLines(text);
-  const at = lines.findIndex((line) => pattern.test(line));
-  if (at === -1) return undefined;
-  // A quoted value that never closes on its own line continues onto the
-  // next lines: reading only the header would truncate the user's value.
-  const collected: string[] = [lines[at]!];
-  let open = quoteOpenedBy(lines[at]!);
-  for (let i = at + 1; open !== null && i < lines.length; i++) {
-    collected.push(lines[i]!);
-    open = scanQuoted(lines[i]!, open);
-  }
-  const raw = collected
+  // Match complete entries, not raw lines: an assignment-looking continuation
+  // inside another quoted value is data, never a variable header of its own.
+  const entry = envEntries(lines, (line) => pattern.test(line)).find(
+    (candidate) => candidate.matched,
+  );
+  if (entry === undefined) return undefined;
+  const raw = entry.lines
     .map((line, i) => (i === 0 ? (pattern.exec(line)![1] ?? "") : line.trim()))
     .join("\n");
   const value = unquoteYaml(raw.trim());
@@ -189,26 +185,13 @@ export function readEnvValue(text: string, name: string): string | undefined {
 export function replaceEnvValue(text: string, name: string, value: string): string {
   const pattern = envValuePattern(name);
   const { lines, trailingNewline, eol } = splitYamlLines(text);
-  const out: string[] = [];
-  let idx = 0;
-  while (idx < lines.length) {
-    const line = lines[idx]!;
-    if (!pattern.test(line)) {
-      out.push(line);
-      idx += 1;
-      continue;
-    }
+  const out = envEntries(lines, (line) => pattern.test(line)).flatMap((entry) => {
+    if (!entry.matched) return entry.lines;
+    const header = entry.lines[0]!;
     // A replacer function, not a `$1...` template: a key carrying `$&` must
-    // land literally, not as the matched line spliced back into itself.
-    out.push(line.replace(pattern, (_match, prefix) => `${prefix}${JSON.stringify(value)}`));
-    idx += 1;
-    // The whole multi-line quoted value goes: leaving its continuation lines
-    // behind would strand them as a new (invalid) entry.
-    let open = quoteOpenedBy(line);
-    while (idx < lines.length && open !== null) {
-      open = scanQuoted(lines[idx]!, open);
-      idx += 1;
-    }
-  }
+    // land literally, not as the matched line spliced back into itself. The
+    // matched entry's continuation lines are replaced with their header too.
+    return [header.replace(pattern, (_match, prefix) => `${prefix}${JSON.stringify(value)}`)];
+  });
   return joinYamlLines(out, trailingNewline, eol);
 }
