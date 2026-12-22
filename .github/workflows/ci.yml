@@ -92,6 +92,48 @@ jobs:
       - run: node scripts/sbx-test.mjs --smoke dist/index.js
       - run: npm run check:dist
       - run: npm run check:public
+  # each pinned agent runs a long offline session through aiand against the
+  # mock gateway, which reports a growing input size each turn, on a model
+  # whose catalog entry publishes a 160K effective_context_window, and must
+  # compact before it. Claude Code's version is
+  # in claude-contract.yml, Hermes's in hermes-nightly.yml. No key: every
+  # install runs with --ignore-scripts or is a digest-checked binary.
+  long-session-agents:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22.23.4
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - run: npm install -g --ignore-scripts @earendil-works/pi-coding-agent@0.87.1 @github/copilot@1.0.89 jouzu@0.2.5
+      # Codex and OpenCode ship their binaries in platform packages, which an
+      # --ignore-scripts install still fetches; only OpenCode's postinstall
+      # link is skipped, so its platform binary is called directly.
+      - run: npm install --ignore-scripts --prefix "$RUNNER_TEMP/agents" @openai/codex@0.165.0 opencode-ai@1.18.32
+      - run: |
+          mkdir -p "$RUNNER_TEMP/omp"
+          curl -fsSLo "$RUNNER_TEMP/omp/omp" https://github.com/can1357/oh-my-pi/releases/download/v18.4.4/omp-linux-x64
+          echo "24c830fceb0bd6884bf5bf2c7a2b7407bc23fafe655e924c695ef9be308e46f3  $RUNNER_TEMP/omp/omp" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/omp/omp"
+      - name: Long sessions compact before the effective context
+        run: |
+          set -euo pipefail
+          CODEX_LONG_SESSION_BIN="$RUNNER_TEMP/agents/node_modules/.bin/codex" \
+          OPENCODE_LONG_SESSION_BIN="$RUNNER_TEMP/agents/node_modules/opencode-linux-x64/bin/opencode" \
+          OMP_LONG_SESSION_BIN="$RUNNER_TEMP/omp/omp" \
+            node scripts/long-session-agents.mjs --require --out "$RUNNER_TEMP/long-session" \
+              --agent opencode --agent codex --agent pi --agent omp --agent copilot --agent jouzu
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: long-session-agents
+          path: ${{ runner.temp }}/long-session/
   # The live jobs need the AIAND_API_KEY secret, which lives in the `live`
   # environment, and only `main` may deploy to it. PRs and pushes to a
   # release/<major>.x branch never reach these jobs, so code nobody has merged

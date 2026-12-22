@@ -4,6 +4,7 @@
     "test/**/*.mjs",
     "scripts/*.mjs",
     "scripts/claude-contract/run.mjs",
+    "scripts/claude-contract/long-session.mjs",
     "scripts/policy-metaharness/run.mjs",
     "scripts/demo/{run,render,tapes,preload,agent-stub,secret-tool-stub}.mjs"
   ],
