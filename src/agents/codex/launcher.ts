@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, realpathSync, type Stats, statSync } from "node:fs";
+import { lstatSync, realpathSync, type Stats, statSync } from "node:fs";
 import { userInfo } from "node:os";
 import { dirname, isAbsolute, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -31,9 +31,14 @@ function defaultAiandEntry(): string {
 }
 
 const WINDOWS_ABS_PATH = /^[a-z]:[\\/]/i;
+const CONTROL_CHARS = /[\0-\x1f\x7f]/;
 const WINDOWS_INVALID_PATH_CHARS = /[\0-\x1f\x7f"<>|?*]/;
 const WINDOWS_APPS_PACKAGE_EXE =
   /^[a-z]:\/program files(?: \(x86\))?\/windowsapps\/aiand\.cli_[^/]+\/aiand\.exe$/i;
+const DISALLOWED_RECORDED_EXT =
+  /\.(?:cmd|bat|com|ps1|vbs|vbe|js|jse|mjs|cjs|wsf|wsh|msc|lnk|scr|pif|sh|bash|zsh|py|pl|rb)$/i;
+const STANDALONE_AIAND_TOKEN = /(?:^|[-_.])aiand(?:$|[-_.])/;
+const NODE_PROGRAM_PREFIX = /^node(?:$|[-_.]|\d|js)/;
 
 function hasUnsafeWindowsSegments(value: string): boolean {
   // Colons are only valid as the drive separator at index 1 (reject NTFS ADS).
@@ -48,6 +53,21 @@ function hasUnsafeWindowsSegments(value: string): boolean {
   return false;
 }
 
+function isSafeWindowsFilePath(value: string): boolean {
+  if (!WINDOWS_ABS_PATH.test(value) || WINDOWS_INVALID_PATH_CHARS.test(value)) return false;
+  if (/[\\/]$/.test(value)) return false;
+  return !hasUnsafeWindowsSegments(value);
+}
+
+function isSafePosixFilePath(value: string): boolean {
+  if (!value.startsWith("/") || value.startsWith("//") || value.endsWith("/")) return false;
+  if (CONTROL_CHARS.test(value)) return false;
+  for (const segment of value.slice(1).split("/")) {
+    if (segment === "" || segment === "." || segment === "..") return false;
+  }
+  return true;
+}
+
 function isSafeWindowsRoot(value: string): string | null {
   const trimmed = value.trim();
   if (!WINDOWS_ABS_PATH.test(trimmed) || WINDOWS_INVALID_PATH_CHARS.test(trimmed)) return null;
@@ -60,8 +80,7 @@ function isSafeWindowsRoot(value: string): string | null {
 
 /** True when `execPath` sits inside our versioned MSIX WindowsApps package directory. */
 function isWindowsAppsPackagePath(execPath: string): boolean {
-  if (!WINDOWS_ABS_PATH.test(execPath) || WINDOWS_INVALID_PATH_CHARS.test(execPath)) return false;
-  if (hasUnsafeWindowsSegments(execPath)) return false;
+  if (!isSafeWindowsFilePath(execPath)) return false;
   const resolved = win32.resolve(execPath).replaceAll("\\", "/");
   return WINDOWS_APPS_PACKAGE_EXE.test(resolved);
 }
@@ -78,8 +97,9 @@ function osWindowsLocalAppData(knownLocalAppData?: string): string | null {
   if (process.platform !== "win32") return null;
   try {
     const home = userInfo().homedir;
-    if (home && WINDOWS_ABS_PATH.test(home)) {
-      return isSafeWindowsRoot(win32.join(home, "AppData", "Local"));
+    const safeHome = home ? isSafeWindowsRoot(home) : null;
+    if (safeHome) {
+      return isSafeWindowsRoot(win32.join(safeHome, "AppData", "Local"));
     }
   } catch {}
   return null;
@@ -121,18 +141,28 @@ function underSharedTemp(path: string, roots: readonly string[]): boolean {
  * except a sticky directory that only root owns (where others cannot rename
  * what is not theirs).
  */
+function pathExistsNoFollow(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function isSafePosixPath(normalized: string, sharedTempRoots: readonly string[]): boolean {
   if (underSharedTemp(normalized, sharedTempRoots)) return false;
   if (dotfilesRepoForSync(normalized) !== null) return false;
   try {
-    if ((statSync(normalized).mode & 0o022) !== 0) return false;
+    const target = statSync(normalized);
+    if (!target.isFile() || (target.mode & 0o022) !== 0) return false;
   } catch {
     return false;
   }
   let current = dirname(normalized);
   let isDirectParent = true;
   for (;;) {
-    if (existsSync(`${current}/.git`)) return false;
+    if (pathExistsNoFollow(`${current}/.git`)) return false;
     let info: Stats;
     try {
       info = statSync(current);
@@ -140,9 +170,8 @@ function isSafePosixPath(normalized: string, sharedTempRoots: readonly string[])
       return false;
     }
     const writable = (info.mode & 0o022) !== 0;
-    if (writable) {
-      if (isDirectParent || (info.mode & STICKY) === 0) return false;
-      if ((info.mode & 0o002) !== 0 && info.uid !== 0) return false;
+    if (writable && (isDirectParent || (info.mode & STICKY) === 0 || info.uid !== 0)) {
+      return false;
     }
     const up = dirname(current);
     if (up === current) return true;
@@ -251,8 +280,12 @@ export function resolveSessionAuthLauncher(
 export const spawnableByCodex = (command: unknown): boolean =>
   process.platform !== "win32" || (typeof command === "string" && /[\\/]/.test(command));
 
-const isAbsoluteCommand = (command: unknown): boolean =>
-  typeof command === "string" && (WINDOWS_ABS_PATH.test(command) || isAbsolute(command));
+const isAbsoluteCommand = (command: unknown): command is string => {
+  if (typeof command !== "string" || command === "" || CONTROL_CHARS.test(command)) return false;
+  if (WINDOWS_ABS_PATH.test(command)) return isSafeWindowsFilePath(command);
+  if (process.platform === "win32") return false;
+  return isSafePosixFilePath(command);
+};
 
 const programName = (command: unknown): string | null =>
   typeof command === "string"
@@ -263,25 +296,151 @@ const programName = (command: unknown): string | null =>
         .replace(/\.(?:cmd|exe|bat)$/, "")
     : null;
 
-function canonicalPath(value: string): string {
-  try {
-    return realpathSync(value);
-  } catch {
-    return resolve(value);
+/**
+ * True when `command` has the shape of a standalone prebuilt `aiand` binary
+ * (never `node`, a shell/script wrapper, or an unrelated executable).
+ */
+export function isRecordableStandaloneCommand(command: unknown): command is string {
+  if (!isAbsoluteCommand(command)) return false;
+  const base = command.split(/[\\/]/).at(-1)!.toLowerCase();
+  if (base === "" || DISALLOWED_RECORDED_EXT.test(base)) return false;
+  const stem = base.replace(/\.exe$/, "");
+  if (stem === "" || stem === AUTH_COMMAND) return false;
+  if (NODE_PROGRAM_PREFIX.test(stem)) return false;
+  return STANDALONE_AIAND_TOKEN.test(stem);
+}
+
+function isSafePosixAncestors(
+  startDir: string,
+  startIsDirectParent: boolean,
+  sharedTempRoots: readonly string[],
+): boolean {
+  let current = startDir;
+  let isDirectParent = startIsDirectParent;
+  for (;;) {
+    if (underSharedTemp(current, sharedTempRoots)) return false;
+    let linkInfo: Stats;
+    try {
+      linkInfo = lstatSync(current);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        const up = dirname(current);
+        if (up === current) return false;
+        current = up;
+        isDirectParent = false;
+        continue;
+      }
+      return false;
+    }
+    if (linkInfo.isSymbolicLink() && linkInfo.uid !== 0) return false;
+    if (pathExistsNoFollow(`${current}/.git`)) return false;
+    let info: Stats;
+    try {
+      info = statSync(current);
+    } catch {
+      return false;
+    }
+    if (!info.isDirectory()) return false;
+    const writable = (info.mode & 0o022) !== 0;
+    if (writable && (isDirectParent || (info.mode & STICKY) === 0 || info.uid !== 0)) {
+      return false;
+    }
+    const up = dirname(current);
+    if (up === current) return true;
+    current = up;
+    isDirectParent = false;
   }
 }
 
-function matchesRunningSeaExecutable(command: unknown): boolean {
-  if (!isSeaRuntime() || typeof command !== "string" || !isAbsoluteCommand(command)) return false;
+function isSafePosixRecordedCommand(
+  command: string,
+  sharedTempRoots: readonly string[] = SHARED_TEMP_DIRS,
+): boolean {
+  const normalized = resolve(command);
+  if (underSharedTemp(normalized, sharedTempRoots)) return false;
+  if (dotfilesRepoForSync(normalized) !== null) return false;
   try {
-    if (lstatSync(command).isSymbolicLink()) return false;
+    const info = lstatSync(normalized);
+    if (info.isSymbolicLink() || !info.isFile()) return false;
+    return isSafePosixSeaExecutable(normalized, sharedTempRoots);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return false;
+  }
+  if (!isSafePosixAncestors(dirname(normalized), true, sharedTempRoots)) return false;
+  let existing = dirname(normalized);
+  for (;;) {
+    try {
+      const real = realpathSync(existing);
+      if (real !== existing) {
+        const suffix = normalized.slice(existing === "/" ? 1 : existing.length);
+        const resolvedFull = real === "/" ? `/${suffix}` : `${real}${suffix}`;
+        if (
+          underSharedTemp(real, sharedTempRoots) ||
+          underSharedTemp(resolvedFull, sharedTempRoots)
+        ) {
+          return false;
+        }
+        if (dotfilesRepoForSync(resolvedFull) !== null) return false;
+        if (!isSafePosixAncestors(real, existing === dirname(normalized), sharedTempRoots)) {
+          return false;
+        }
+      }
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return false;
+      const up = dirname(existing);
+      if (up === existing) return false;
+      existing = up;
+    }
+  }
+}
+
+function isSafeWindowsRecordedCommand(command: string): boolean {
+  try {
+    const info = lstatSync(command);
+    if (info.isSymbolicLink() || !info.isFile()) return false;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return false;
+  }
+  let current = win32.dirname(command);
+  for (;;) {
+    try {
+      const info = lstatSync(current);
+      if (info.isSymbolicLink() || !info.isDirectory()) return false;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return false;
+    }
+    const up = win32.dirname(current);
+    if (up === current) return true;
+    current = up;
+  }
+}
+
+function isSafeRecordedCommand(command: unknown): command is string {
+  if (!isRecordableStandaloneCommand(command)) return false;
+  if (WINDOWS_ABS_PATH.test(command)) {
+    return process.platform === "win32" ? isSafeWindowsRecordedCommand(command) : true;
+  }
+  return isSafePosixRecordedCommand(command);
+}
+
+function matchesRunningSeaExecutable(command: unknown): boolean {
+  if (!isSeaRuntime() || !isAbsoluteCommand(command)) return false;
+  try {
+    const info = lstatSync(command);
+    if (info.isSymbolicLink() || !info.isFile()) return false;
   } catch {
     return false;
   }
+  if (process.platform !== "win32" && hasForeignSymlink(resolve(command))) return false;
   if (programName(process.execPath) !== programName(command)) return false;
-  const a = canonicalPath(command);
-  const b = canonicalPath(process.execPath);
-  return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+  try {
+    const a = realpathSync(command);
+    const b = realpathSync(process.execPath);
+    return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+  } catch {
+    return false;
+  }
 }
 
 // `node <install>/dist/index.js`: how Windows Node installs reach this aiand with no shim.
@@ -301,13 +460,12 @@ export function authArguments(
   if (name === AUTH_COMMAND) return args;
   if (isNodeEntryLaunch(auth?.command, args)) return args.slice(1);
   // A renamed standalone prebuilt is ours when it is this very SEA binary or
-  // matches the exact absolute auth command `on` recorded in CodexRecord.
+  // matches a safe standalone auth command `on` recorded in CodexRecord.
   if (name !== null && matchesRunningSeaExecutable(auth?.command)) return args;
   if (
     recordedCommand !== undefined &&
-    name !== "node" &&
-    isAbsoluteCommand(recordedCommand) &&
-    auth?.command === recordedCommand
+    auth?.command === recordedCommand &&
+    isSafeRecordedCommand(recordedCommand)
   ) {
     return args;
   }

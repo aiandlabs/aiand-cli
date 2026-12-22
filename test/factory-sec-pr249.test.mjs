@@ -17,6 +17,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { resolveAuthLauncher } from "../dist/agents/codex/adapter.js";
+import { authArguments } from "../dist/agents/codex/launcher.js";
 import { dotfilesRepoFor, dotfilesRepoForSync } from "../dist/agents/git-tree.js";
 import { PI_KEY_EXPORT_GUARD_PATH } from "../dist/agents/pi/guard.js";
 import { ensurePiKeyExportGuardPath, PI_GUARD_CONFIG_FILE } from "../dist/agents/pi/guard-path.js";
@@ -679,4 +680,113 @@ test("SEA update hint rejects symlinked dirs, writable dirs, and forged empty ma
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+// #249: recordedCommand in authArguments must refuse symlinks, writable files/dirs,
+// git trees, bare dotfiles repos, directories, and shared temp paths on POSIX.
+test("codex authArguments rejects unsafe POSIX filesystem targets even when recorded", {
+  skip: !POSIX,
+}, () => {
+  const ARGS = ["key", "export", "--for", "https://api.aiand.com"];
+  withHome("recorded-sec-", (home) => {
+    chmodSync(home, 0o700);
+    const safeDir = join(home, "bin");
+    mkdirSync(safeDir, { mode: 0o700 });
+    const realBin = join(safeDir, "aiand-darwin-arm64");
+    writeFileSync(realBin, "");
+    chmodSync(realBin, 0o755);
+    const inSharedTemp = ["/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp", "/dev/shm"].some(
+      (r) => home === r || home.startsWith(`${r}/`),
+    );
+    if (!inSharedTemp) {
+      assert.deepEqual(authArguments({ command: realBin, args: ARGS }, realBin), ARGS);
+    }
+
+    // 1. Symlink at recordedCommand
+    const symBin = join(safeDir, "my-aiand");
+    symlinkSync(realBin, symBin);
+    assert.equal(authArguments({ command: symBin, args: ARGS }, symBin), undefined);
+
+    // 2. Non-root symlink ancestor
+    const symDir = join(home, "link-bin");
+    symlinkSync(safeDir, symDir);
+    const viaSymDir = join(symDir, "aiand-darwin-arm64");
+    assert.equal(authArguments({ command: viaSymDir, args: ARGS }, viaSymDir), undefined);
+    const missingViaSymDir = join(symDir, "aiand-v2");
+    assert.equal(
+      authArguments({ command: missingViaSymDir, args: ARGS }, missingViaSymDir),
+      undefined,
+    );
+
+    // 3. Group-writable binary
+    const groupWritableBin = join(safeDir, "aiand-writable");
+    writeFileSync(groupWritableBin, "");
+    chmodSync(groupWritableBin, 0o775);
+    assert.equal(
+      authArguments({ command: groupWritableBin, args: ARGS }, groupWritableBin),
+      undefined,
+    );
+
+    // 4. Directory at recordedCommand
+    const dirBin = join(safeDir, "aiand-dir");
+    mkdirSync(dirBin, { mode: 0o700 });
+    assert.equal(authArguments({ command: dirBin, args: ARGS }, dirBin), undefined);
+
+    // 5. Group-writable parent directory
+    const writableDir = join(home, "writable-dir");
+    mkdirSync(writableDir, { mode: 0o775 });
+    chmodSync(writableDir, 0o775);
+    const inWritable = join(writableDir, "aiand-darwin-arm64");
+    writeFileSync(inWritable, "");
+    chmodSync(inWritable, 0o755);
+    assert.equal(authArguments({ command: inWritable, args: ARGS }, inWritable), undefined);
+
+    // 6. Git work tree (including broken .git symlink)
+    const gitDir = join(home, "repo");
+    mkdirSync(gitDir, { mode: 0o700 });
+    symlinkSync(join(home, "nonexistent-git"), join(gitDir, ".git"));
+    const inGit = join(gitDir, "aiand-darwin-arm64");
+    writeFileSync(inGit, "");
+    chmodSync(inGit, 0o755);
+    assert.equal(authArguments({ command: inGit, args: ARGS }, inGit), undefined);
+    assert.equal(
+      resolveAuthLauncher("linux", () => null, {
+        execPath: inGit,
+        entry: "",
+        sea: true,
+        sharedTempRoots: [],
+      }),
+      null,
+    );
+
+    // 7. Non-root sticky group-writable ancestor must also be rejected
+    const stickyGroup = join(home, "sticky-group");
+    mkdirSync(stickyGroup);
+    chmodSync(stickyGroup, 0o1775);
+    const stickySub = join(stickyGroup, "sub");
+    mkdirSync(stickySub, { mode: 0o755 });
+    const inStickyGroup = join(stickySub, "aiand-darwin-arm64");
+    writeFileSync(inStickyGroup, "");
+    chmodSync(inStickyGroup, 0o755);
+    if ((statSync(stickyGroup).mode & 0o1000) !== 0 && statSync(stickyGroup).uid !== 0) {
+      assert.equal(
+        resolveAuthLauncher("linux", () => null, {
+          execPath: inStickyGroup,
+          entry: "",
+          sea: true,
+          sharedTempRoots: [],
+        }),
+        null,
+      );
+      assert.equal(authArguments({ command: inStickyGroup, args: ARGS }, inStickyGroup), undefined);
+    }
+
+    // 8. Bare dotfiles repository covering recordedCommand
+    const bareRepo = join(home, ".dotfiles");
+    mkdirSync(join(bareRepo, "objects"), { recursive: true });
+    mkdirSync(join(bareRepo, "refs"), { recursive: true });
+    writeFileSync(join(bareRepo, "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(join(bareRepo, "config"), `[core]\n\tworktree = ${home}\n`);
+    assert.equal(authArguments({ command: realBin, args: ARGS }, realBin), undefined);
+  });
 });

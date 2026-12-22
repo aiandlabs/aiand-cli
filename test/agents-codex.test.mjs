@@ -48,7 +48,9 @@ const { codexAdapter, resolveAuthLauncher, resolveSessionAuthLauncher } = await 
 );
 const { splitSections } = await import("../dist/agents/codex/toml.js");
 const { CliError } = await import("../dist/cli/errors.js");
-const { hasSnapshot, recordAddedState, snapshotFiles } = await import("../dist/agents/snapshot.js");
+const { getAddedState, hasSnapshot, recordAddedState, snapshotFiles } = await import(
+  "../dist/agents/snapshot.js"
+);
 
 // The auth table as this platform bakes it: bare `aiand` on POSIX, node plus
 // this install's entry script on Windows (no shim, no PATH walk).
@@ -1183,5 +1185,52 @@ args = ["key", "export", "--for", "https://api.aiand.com"]
     const result = await codexAdapter.disable();
     assert.equal(result.stripped, true);
     assert.equal(existsSync(profilePath()), false);
+  });
+
+  // #249: recorded authCommand must be scoped to its recorded profile path,
+  // never trust arbitrary/unsafe commands, and not be written for non-standalone launches.
+  test("recorded authCommand rejects arbitrary or cross-path commands and is omitted for standard launches", async () => {
+    await codexAdapter.enable(enableInput());
+    const added = await getAddedState("codex");
+    assert.equal(added?.authCommand, undefined);
+
+    const foreign = WIN ? "C:\\Windows\\System32\\cmd.exe" : "/bin/sh";
+    seed(`model = "${GLM}"
+model_provider = "aiand"
+
+[model_providers.aiand]
+name = "ai&"
+base_url = "https://api.aiand.com/v1"
+wire_api = "responses"
+
+[model_providers.aiand.auth]
+command = ${JSON.stringify(foreign)}
+args = ["key", "export", "--for", "https://api.aiand.com"]
+`);
+    await recordAddedState("codex", { path: profilePath(), authCommand: foreign });
+    assert.equal((await codexAdapter.probe()).active, false);
+    await assert.rejects(codexAdapter.enableGuard({ force: false }), /does not manage/);
+    assert.equal((await codexAdapter.disable()).stripped, false);
+
+    const olderBin = WIN
+      ? "C:\\Users\\me\\Downloads\\aiand-win32-x64.exe"
+      : "/opt/downloads/aiand-darwin-arm64";
+    seed(`model = "${GLM}"
+model_provider = "aiand"
+
+[model_providers.aiand]
+name = "ai&"
+base_url = "https://api.aiand.com/v1"
+wire_api = "responses"
+
+[model_providers.aiand.auth]
+command = ${JSON.stringify(olderBin)}
+args = ["key", "export", "--for", "https://api.aiand.com"]
+`);
+    await recordAddedState("codex", {
+      path: WIN ? "C:\\other\\aiand.config.toml" : "/opt/other/aiand.config.toml",
+      authCommand: olderBin,
+    });
+    assert.equal((await codexAdapter.probe()).active, false);
   });
 });

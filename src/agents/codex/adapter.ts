@@ -1,5 +1,5 @@
 import { unlink } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { Model } from "../../api/models.js";
 import { CliError } from "../../cli/errors.js";
 import {
@@ -40,6 +40,7 @@ import { CODEX_ALL_FEATURE_KEYS, codexFeatures } from "./features.js";
 import {
   AUTH_COMMAND,
   authArguments,
+  isRecordableStandaloneCommand,
   resolveAuthLauncher,
   resolveSessionAuthLauncher,
   spawnableByCodex,
@@ -311,11 +312,18 @@ async function readProfile(
   return { raw, sections: foldDottedKeys(splitSections(raw)) };
 }
 
+const recordedCommandFor = (record: CodexRecord | null, profilePath: string): string | undefined =>
+  record?.authCommand !== undefined &&
+  (record.path === undefined || resolve(record.path) === resolve(profilePath))
+    ? record.authCommand
+    : undefined;
+
 async function probeDetail(): Promise<ProbeDetail> {
-  const { sections } = await readProfile();
+  const path = currentProfilePath();
+  const { sections } = await readProfile(path);
   const keys = readKeys(sections);
   const added = await getAddedState<CodexRecord>(CODEX_ID).catch(() => null);
-  const active = routedByUs(keys, added?.authCommand);
+  const active = routedByUs(keys, recordedCommandFor(added, path));
   const model = keys[""]?.model;
   return {
     active,
@@ -357,14 +365,22 @@ async function enableGuard({ force }: { force: boolean }): Promise<void> {
   if (
     wired &&
     wired !== path &&
-    markedByUs(readKeys((await readProfile(wired)).sections), priorRecord?.authCommand)
+    markedByUs(
+      readKeys((await readProfile(wired)).sections),
+      recordedCommandFor(priorRecord, wired),
+    )
   ) {
     throw new CliError(`Codex is on at ${wired}.`, {
       hint: "Run aiand codex off first, then aiand codex on.",
     });
   }
   const { sections } = await readProfile();
-  if (force || !routesElsewhere(sections, readKeys(sections), priorRecord?.authCommand)) return;
+  if (
+    force ||
+    !routesElsewhere(sections, readKeys(sections), recordedCommandFor(priorRecord, path))
+  ) {
+    return;
+  }
   throw new CliError(`${path} already routes Codex somewhere ai& does not manage.`, {
     hint: "Take it over with aiand codex on --force (aiand restore codex --force brings it back), or use aiand run-agent codex, which leaves it alone.",
   });
@@ -380,7 +396,7 @@ async function enable(input: EnableInput): Promise<EnableResult> {
   const { raw, sections } = await readProfile();
   const keys = readKeys(sections);
   const storedRecord = await getAddedState<CodexRecord>(CODEX_ID);
-  const marked = markedByUs(keys, storedRecord?.authCommand);
+  const marked = markedByUs(keys, recordedCommandFor(storedRecord, path));
   const prior = marked ? storedRecord : null;
   const userProjects = marked
     ? (prior?.userProjects ?? [])
@@ -454,10 +470,14 @@ async function enable(input: EnableInput): Promise<EnableResult> {
     // No key lives in the file, so it keeps its mode rather than 0600.
     await writeFileAtomic(path, text, { mode: (await existingFileMode(path)) ?? 0o644 });
   }
+  const recordedAuthCommand =
+    launcher !== null && launcher.lead.length === 0 && isRecordableStandaloneCommand(authCommand)
+      ? authCommand
+      : undefined;
   await recordAddedState(CODEX_ID, {
     path,
     codexOwned: ownedText(foldDottedKeys(splitSections(text))),
-    authCommand,
+    ...(recordedAuthCommand !== undefined ? { authCommand: recordedAuthCommand } : {}),
     userProjects,
   } satisfies CodexRecord);
 
@@ -474,11 +494,12 @@ async function disable(input: DisableInput = {}): Promise<DisableResult> {
   const path = added?.path ?? currentProfilePath();
   const { sections } = await readProfile(path);
   const keys = readKeys(sections);
-  if (!markedByUs(keys, added?.authCommand)) {
+  const recordedCommand = recordedCommandFor(added, path);
+  if (!markedByUs(keys, recordedCommand)) {
     await clearAddedState(CODEX_ID);
     return { stripped: false };
   }
-  const pinned = pinnedProfile(keys, added?.authCommand);
+  const pinned = pinnedProfile(keys, recordedCommand);
   if (input.loggingOut && pinned && pinned !== input.loggingOut) return { stripped: false };
   const notes: string[] = [];
   const recorded = added?.codexOwned === undefined ? null : new Set(added.codexOwned.split("\n"));
