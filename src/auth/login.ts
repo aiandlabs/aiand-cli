@@ -6,6 +6,7 @@ import { assertValidKey, openSession, type Session, withRefreshLock } from "../a
 import {
   type DeviceCodeResponse,
   pollForToken,
+  revokeTokens,
   startDeviceAuthorization,
   type TokenResponse,
   verificationUrl,
@@ -30,8 +31,11 @@ import type { PromptInput, PromptOutput } from "../cli/select.js";
 import { readStdin } from "../cli/stdin.js";
 import {
   bindingFor,
+  CONSOLE_KEYS_URL,
   CREDENTIAL_ORIGIN,
   type CredentialBinding,
+  isRoutableBaseUrl,
+  issuerBinding,
   type LoadedCredential,
   legacyBinding,
   loadConfig,
@@ -47,6 +51,12 @@ import { fileTierNotOwnerOnly } from "../secrets.js";
 import { nowSeconds } from "../time.js";
 import { type BrowserFlowResult, signInViaLocalhostCallback } from "./browser.js";
 import { CREDENTIAL_SOURCE, storageLabel } from "./identity.js";
+import {
+  attemptCredentialSave,
+  discardIncoming,
+  type IncomingSignIn,
+  type SaveOutcome,
+} from "./replace.js";
 
 /** Server-side name for a key minted on this machine. */
 const defaultKeyName = (): string => `aiand@${hostname() || "cli"}`;
@@ -76,41 +86,148 @@ async function rebakeAfterSignIn(
 }
 
 /**
- * Told, under the refresh lock and right after the new sign-in is saved, what
- * it overwrote: null for nothing, undefined when that could not be read. A
- * rotation elsewhere can replace the session between the caller's own read and
- * this save, and only the credential overwritten here still has a live key.
+ * Runs under the refresh lock just before the new sign-in is saved. `save`
+ * goes ahead, with `retired` set once the old key is revoked; `ask` releases
+ * the lock, asks, and saves on yes; `keep` keeps the old sign-in. Throwing
+ * keeps it too.
  */
-export type OnReplace = (overwritten: LoadedCredential | null | undefined) => Promise<void>;
+export type BeforeSave = (
+  incoming: IncomingSignIn,
+) => Promise<
+  | { kind: "save"; retired?: boolean }
+  | { kind: "ask"; confirm: () => Promise<boolean>; keep: Error }
+  | { kind: "keep"; keep: Error }
+>;
 
-type ReplaceHook = { onReplace?: OnReplace };
+/** A stored sign-in's refresh token, or undefined when there is none or the store cannot be read. */
+async function storedRefreshToken(profile: string): Promise<string | undefined> {
+  try {
+    return (await loadCredential(profile))?.refresh_token;
+  } catch {
+    return undefined;
+  }
+}
 
-/** Save a sign-in under the refresh lock, so a rotation in flight elsewhere
- * saves first and its older result can never land on top of this one. */
-function storeSignIn(
-  profileName: string,
-  credential: LoadedCredential,
-  onReplace: OnReplace | undefined,
-): ReturnType<typeof saveCredential> {
-  return withRefreshLock(profileName, async () => {
-    let overwritten: LoadedCredential | null | undefined;
-    try {
-      overwritten = await loadCredential(profileName);
-    } catch {
-      overwritten = undefined;
-    }
-    const storage = await saveCredential(profileName, {
-      ...credential,
-      sign_in_id: randomBytes(16).toString("hex"),
-    });
-    await onReplace?.(overwritten);
-    return storage;
+/** `error` with a note on the new key added to its hint, keeping its exit code. */
+function withNote(error: unknown, message: string | undefined, note: string): CliError {
+  const base = error instanceof Error ? error : new Error(String(error));
+  const hint = base instanceof CliError ? base.hint : undefined;
+  return new CliError(message ?? base.message, {
+    exitCode: base instanceof CliError ? base.exitCode : EXIT.ERROR,
+    hint: [note, hint].filter(Boolean).join(" "),
   });
 }
 
-export type DeviceLoginOptions = ReplaceHook & {
+/**
+ * Save a new sign-in, retiring the one it replaces first. The retire and the
+ * save share the refresh lock, so no rotation slips between them; a question
+ * is asked with the lock released, so other aiand processes are not held up by
+ * a prompt, and a rotation made while it is open is revoked before the save
+ * overwrites it. The new key is revoked whenever it ends up unsaved (kept old
+ * sign-in, Ctrl-C, or a failed save), and named in the error when that revoke
+ * fails, so no key is left live without the user knowing.
+ */
+export async function replaceAndSave<T>(
+  profile: string,
+  incoming: IncomingSignIn,
+  beforeSave: BeforeSave | undefined,
+  save: () => Promise<T>,
+): Promise<T> {
+  const failUnsaved = async (
+    error: unknown,
+    message?: string,
+    skipDiscard = false,
+  ): Promise<never> => {
+    const note = skipDiscard ? undefined : await discardIncoming(incoming);
+    if (note === undefined && message === undefined) throw error;
+    throw withNote(error, message, note ?? "");
+  };
+  const attemptSave = (retired: boolean): Promise<SaveOutcome<T>> =>
+    attemptCredentialSave(profile, incoming, retired, save);
+  type Ask = { kind: "ask"; confirm: () => Promise<boolean>; keep: Error };
+  type First = SaveOutcome<T> | { kind: "ask"; ask: Ask; seen?: string };
+  const first: First = await withRefreshLock(profile, async (): Promise<First> => {
+    let step: Awaited<ReturnType<BeforeSave>>;
+    try {
+      step = beforeSave ? await beforeSave(incoming) : { kind: "save" as const, retired: false };
+    } catch (error) {
+      return { kind: "fail", error };
+    }
+    if (step.kind === "save") return attemptSave(step.retired === true);
+    if (step.kind === "keep") return { kind: "fail", error: step.keep };
+    return { kind: "ask", ask: step, seen: await storedRefreshToken(profile) };
+  });
+  if (first.kind === "saved") return first.value;
+  if (first.kind === "partial") throw first.error;
+  if (first.kind === "fail") return failUnsaved(first.error, first.message, first.skipDiscard);
+  let yes: boolean;
+  try {
+    yes = await first.ask.confirm();
+  } catch (error) {
+    // Ctrl-C at the question is a no: the new key must not outlive it.
+    return failUnsaved(error);
+  }
+  if (!yes) return failUnsaved(first.ask.keep);
+  const second = await withRefreshLock(profile, async () => {
+    const rotatedRevoked = await revokeRotatedDuringQuestion(
+      profile,
+      first.seen,
+      incoming.accessToken,
+    );
+    return attemptSave(rotatedRevoked);
+  });
+  if (second.kind === "saved") return second.value;
+  if (second.kind === "partial") throw second.error;
+  return failUnsaved(second.error, second.message, second.skipDiscard);
+}
+
+/**
+ * The stored sign-in rotated while the question was open (Codex runs `aiand
+ * key export` per session): the save is about to overwrite the only copy of
+ * its refresh token, so revoke it first. The user already chose to replace a
+ * sign-in whose key stays valid, so a failure here is a warning, not a stop.
+ * Returns true when that rotated key was revoked, so a save failure reports it.
+ */
+async function revokeRotatedDuringQuestion(
+  profile: string,
+  seen: string | undefined,
+  incomingAccessToken: string,
+): Promise<boolean> {
+  let now: LoadedCredential | null;
+  try {
+    now = await loadCredential(profile);
+  } catch {
+    return false;
+  }
+  if (!now?.refresh_token || now.refresh_token === seen) return false;
+  if (now.access_token === incomingAccessToken) return false;
+  if (now.origin === CREDENTIAL_ORIGIN.PASTE) return false;
+  let binding: CredentialBinding | null = null;
+  try {
+    binding = await issuerBinding(profile, now);
+  } catch {
+    binding = null;
+  }
+  const result =
+    binding && isRoutableBaseUrl(binding.auth_url)
+      ? await revokeTokens(binding.auth_url, now.refresh_token)
+      : null;
+  if (result?.revoked) {
+    err(style.dim("Revoked the key this profile rotated to while the question was open."));
+    return true;
+  }
+  err(
+    style.yellow(
+      `The sign-in for "${safeLine(profile)}" rotated while the question was open, and its new key (${safeLine(maskKey(now.access_token))}) could not be revoked: revoke it at ${CONSOLE_KEYS_URL}.`,
+    ),
+  );
+  return false;
+}
+
+export type DeviceLoginOptions = {
   profile?: string;
   json?: boolean;
+  beforeSave?: BeforeSave;
   /** Internal test seam: prompt streams for the paste fallback confirm. */
   input?: PromptInput;
   output?: PromptOutput;
@@ -264,7 +381,7 @@ export async function browserLogin(opts: DeviceLoginOptions = {}): Promise<void>
 async function completeSignIn(
   profile: ResolvedProfile,
   tokens: TokenResponse,
-  opts: ReplaceHook & { json?: boolean },
+  opts: { json?: boolean; beforeSave?: BeforeSave },
 ): Promise<void> {
   // A minted key belongs to exactly one org: the token response names it, and
   // when it does not, /api/orgs lists the authenticating key's org first. No
@@ -279,21 +396,41 @@ async function completeSignIn(
     token: tokens.access_token,
     credential: { access_token: tokens.access_token, origin: CREDENTIAL_ORIGIN.DEVICE, bound_to },
   };
-  const [user, orgs] = await Promise.all([getUser(pending), listOrgs(pending)]);
+  let user: Awaited<ReturnType<typeof getUser>>;
+  let orgs: Awaited<ReturnType<typeof listOrgs>>;
+  try {
+    [user, orgs] = await Promise.all([getUser(pending), listOrgs(pending)]);
+  } catch (error) {
+    const note = await discardIncoming({
+      accessToken: tokens.access_token,
+      refreshToken: tokens.refresh_token,
+      binding: bound_to,
+    });
+    if (note === undefined) throw error;
+    throw withNote(error, undefined, note);
+  }
   const org = tokens.org ?? orgs[0] ?? null;
 
-  await storeSignIn(
+  await replaceAndSave(
     profile.name,
     {
-      access_token: tokens.access_token,
-      refresh_token: tokens.refresh_token,
-      expires_at: nowSeconds() + tokens.expires_in,
+      accessToken: tokens.access_token,
+      refreshToken: tokens.refresh_token,
+      binding: bound_to,
       origin: CREDENTIAL_ORIGIN.DEVICE,
-      bound_to,
-      user,
-      ...(org ? { org } : {}),
     },
-    opts.onReplace,
+    opts.beforeSave,
+    () =>
+      saveCredential(profile.name, {
+        access_token: tokens.access_token,
+        refresh_token: tokens.refresh_token,
+        expires_at: nowSeconds() + tokens.expires_in,
+        origin: CREDENTIAL_ORIGIN.DEVICE,
+        bound_to,
+        user,
+        sign_in_id: randomBytes(16).toString("hex"),
+        ...(org ? { org } : {}),
+      }),
   );
 
   await activateProfile(profile.name, bound_to);
@@ -321,8 +458,9 @@ async function completeSignIn(
   ]);
 }
 
-export type PasteLoginOptions = ReplaceHook & {
+export type PasteLoginOptions = {
   profile?: string;
+  beforeSave?: BeforeSave;
   /** Key supplied programmatically (tests, internal callers). */
   key?: string;
   /** `--with-token`: read the key from stdin. */
@@ -417,16 +555,19 @@ export async function pasteLogin(opts: PasteLoginOptions = {}): Promise<void> {
     credential: { access_token: key, origin: CREDENTIAL_ORIGIN.PASTE, bound_to },
   };
   const [org = null] = await listOrgs(pending);
-  const storage = await storeSignIn(
+  const storage = await replaceAndSave(
     profile.name,
-    {
-      access_token: key,
-      origin: CREDENTIAL_ORIGIN.PASTE,
-      bound_to,
-      user,
-      ...(org ? { org } : {}),
-    },
-    opts.onReplace,
+    { accessToken: key, binding: bound_to, origin: CREDENTIAL_ORIGIN.PASTE },
+    opts.beforeSave,
+    () =>
+      saveCredential(profile.name, {
+        access_token: key,
+        origin: CREDENTIAL_ORIGIN.PASTE,
+        bound_to,
+        user,
+        sign_in_id: randomBytes(16).toString("hex"),
+        ...(org ? { org } : {}),
+      }),
   );
 
   await activateProfile(profile.name, bound_to);
