@@ -1530,6 +1530,128 @@ process.exit(2);
   });
 });
 
+describe("omp YAML preservation through dist/index.js", { concurrency: 1 }, () => {
+  test("aiand omp on/off preserves YAML-significant scalars and comments through dist/index.js", async () => {
+    const root = mkdtempSync(join(process.env.AIAND_HOME, "omp-yaml-cli-"));
+    const home = join(root, "home");
+    const aiandHome = join(root, "aiand-home");
+    const cfg = join(root, "config");
+    const agent = join(root, "agent");
+    const localBin = join(root, "bin");
+    for (const path of [home, aiandHome, cfg, agent]) mkdirSync(path, { recursive: true });
+    const cliModelsPath = join(agent, "models.yml");
+    const cliConfigPath = join(agent, "config.yml");
+    const seededModels = [
+      "# user providers and YAML-significant values",
+      '"providers":  # quoted parent key',
+      "  'open:router':",
+      '    baseUrl: "https://user.invalid/v1#literal"',
+      "    apiKey: 'sk-user-openrouter'",
+      '    "response:format": "on # a string, not a boolean"',
+      "    settings:",
+      "      emptyMap:",
+      "        {} # an unrelated empty-map placeholder",
+      "  other:",
+      "    modelSettings:",
+      "      aliases: [\"one\", 'two words']",
+    ].join("\r\n");
+    const seededConfig = [
+      "# user settings and approval comments",
+      "modelRoles:  # temporarily replace only default",
+      "  default: anthropic/claude-user",
+      '  fallback: "qwen/qwen-user # quoted hash"',
+      "  \"approval:mode\": 'manual # another string'",
+      "settings:",
+      '  "quoted:key": "yes # not a boolean"',
+      "  emptyMapPlaceholder:",
+      "    {}",
+      "bash:  # user shell policy",
+      "  patterns:  # ordered user rules",
+      "    # keep this comment next to the broad rule",
+      '    - match: "*"',
+      "      approval: allow",
+      "    - match: 'echo *'",
+      "      approval: prompt",
+      "tools:",
+      "  approval: prompt",
+      "  approvalMode: manual",
+      "# final user comment",
+      "",
+    ].join("\n");
+    writeFileSync(cliModelsPath, seededModels);
+    writeFileSync(cliConfigPath, seededConfig);
+    plantStub(localBin, "omp");
+    seedCatalogCache(cfg, {
+      baseUrl: CLOSED_URL,
+      models: CATALOG,
+      apiKey: FAKE_API_KEY,
+    });
+    const env = cliEnv({
+      HOME: home,
+      USERPROFILE: home,
+      AIAND_HOME: aiandHome,
+      AIAND_CONFIG_DIR: cfg,
+      AIAND_API_KEY: FAKE_API_KEY,
+      AIAND_AUTH_URL: CLOSED_URL,
+      AIAND_BASE_URL: CLOSED_URL,
+      AIAND_ALLOW_KEY_TO: CLOSED_URL,
+      AIAND_KEY_STORAGE: "plaintext",
+      AIAND_PROFILE: undefined,
+      AIAND_SECRET_STORE_MASTER_KEY: undefined,
+      CI: "1",
+      NO_COLOR: "1",
+      OMP_PROFILE: undefined,
+      PATH: hermeticPath(localBin, dirname(process.execPath), "/usr/bin", "/bin"),
+      PI_CODING_AGENT_DIR: agent,
+      PI_CODING_AGENT_SESSION_DIR: join(agent, "sessions"),
+      PI_CONFIG_DIR: undefined,
+      XDG_DATA_HOME: undefined,
+    });
+
+    try {
+      const on = await runCli(["omp", "on", "--model", "zai-org/glm-5.3"], {
+        env,
+        stdin: "ignore",
+      });
+      assert.equal(on.code, 0, on.stderr);
+      const onModelsText = readText(cliModelsPath);
+      const onConfigText = readText(cliConfigPath);
+      const onModels = readYamlMapping(onModelsText);
+      const onConfig = readYamlMapping(onConfigText);
+      assert.deepEqual(onModels.providers.aiand, {
+        baseUrl: `${CLOSED_URL}/v1`,
+        apiKey: FAKE_API_KEY,
+        managedBy: "aiand",
+      });
+      assert.equal(onConfig.modelRoles.default, "aiand/zai-org/glm-5.3");
+      assert.deepEqual(onConfig.bash.patterns[0], keyExportDeny());
+      assert.equal(countKeyExportDenies(onConfigText), 1);
+      assert.ok(onModelsText.includes('"providers":  # quoted parent key\r\n'));
+      assert.ok(onModelsText.includes("  'open:router':\r\n"));
+      assert.ok(onModelsText.includes('    "response:format": "on # a string, not a boolean"\r\n'));
+      assert.ok(onModelsText.includes("        {} # an unrelated empty-map placeholder\r\n"));
+      assert.ok(onConfigText.includes('  fallback: "qwen/qwen-user # quoted hash"\n'));
+      assert.ok(onConfigText.includes("    # keep this comment next to the broad rule\n"));
+      assert.ok(onConfigText.includes("    - match: 'echo *'\n      approval: prompt\n"));
+      assert.ok(onConfigText.includes('settings:\n  "quoted:key": "yes # not a boolean"\n'));
+      assert.equal(onModelsText.replaceAll("\r\n", "").includes("\n"), false);
+      assert.equal(onModelsText.endsWith("\n"), false);
+
+      const off = await runCli(["omp", "off"], { env, stdin: "ignore" });
+      assert.equal(off.code, 0, off.stderr);
+      const offModelsText = readText(cliModelsPath);
+      const offConfigText = readText(cliConfigPath);
+      assert.equal(readYamlMapping(offModelsText).providers.aiand, undefined);
+      assert.equal(countKeyExportDenies(offConfigText), 0);
+      assert.equal(offModelsText.includes(FAKE_API_KEY), false);
+      assert.equal(offModelsText, seededModels, "off restores every seeded models.yml byte");
+      assert.equal(offConfigText, seededConfig, "off restores every seeded config.yml byte");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("omp yaml editors", () => {
   test("parseYaml: a realistic models.yml", () => {
     assert.deepEqual(parseYaml(MODELS_SEED), {
