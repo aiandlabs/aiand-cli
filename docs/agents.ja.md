@@ -22,7 +22,7 @@
 ## `aiand <agent>` の動作
 
 - サインインしていない場合、aiand がサインインするか確認します(ターミナルでのみ。先に確認します)。
-- エージェントがインストールされていない場合、インストールコマンドが npm によるものなら、aiand が `aiand <agent> --help` に表示されるインストールコマンドを実行するか確認します。それ以外のインストール方法は、確認せずに表示するだけです。確認できるターミナルがない場合、aiand は何もインストールしません。インストールコマンドを表示して、終了コード `127` で終了します。
+- エージェントがインストールされていない場合、インストールコマンドが npm によるものなら、aiand が `aiand <agent> --help` に表示されるインストールコマンドを実行するか確認します。npm は専用の一時ディレクトリで実行します。ミラーを使う場合は、ユーザー設定かグローバル設定で指定してください。プロジェクトの `.npmrc` は使いません。それ以外のインストール方法は、確認せずに表示するだけです。確認できるターミナルがない場合、aiand は何もインストールしません。インストールコマンドを表示して、終了コード `127` で終了します。
 - エージェントの接続が未設定の場合、aiand は `on` を実行します。そのため、以降は通常の `opencode`、`codex --profile aiand`、`pi`、`omp`、`copilot`、`hermes` でも ai& が使われます。通常の `jouzu` でも以降は ai& を選べますが、最後に使ったモデルやプロジェクトのモデルがある場合は、そのモデルで起動します。`aiand jouzu` は ai& のモデルで起動します。何も変更しない `aiand run-agent <agent>` との違いはここです。ただし `aiand claude` と `aiand sakana` は例外で、`aiand run-agent` と同じく 1 回のセッションだけを起動し、接続の設定はしません。
 - エージェント名のあとの引数は、入力したとおりにエージェントへ渡されます(たとえば `aiand claude -p "explain this repo"`)。aiand 自身のフラグはエージェント名の前に置きます(`aiand --profile work codex`)。aiand が動詞(サブコマンド)と解釈してしまう引数の前には `--` を置きます(`aiand opencode -- status`)。
 - `on` には、モデルを選ぶ `--model <id>` と、エージェント自身の既定のモデルをそのままにする `--model native` を指定できます。ただし `--model native` は、Codex と Claude Code 以外のエージェントで使えます。Codex は `native` を受け付けません。プロファイルが、ゲートウェイが提供できない `config.toml` のモデルを引き継いでしまうためです。`aiand claude on --model native` は、Claude Code の接続先をゲートウェイに向けますが、Claude Code 自身のモデルの選択はそのまま残るため、ai& が提供していないモデルへのリクエストが失敗することがあります(aiand は警告を表示します)。Claude Code には `--model <id>` を指定してください。
@@ -71,7 +71,11 @@ OpenCode には、ターミナル版の `opencode` と OpenCode Desktop があ�
 | `aiand opencode`、`aiand code` | 起動する | アプリは起動しない。アプリだけがインストールされている場合は、設定を書き込み、アプリを開くよう案内する |
 | `aiand run-agent opencode` | 1 回のセッション | 影響なし |
 
-OpenCode 2.x(`@opencode/cli`)と Desktop は、1 つのバックグラウンドサービスを共有します。`aiand run-agent opencode` と、1 回の実行のためにモデルを渡すときの `aiand opencode` は、その実行だけに設定を渡します。共有サービスはこの設定を読まないため、aiand は `--standalone` を付けて、その実行専用のサーバーを使わせます。このフラグを受け付けない OpenCode 1.x(`opencode-ai`)の場合だけフラグを付けません。どちらがインストールされているかは、`opencode` の実行ファイルごとに 1 回だけ確認します。ai& がインストールおよびサポートするのは OpenCode 2(`@opencode/cli`)のため、OpenCode 1.x がインストールされている場合は `aiand opencode on` が警告を表示します。OpenCode の環境にある `AIAND_API_KEY`(Desktop が読み込むシェルのプロファイルを含む)は、`on` が書き込んだキーより優先して使われます。
+OpenCode 2.x と Desktop はバックグラウンドサービスを共有します。aiand が 1 回のセッションだけにモデルやキーを渡すときは、`--standalone` を付けて専用のサーバーを起動します。`serve` はフォアグラウンドで動くため、このフラグは不要です。`pair` や `serve --service` など共有サービスを使うコマンドには、セッションの設定を渡しません。
+
+`aiand opencode on` は、npm パッケージかキャッシュから OpenCode 1.x と判別できた場合に警告を表示します。バージョンの確認のために OpenCode を起動することはありません。npm で 1.x をインストールした場合は、先に `opencode-ai` を削除してから `@opencode/cli` をインストールしてください。どちらも `opencode` という名前のコマンドをインストールするためです。
+
+OpenCode の環境にある `AIAND_API_KEY`(Desktop が読み込むシェルのプロファイルを含む)は、`on` が書き込んだキーより優先して使われます。
 
 `aiand run-agent opencode` は、各モデルが公開している推論レベルをセッションに書き込みます。`meta/muse-spark-open` では low、medium、high、xhigh が使えます。`aiand opencode on` は、同じレベルをすでにゲートウェイからコピーしています。
 

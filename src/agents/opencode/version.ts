@@ -495,9 +495,6 @@ function askVersion(bin: string, resolved: string): number | null {
   return Number.isSafeInteger(major) ? major : null;
 }
 
-export const OPENCODE_V1_WARNING =
-  "OpenCode 1 is installed. ai& supports OpenCode 2, and OpenCode 1 gets no more fixes. Upgrade with: opencode upgrade --major";
-
 /**
  * The major version of the `opencode` on PATH: 1 for `opencode-ai`, 2+ for
  * `@opencode/cli`; null when it cannot tell. npm installs are read from

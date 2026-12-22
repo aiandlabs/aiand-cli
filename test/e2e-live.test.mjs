@@ -19,7 +19,8 @@ import test from "node:test";
 import { codexAdapter } from "../dist/agents/codex/adapter.js";
 import { hermesAdapter } from "../dist/agents/hermes/adapter.js";
 import { opencodeAdapter } from "../dist/agents/opencode/adapter.js";
-import { standaloneArgs, usesSharedService } from "../dist/agents/opencode/surfaces.js";
+import { usesSharedService, v2Launch } from "../dist/agents/opencode/surfaces.js";
+import { withEnv } from "./helpers.mjs";
 
 const bin = join(dirname(import.meta.dirname), "dist", "index.js");
 const PROMPT = "Reply with exactly the single word: pong";
@@ -164,11 +165,8 @@ if (skipReason) {
       // OpenCode 2.x uses a shared background service outside the sandbox;
       // `--standalone` starts a private server that reads the sandbox config.
       phase = `opencode run "${PROMPT}"`;
-      const opencodeRunArgs = [
-        ...((await usesSharedService("opencode")) ? standaloneArgs(["run", PROMPT]) : []),
-        "run",
-        PROMPT,
-      ];
+      const shared = await withEnv(sandboxEnv, () => usesSharedService("opencode"));
+      const opencodeRunArgs = [...(shared ? v2Launch(["run"]).args : []), "run", PROMPT];
       runOut = execFileSync("opencode", opencodeRunArgs, {
         encoding: "utf8",
         env: sandboxEnv,

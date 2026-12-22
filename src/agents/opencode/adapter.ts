@@ -49,12 +49,11 @@ import {
 import { inspectOpencodePicker, opencodeModelSlots, refreshModels } from "./refresh.js";
 import {
   inlineConfig,
-  OPENCODE_V1_WARNING,
   opencodeNoModelsFetchEnv,
   opencodeSurfaces,
-  standaloneArgs,
   terminalMajor,
   usesSharedService,
+  v2Launch,
   withoutServer,
 } from "./surfaces.js";
 
@@ -297,8 +296,11 @@ async function enable(input: EnableInput): Promise<EnableResult> {
 
   let text = raw;
   const warnings: string[] = [];
-  if ((await terminalMajor(OPENCODE_BIN, { spawn: false })) === 1)
-    warnings.push(OPENCODE_V1_WARNING);
+  if ((await terminalMajor(OPENCODE_BIN, { spawn: false })) === 1) {
+    warnings.push(
+      `OpenCode 1 is installed. ai& supports OpenCode 2. If you use npm, replace opencode-ai with @opencode/cli@${OPENCODE_VERSION}.`,
+    );
+  }
   if (!isDeepStrictEqual(existingAiand, providerBlock))
     text = jsoncSet(text, ["provider", OPENCODE_PROVIDER_ID], providerBlock);
   if (!isDeepStrictEqual(existingPermission, nextPermission))
@@ -584,44 +586,35 @@ export const opencodeAdapter: AgentAdapter = {
         hint: "Pass --model with an id from `aiand models`.",
       });
     }
+    const env = opencodeNoModelsFetchEnv(input.telemetry);
+    // run-agent owns the server choice. Decide before creating a temporary key.
+    const launch = (await usesSharedService(OPENCODE_BIN))
+      ? v2Launch(withoutServer(input.args ?? []))
+      : undefined;
+    const routing = launch ? { args: launch.args, stripPassthroughFlags: ["--server"] } : {};
+    if (launch && !launch.inline) {
+      return { ...routing, env, stripEnv: ["OPENCODE_CONFIG_CONTENT"] };
+    }
+
     const dir = await makeOverlayDir("aiand-opencode-");
     const keyFile = join(dir, "key");
+    const cleanup = () => rm(dir, { recursive: true, force: true });
     try {
+      const config = buildOpencodeConfig({
+        apiKey: `{file:${keyFile}}`,
+        model,
+        models,
+        options: { ...OPENCODE_OPTIONS, baseURL: opencodeBaseURL(input.baseUrl) },
+        lockdown: true,
+        keyFile,
+      });
+      env.OPENCODE_CONFIG_CONTENT = JSON.stringify(config);
       await writeFile(keyFile, input.apiKey, { mode: PRIVATE_FILE_MODE, flag: "wx" });
+      return { ...routing, env, cleanup };
     } catch (error) {
-      await rm(dir, { recursive: true, force: true });
+      await cleanup();
       throw error;
     }
-    const config = buildOpencodeConfig({
-      apiKey: `{file:${keyFile}}`,
-      model,
-      models,
-      options: { ...OPENCODE_OPTIONS, baseURL: opencodeBaseURL(input.baseUrl) },
-      lockdown: true,
-      keyFile,
-    });
-    // OpenCode 2.x clients talk to the shared background service, which
-    // never sees this process's OPENCODE_CONFIG_CONTENT: a private server
-    // (`--standalone`) does. 1.x refuses the flag and needs none. `--server`
-    // would hand the session to a server that ignores the injection.
-    const v2 = await usesSharedService(OPENCODE_BIN);
-    return {
-      env: {
-        ...opencodeNoModelsFetchEnv(input.telemetry),
-        OPENCODE_CONFIG_CONTENT: JSON.stringify(config),
-      },
-      // The launcher strips --server before the spawn, so --standalone is
-      // chosen from the args as they will be.
-      ...(v2
-        ? {
-            args: standaloneArgs(withoutServer(input.args ?? [])),
-            stripPassthroughFlags: ["--server"],
-          }
-        : {}),
-      cleanup: async () => {
-        await rm(dir, { recursive: true, force: true });
-      },
-    };
   },
   async openExtras(input) {
     await enableGuard({ force: false });

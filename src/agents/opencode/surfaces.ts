@@ -3,9 +3,9 @@ import { isAbsolute, join } from "node:path";
 import { agentHome } from "../../config.js";
 import { detectBinary } from "../detect.js";
 import type { AgentAdapter, DetectResult } from "../types.js";
-import { OPENCODE_V1_WARNING, terminalMajor, usesSharedService } from "./version.js";
+import { terminalMajor, usesSharedService } from "./version.js";
 
-export { OPENCODE_V1_WARNING, terminalMajor, usesSharedService };
+export { terminalMajor, usesSharedService };
 
 /**
  * The two OpenCode programs that read one opencode.json, and the background
@@ -46,12 +46,10 @@ function desktopAppPath(): string | null {
   return candidates.find((path) => existsSync(path)) ?? null;
 }
 
-/**
- * 2.x subcommands that refuse `--standalone` (`<cmd> --help`, 2.3.0). The
- * TUI and `run`, `mini`, `api`, `models`, `stats`, `session` and `auth`
- * take it, as does a directory for the TUI.
- */
-const OTHER_SUBCOMMANDS = new Set([
+// These commands can start or manage the shared service. Some older 2.x
+// releases also reject --standalone for mcp, plugin and debug.
+const NO_INLINE_CONFIG = new Set([
+  "pair",
   "acp",
   "mcp",
   "plugin",
@@ -109,23 +107,20 @@ function firstPositional(args: string[]): string | undefined {
   return undefined;
 }
 
-/**
- * `--standalone` for a 2.x launch whose routing rides OPENCODE_CONFIG_CONTENT
- * or a just-written config: the shared service would ignore the first and
- * may predate the second. Nothing when the args already choose a server, or
- * run a subcommand that takes no `--standalone`.
- */
-export function standaloneArgs(args: string[]): string[] {
+/** Keep one run's settings out of the shared background service. */
+export function v2Launch(args: string[]): { args: string[]; inline: boolean } {
+  const command = firstPositional(args);
+  if (command !== undefined && NO_INLINE_CONFIG.has(command)) return { args: [], inline: false };
+  if (command === "serve") {
+    const service = args.some((arg) => arg === "--service" || arg === "--service=true");
+    return { args: [], inline: !service };
+  }
   if (
     args.some((arg) => arg === "--standalone" || arg === "--server" || arg.startsWith("--server="))
   ) {
-    return [];
+    return { args: [], inline: true };
   }
-  // The first positional is a subcommand, or the directory the TUI opens;
-  // only the subcommands that refuse --standalone get nothing.
-  const first = firstPositional(args);
-  if (first !== undefined && OTHER_SUBCOMMANDS.has(first)) return [];
-  return ["--standalone"];
+  return { args: ["--standalone"], inline: true };
 }
 
 /**
@@ -139,9 +134,10 @@ export async function inlineConfig(
   config: Record<string, unknown>,
   args: string[],
 ): Promise<{ args: string[]; env: Record<string, string> }> {
+  const launch = (await usesSharedService(bin)) ? v2Launch(args) : { args: [], inline: true };
   return {
-    args: (await usesSharedService(bin)) ? standaloneArgs(args) : [],
-    env: { OPENCODE_CONFIG_CONTENT: JSON.stringify(config) },
+    args: launch.args,
+    env: launch.inline ? { OPENCODE_CONFIG_CONTENT: JSON.stringify(config) } : {},
   };
 }
 

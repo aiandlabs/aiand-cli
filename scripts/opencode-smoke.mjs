@@ -10,7 +10,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { standaloneArgs, usesSharedService } from "../dist/agents/opencode/surfaces.js";
+import { usesSharedService, v2Launch } from "../dist/agents/opencode/surfaces.js";
+import { withEnv } from "../test/helpers.mjs";
 import { auditRequestLog, startSmokeDouble } from "./smoke-double.mjs";
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -109,7 +110,9 @@ try {
   }
 
   // 2. Exclude wiring traffic, then prove a real headless task round-trips.
-  const standalonePrefix = (await usesSharedService("opencode")) ? standaloneArgs(["run"]) : [];
+  // The version probe can cache its answer. Keep that write in the sandbox too.
+  const shared = await withEnv(env, () => usesSharedService("opencode"));
+  const standalonePrefix = shared ? v2Launch(["run"]).args : [];
   writeFileSync(requestLog, "");
   try {
     const printed = execFileSync("opencode", [...standalonePrefix, "run", "Say hi"], {

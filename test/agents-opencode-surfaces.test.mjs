@@ -35,6 +35,7 @@ import {
 } from "./helpers.mjs";
 
 const box = withTestEnv("aiand-oc-surfaces-", (dir) => {
+  delete process.env.OPENCODE_CONFIG_CONTENT;
   process.env.AIAND_HOME = join(dir, "home");
   process.env.AIAND_CONFIG_DIR = join(dir, "cfg");
   mkdirSync(process.env.AIAND_HOME, { recursive: true });
@@ -252,6 +253,10 @@ describe("--standalone for a 2.x launch", () => {
       ["--continue"],
       ["run", "hi"],
       ["mini"],
+      ["reload"],
+      ["--print-logs", "run", "hi"],
+      ["auth", "list"],
+      ["session", "list"],
       ["models"],
       ["."],
       // An option's value is not the subcommand.
@@ -259,7 +264,7 @@ describe("--standalone for a 2.x launch", () => {
       ["-m", "aiand/x", "run", "hi"],
       ["--session=abc", "run"],
     ]) {
-      assert.deepEqual(surfaces.standaloneArgs(args), ["--standalone"], args.join(" "));
+      assert.deepEqual(surfaces.v2Launch(args).args, ["--standalone"], args.join(" "));
     }
   });
 
@@ -269,12 +274,14 @@ describe("--standalone for a 2.x launch", () => {
       ["--server", "http://127.0.0.1:1"],
       ["--server=http://127.0.0.1:1"],
       ["service", "restart"],
+      ["serve"],
+      ["pair"],
       ["upgrade"],
       ["mcp", "list"],
       ["acp"],
       ["--log-level", "debug", "service", "status"],
     ]) {
-      assert.deepEqual(surfaces.standaloneArgs(args), [], args.join(" "));
+      assert.deepEqual(surfaces.v2Launch(args).args, [], args.join(" "));
     }
   });
 });
@@ -298,9 +305,40 @@ describe("opencode launches on each line", { skip: !posix }, () => {
         assert.deepEqual(session.args, ["--standalone"]);
         assert.deepEqual(session.stripPassthroughFlags, ["--server"]);
         assert.ok(session.env.OPENCODE_CONFIG_CONTENT);
-        assert.deepEqual((await launch(["service", "status"])).args, []);
       } finally {
         await session.cleanup();
+      }
+    });
+  });
+
+  test("serve gets session settings, but the shared service does not", async () => {
+    const { bin } = npmInstall(join(box.dir, "commands-2"), "@opencode/cli", "2.3.2");
+    await withEnv({ PATH: hermeticPath(bin, "/usr/bin", "/bin") }, async () => {
+      const server = await launch(["serve"]);
+      try {
+        assert.deepEqual(server.args, []);
+        assert.ok(server.env.OPENCODE_CONFIG_CONTENT);
+      } finally {
+        await server.cleanup();
+      }
+
+      for (const args of [
+        ["pair"],
+        ["serve", "--service"],
+        ["serve", "--service=true"],
+        ["service", "status"],
+        ["--log-level", "debug", "mcp", "list"],
+        ["plugin", "list"],
+        ["debug", "config"],
+      ]) {
+        const session = await launch(args);
+        assert.deepEqual(session.args, [], args.join(" "));
+        assert.equal(session.env.OPENCODE_CONFIG_CONTENT, undefined, args.join(" "));
+        assert.deepEqual(session.stripEnv, ["OPENCODE_CONFIG_CONTENT"]);
+        assert.equal(session.cleanup, undefined, "no temporary key to remove");
+        const open = await opencodeAdapter.openExtras({ args: ["-m", "aiand/example", ...args] });
+        assert.equal(open.env.OPENCODE_CONFIG_CONTENT, undefined, args.join(" "));
+        assert.deepEqual(open.args, [], args.join(" "));
       }
     });
   });
@@ -753,11 +791,41 @@ describe("OpenCode 2 pin and 1.x deprecation warning", { skip: !posix }, () => {
       assert.equal(on.code, 0, on.stderr);
       const parsed = JSON.parse(on.stdout);
       assert.equal(
-        (parsed.warnings ?? []).includes(surfaces.OPENCODE_V1_WARNING),
+        (parsed.warnings ?? []).some(
+          (warning) => warning.includes("OpenCode 1") && warning.includes("@opencode/cli@2.3.2"),
+        ),
         expectWarn,
         JSON.stringify(parsed.warnings),
       );
     }
+  });
+
+  test("on warns about a cached 1.x version without starting the standalone binary", async () => {
+    const bin = join(box.dir, "warn-standalone");
+    const calls = join(box.dir, "warn-standalone-calls");
+    plantStub(bin, "opencode", `echo x >> "${calls}"\necho "1.18.32"`);
+    const cfg = join(box.dir, "warn-standalone-cfg");
+    const env = cliEnv({
+      AIAND_HOME: join(box.dir, "warn-standalone-home"),
+      AIAND_CONFIG_DIR: cfg,
+      AIAND_API_KEY: FAKE_API_KEY,
+      AIAND_BASE_URL: CLOSED_URL,
+      AIAND_ALLOW_KEY_TO: CLOSED_URL,
+      PATH: hermeticPath(bin, "/usr/bin", "/bin"),
+    });
+    seedCatalogCache(cfg);
+    const warnings = async () => {
+      const on = await runCli(["opencode", "on", "--json"], { env });
+      assert.equal(on.code, 0, on.stderr);
+      return (JSON.parse(on.stdout).warnings ?? []).join("\n");
+    };
+    assert.doesNotMatch(await warnings(), /OpenCode 1/);
+    assert.equal(existsSync(calls), false);
+    await withEnv({ PATH: env.PATH, AIAND_CONFIG_DIR: cfg }, async () => {
+      assert.equal(await surfaces.terminalMajor("opencode"), 1);
+    });
+    assert.match(await warnings(), /OpenCode 1/);
+    assert.equal(readFileSync(calls, "utf8"), "x\n");
   });
 
   // #37
