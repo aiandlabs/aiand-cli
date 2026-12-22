@@ -38,7 +38,8 @@ const {
 } = await import("../dist/agents/launch.js");
 const { readYamlMapping } = await import("../dist/agents/omp/yaml.js");
 
-const CAPTURE_STUB = `env > "$AIAND_CAPTURE.env"
+const CAPTURE_STUB = `[ -n "$AIAND_CAPTURE" ] || exit 42
+env > "$AIAND_CAPTURE.env"
 printf '%s\\n' "$@" > "$AIAND_CAPTURE.args"
 exit 42`;
 
@@ -119,6 +120,7 @@ describe("aiand <agent> opens the agent", () => {
         "opencode.exe": `
 const fs = await import("node:fs");
 const capture = process.env.AIAND_CAPTURE;
+if (!capture) process.exit(42);
 fs.writeFileSync(capture + ".env", Object.entries(process.env).map(([key, value]) => key + "=" + value).join("\\n") + "\\n");
 fs.writeFileSync(capture + ".args", process.argv.slice(2).join("\\n") + "\\n");
 process.exit(42);

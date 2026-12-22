@@ -46,7 +46,8 @@ const { readYamlMapping } = await import("../dist/agents/omp/yaml.js");
 // capture files and exit 42. The catalog cache is seeded so getCatalog never
 // touches the network.
 
-const CAPTURE_STUB = `env > "$AIAND_CAPTURE.env"
+const CAPTURE_STUB = `[ -n "$AIAND_CAPTURE" ] || exit 42
+env > "$AIAND_CAPTURE.env"
 printf '%s\\n' "$@" > "$AIAND_CAPTURE.args"
 exit 42`;
 
@@ -60,6 +61,7 @@ exit 42`;
 // Answers --version at once, as a real agent does (the OpenCode adapter
 // asks a standalone binary which line it is).
 const LINGER_STUB = `[ "$1" = "--version" ] && exit 1
+[ -n "$AIAND_CAPTURE" ] || exit 42
 env > "$AIAND_CAPTURE.env"
 i=0
 while [ ! -f "$AIAND_DONE" ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done`;
@@ -200,6 +202,7 @@ describe("run-agent launcher", () => {
         "opencode.exe": `
 const fs = await import("node:fs");
 const capture = process.env.AIAND_CAPTURE;
+if (!capture) process.exit(42);
 fs.writeFileSync(capture + ".env", Object.entries(process.env).map(([key, value]) => key + "=" + value).join("\\n") + "\\n");
 fs.writeFileSync(capture + ".args", process.argv.slice(2).join("\\n") + "\\n");
 process.exit(42);

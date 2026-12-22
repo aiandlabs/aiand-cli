@@ -125,7 +125,8 @@ process.exit(2);
   return cli;
 }
 
-const AGENT_CAPTURE_STUB = `env > "$AIAND_CAPTURE.env"
+const AGENT_CAPTURE_STUB = `[ -n "$AIAND_CAPTURE" ] || exit 42
+env > "$AIAND_CAPTURE.env"
 printf '%s\\n' "$@" > "$AIAND_CAPTURE.args"
 if [ "$1" = "--settings" ] && [ -f "$2" ]; then cp "$2" "$AIAND_CAPTURE.overlay"; fi
 exit 0`;
@@ -142,6 +143,7 @@ function windowsAgentCli(options = {}) {
     const captureExe = `
 const fs = await import("node:fs");
 const capture = process.env.AIAND_CAPTURE;
+if (!capture) process.exit(42);
 fs.writeFileSync(capture + ".env", Object.entries(process.env).map(([key, value]) => key + "=" + value).join("\\n") + "\\n");
 fs.writeFileSync(capture + ".args", process.argv.slice(2).join("\\n") + "\\n");
 if (process.argv[2] === "--settings" && fs.existsSync(process.argv[3])) fs.copyFileSync(process.argv[3], capture + ".overlay");
