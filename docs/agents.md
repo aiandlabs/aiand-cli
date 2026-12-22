@@ -73,6 +73,16 @@ turn them off).
   that was replaced. An agent wired for another endpoint (or one aiand cannot
   tell the endpoint of) keeps its key, and aiand prints the
   `aiand --profile <name> <agent> on` command that moves it.
+- Long sessions compact within a model's effective context. When the
+  gateway's catalog publishes an `effective_context_window` below a model's
+  context window, every agent is told that smaller context in its own
+  setting, so it summarises a long session before reaching it: Claude Code's
+  context budget, Codex's `model_auto_compact_token_limit` (90% of it),
+  OpenCode's `limit.input`, Pi's and Jouzu's `contextWindow`, Oh My Pi's
+  `modelOverrides.<id>.contextWindow`, the Copilot CLI's and app's prompt
+  budgets, and the Hermes plugin's context length. A model whose catalog
+  entry publishes none keeps its full window. The model picker shows the
+  published window either way.
 
 The agent CLIs are the vendors' own. Their install commands and docs:
 [OpenCode](https://opencode.ai) (the terminal
@@ -229,6 +239,9 @@ What else `on` changes:
   switch the session keeps the startup model's budget. To work on another
   model, exit and start a new session with `aiand claude --model <id>`, or run
   `aiand claude on --model <id>` before starting `claude`.
+  When the catalog publishes an `effective_context_window` below the model's
+  window, the budget is that value instead, so Claude Code compacts before
+  it; the `/model` picker still shows the published window.
   `CLAUDE_CODE_DISABLE_1M_CONTEXT=1` stays set so a model shown with a `[1m]`
   suffix is sized by its catalog window rather than an assumed 1M. Claude Code
   may keep its built-in window for model ids it recognizes as Claude models;

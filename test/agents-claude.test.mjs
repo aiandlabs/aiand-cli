@@ -847,10 +847,15 @@ describe("claude context parity", () => {
       catalogModel(`vendor/window-${context_window}`, { context_window }),
     ),
     catalogModel("vendor/tagged[1m]", { context_window: 524288 }),
+    catalogModel("vendor/published", { context_window: 1048576, effective_context_window: 160000 }),
   ];
 
+  // A catalog-published effective context is the hint; every other entry,
+  // Ergo included, publishes none, so its hint is its window.
+  const expectedHint = (model) => model.effective_context_window ?? model.context_window;
+
   for (const model of catalog) {
-    test(`${model.id}: launcher hint equals API context_window`, async () => {
+    test(`${model.id}: launcher hint equals the effective API context`, async () => {
       const launch = await claudeAdapter.sessionLaunch({
         apiKey: "sk-context-parity",
         model: model.id,
@@ -858,7 +863,7 @@ describe("claude context parity", () => {
       });
       try {
         const { env } = JSON.parse(readFileSync(launch.args[1], "utf8"));
-        assert.equal(env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, String(model.context_window));
+        assert.equal(env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, String(expectedHint(model)));
         assert.equal(env.CLAUDE_CODE_DISABLE_1M_CONTEXT, "1");
         assert.equal(env.SLASH_COMMAND_TOOL_CHAR_BUDGET, "30000");
       } finally {
@@ -866,16 +871,16 @@ describe("claude context parity", () => {
       }
     });
 
-    test(`${model.id}: permanent startup hint equals API context_window`, async () => {
+    test(`${model.id}: permanent startup hint equals the effective API context`, async () => {
       seed({ model: model.id });
       await claudeAdapter.enable(enableInput({ catalog }));
-      assert.equal(readSettings().env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, String(model.context_window));
+      assert.equal(readSettings().env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, String(expectedHint(model)));
     });
   }
 
   test("re-on replaces the old managed 200K cap and off removes it", async () => {
     seed({ env: { AIAND_MANAGED: "1", CLAUDE_CODE_MAX_CONTEXT_TOKENS: "200000" } });
-    await claudeAdapter.enable(enableInput());
+    await claudeAdapter.enable(enableInput({ model: MAIN, pinModel: true }));
     assert.equal(readSettings().env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, "1048576");
     assert.equal(readSettings().env.SLASH_COMMAND_TOOL_CHAR_BUDGET, "30000");
     await claudeAdapter.disable();
@@ -975,6 +980,7 @@ describe("claude context parity", () => {
     );
     const { env } = readSettings();
     assert.equal(env.ANTHROPIC_DEFAULT_HAIKU_MODEL, SMALL);
+    // OTHER's 1M window, not SMALL's 32K.
     assert.equal(env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, "1048576");
   });
 
@@ -1001,6 +1007,126 @@ describe("claude context parity", () => {
       enableInput({ model: undefined, profileModel: BIG, catalog: sized }),
     );
     assert.equal(readSettings().env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, "2097152");
+  });
+});
+
+// Claude Code compacts at the hint minus about 33K, so a model whose catalog
+// entry publishes a lower effective_context_window gets it as the hint.
+describe("claude effective context", () => {
+  const PUBLISHED = "vendor/published";
+  const published = (extra = {}) =>
+    catalogModel(PUBLISHED, {
+      context_window: 1048576,
+      effective_context_window: 160000,
+      ...extra,
+    });
+  const withPublished = [...CATALOG, published()];
+  const hintAt = async (catalog, model) => {
+    const launch = await claudeAdapter.sessionLaunch({ apiKey: "sk-x", model, catalog });
+    try {
+      return JSON.parse(readFileSync(launch.args[1], "utf8")).env.CLAUDE_CODE_MAX_CONTEXT_TOKENS;
+    } finally {
+      await launch.cleanup();
+    }
+  };
+
+  test("a published 160K launches and wires with a 160K hint and the skill budget", async () => {
+    assert.equal(contextTokens(withPublished, PUBLISHED), "160000");
+    const launch = await claudeAdapter.sessionLaunch({
+      apiKey: "sk-x",
+      model: PUBLISHED,
+      catalog: withPublished,
+    });
+    try {
+      const { env } = JSON.parse(readFileSync(launch.args[1], "utf8"));
+      assert.equal(env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, "160000");
+      assert.equal(env.SLASH_COMMAND_TOOL_CHAR_BUDGET, "30000");
+    } finally {
+      await launch.cleanup();
+    }
+    await claudeAdapter.enable(
+      enableInput({ model: PUBLISHED, pinModel: true, catalog: withPublished }),
+    );
+    assert.equal(readSettings().env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, "160000");
+    assert.equal(readSettings().env.SLASH_COMMAND_TOOL_CHAR_BUDGET, "30000");
+  });
+
+  // No model is capped by a limit built into the CLI.
+  test("Ergo, publishing no effective context, launches and wires with its 1M window", async () => {
+    assert.equal(contextTokens(CATALOG, OTHER), "1048576");
+    assert.equal(await hintAt(CATALOG, OTHER), "1048576");
+    await claudeAdapter.enable(enableInput({ model: OTHER, pinModel: true, catalog: CATALOG }));
+    assert.equal(readSettings().env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, "1048576");
+  });
+
+  test("the picker still shows the published window", () => {
+    const settings = buildClaudeSettings({
+      apiKey: "sk-x",
+      baseUrl: "",
+      main: PUBLISHED,
+      fast: PUBLISHED,
+      catalog: [published()],
+      settingsPath: settingsPath(),
+    });
+    assert.equal(settings.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, "160000");
+    assert.match(settings.modelPicker.options[0].description, /· 1M context/);
+  });
+
+  test("a window below the published value is the hint", async () => {
+    assert.equal(await hintAt([published({ context_window: 131072 })], PUBLISHED), "131072");
+  });
+
+  test("the published value is the hint, up to the window", async () => {
+    const at = (value) => hintAt([published({ effective_context_window: value })], PUBLISHED);
+    assert.equal(await at(229376), "229376");
+    assert.equal(await at(1048576), "1048576");
+    assert.equal(await at(4_000_000), "1048576");
+  });
+
+  for (const value of [null, 0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, "150000"]) {
+    test(`an unusable effective_context_window ${String(value)} is ignored`, async () => {
+      const hint = await hintAt([published({ effective_context_window: value })], PUBLISHED);
+      assert.equal(hint, "1048576");
+    });
+  }
+
+  test("the hint follows the startup model, not --fast-model", async () => {
+    const launch = await claudeAdapter.sessionLaunch({
+      apiKey: "sk-x",
+      model: MAIN,
+      fastModel: PUBLISHED,
+      catalog: withPublished,
+    });
+    try {
+      const { env } = JSON.parse(readFileSync(launch.args[1], "utf8"));
+      assert.equal(env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, "1048576");
+    } finally {
+      await launch.cleanup();
+    }
+  });
+
+  test("moving on to another model lifts the limit, and off removes it", async () => {
+    seed({});
+    const on = (model) =>
+      claudeAdapter.enable(enableInput({ model, pinModel: true, catalog: withPublished }));
+    await on(PUBLISHED);
+    assert.equal(readSettings().env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, "160000");
+    await on(MAIN);
+    assert.equal(readSettings().env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, "1048576");
+    await on(PUBLISHED);
+    assert.equal(readSettings().env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, "160000");
+    await claudeAdapter.disable();
+    assert.equal(readSettings().env?.CLAUDE_CODE_MAX_CONTEXT_TOKENS, undefined);
+  });
+
+  test("a user's own hint comes back on off", async () => {
+    seed({ env: { CLAUDE_CODE_MAX_CONTEXT_TOKENS: "64000" } });
+    await claudeAdapter.enable(
+      enableInput({ model: PUBLISHED, pinModel: true, catalog: withPublished }),
+    );
+    assert.equal(readSettings().env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, "160000");
+    await claudeAdapter.disable();
+    assert.equal(readSettings().env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, "64000");
   });
 });
 

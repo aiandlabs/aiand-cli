@@ -228,7 +228,7 @@ async function enable(input: EnableInput): Promise<EnableResult> {
     yamlSet(
       raw.models,
       ["providers", OMP_PROVIDER_ID],
-      buildOmpProviderBlock({ baseUrl: input.baseUrl, apiKey: input.apiKey }),
+      buildOmpProviderBlock({ baseUrl: input.baseUrl, apiKey: input.apiKey, catalog }),
     ),
   );
 

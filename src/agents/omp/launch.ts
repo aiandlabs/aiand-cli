@@ -203,6 +203,7 @@ export async function ompSessionLaunch(input: SessionLaunchInput) {
         [OMP_PROVIDER_ID]: buildOmpProviderBlock({
           baseUrl: input.baseUrl,
           apiKey: input.apiKey,
+          catalog: input.catalog,
         }),
       },
     }),

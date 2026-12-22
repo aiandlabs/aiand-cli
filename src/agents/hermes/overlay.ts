@@ -31,6 +31,7 @@ export async function buildHermesOverlay(
     baseUrl: string;
     model: string;
     reasoningLevels: ReadonlyMap<string, readonly string[]>;
+    contextLengths?: ReadonlyMap<string, number>;
   },
 ): Promise<string> {
   const overlay = await makeOverlayDir("aiand-hermes-");
@@ -45,6 +46,7 @@ export async function buildHermesOverlay(
       envText,
       configText,
       reasoningLevels: routing.reasoningLevels,
+      contextLengths: routing.contextLengths,
     });
     // The overlay always carries model.default: a launch without one sends
     // an empty model and every turn is rejected (verified against 0.21.5).

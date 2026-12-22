@@ -6,11 +6,14 @@
 import { CliError } from "../../cli/errors.js";
 import { HERMES_PROVIDER_ID } from "./plugin.js";
 import {
+  aiandBlockSpan,
+  childValueIsMultiLine,
   inlineSectionValue,
   isCommentLine,
   listSectionEnd,
   parseListEntries,
   splitListItems,
+  splitYamlLines,
   stripTrailingComment,
   unquoteYaml,
 } from "./yaml.js";
@@ -139,4 +142,21 @@ function assertCustomProvidersHeader(line: string): void {
       hint: INVALID_CONFIG_HINT,
     });
   }
+}
+
+/** One field of our `providers.aiand` block, unquoted, or undefined when absent. */
+export function readProviderField(text: string, field: string): string | undefined {
+  const lines = splitYamlLines(text).lines;
+  const span = aiandBlockSpan(lines);
+  if (!span) return undefined;
+  const body = lines.slice(span.at + 1, span.end);
+  const inner = body.slice(span.subAt + 1, span.subEnd);
+  const pattern = new RegExp(`^${span.indent}  ${field}\\s*:\\s*(.+?)\\s*$`);
+  // Trailing `#…` comments are not data: strip them before matching so a
+  // `base_url: "…"  # note` line still reads as ours.
+  const at = inner.findIndex((line) => pattern.test(stripTrailingComment(line)));
+  if (at === -1) return undefined;
+  // Like model fields: a multi-line value never reads as its header scalar.
+  if (childValueIsMultiLine(inner, at, `${span.indent}  `)) return undefined;
+  return unquoteYaml(pattern.exec(stripTrailingComment(inner[at]!))?.[1] ?? "");
 }

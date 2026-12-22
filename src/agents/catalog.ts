@@ -23,6 +23,24 @@ export function supportsToolCalling(model: Model): boolean {
   return model.capabilities.includes("tool_calling") || model.capabilities.includes("tools");
 }
 
+const positiveTokens = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+
+/**
+ * The context an agent should let a session grow to on this model before it
+ * compacts: the catalog's `effective_context_window` when the gateway
+ * publishes a usable one, never above `context_window`, else the window
+ * itself. Undefined when the catalog has no usable window.
+ */
+export function effectiveContextWindow(
+  model: Pick<Model, "context_window" | "effective_context_window">,
+): number | undefined {
+  const window = model.context_window;
+  if (!positiveTokens(window)) return undefined;
+  const published = model.effective_context_window;
+  return positiveTokens(published) ? Math.min(window, published) : window;
+}
+
 /** Keep only models that coding agents can use for tool calls, in catalog order. */
 export function toolCallingCatalog(catalog: readonly Model[]): Model[] {
   return catalog.filter(supportsToolCalling);

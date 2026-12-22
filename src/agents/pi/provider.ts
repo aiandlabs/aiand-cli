@@ -1,5 +1,6 @@
 import type { Model } from "../../api/models.js";
 import { DEFAULT_BASE_URL, trimSlash } from "../../config.js";
+import { effectiveContextWindow } from "../catalog.js";
 
 /** The gateway base URL Pi's provider block speaks to. */
 export const piBaseUrl = (baseUrl?: string): string =>
@@ -19,7 +20,9 @@ function thinkingLevelMap(levels: readonly string[]): Record<string, string | nu
  * One model entry in Pi's `providers.aiand.models` array, rendered from the
  * live catalog. Prices are per-1M floats (the catalog's unit); Pi's cost
  * unit is per Mtok, the same order opencode writes, so the numbers pass
- * through. `contextWindow` is `context_window`. `maxTokens` is
+ * through. `contextWindow` is the effective context (`context_window`, or
+ * the catalog's lower `effective_context_window`): Pi compacts at it minus a
+ * 16,384-token reserve. `maxTokens` is
  * `max_output_tokens`: Pi treats it as the output cap and sends no more
  * than the smaller of that cap and the window minus its prompt estimate
  * and a 4096-token margin. A null cap omits `maxTokens`, since Pi's schema
@@ -41,7 +44,7 @@ export function piModelEntry(model: Model): Record<string, unknown> {
         }
       : {}),
     input,
-    contextWindow: model.context_window,
+    contextWindow: effectiveContextWindow(model) ?? model.context_window,
     ...(model.max_output_tokens != null ? { maxTokens: model.max_output_tokens } : {}),
     cost: {
       input: price(model.input_per_1m),

@@ -24,6 +24,7 @@ import {
   INVALID_CONFIG_HINT,
   legacyListHasAiand,
   legacyListSection,
+  readProviderField,
   throwOnInlineSection,
   throwOnSequenceBody,
 } from "./yaml-probes.js";
@@ -37,7 +38,7 @@ import {
  * in plugin.ts), and reads them back the same way probe() and off do.
  */
 export { HERMES_PLUGIN_STAMP, HERMES_PROVIDER_ID, hermesReasoningLevels } from "./plugin.js";
-export { INVALID_CONFIG_HINT } from "./yaml-probes.js";
+export { INVALID_CONFIG_HINT, readProviderField } from "./yaml-probes.js";
 
 /**
  * Ownership marker aiand stamps on its `providers.aiand` block so off can
@@ -71,6 +72,7 @@ export function buildHermesWrites({
   baseUrl,
   model,
   reasoningLevels,
+  contextLengths,
   envText,
   configText,
   setAside,
@@ -79,6 +81,7 @@ export function buildHermesWrites({
   baseUrl: string;
   model: string | undefined;
   reasoningLevels: ReadonlyMap<string, readonly string[]>;
+  contextLengths?: ReadonlyMap<string, number>;
   envText: string;
   configText: string;
   setAside?: "comment" | "drop";
@@ -97,26 +100,9 @@ export function buildHermesWrites({
     droppedEnvLines: rendered.droppedUserLines,
     config: approval.text,
     addedKeyExportDeny: approval.added,
-    ...buildHermesProviderFiles({ baseUrl, model, reasoningLevels }),
+    ...buildHermesProviderFiles({ baseUrl, model, reasoningLevels, contextLengths }),
   };
 }
-/** One field of our `providers.aiand` block, unquoted, or undefined when absent. */
-export function readProviderField(text: string, field: string): string | undefined {
-  const lines = splitYamlLines(text).lines;
-  const span = aiandBlockSpan(lines);
-  if (!span) return undefined;
-  const body = lines.slice(span.at + 1, span.end);
-  const inner = body.slice(span.subAt + 1, span.subEnd);
-  const pattern = new RegExp(`^${span.indent}  ${field}\\s*:\\s*(.+?)\\s*$`);
-  // Trailing `#…` comments are not data: strip them before matching so a
-  // `base_url: "…"  # note` line still reads as ours.
-  const at = inner.findIndex((line) => pattern.test(stripTrailingComment(line)));
-  if (at === -1) return undefined;
-  // Like model fields: a multi-line value never reads as its header scalar.
-  if (childValueIsMultiLine(inner, at, `${span.indent}  `)) return undefined;
-  return unquoteYaml(pattern.exec(stripTrailingComment(inner[at]!))?.[1] ?? "");
-}
-
 /** True when our ownership stamp sits on the `providers.aiand` block. */
 export function hasHermesMarker(text: string): boolean {
   return readProviderField(text, HERMES_MARKER_KEY) === HERMES_MARKER_VALUE;

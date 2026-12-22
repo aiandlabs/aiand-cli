@@ -7,6 +7,7 @@ import { msg } from "../../cli/i18n.js";
 import { systemToolEnv } from "../../cli/spawn-env.js";
 import { windowsSystemTool } from "../../cli/win-spawn.js";
 import { agentHome, DEFAULT_BASE_URL, isRoutableBaseUrl, trimSlash } from "../../config.js";
+import { effectiveContextWindow } from "../catalog.js";
 import { clearAddedState, getAddedState, recordAddedState } from "../snapshot.js";
 import type {
   AgentAdapter,
@@ -308,13 +309,18 @@ function parseAppProviderRow(row: Record<string, string | number | null>): AppPr
  * prompt plus max_tokens over the context window, so the two share it.
  * Output takes at most half, because a catalog cap can equal the whole
  * window and leave the prompt nothing. A missing or sub-1 cap writes NULL.
+ * The prompt budget is also held to the effective context, so the app
+ * compacts before a catalog-published `effective_context_window`.
  */
 function tokenBudget(model: Model): Pick<CopilotAppModel, "maxPromptTokens" | "maxOutputTokens"> {
   const cap = model.max_output_tokens;
   const output =
     typeof cap === "number" && cap >= 1 ? Math.min(cap, Math.floor(model.context_window / 2)) : 0;
   return {
-    maxPromptTokens: model.context_window - output,
+    maxPromptTokens: Math.min(
+      model.context_window - output,
+      effectiveContextWindow(model) ?? model.context_window,
+    ),
     maxOutputTokens: output >= 1 ? output : null,
   };
 }
