@@ -7,7 +7,7 @@ import {
 import { formatDriftNotice } from "../agents/drift-ui.js";
 import { AGENTS, findAgent } from "../agents/registry.js";
 import { type AgentStatusResult, agentStatus, resolveSignedInCatalog } from "../agents/setup.js";
-import type { AgentAdapter } from "../agents/types.js";
+import type { AgentAdapter, DetectResult } from "../agents/types.js";
 import { authStatus } from "../auth/identity.js";
 import { requireSessionKey } from "../auth/session.js";
 import { bool, parse, str } from "../cli/args.js";
@@ -195,7 +195,13 @@ async function agentStatusRow(adapter: AgentAdapter): Promise<AgentStatusResult>
   try {
     return await agentStatus(adapter);
   } catch (error) {
-    const detected = adapter.detect();
+    let detected: DetectResult = { installed: false, path: null };
+    try {
+      detected = adapter.detect();
+    } catch {
+      // A throwing detect() (e.g. invalid OPENWEBUI_API_KEY) still degrades to
+      // `unknown` instead of aborting `aiand status`.
+    }
     return {
       version: 1,
       agent: adapter.id,
@@ -275,7 +281,7 @@ function printAgents(agents: AgentStatusResult[], verbosity: Verbosity): void {
     },
   ]);
   for (const agent of agents) {
-    if (agent.error) err(style.dim(`${agent.agent}: ${agent.error}`));
+    if (agent.error) err(style.dim(`${agent.agent}: ${safeLine(agent.error)}`));
   }
   // A probe's own notes (the Copilot app's access) belong under the table;
   // slot warnings stay in `aiand <agent> status`.

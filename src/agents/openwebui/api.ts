@@ -60,17 +60,190 @@ export const ADMIN_KEY_HINT = [
   "restrictions are on, allow /openai/config and /openai/config/update.",
 ].join("\n");
 
+export const NOT_A_URL = "(not a URL)";
+export const REDACTED_SEGMENT = "(redacted)";
+
+const DISPLAY_CONTROLS = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/;
+
 /**
- * An instance URL safe to print: origin and path only, never a username,
- * password, query or fragment, which may hold a credential.
+ * Fail-closed allowlist of standard non-secret OpenAI-compatible API path
+ * segments that may be written to disk in snapshots. Any other segment (custom
+ * routes, opaque path tokens, embedded credentials) is redacted on disk and
+ * matched against the live instance via a salted scrypt hash.
+ */
+const SAFE_API_PATH_SEGMENTS = new Set([
+  "v1",
+  "v2",
+  "v1beta",
+  "v1alpha",
+  "api",
+  "openai",
+  "ollama",
+  "compatible-mode",
+  "chat",
+  "completions",
+  "models",
+  "deployments",
+  "litellm",
+  "openrouter",
+  "vllm",
+  "lmstudio",
+  "proxy",
+  "gateway",
+  "ai",
+  "llm",
+  "inference",
+  "router",
+  "openwebui",
+  "open-webui",
+]);
+
+const SECRET_PATH_PREFIXES = new Set([
+  "token",
+  "tokens",
+  "key",
+  "keys",
+  "apikey",
+  "api-key",
+  "api_key",
+  "secret",
+  "secrets",
+  "auth",
+  "credential",
+  "credentials",
+  "password",
+  "passwd",
+  "pwd",
+  "bearer",
+  "access-token",
+  "access_token",
+  "session",
+  "sig",
+  "signature",
+  "webhook",
+  "webhooks",
+  "hook",
+  "hooks",
+]);
+
+const PATH_SECRET_PATTERN =
+  /(?:^[0-9a-f]{16,}$|\b(?:(?:sk|rk|pk|gsk|xai|pplx|dsk)-[A-Za-z0-9_-]{8,}|(?:sk|pk|rk)_(?:live|test|proj|ant)_[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|(?:hf|r8|npm)_[A-Za-z0-9]{16,}|glpat-[A-Za-z0-9_-]{16,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]*)\b|(?:^|\s)(?:bearer|basic|token|apikey|api-key|digest|oauth)[ \t]+\S+)/i;
+
+function decodeSegment(segment: string): string {
+  let current = segment;
+  for (let i = 0; i < 2; i++) {
+    try {
+      const next = decodeURIComponent(current);
+      if (next === current) break;
+      current = next;
+    } catch {
+      break;
+    }
+  }
+  return current;
+}
+
+function isOpaqueTokenSegment(segment: string): boolean {
+  if (segment.length < 20) return false;
+  let classes = 0;
+  if (/[a-z]/.test(segment)) classes += 1;
+  if (/[A-Z]/.test(segment)) classes += 1;
+  if (/[0-9]/.test(segment)) classes += 1;
+  if (classes >= 3) return true;
+  return segment.length >= 24 && !/^[a-z]+(?:-[a-z]+)*$/.test(segment);
+}
+
+function isSuspiciousDisplaySegment(segment: string, previousSegment: string): boolean {
+  if (segment === "" || segment === REDACTED_SEGMENT) return false;
+  if (SECRET_PATH_PREFIXES.has(previousSegment.toLowerCase())) return true;
+  const decoded = decodeSegment(segment);
+  for (const candidate of [segment, decoded]) {
+    if (
+      DISPLAY_CONTROLS.test(candidate) ||
+      /[\s=;@:?#]/.test(candidate) ||
+      PATH_SECRET_PATTERN.test(candidate) ||
+      isOpaqueTokenSegment(candidate)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function parseHttpUrl(raw: string): { parsed: URL; trimmed: string } | null {
+  const trimmed = raw.trim();
+  if (!trimmed || CONTROL_CHARS.test(trimmed)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (
+    (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+    parsed.origin === "null" ||
+    parsed.hostname === ""
+  ) {
+    return null;
+  }
+  return { parsed, trimmed };
+}
+
+/**
+ * An instance or connection URL safe to print: http(s) origin and sanitized
+ * path only, never a non-http(s) opaque payload, username, password, query,
+ * fragment, or path-embedded credential.
  */
 export function displayUrl(raw: string): string {
-  try {
-    const parsed = new URL(raw.trim());
-    return trimSlash(`${parsed.origin}${parsed.pathname}`);
-  } catch {
-    return "(not a URL)";
-  }
+  const info = parseHttpUrl(raw);
+  if (!info) return NOT_A_URL;
+  const { parsed } = info;
+  let previous = "";
+  const safePath = parsed.pathname
+    .split("/")
+    .map((segment) => {
+      if (segment === "") return "";
+      const safe = isSuspiciousDisplaySegment(segment, previous) ? REDACTED_SEGMENT : segment;
+      previous = segment;
+      return safe;
+    })
+    .join("/");
+  return trimSlash(`${parsed.origin}${safePath}`);
+}
+
+/**
+ * Fail-closed URL sanitization for snapshots and records written to disk.
+ * Only http(s) origins and allowlisted non-secret API path segments are
+ * written verbatim; credentials, queries, fragments, non-allowlisted path
+ * segments, and non-http(s) / invalid URLs are withheld so no secret or opaque
+ * path token from another connection can ever be persisted.
+ */
+export function sanitizeSnapshotUrl(raw: string): { url: string; redacted: boolean } {
+  const info = parseHttpUrl(raw);
+  if (!info) return { url: NOT_A_URL, redacted: true };
+  const { parsed, trimmed } = info;
+  let pathRedacted = false;
+  const safePath = parsed.pathname
+    .split("/")
+    .map((segment) => {
+      if (segment === "") return "";
+      if (SAFE_API_PATH_SEGMENTS.has(segment.toLowerCase())) return segment;
+      pathRedacted = true;
+      return REDACTED_SEGMENT;
+    })
+    .join("/");
+  const hadExtra =
+    parsed.username !== "" ||
+    parsed.password !== "" ||
+    parsed.search !== "" ||
+    parsed.hash !== "" ||
+    trimmed.includes("?") ||
+    trimmed.includes("#") ||
+    trimmed.includes("@");
+  return {
+    url: trimSlash(`${parsed.origin}${safePath}`),
+    redacted: pathRedacted || hadExtra,
+  };
 }
 
 /**

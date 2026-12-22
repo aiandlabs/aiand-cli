@@ -24,10 +24,12 @@ import {
   DEFAULT_OPENWEBUI_URL,
   displayUrl,
   isDefiniteRejection,
+  NOT_A_URL,
   normalizeInstanceUrl,
   type OpenAIConfig,
   readOpenAIConfig,
   requireAdminKey,
+  sanitizeSnapshotUrl,
   writeOpenAIConfig,
 } from "./api.js";
 import {
@@ -76,6 +78,8 @@ type OpenWebUIRecord = {
    * list exists: one the user added since would go dark with it.
    */
   previousUrls?: string[];
+  /** Salted scrypt hashes of pre-`on` URLs that were redacted before recording `previousUrls`. */
+  previousUrlHashes?: string[];
 };
 
 /** The record's fields, or null when there is none or it is not ours to trust. */
@@ -109,6 +113,10 @@ function asRecord(value: unknown): OpenWebUIRecord | null {
     enabledApi: raw.enabledApi === true,
     ...(Array.isArray(raw.previousUrls) && raw.previousUrls.every((url) => typeof url === "string")
       ? { previousUrls: raw.previousUrls as string[] }
+      : {}),
+    ...(Array.isArray(raw.previousUrlHashes) &&
+    raw.previousUrlHashes.every((hash) => typeof hash === "string")
+      ? { previousUrlHashes: raw.previousUrlHashes as string[] }
       : {}),
   };
 }
@@ -228,14 +236,19 @@ async function enable(input: EnableInput): Promise<EnableResult> {
   }
   let enabledApi = ours !== -1 && record?.enabledApi === true;
   let previousUrls = enabledApi ? record?.previousUrls : undefined;
+  let previousUrlHashes = enabledApi ? record?.previousUrlHashes : undefined;
   if (!next.ENABLE_OPENAI_API) {
     next = { ...next, ENABLE_OPENAI_API: true };
     enabledApi = true;
     // The connections that were there before, never ours: a later one to
     // the same URL is the user's.
-    previousUrls = current.OPENAI_API_BASE_URLS.filter((_, index) => index !== ours).map(
-      displayUrl,
+    const rawPrevious = current.OPENAI_API_BASE_URLS.filter((_, index) => index !== ours);
+    const sanitizedPrevious = rawPrevious.map(sanitizeSnapshotUrl);
+    previousUrls = sanitizedPrevious.map((entry) => entry.url);
+    const redactedHashes = sanitizedPrevious.flatMap((entry, index) =>
+      entry.redacted ? [hashKey((rawPrevious[index] ?? "").trim())] : [],
     );
+    previousUrlHashes = redactedHashes.length > 0 ? redactedHashes : undefined;
   }
 
   // Keep both previous and new hashes (and previous base URLs on a profile
@@ -256,6 +269,7 @@ async function enable(input: EnableInput): Promise<EnableResult> {
     baseUrl,
     enabledApi,
     ...(previousUrls ? { previousUrls } : {}),
+    ...(previousUrlHashes ? { previousUrlHashes } : {}),
   };
   await recordAddedState(OPENWEBUI_ID, {
     ...baseRecord,
@@ -358,9 +372,14 @@ async function disable(input?: DisableInput): Promise<DisableResult> {
   // and no connection appeared since: that one would go dark with it.
   if (record.enabledApi && next.ENABLE_OPENAI_API) {
     const before = record.previousUrls ?? [];
-    const added = next.OPENAI_API_BASE_URLS.filter(
-      (url) => !before.some((old) => sameUrl(old, displayUrl(url))),
-    );
+    const beforeHashes = record.previousUrlHashes ?? [];
+    const added = next.OPENAI_API_BASE_URLS.filter((url) => {
+      const sanitized = sanitizeSnapshotUrl(url);
+      if (sanitized.redacted) {
+        return !matchesAnyKeyHash(url.trim(), beforeHashes);
+      }
+      return !before.some((old) => old !== NOT_A_URL && sameUrl(old, sanitized.url));
+    });
     if (added.length === 0) next = { ...next, ENABLE_OPENAI_API: false };
     else
       notes.push("left the OpenAI API on because connections were added after aiand turned it on");

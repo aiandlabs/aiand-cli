@@ -1490,4 +1490,168 @@ describe("review follow-ups", () => {
       },
     );
   });
+
+  // #62
+  test("displayUrl and snapshot URL redaction withhold non-http(s) payloads, path secrets, and opaque path segments", async () => {
+    const api = await import("../dist/agents/openwebui/api.js");
+    // Opaque-origin and non-http(s) URLs must never emit "null..." or leak payloads.
+    const fakeDataSecret = ["sk", "secret", "payload", "123456"].join("-");
+    for (const nonHttp of [
+      `data:text/plain,${fakeDataSecret}`,
+      "custom:user:pass@example.com/v1",
+      "file:///etc/passwd",
+      "ftp://user:pass@ftp.example.com/secret",
+      "javascript:alert('secret')",
+      "not a url",
+    ]) {
+      assert.equal(api.displayUrl(nonHttp), "(not a URL)", nonHttp);
+      assert.deepEqual(api.sanitizeSnapshotUrl(nonHttp), { url: "(not a URL)", redacted: true });
+    }
+
+    // displayUrl redacts path-embedded credentials while keeping normal subpaths.
+    const fakePathKey = ["sk", "proj", "secret12345678"].join("-");
+    const jwt = [
+      "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+      "eyJzdWIiOiIxMjM0NTY3ODkwIn0",
+      "abc123signature",
+    ].join(".");
+    assert.equal(
+      api.displayUrl(`https://proxy.example.com/v1/${fakePathKey}`),
+      "https://proxy.example.com/v1/(redacted)",
+    );
+    assert.equal(
+      api.displayUrl("https://proxy.example.com/9f86d081884c7d659a2feaa0c55ad015/v1"),
+      "https://proxy.example.com/(redacted)/v1",
+    );
+    assert.equal(
+      api.displayUrl("https://proxy.example.com/token/my-secret/v1"),
+      "https://proxy.example.com/token/(redacted)/v1",
+    );
+    assert.equal(
+      api.displayUrl("https://proxy.example.com/v1;api_key=supersecret"),
+      "https://proxy.example.com/(redacted)",
+    );
+    assert.equal(
+      api.displayUrl("https://proxy.example.com/v1/%73%6b-secret12345678"),
+      "https://proxy.example.com/v1/(redacted)",
+    );
+    assert.equal(
+      api.displayUrl(`https://proxy.example.com/${jwt}/v1`),
+      "https://proxy.example.com/(redacted)/v1",
+    );
+    assert.equal(
+      api.displayUrl("https://proxy.example.com/v1/AbCdEf0123456789XyZ1"),
+      "https://proxy.example.com/v1/(redacted)",
+    );
+    assert.equal(api.displayUrl("https://corp.example.com/chat"), "https://corp.example.com/chat");
+
+    // sanitizeSnapshotUrl is fail-closed: arbitrary non-allowlisted segments are redacted too.
+    assert.deepEqual(api.sanitizeSnapshotUrl("https://proxy.example.com/my-opaque-secret/v1"), {
+      url: "https://proxy.example.com/(redacted)/v1",
+      redacted: true,
+    });
+    assert.deepEqual(api.sanitizeSnapshotUrl("https://openrouter.ai/api/v1"), {
+      url: "https://openrouter.ai/api/v1",
+      redacted: false,
+    });
+
+    // End-to-end: opaque path tokens, path secrets, and non-http(s) URLs stay off disk in
+    // both latest.json and added.json, while restore matches reordered live entries by urlHash
+    // and skips deleted non-restorable entries without writing literal placeholders.
+    const state = freshState();
+    const secretPathA = "https://proxy.example.com/opaque-tenant-secret-a/v1";
+    const secretPathB = "https://proxy.example.com/opaque-tenant-secret-b/v1";
+    const deletedSecretPath = "https://proxy.example.com/deleted-path-secret/v1";
+    const nonHttpSecret = ["sk", "nonhttp", "secret", "12345"].join("-");
+    const nonHttpUrl = `data:text/plain,${nonHttpSecret}`;
+    const deletedCredQuery = "https://user:pass99@gone-cred.example.com/v1?api_key=sk-gone-q";
+    const cfgA = { enable: true, prefix_id: "pa", tags: [], model_ids: [] };
+    const cfgB = { enable: true, prefix_id: "pb", tags: [], model_ids: [] };
+    const cfgDel = { enable: true, prefix_id: "del", tags: [], model_ids: [] };
+    const cfgNonHttp = { enable: true, prefix_id: "nh", tags: [], model_ids: [] };
+    const cfgCred = { enable: true, prefix_id: "cred", tags: [], model_ids: [] };
+    seed({
+      enable: false,
+      urls: [secretPathA, secretPathB, deletedSecretPath, nonHttpUrl, deletedCredQuery],
+      keys: ["", "", "", "", ""],
+      configs: { 0: cfgA, 1: cfgB, 2: cfgDel, 3: cfgNonHttp, 4: cfgCred },
+    });
+    assert.equal((await cli(["openwebui", "on"], state)).code, 0);
+
+    const onDisk =
+      readFileSync(join(snapshotDir(state), "latest.json"), "utf8") +
+      readFileSync(addedPath(state), "utf8");
+    assert.doesNotMatch(
+      onDisk,
+      /opaque-tenant-secret-a|opaque-tenant-secret-b|deleted-path-secret|sk-nonhttp-secret|pass99|sk-gone-q|nulltext/,
+      "no path secret, opaque segment, query secret, or non-http payload may touch disk",
+    );
+
+    // Reorder live entries (all with empty keys!), delete deletedSecretPath and deletedCredQuery.
+    owui.config = {
+      ENABLE_OPENAI_API: true,
+      OPENAI_API_BASE_URLS: [secretPathB, OURS_URL, nonHttpUrl, secretPathA],
+      OPENAI_API_KEYS: ["", K1, "", ""],
+      OPENAI_API_CONFIGS: { 0: cfgB, 2: cfgNonHttp, 3: cfgA },
+    };
+    const restored = await cli(["restore", "openwebui", "--force"], state);
+    assert.equal(restored.code, 0, restored.stderr);
+    assert.deepEqual(owui.config.OPENAI_API_BASE_URLS, [
+      secretPathA,
+      secretPathB,
+      nonHttpUrl,
+      "https://gone-cred.example.com/v1",
+    ]);
+    assert.deepEqual(owui.config.OPENAI_API_CONFIGS, {
+      0: cfgA,
+      1: cfgB,
+      2: cfgNonHttp,
+      3: cfgCred,
+    });
+    assert.doesNotMatch(
+      owui.config.OPENAI_API_BASE_URLS.join("\n"),
+      /\(not a URL\)|\(redacted\)/,
+      "restore must never write literal placeholder URLs into Open WebUI",
+    );
+    assert.match(restored.stderr, /Skipped restoring a pre-on connection/);
+    assert.match(restored.stderr, /credentials or query were redacted/);
+    assert.doesNotMatch(restored.stderr, /matched in list order/);
+  });
+
+  // #62
+  test("off distinguishes redacted pre-on URLs from newly added ones on the same host", async () => {
+    const state = freshState();
+    const preUrl = "https://proxy.example.com/pre-secret-slug/v1";
+    const postUrl = "https://proxy.example.com/post-secret-slug/v1";
+    seed({ enable: false, urls: [preUrl], keys: [""], configs: { 0: CONFIG_A } });
+    assert.equal((await cli(["openwebui", "on"], state)).code, 0);
+    assert.doesNotMatch(readFileSync(addedPath(state), "utf8"), /pre-secret-slug/);
+
+    // Nothing added: off hands ENABLE_OPENAI_API back to false.
+    assert.equal((await cli(["openwebui", "off"], state)).code, 0);
+    assert.equal(owui.config.ENABLE_OPENAI_API, false);
+
+    // Re-on, then add a different secret-path connection on the same host: off keeps API on.
+    assert.equal((await cli(["openwebui", "on"], state)).code, 0);
+    owui.config.OPENAI_API_BASE_URLS.push(postUrl);
+    owui.config.OPENAI_API_KEYS.push("");
+    const off = await cli(["openwebui", "off"], state);
+    assert.equal(off.code, 0, off.stderr);
+    assert.equal(owui.config.ENABLE_OPENAI_API, true);
+    assert.match(off.stdout, /left the OpenAI API on/);
+  });
+
+  // #62
+  test("aiand status stays resilient when OPENWEBUI_API_KEY contains control characters", async () => {
+    const state = freshState();
+    const result = await cli(["status"], state, {
+      OPENWEBUI_URL: undefined,
+      OPENWEBUI_API_KEY: "bad\x1b]0;pwn\x07key",
+      NO_COLOR: "1",
+    });
+    assert.equal(result.code, 0, result.stderr);
+    assert.match(result.stdout, /openwebui\s+unknown/);
+    assert.match(result.stderr, /openwebui: OPENWEBUI_API_KEY must not contain control characters/);
+    assert.equal(result.stderr.includes("\x1b"), false, "stderr must not contain raw ESC");
+  });
 });
