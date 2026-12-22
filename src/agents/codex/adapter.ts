@@ -1,4 +1,4 @@
-import { unlink } from "node:fs/promises";
+import { lstat, unlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { Model } from "../../api/models.js";
 import { CliError } from "../../cli/errors.js";
@@ -46,8 +46,10 @@ import {
   spawnableByCodex,
 } from "./launcher.js";
 import {
+  foldDottedKeys,
   logicalLines,
   originalHeader,
+  providerBaseUrls,
   readKeys,
   renderInline,
   renderTable,
@@ -247,15 +249,10 @@ function authPin(
   return at === args.length ? pin : undefined;
 }
 
-const pinnedProfile = (
-  keys: Record<string, Record<string, unknown>>,
-  recordedCommand?: string,
-): string | null | undefined => authPin(keys, recordedCommand)?.profile;
-
 const markedByUs = (
   keys: Record<string, Record<string, unknown>>,
   recordedCommand?: string,
-): boolean => pinnedProfile(keys, recordedCommand) !== undefined;
+): boolean => authPin(keys, recordedCommand) !== undefined;
 
 function routesElsewhere(
   sections: TomlSection[],
@@ -277,30 +274,7 @@ const routedByUs = (
   spawnableByCodex(keys[AUTH_TABLE]?.command) &&
   isRoutableBaseUrl(keys[PROVIDER_TABLE]?.base_url);
 
-const DOTTED_KEY = /^(\s*)([A-Za-z0-9_.-]+)\.([A-Za-z0-9_-]+)(\s*=)/;
-
-// A root `features.x = …` beside the `[features]` header `on` writes would define the table twice.
-function foldDottedKeys(sections: TomlSection[]): TomlSection[] {
-  const moved = new Map<string, string>();
-  const root = logicalLines(sections[0]!.text).filter((line) => {
-    const dotted = DOTTED_KEY.exec(line);
-    if (!dotted || !OWNED_KEYS.has(dotted[2]!)) return true;
-    const body = line.replace(DOTTED_KEY, "$1$3$4");
-    moved.set(
-      dotted[2]!,
-      `${moved.get(dotted[2]!) ?? ""}${body.endsWith("\n") ? body : `${body}\n`}`,
-    );
-    return false;
-  });
-  if (moved.size === 0) return sections;
-  const folded = [{ name: "", text: root.join("") }, ...sections.slice(1)];
-  for (const [name, lines] of moved) {
-    const section = folded.find((entry) => entry.name === name);
-    if (section) section.text = `${section.text.replace(/\n*$/, "\n")}${lines}`;
-    else folded.push({ name, text: `[${name}]\n${lines}` });
-  }
-  return folded;
-}
+const OWNED_TABLE_NAMES = new Set(OWNED_KEYS.keys());
 
 const inCatalog = (catalog: Model[], id: unknown): id is string =>
   typeof id === "string" && catalog.some((model) => model.id === id);
@@ -309,12 +283,15 @@ async function readProfile(
   path = currentProfilePath(),
 ): Promise<{ raw: string; sections: TomlSection[] }> {
   const raw = await readTextIfExists(path);
-  return { raw, sections: foldDottedKeys(splitSections(raw)) };
+  return { raw, sections: foldDottedKeys(splitSections(raw), OWNED_TABLE_NAMES) };
 }
 
 const recordedCommandFor = (record: CodexRecord | null, profilePath: string): string | undefined =>
-  record?.authCommand !== undefined &&
-  (record.path === undefined || resolve(record.path) === resolve(profilePath))
+  typeof record?.authCommand === "string" &&
+  (record.path === undefined ||
+    (typeof record.path === "string" &&
+      record.path !== "" &&
+      resolve(record.path) === resolve(profilePath)))
     ? record.authCommand
     : undefined;
 
@@ -460,7 +437,7 @@ async function enable(input: EnableInput): Promise<EnableResult> {
   if (
     prior?.codexOwned !== undefined &&
     before !== prior.codexOwned &&
-    before !== ownedText(foldDottedKeys(splitSections(text)))
+    before !== ownedText(foldDottedKeys(splitSections(text), OWNED_TABLE_NAMES))
   ) {
     warnings.push(`Rewrote ${path}; your edits to ai&'s settings there were replaced.`);
   }
@@ -476,7 +453,7 @@ async function enable(input: EnableInput): Promise<EnableResult> {
       : undefined;
   await recordAddedState(CODEX_ID, {
     path,
-    codexOwned: ownedText(foldDottedKeys(splitSections(text))),
+    codexOwned: ownedText(foldDottedKeys(splitSections(text), OWNED_TABLE_NAMES)),
     ...(recordedAuthCommand !== undefined ? { authCommand: recordedAuthCommand } : {}),
     userProjects,
   } satisfies CodexRecord);
@@ -489,18 +466,57 @@ async function enable(input: EnableInput): Promise<EnableResult> {
   };
 }
 
+function matchesLoggingOutOrigin(
+  pin: AuthPin,
+  sections: TomlSection[],
+  keys: Record<string, Record<string, unknown>>,
+  expected: string,
+): boolean {
+  if (!isRoutableBaseUrl(expected)) return false;
+  const want = normalizeBaseUrl(expected);
+  if (pin.origin !== null && !isRoutableBaseUrl(pin.origin)) return false;
+  const pinOrigin = pin.origin !== null ? normalizeBaseUrl(pin.origin) : null;
+  const bases = providerBaseUrls(sections, keys, PROVIDER_ID);
+  if (bases === null) return false;
+  for (const base of bases) {
+    if (!isRoutableBaseUrl(base)) return false;
+    if (normalizeBaseUrl(String(base).replace(/\/v1\/*$/, "")) !== want) return false;
+  }
+  if (pinOrigin === null && bases.length === 0) return false;
+  return pinOrigin === null || pinOrigin === want;
+}
+
 async function disable(input: DisableInput = {}): Promise<DisableResult> {
   const added = await getAddedState<CodexRecord>(CODEX_ID);
-  const path = added?.path ?? currentProfilePath();
+  const currentPath = currentProfilePath();
+  const recordedPath = typeof added?.path === "string" && added.path ? added.path : undefined;
+  const path = recordedPath ?? currentPath;
+  const activeProfile = input.loggingOut ? loadConfig().profile : undefined;
+  const nonActiveLogout = input.loggingOut !== undefined && input.loggingOut !== activeProfile;
+  if (nonActiveLogout) {
+    if (added?.path !== undefined && recordedPath === undefined) return { stripped: false };
+    if (resolve(path) !== resolve(currentPath)) return { stripped: false };
+    const link = await lstat(path).then(
+      (s) => s.isSymbolicLink(),
+      () => false,
+    );
+    if (link) return { stripped: false };
+  }
   const { sections } = await readProfile(path);
   const keys = readKeys(sections);
-  const recordedCommand = recordedCommandFor(added, path);
-  if (!markedByUs(keys, recordedCommand)) {
-    await clearAddedState(CODEX_ID);
+  const pin = authPin(keys, recordedCommandFor(added, path));
+  if (!pin) {
+    if (!nonActiveLogout) await clearAddedState(CODEX_ID);
     return { stripped: false };
   }
-  const pinned = pinnedProfile(keys, recordedCommand);
-  if (input.loggingOut && pinned && pinned !== input.loggingOut) return { stripped: false };
+  if (input.loggingOut) {
+    if ((pin.profile ?? activeProfile) !== input.loggingOut) return { stripped: false };
+    if (
+      input.loggingOutOrigin !== undefined &&
+      !matchesLoggingOutOrigin(pin, sections, keys, input.loggingOutOrigin)
+    )
+      return { stripped: false };
+  }
   const notes: string[] = [];
   const recorded = added?.codexOwned === undefined ? null : new Set(added.codexOwned.split("\n"));
   const edited: string[] = [];
@@ -552,25 +568,11 @@ function codexOverrides(tables: [string, TomlTable][]): string[] {
   return pairs.flatMap((pair) => ["-c", pair]);
 }
 
-const NON_RUNTIME_COMMANDS = new Set([
-  "a",
-  "agents",
-  "app",
-  "app-server",
-  "apply",
-  "cloud",
-  "completion",
-  "doctor",
-  "exec-server",
-  "features",
-  "help",
-  "login",
-  "logout",
-  "migrate-rollouts",
-  "plugin",
-  "remote-control",
-  "update",
-]);
+const NON_RUNTIME_COMMANDS = new Set(
+  "a agents app app-server apply cloud completion doctor exec-server features help login logout migrate-rollouts plugin remote-control update".split(
+    " ",
+  ),
+);
 
 /**
  * The Codex release `open` installs (check-dist requires every npm install
