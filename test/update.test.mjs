@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import test, { describe } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -479,6 +479,89 @@ describe("updateInstallHint", () => {
         home: "/srv/u",
       }),
       "bash /opt/aiand/install.sh update",
+    );
+  });
+
+  // A prebuilt install is the installer's only with its ownership marker and
+  // update script beside the binary.
+  const seaInstall = (root, script) => {
+    mkdirSync(root, { recursive: true, mode: 0o755 });
+    writeFileSync(join(root, ".aiand-installer-owned"), "aiand-cli installer ownership marker\n");
+    writeFileSync(join(root, script), "");
+    if (process.platform !== "win32") {
+      chmodSync(dirname(root), 0o755);
+      chmodSync(root, 0o755);
+      chmodSync(join(root, ".aiand-installer-owned"), 0o644);
+      chmodSync(join(root, script), 0o644);
+    }
+    return root;
+  };
+
+  test("SEA prebuilt installs recommend install.sh update or install.ps1 update", () => {
+    const home = mkdtempSync(join(env.dir, "sea-home-"));
+    const cli = seaInstall(join(home, ".aiand", "cli"), "install.sh");
+    assert.equal(
+      updateInstallHint({ platform: "linux", execPath: join(cli, "aiand"), sea: true, home }),
+      "bash ~/.aiand/cli/install.sh update",
+    );
+    // AIAND_DIR does not vouch for a prebuilt binary: the environment can
+    // name any directory those files were copied into.
+    const opt = seaInstall(join(home, "opt", "aiand"), "install.sh");
+    assert.equal(
+      updateInstallHint({
+        platform: "darwin",
+        execPath: join(opt, "aiand"),
+        aiandDir: `${opt}/`,
+        sea: true,
+        home: "/srv/u",
+      }),
+      "npm install -g @aiand/cli@latest",
+    );
+    const winHome = mkdtempSync(join(env.dir, "sea-win-home-"));
+    const winCli = seaInstall(join(winHome, ".aiand", "cli"), "install.ps1");
+    assert.equal(
+      updateInstallHint({
+        platform: "win32",
+        execPath: join(winCli, "aiand.exe"),
+        sea: true,
+        home: winHome,
+      }),
+      `powershell -NoProfile -ExecutionPolicy Bypass -File "${winCli}\\install.ps1" update`,
+    );
+    assert.equal(
+      updateInstallHint({
+        platform: "win32",
+        execPath: join(opt, "aiand.exe"),
+        aiandDir: opt.toUpperCase(),
+        sea: true,
+      }),
+      "npm install -g @aiand/cli@latest",
+      "install.ps1 is missing beside it",
+    );
+  });
+
+  test("a SEA binary without the installer's files beside it gets the npm hint", () => {
+    const home = mkdtempSync(join(env.dir, "sea-bare-home-"));
+    const cli = join(home, ".aiand", "cli");
+    mkdirSync(cli, { recursive: true });
+    for (const execPath of [join(cli, "aiand"), "/tmp/aiand-linux-x64", "/tmp/.aiand/cli/aiand"]) {
+      assert.equal(
+        updateInstallHint({ platform: "linux", execPath, aiandDir: "", sea: true, home }),
+        "npm install -g @aiand/cli@latest",
+        execPath,
+      );
+    }
+    // The script alone is not enough; nor is the marker alone.
+    writeFileSync(join(cli, "install.sh"), "");
+    assert.equal(
+      updateInstallHint({ platform: "linux", execPath: join(cli, "aiand"), sea: true, home }),
+      "npm install -g @aiand/cli@latest",
+    );
+    rmSync(join(cli, "install.sh"));
+    writeFileSync(join(cli, ".aiand-installer-owned"), "");
+    assert.equal(
+      updateInstallHint({ platform: "linux", execPath: join(cli, "aiand"), sea: true, home }),
+      "npm install -g @aiand/cli@latest",
     );
   });
 });

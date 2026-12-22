@@ -1,6 +1,8 @@
+import { dirname, join } from "node:path";
 import { isRoutableBaseUrl } from "../../config.js";
+import { isSeaRuntime } from "../../sea.js";
 import { asObject, jsoncDelete, jsoncSet, parseWrittenObject } from "../managed-file.js";
-import { PI_KEY_EXPORT_GUARD_PATH } from "./guard.js";
+import { piKeyExportGuardPath } from "./guard-path.js";
 
 /** Provider id in Pi's models.json and the key of its auth.json credential. */
 export const PI_PROVIDER_ID = "aiand";
@@ -26,6 +28,10 @@ export type PiRecord = {
   wroteBaseUrl?: string;
   /** True only when on appended the key-export guard; pre-owned entries stay. */
   addedKeyExportGuard?: boolean;
+  /** The exact guard path `on` most recently appended (kept for older readers/records). */
+  wroteKeyExportGuardPath?: string;
+  /** Every guard path `on` appended, so off strips them across SEA/Node or install moves. */
+  wroteKeyExportGuardPaths?: string[];
   /** True only when on wrote `enableInstallTelemetry: false`; a value the user set stays theirs. */
   addedInstallTelemetryOff?: boolean;
   /** File mode before `on` wrote it, per file off rewrites. */
@@ -187,15 +193,18 @@ function piExtensions(text: string): string[] | undefined {
 }
 
 /** Append only our exact extension entry, leaving all pre-existing bytes in place. */
-export function withPiKeyExportGuard(text: string): { text: string; added: boolean } {
+export function withPiKeyExportGuard(
+  text: string,
+  guardPath: string = piKeyExportGuardPath(),
+): { text: string; added: boolean } {
   const extensions = piExtensions(text);
   if (extensions === undefined) {
     return {
-      text: jsoncSet(text, ["extensions"], [PI_KEY_EXPORT_GUARD_PATH]),
+      text: jsoncSet(text, ["extensions"], [guardPath]),
       added: true,
     };
   }
-  if (extensions.includes(PI_KEY_EXPORT_GUARD_PATH)) return { text, added: false };
+  if (extensions.includes(guardPath)) return { text, added: false };
   const array = findPiExtensionsArray(text);
   if (array === undefined) throw new SyntaxError("settings.extensions is not editable");
   const last = array.entries.at(-1);
@@ -206,7 +215,7 @@ export function withPiKeyExportGuard(text: string): { text: string; added: boole
     out = `${out.slice(0, last.end)},${out.slice(last.end)}`;
     close++;
   }
-  const entry = `${JSON.stringify(PI_KEY_EXPORT_GUARD_PATH)}${hadTrailingComma ? "," : ""}`;
+  const entry = `${JSON.stringify(guardPath)}${hadTrailingComma ? "," : ""}`;
   out = `${out.slice(0, close)}${entry}${out.slice(close)}`;
   return { text: out, added: true };
 }
@@ -232,16 +241,17 @@ function withoutInstallTelemetryOff(text: string): { text: string; notes: string
 }
 
 /** Remove only our exact entry and any extensions property it leaves empty. */
-export function withoutPiKeyExportGuard(text: string): string {
+export function withoutPiKeyExportGuard(
+  text: string,
+  guardPath: string = piKeyExportGuardPath(),
+): string {
   try {
     let out = text;
     for (;;) {
       const extensions = piExtensions(out);
-      if (extensions === undefined || !extensions.includes(PI_KEY_EXPORT_GUARD_PATH)) return out;
+      if (extensions === undefined || !extensions.includes(guardPath)) return out;
       const array = findPiExtensionsArray(out);
-      const entry = array?.entries.find(
-        (candidate) => candidate.value === PI_KEY_EXPORT_GUARD_PATH,
-      );
+      const entry = array?.entries.find((candidate) => candidate.value === guardPath);
       if (entry === undefined) return out;
       const comma = entry.commaAfter ?? entry.commaBefore;
       out = `${out.slice(0, entry.start)}${out.slice(entry.end)}`;
@@ -256,6 +266,24 @@ export function withoutPiKeyExportGuard(text: string): string {
     if (error instanceof SyntaxError) return text;
     throw error;
   }
+}
+
+/** Merge any prior recorded guard paths with one newly added by `on`. */
+export function guardRecordFields(
+  prior: PiRecord | null,
+  guardPath: string,
+  added: boolean,
+): Pick<PiRecord, "addedKeyExportGuard" | "wroteKeyExportGuardPath" | "wroteKeyExportGuardPaths"> {
+  const priorPaths = [
+    ...(prior?.wroteKeyExportGuardPaths ?? []),
+    ...(prior?.wroteKeyExportGuardPath ? [prior.wroteKeyExportGuardPath] : []),
+  ];
+  const paths = [...new Set([...priorPaths, ...(added ? [guardPath] : [])])];
+  return {
+    addedKeyExportGuard: (prior?.addedKeyExportGuard ?? false) || added,
+    wroteKeyExportGuardPath: added ? guardPath : prior?.wroteKeyExportGuardPath,
+    ...(paths.length > 0 ? { wroteKeyExportGuardPaths: paths } : {}),
+  };
 }
 
 /**
@@ -310,7 +338,21 @@ export function handBackSettings(
     notes.push("left defaultProvider because you edited it");
   }
   if (added?.addedKeyExportGuard === true) {
-    out = withoutPiKeyExportGuard(out);
+    const recordedPaths = [
+      ...(added.wroteKeyExportGuardPaths ?? []),
+      ...(added.wroteKeyExportGuardPath ? [added.wroteKeyExportGuardPath] : []),
+    ];
+    const pathsToStrip =
+      recordedPaths.length > 0
+        ? [...new Set(recordedPaths)]
+        : [
+            piKeyExportGuardPath(),
+            // Pre-1.0.1 SEA builds wrote `dirname(execPath)/guard.js` with no path recorded.
+            ...(isSeaRuntime() ? [join(dirname(process.execPath), "guard.js")] : []),
+          ];
+    for (const guardPath of pathsToStrip) {
+      out = withoutPiKeyExportGuard(out, guardPath);
+    }
   }
   if (added?.addedInstallTelemetryOff === true) {
     const telemetry = withoutInstallTelemetryOff(out);

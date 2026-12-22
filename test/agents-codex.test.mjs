@@ -12,7 +12,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
-import { dirname, join } from "node:path";
+import { tmpdir, userInfo } from "node:os";
+import { dirname, join, win32 } from "node:path";
 import test, { beforeEach, describe } from "node:test";
 import { promisify } from "node:util";
 import {
@@ -43,14 +44,25 @@ withTestEnv("aiand-codex-test-", (dir) => {
   mkdirSync(process.env.AIAND_CONFIG_DIR, { recursive: true });
 });
 
-const { codexAdapter, resolveAuthLauncher } = await import("../dist/agents/codex/adapter.js");
+const { codexAdapter, resolveAuthLauncher, resolveSessionAuthLauncher } = await import(
+  "../dist/agents/codex/adapter.js"
+);
 const { splitSections } = await import("../dist/agents/codex/toml.js");
 const { CliError } = await import("../dist/cli/errors.js");
-const { hasSnapshot, snapshotFiles } = await import("../dist/agents/snapshot.js");
+const { getAddedState, hasSnapshot, recordAddedState, snapshotFiles } = await import(
+  "../dist/agents/snapshot.js"
+);
 
 // The auth table as this platform bakes it: bare `aiand` on POSIX, node plus
 // this install's entry script on Windows (no shim, no PATH walk).
 const WIN = process.platform === "win32";
+// With no OS-verified LocalAppData passed in, an MSIX launch falls back to the
+// package path, except on a Windows host, where the process token's own
+// profile supplies it (never LOCALAPPDATA or USERPROFILE).
+const msixWithoutKnownRoot = (packagePath) =>
+  WIN
+    ? win32.join(userInfo().homedir, "AppData", "Local", "Microsoft", "WindowsApps", "aiand.exe")
+    : packagePath;
 const ENTRY = join(import.meta.dirname, "..", "dist", "index.js");
 const CODEX_SMOKE = join(import.meta.dirname, "..", "scripts", "codex-smoke.mjs");
 const execFileAsync = promisify(execFile);
@@ -995,6 +1007,190 @@ describe("codex status and keys", () => {
     );
   });
 
+  test("on Windows SEA, the baked auth command invokes the binary directly with no entry script", () => {
+    const never = () => assert.fail("Windows must not look aiand up on PATH");
+    assert.deepEqual(
+      resolveAuthLauncher("win32", never, {
+        execPath: "C:\\Program Files\\aiand\\aiand.exe",
+        entry: "C:\\index.js",
+        sea: true,
+        env: {},
+      }),
+      { command: "C:\\Program Files\\aiand\\aiand.exe", lead: [] },
+    );
+    assert.deepEqual(
+      resolveAuthLauncher("win32", never, {
+        execPath: "C:\\Users\\me\\Downloads\\aiand-win32-x64.exe",
+        entry: "C:\\index.js",
+        sea: true,
+        env: {},
+      }),
+      { command: "C:\\Users\\me\\Downloads\\aiand-win32-x64.exe", lead: [] },
+    );
+  });
+
+  test("on Windows MSIX SEA, the baked auth command uses an OS-verified WindowsApps alias and ignores env", () => {
+    const never = () => assert.fail("Windows must not look aiand up on PATH");
+    assert.deepEqual(
+      resolveAuthLauncher("win32", never, {
+        execPath: "C:\\Program Files\\WindowsApps\\aiand.cli_1.0.0.0_x64__abc123\\aiand.exe",
+        entry: "C:\\index.js",
+        sea: true,
+        knownLocalAppData: "C:\\Users\\me\\AppData\\Local",
+      }),
+      {
+        command: "C:\\Users\\me\\AppData\\Local\\Microsoft\\WindowsApps\\aiand.exe",
+        lead: [],
+      },
+    );
+    assert.deepEqual(
+      resolveAuthLauncher("win32", never, {
+        execPath: "C:\\Program Files\\WindowsApps\\aiand.cli_1.0.0.0_arm64__abc123\\aiand.exe",
+        entry: "C:\\index.js",
+        sea: true,
+        env: { LOCALAPPDATA: "C:\\untrusted", USERPROFILE: "C:\\untrusted" },
+      }),
+      {
+        command: msixWithoutKnownRoot(
+          "C:\\Program Files\\WindowsApps\\aiand.cli_1.0.0.0_arm64__abc123\\aiand.exe",
+        ),
+        lead: [],
+      },
+    );
+  });
+
+  test("foreign standalone prebuilt names (bare or arbitrary absolute paths) are not claimed as ours", async () => {
+    for (const command of ["aiand-linux-x64", "/tmp/aiand-linux-x64"]) {
+      seed(`model = "${GLM}"
+model_provider = "aiand"
+
+[model_providers.aiand]
+name = "ai&"
+base_url = "https://api.aiand.com/v1"
+wire_api = "responses"
+
+[model_providers.aiand.auth]
+command = ${JSON.stringify(command)}
+args = ["key", "export", "--for", "https://api.aiand.com"]
+`);
+      assert.equal(
+        (await codexAdapter.probe()).active,
+        false,
+        `command ${command} must be foreign`,
+      );
+    }
+  });
+
+  test("on POSIX SEA, PATH aiand wins, safe standalone binaries fall back to execPath, and shared temp paths are refused", () => {
+    assert.deepEqual(
+      resolveAuthLauncher("darwin", () => "/usr/local/aiand/bin/aiand", {
+        execPath: "/usr/local/aiand/bin/aiand",
+        entry: "/usr/local/index.js",
+        sea: true,
+      }),
+      { command: "aiand", lead: [] },
+    );
+    if (process.platform !== "win32") {
+      const safeBinDir = join(process.env.AIAND_HOME, "private-bin");
+      mkdirSync(safeBinDir, { recursive: true, mode: 0o700 });
+      const safeExec = join(safeBinDir, "aiand-linux-x64");
+      writeFileSync(safeExec, "");
+      chmodSync(safeExec, 0o755);
+      // The harness's TMPDIR may itself sit under /tmp; lift the shared temp
+      // roots so only this fixture's own directories decide.
+      assert.deepEqual(
+        resolveAuthLauncher("linux", () => null, {
+          execPath: safeExec,
+          entry: "/index.js",
+          sea: true,
+          sharedTempRoots: [],
+        }),
+        { command: safeExec, lead: [] },
+      );
+      // A path that does not exist is never baked.
+      assert.equal(
+        resolveAuthLauncher("linux", () => null, {
+          execPath: join(safeBinDir, "missing-aiand"),
+          entry: "/index.js",
+          sea: true,
+          sharedTempRoots: [],
+        }),
+        null,
+      );
+      assert.equal(
+        resolveAuthLauncher("linux", () => null, {
+          execPath: "/tmp/aiand-linux-x64",
+          entry: "/index.js",
+          sea: true,
+        }),
+        null,
+      );
+      const groupWritableExec = join(safeBinDir, "aiand-group-writable");
+      writeFileSync(groupWritableExec, "");
+      chmodSync(groupWritableExec, 0o664);
+      assert.equal(
+        resolveAuthLauncher("linux", () => null, {
+          execPath: groupWritableExec,
+          entry: "/index.js",
+          sea: true,
+        }),
+        null,
+      );
+      const groupWritableDir = join(process.env.AIAND_HOME, "group-writable-bin");
+      mkdirSync(groupWritableDir, { recursive: true });
+      chmodSync(groupWritableDir, 0o775);
+      const execInGroupDir = join(groupWritableDir, "aiand-linux-x64");
+      writeFileSync(execInGroupDir, "");
+      chmodSync(execInGroupDir, 0o755);
+      assert.equal(
+        resolveAuthLauncher("linux", () => null, {
+          execPath: execInGroupDir,
+          entry: "/index.js",
+          sea: true,
+        }),
+        null,
+      );
+      const symlinkTarget = join(tmpdir(), `aiand-codex-link-target-${process.pid}`);
+      writeFileSync(symlinkTarget, "");
+      chmodSync(symlinkTarget, 0o755);
+      const symlinkExec = join(safeBinDir, "aiand-symlink");
+      try {
+        symlinkSync(symlinkTarget, symlinkExec);
+        assert.equal(
+          resolveAuthLauncher("linux", () => null, {
+            execPath: symlinkExec,
+            entry: "/index.js",
+            sea: true,
+          }),
+          null,
+        );
+      } finally {
+        rmSync(symlinkTarget, { force: true });
+      }
+    }
+  });
+
+  test("SEA executable paths (MSI, MSIX alias, pkg) mark the profile as ours", async () => {
+    await codexAdapter.enable(enableInput());
+    const enabled = readProfile();
+    for (const command of [
+      "C:\\Program Files\\aiand\\aiand.exe",
+      "C:\\Users\\me\\AppData\\Local\\Microsoft\\WindowsApps\\aiand.exe",
+      "/usr/local/aiand/bin/aiand",
+    ]) {
+      if (WIN && command.startsWith("/")) continue;
+      seed(
+        enabled
+          .replace(`command = ${authCommand}`, `command = ${JSON.stringify(command)}`)
+          .replace(
+            `args = ${authArgs("--for", "https://api.aiand.com")}`,
+            'args = ["key", "export", "--for", "https://api.aiand.com"]',
+          ),
+      );
+      assert.equal((await codexAdapter.probe()).active, true, command);
+    }
+  });
+
   test("a node + dist\\index.js auth command (what Windows bakes) marks the profile as ours", async () => {
     await codexAdapter.enable(enableInput());
     seed(
@@ -1063,7 +1259,7 @@ describe("codex sessionLaunch", () => {
     assert.ok(overrides.includes('model_provider="aiand"'));
     assert.ok(
       overrides.includes(
-        `model_providers.aiand={name = "ai&", base_url = "https://api.aiand.com/v1", wire_api = "responses", auth = {command = ${JSON.stringify(process.execPath)}, args = ${JSON.stringify([process.argv[1], "key", "export", "--profile", "work", "--for", "https://api.aiand.com"]).replaceAll(",", ", ")}}}`,
+        `model_providers.aiand={name = "ai&", base_url = "https://api.aiand.com/v1", wire_api = "responses", auth = {command = ${JSON.stringify(process.execPath)}, args = ${JSON.stringify([ENTRY, "key", "export", "--profile", "work", "--for", "https://api.aiand.com"]).replaceAll(",", ", ")}}}`,
       ),
     );
     assert.ok(overrides.includes("features.image_generation=false"));
@@ -1072,6 +1268,69 @@ describe("codex sessionLaunch", () => {
     assert.ok(overrides.includes("analytics.enabled=false"));
     assert.ok(!launch.args.join(" ").includes("sk-"), "the key never rides in argv");
     assert.equal(existsSync(profilePath()), false);
+  });
+
+  test("resolveSessionAuthLauncher omits entry script on SEA and uses WindowsApps alias on MSIX", () => {
+    assert.deepEqual(
+      resolveSessionAuthLauncher("darwin", {
+        execPath: "/usr/local/aiand/bin/aiand",
+        entry: "/usr/local/index.js",
+        sea: true,
+      }),
+      { command: "/usr/local/aiand/bin/aiand", lead: [] },
+    );
+    assert.deepEqual(
+      resolveSessionAuthLauncher("linux", {
+        execPath: "/opt/aiand/aiand",
+        entry: "/index.js",
+        sea: true,
+      }),
+      { command: "/opt/aiand/aiand", lead: [] },
+    );
+    assert.deepEqual(
+      resolveSessionAuthLauncher("win32", {
+        execPath: "C:\\Program Files\\aiand\\aiand.exe",
+        entry: "C:\\index.js",
+        sea: true,
+        env: {},
+      }),
+      { command: "C:\\Program Files\\aiand\\aiand.exe", lead: [] },
+    );
+    assert.deepEqual(
+      resolveSessionAuthLauncher("win32", {
+        execPath: "C:\\Program Files\\WindowsApps\\aiand.cli_1.0.0.0_x64__abc123\\aiand.exe",
+        entry: "C:\\index.js",
+        sea: true,
+        knownLocalAppData: "C:\\Users\\me\\AppData\\Local",
+      }),
+      {
+        command: "C:\\Users\\me\\AppData\\Local\\Microsoft\\WindowsApps\\aiand.exe",
+        lead: [],
+      },
+    );
+    // Ambient env vars must never steer the WindowsApps alias path.
+    assert.deepEqual(
+      resolveAuthLauncher("win32", () => null, {
+        execPath: "C:\\Program Files\\WindowsApps\\aiand.cli_1.0.0.0_x64__abc123\\aiand.exe",
+        entry: "C:\\index.js",
+        sea: true,
+        env: { LOCALAPPDATA: "C:\\untrusted", USERPROFILE: "C:\\untrusted2" },
+      }),
+      {
+        command: msixWithoutKnownRoot(
+          "C:\\Program Files\\WindowsApps\\aiand.cli_1.0.0.0_x64__abc123\\aiand.exe",
+        ),
+        lead: [],
+      },
+    );
+    assert.deepEqual(
+      resolveSessionAuthLauncher("linux", {
+        execPath: "/usr/bin/node",
+        entry: "/opt/aiand/dist/index.js",
+        sea: false,
+      }),
+      { command: "/usr/bin/node", lead: ["/opt/aiand/dist/index.js"] },
+    );
   });
 
   test("hands no key over when the session came from a stored login", async () => {
@@ -1136,5 +1395,76 @@ describe("codex sessionLaunch", () => {
     } finally {
       process.env.PATH = savedPath;
     }
+  });
+
+  test("off strips a profile wired by a different renamed standalone binary using recorded authCommand", async () => {
+    // Use /usr/... on POSIX: /opt is group/world-writable on GitHub's ubuntu-latest runners,
+    // so isSafePosixRecordedCommand intentionally refuses paths under it.
+    const olderBin = WIN
+      ? "C:\\Users\\me\\Downloads\\aiand-win32-x64.exe"
+      : "/usr/aiand/downloads/aiand-darwin-arm64";
+    seed(`model = "${GLM}"
+model_provider = "aiand"
+
+[model_providers.aiand]
+name = "ai&"
+base_url = "https://api.aiand.com/v1"
+wire_api = "responses"
+
+[model_providers.aiand.auth]
+command = ${JSON.stringify(olderBin)}
+args = ["key", "export", "--for", "https://api.aiand.com"]
+`);
+    await recordAddedState("codex", { path: profilePath(), authCommand: olderBin });
+    const result = await codexAdapter.disable();
+    assert.equal(result.stripped, true);
+    assert.equal(existsSync(profilePath()), false);
+  });
+
+  // #249: recorded authCommand must be scoped to its recorded profile path,
+  // never trust arbitrary/unsafe commands, and not be written for non-standalone launches.
+  test("recorded authCommand rejects arbitrary or cross-path commands and is omitted for standard launches", async () => {
+    await codexAdapter.enable(enableInput());
+    const added = await getAddedState("codex");
+    assert.equal(added?.authCommand, undefined);
+
+    const foreign = WIN ? "C:\\Windows\\System32\\cmd.exe" : "/bin/sh";
+    seed(`model = "${GLM}"
+model_provider = "aiand"
+
+[model_providers.aiand]
+name = "ai&"
+base_url = "https://api.aiand.com/v1"
+wire_api = "responses"
+
+[model_providers.aiand.auth]
+command = ${JSON.stringify(foreign)}
+args = ["key", "export", "--for", "https://api.aiand.com"]
+`);
+    await recordAddedState("codex", { path: profilePath(), authCommand: foreign });
+    assert.equal((await codexAdapter.probe()).active, false);
+    await assert.rejects(codexAdapter.enableGuard({ force: false }), /does not manage/);
+    assert.equal((await codexAdapter.disable()).stripped, false);
+
+    const olderBin = WIN
+      ? "C:\\Users\\me\\Downloads\\aiand-win32-x64.exe"
+      : "/usr/aiand/downloads/aiand-darwin-arm64";
+    seed(`model = "${GLM}"
+model_provider = "aiand"
+
+[model_providers.aiand]
+name = "ai&"
+base_url = "https://api.aiand.com/v1"
+wire_api = "responses"
+
+[model_providers.aiand.auth]
+command = ${JSON.stringify(olderBin)}
+args = ["key", "export", "--for", "https://api.aiand.com"]
+`);
+    await recordAddedState("codex", {
+      path: WIN ? "C:\\other\\aiand.config.toml" : "/usr/aiand/other/aiand.config.toml",
+      authCommand: olderBin,
+    });
+    assert.equal((await codexAdapter.probe()).active, false);
   });
 });

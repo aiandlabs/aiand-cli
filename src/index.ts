@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
-import os, { homedir } from "node:os";
-import { isSea } from "node:sea";
+import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { findAgent } from "./agents/registry.js";
 import { VERSION } from "./api/client.js";
@@ -34,6 +33,10 @@ import { activeProfileName, loadConfig } from "./config.js";
 import { finalizeOnVersionChange } from "./housekeeping/finalize.js";
 import { installPackage } from "./housekeeping/package-install.js";
 import { checkForUpdate } from "./housekeeping/update.js";
+import { updateInstallHint } from "./housekeeping/update-hint.js";
+
+export { updateInstallHint };
+
 import {
   BRIDGE_MARKER,
   bridgeOrWarn,
@@ -43,6 +46,7 @@ import {
   startSystemBridge,
 } from "./net/system-bridge.js";
 import { type LoadedPolicy, readManagedPolicy } from "./policy.js";
+import { isSeaRuntime } from "./sea.js";
 
 function renderUsage(): string {
   const commandLines = COMMANDS.map((c) => `  ${c.name.padEnd(9)} ${commandSummary(c)}`).join("\n");
@@ -119,47 +123,6 @@ function showHelp(topicHelp?: string): void {
   out(topicHelp ?? renderUsage());
 }
 
-/** The command that upgrades this install: npm for an npm install, or the
- * installer's `update`, which fetches and verifies the latest release (a
- * plain re-run of an install's own installer would rebuild the same version).
- * Windows runs the script through `powershell -ExecutionPolicy Bypass -File`,
- * which works under the default policy, scoped to that one process. */
-export function updateInstallHint(opts?: {
-  platform?: NodeJS.Platform;
-  launched?: string;
-  aiandDir?: string | undefined;
-  home?: string;
-}): string {
-  const platform = opts?.platform ?? process.platform;
-  const launched = opts?.launched ?? process.argv[1] ?? "";
-  const root = installerRoot(launched, opts?.aiandDir ?? process.env.AIAND_DIR);
-  if (root === undefined) return "npm install -g @aiand/cli@latest";
-  if (platform === "win32") {
-    return `powershell -NoProfile -ExecutionPolicy Bypass -File "${root}\\install.ps1" update`;
-  }
-  const home = (opts?.home ?? homedir()).replace(/\/+$/, "");
-  const script =
-    root === `${home}/.aiand/cli` ? "~/.aiand/cli/install.sh" : shellQuote(`${root}/install.sh`);
-  return `bash ${script} update`;
-}
-
-/** The installer's install directory this CLI runs from, or undefined for
- * any other install (npm, a dev checkout). */
-function installerRoot(launched: string, aiandDir: string | undefined): string | undefined {
-  const normalized = launched.replace(/\\/g, "/");
-  const entry = "/dist/index.js";
-  if (!normalized.endsWith(entry)) return undefined;
-  const root = launched.slice(0, launched.length - entry.length);
-  const normalizedRoot = normalized.slice(0, normalized.length - entry.length);
-  if (normalizedRoot.includes("/.aiand/")) return root;
-  const dir = aiandDir?.replace(/\\/g, "/").replace(/\/+$/, "");
-  return dir && normalizedRoot === dir ? root : undefined;
-}
-
-function shellQuote(value: string): string {
-  return /^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replace(/'/g, "'\\''")}'`;
-}
-
 /**
  * Background housekeeping shown only on an interactive terminal with a real
  * command (never --version, never --json, never CI). Update notice and
@@ -182,8 +145,8 @@ async function runSystemHousekeeping(): Promise<void> {
     err(
       style.dim(
         msg(
-          `Update available: v${safeLine(update.current)} → v${safeLine(update.latest)}  (${updateInstallHint()})`,
-          `アップデートがあります: v${safeLine(update.current)} → v${safeLine(update.latest)}  (${updateInstallHint()})`,
+          `Update available: v${safeLine(update.current)} → v${safeLine(update.latest)}  (${safeLine(updateInstallHint())})`,
+          `アップデートがあります: v${safeLine(update.current)} → v${safeLine(update.latest)}  (${safeLine(updateInstallHint())})`,
         ),
       ),
     );
@@ -242,7 +205,7 @@ function splitLeadingGlobals(argv: string[]): {
 
 /** True when this module is the CLI entry point (not imported by tests). */
 function isMain(): boolean {
-  if (isSea()) return true;
+  if (isSeaRuntime()) return true;
   const entry = process.argv[1];
   if (!entry) return false;
   try {
@@ -454,10 +417,11 @@ if (isMain()) {
 }
 
 async function start(): Promise<void> {
+  protectProcessEnv();
   // A SEA already has both startup flags in its configuration: relaunching it
   // for a proxy variable would duplicate that startup and could lose the
   // embedded execArgv policy.
-  const plan = isSea()
+  const plan = isSeaRuntime()
     ? null
     : relaunchPlan({
         env: process.env,
@@ -501,7 +465,7 @@ async function relaunchThroughBridge(): Promise<boolean> {
       execPath: process.execPath,
       execArgv: process.execArgv,
       argv: process.argv,
-      sea: isSea(),
+      sea: isSeaRuntime(),
       argv0: process.argv0,
       platform: process.platform,
       bridgeUrl: system.bridge.url,

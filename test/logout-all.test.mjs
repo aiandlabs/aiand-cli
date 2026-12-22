@@ -232,6 +232,7 @@ describe("logout --all (serial)", { concurrency: 1 }, () => {
       "opencode-api.json",
       "opencode-version.json",
       "system-ca.pem",
+      "pi-guard.mjs",
     ]) {
       writeFileSync(join(cfg, name), "{}\n");
     }

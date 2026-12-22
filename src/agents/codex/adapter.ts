@@ -1,6 +1,5 @@
 import { lstat, unlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import type { Model } from "../../api/models.js";
 import { CliError } from "../../cli/errors.js";
 import {
@@ -16,7 +15,7 @@ import {
 } from "../../config.js";
 import { existingFileMode } from "../../fsutil.js";
 import { resolveDefault } from "../catalog.js";
-import { detectBinary, findOnPath } from "../detect.js";
+import { detectBinary } from "../detect.js";
 import { readTextIfExists } from "../managed-file.js";
 import {
   clearAddedState,
@@ -39,6 +38,14 @@ import type {
 } from "../types.js";
 import { CODEX_ALL_FEATURE_KEYS, codexFeatures } from "./features.js";
 import {
+  AUTH_COMMAND,
+  authArguments,
+  isRecordableStandaloneCommand,
+  resolveAuthLauncher,
+  resolveSessionAuthLauncher,
+  spawnableByCodex,
+} from "./launcher.js";
+import {
   foldDottedKeys,
   logicalLines,
   originalHeader,
@@ -58,8 +65,6 @@ const PROFILE = "aiand";
 const PROVIDER_ID = "aiand";
 const PROVIDER_TABLE = `model_providers.${PROVIDER_ID}`;
 const AUTH_TABLE = `${PROVIDER_TABLE}.auth`;
-// Also the ownership marker: --strict-config rejects unknown keys, so no marker key can be added.
-const AUTH_COMMAND = "aiand";
 const AUTH_ARGS = ["key", "export"];
 const WIRE_API = "responses";
 // ai& serves function tools only; a hosted tool fails the whole request.
@@ -86,6 +91,9 @@ const isProjectTable = (section: TomlSection): boolean => section.name.startsWit
 type CodexRecord = {
   path?: string;
   codexOwned?: string;
+  // Exact auth command `on` wrote, so `off` (even from another renamed standalone
+  // binary) still recognises the profile it owns.
+  authCommand?: string;
   // Codex writes `[projects."…"]` trust tables into the profile; these were there before `on`.
   userProjects?: string[];
 };
@@ -101,56 +109,7 @@ function currentProfilePath(): string {
 const codexBaseUrl = (baseUrl?: string): string =>
   `${trimSlash(baseUrl ?? "") || DEFAULT_BASE_URL}/v1`;
 
-/** What Codex runs for the key: the program and the arguments that precede `key export`. */
-type AuthLauncher = { command: string; lead: string[] };
-
-/** This install's entry point (`dist/index.js`), whichever way aiand was started. */
-const AIAND_ENTRY = fileURLToPath(new URL("../../index.js", import.meta.url));
-
-/**
- * What to bake as the auth command, or null when no aiand resolves outside
- * the current directory. Windows bakes `node` and the absolute entry script:
- * the `aiand.cmd` (or npm) shim would be run by cmd.exe, which tries Codex's
- * working directory, a project repo, before PATH for the `node` it falls back
- * to, and a bare `aiand` would search that directory too (Codex also spawns
- * without a PATHEXT lookup, so it misses `aiand.cmd`). POSIX keeps the bare
- * name so a Node version switch that moves aiand keeps working; execvp
- * reaches the working directory only through a PATH entry the user wrote.
- */
-export function resolveAuthLauncher(
-  platform: NodeJS.Platform = process.platform,
-  find: (bin: string) => string | null = findOnPath,
-  node: { execPath: string; entry: string } = { execPath: process.execPath, entry: AIAND_ENTRY },
-): AuthLauncher | null {
-  if (platform === "win32") return { command: node.execPath, lead: [node.entry] };
-  return find(AUTH_COMMAND) === null ? null : { command: AUTH_COMMAND, lead: [] };
-}
-
-const spawnableByCodex = (command: unknown): boolean =>
-  process.platform !== "win32" || (typeof command === "string" && /[\\/]/.test(command));
-
-const programName = (command: unknown): string | null =>
-  typeof command === "string"
-    ? command
-        .split(/[\\/]/)
-        .at(-1)!
-        .toLowerCase()
-        .replace(/\.(?:cmd|exe|bat)$/, "")
-    : null;
-
-// `node <install>/dist/index.js`: how Windows reaches this aiand with no shim in between.
-const isNodeEntryLaunch = (command: unknown, args: unknown[]): boolean =>
-  programName(command) === "node" &&
-  typeof args[0] === "string" &&
-  args[0].replaceAll("/", "\\").toLowerCase().endsWith("\\dist\\index.js");
-
-/** The arguments after the aiand program, or undefined when this is not aiand. */
-function authArguments(auth: Record<string, unknown> | undefined): unknown[] | undefined {
-  const args = auth?.args;
-  if (!Array.isArray(args)) return undefined;
-  if (programName(auth?.command) === AUTH_COMMAND) return args;
-  return isNodeEntryLaunch(auth?.command, args) ? args.slice(1) : undefined;
-}
+export { resolveAuthLauncher, resolveSessionAuthLauncher };
 
 // `/v1/responses` rejects a level the model does not publish, so one it does is always pinned.
 function effortFor(model: Model | undefined, current?: unknown): string | undefined {
@@ -264,8 +223,11 @@ function leftover(section: TomlSection, keep?: (line: string) => boolean): strin
 type AuthPin = { profile: string | null; origin: string | null };
 
 // Other args could select another credential, so they read as someone else's profile.
-function authPin(keys: Record<string, Record<string, unknown>>): AuthPin | undefined {
-  const args = authArguments(keys[AUTH_TABLE]);
+function authPin(
+  keys: Record<string, Record<string, unknown>>,
+  recordedCommand?: string,
+): AuthPin | undefined {
+  const args = authArguments(keys[AUTH_TABLE], recordedCommand);
   if (args === undefined) return undefined;
   if (!AUTH_ARGS.every((arg, index) => args[index] === arg)) return undefined;
   const pin: AuthPin = { profile: null, origin: null };
@@ -287,22 +249,28 @@ function authPin(keys: Record<string, Record<string, unknown>>): AuthPin | undef
   return at === args.length ? pin : undefined;
 }
 
-const pinnedProfile = (keys: Record<string, Record<string, unknown>>): string | null | undefined =>
-  authPin(keys)?.profile;
+const markedByUs = (
+  keys: Record<string, Record<string, unknown>>,
+  recordedCommand?: string,
+): boolean => authPin(keys, recordedCommand) !== undefined;
 
-const markedByUs = (keys: Record<string, Record<string, unknown>>): boolean =>
-  pinnedProfile(keys) !== undefined;
-
-function routesElsewhere(sections: TomlSection[], keys: Record<string, Record<string, unknown>>) {
-  if (markedByUs(keys)) return false;
+function routesElsewhere(
+  sections: TomlSection[],
+  keys: Record<string, Record<string, unknown>>,
+  recordedCommand?: string,
+) {
+  if (markedByUs(keys, recordedCommand)) return false;
   return (
     keys[""]?.model_provider !== undefined ||
     sections.some((section) => section.name === PROVIDER_TABLE || section.name === AUTH_TABLE)
   );
 }
 
-const routedByUs = (keys: Record<string, Record<string, unknown>>): boolean =>
-  markedByUs(keys) &&
+const routedByUs = (
+  keys: Record<string, Record<string, unknown>>,
+  recordedCommand?: string,
+): boolean =>
+  markedByUs(keys, recordedCommand) &&
   spawnableByCodex(keys[AUTH_TABLE]?.command) &&
   isRoutableBaseUrl(keys[PROVIDER_TABLE]?.base_url);
 
@@ -318,10 +286,21 @@ async function readProfile(
   return { raw, sections: foldDottedKeys(splitSections(raw), OWNED_TABLE_NAMES) };
 }
 
+const recordedCommandFor = (record: CodexRecord | null, profilePath: string): string | undefined =>
+  typeof record?.authCommand === "string" &&
+  (record.path === undefined ||
+    (typeof record.path === "string" &&
+      record.path !== "" &&
+      resolve(record.path) === resolve(profilePath)))
+    ? record.authCommand
+    : undefined;
+
 async function probeDetail(): Promise<ProbeDetail> {
-  const { sections } = await readProfile();
+  const path = currentProfilePath();
+  const { sections } = await readProfile(path);
   const keys = readKeys(sections);
-  const active = routedByUs(keys);
+  const added = await getAddedState<CodexRecord>(CODEX_ID).catch(() => null);
+  const active = routedByUs(keys, recordedCommandFor(added, path));
   const model = keys[""]?.model;
   return {
     active,
@@ -357,15 +336,28 @@ export async function legacyCodexOrigin(profileName: string): Promise<string | n
 
 async function enableGuard({ force }: { force: boolean }): Promise<void> {
   const path = currentProfilePath();
-  const wired = (await getAddedState<CodexRecord>(CODEX_ID))?.path;
+  const priorRecord = await getAddedState<CodexRecord>(CODEX_ID);
+  const wired = priorRecord?.path;
   // Moving on would replace the snapshot that is the only copy of the profile at the old path.
-  if (wired && wired !== path && markedByUs(readKeys((await readProfile(wired)).sections))) {
+  if (
+    wired &&
+    wired !== path &&
+    markedByUs(
+      readKeys((await readProfile(wired)).sections),
+      recordedCommandFor(priorRecord, wired),
+    )
+  ) {
     throw new CliError(`Codex is on at ${wired}.`, {
       hint: "Run aiand codex off first, then aiand codex on.",
     });
   }
   const { sections } = await readProfile();
-  if (force || !routesElsewhere(sections, readKeys(sections))) return;
+  if (
+    force ||
+    !routesElsewhere(sections, readKeys(sections), recordedCommandFor(priorRecord, path))
+  ) {
+    return;
+  }
   throw new CliError(`${path} already routes Codex somewhere ai& does not manage.`, {
     hint: "Take it over with aiand codex on --force (aiand restore codex --force brings it back), or use aiand run-agent codex, which leaves it alone.",
   });
@@ -380,8 +372,9 @@ async function enable(input: EnableInput): Promise<EnableResult> {
   const path = currentProfilePath();
   const { raw, sections } = await readProfile();
   const keys = readKeys(sections);
-  const marked = markedByUs(keys);
-  const prior = marked ? await getAddedState<CodexRecord>(CODEX_ID) : null;
+  const storedRecord = await getAddedState<CodexRecord>(CODEX_ID);
+  const marked = markedByUs(keys, recordedCommandFor(storedRecord, path));
+  const prior = marked ? storedRecord : null;
   const userProjects = marked
     ? (prior?.userProjects ?? [])
     : sections.filter(isProjectTable).map((section) => section.name);
@@ -410,6 +403,7 @@ async function enable(input: EnableInput): Promise<EnableResult> {
       `${model} publishes no reasoning levels, so ai& refuses a level set in your config.toml.`,
     );
   }
+  const authCommand = launcher?.command ?? AUTH_COMMAND;
   const tables = ownedTables({
     model,
     effort: effortFor(catalogModel, keep ? keys[""]?.model_reasoning_effort : undefined),
@@ -417,7 +411,7 @@ async function enable(input: EnableInput): Promise<EnableResult> {
     baseUrl: input.baseUrl,
     // The active profile is left unpinned, so `aiand config use` and logout carry Codex along.
     auth: {
-      command: launcher?.command ?? AUTH_COMMAND,
+      command: authCommand,
       args: [
         ...(launcher?.lead ?? []),
         ...authArgs(
@@ -453,9 +447,14 @@ async function enable(input: EnableInput): Promise<EnableResult> {
     // No key lives in the file, so it keeps its mode rather than 0600.
     await writeFileAtomic(path, text, { mode: (await existingFileMode(path)) ?? 0o644 });
   }
+  const recordedAuthCommand =
+    launcher !== null && launcher.lead.length === 0 && isRecordableStandaloneCommand(authCommand)
+      ? authCommand
+      : undefined;
   await recordAddedState(CODEX_ID, {
     path,
     codexOwned: ownedText(foldDottedKeys(splitSections(text), OWNED_TABLE_NAMES)),
+    ...(recordedAuthCommand !== undefined ? { authCommand: recordedAuthCommand } : {}),
     userProjects,
   } satisfies CodexRecord);
 
@@ -505,7 +504,7 @@ async function disable(input: DisableInput = {}): Promise<DisableResult> {
   }
   const { sections } = await readProfile(path);
   const keys = readKeys(sections);
-  const pin = authPin(keys);
+  const pin = authPin(keys, recordedCommandFor(added, path));
   if (!pin) {
     if (!nonActiveLogout) await clearAddedState(CODEX_ID);
     return { stripped: false };
@@ -612,15 +611,16 @@ export const codexAdapter: AgentAdapter = {
   async sessionLaunch(input: SessionLaunchInput) {
     const model = input.model ?? resolveDefault(input.catalog, input.profileModel);
     const effort = effortFor(input.catalog.find((entry) => entry.id === model));
+    const launcher = resolveSessionAuthLauncher();
     const tables = ownedTables({
       model,
       effort,
       planEffort: effort,
       baseUrl: input.baseUrl,
-      // This very aiand, so the session works from npx or a checkout with no aiand on PATH.
+      // This very aiand, so the session works from npx, a checkout, or a SEA binary off PATH.
       auth: {
-        command: process.execPath,
-        args: [process.argv[1]!, ...authArgs(input.profileName, input.baseUrl)],
+        command: launcher.command,
+        args: [...launcher.lead, ...authArgs(input.profileName, input.baseUrl)],
       },
     });
     // Codex's `aiand key export` runs as its child and can only find an AIAND_API_KEY session

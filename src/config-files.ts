@@ -83,6 +83,7 @@ export const CONFIG_FILES: ReadonlySet<string> = new Set([
   "opencode-api.json",
   "opencode-version.json",
   "system-ca.pem",
+  "pi-guard.mjs",
 ]);
 
 /**
