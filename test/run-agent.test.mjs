@@ -178,11 +178,27 @@ describe("run-agent launcher", () => {
       capture,
     );
     assert.equal(code, 42, stderr);
+    assert.match(stderr, /OpenCode's saved config/);
     assert.deepEqual(readFileSync(join(capture, "capture.args"), "utf8").trim().split("\n"), args);
     assert.doesNotMatch(
       readFileSync(join(capture, "capture.env"), "utf8"),
       /^OPENCODE_CONFIG_CONTENT=/m,
     );
+  });
+
+  test("opencode rejects an explicit session model for serve and pair", async () => {
+    plantStub(binDir, "opencode", `[ "$1" = "--version" ] && exit 1\n${CAPTURE_STUB}`);
+    for (const command of ["serve", "pair"]) {
+      const capture = captureDir();
+      const { code, stderr } = await stubCli(
+        ["opencode", "--model", "aiand/other", "--", command],
+        {},
+        capture,
+      );
+      assert.equal(code, 1, stderr);
+      assert.match(stderr, /--model.*OpenCode's saved config/);
+      assert.equal(existsSync(join(capture, "capture.args")), false);
+    }
   });
 
   test("a leading --json still reaches the agent last, and a leading --profile stays with aiand", async () => {

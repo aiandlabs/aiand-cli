@@ -314,11 +314,32 @@ describe("opencode launches on each line", { skip: !posix }, () => {
     });
   });
 
+  test("acp starts its own private server and still receives the session settings", async () => {
+    const { bin } = npmInstall(join(box.dir, "acp-2"), "@opencode/cli", "2.3.2");
+    await withEnv({ PATH: hermeticPath(bin, "/usr/bin", "/bin") }, async () => {
+      const session = await launch(["acp"]);
+      try {
+        assert.deepEqual(session.args, []);
+        const config = JSON.parse(session.env.OPENCODE_CONFIG_CONTENT);
+        assert.equal(config.model, "aiand/zai-org/glm-5.3");
+        assert.match(config.provider.aiand.options.apiKey, /^\{file:.+\}$/);
+      } finally {
+        await session.cleanup?.();
+      }
+      const open = await opencodeAdapter.openExtras({ args: ["-m", "aiand/example", "acp"] });
+      assert.deepEqual(open.args, []);
+      assert.deepEqual(JSON.parse(open.env.OPENCODE_CONFIG_CONTENT), {
+        small_model: "aiand/example",
+      });
+    });
+  });
+
   test("server and management commands never get one-session settings", async () => {
     const { bin } = npmInstall(join(box.dir, "commands-2"), "@opencode/cli", "2.3.2");
     await withEnv({ PATH: hermeticPath(bin, "/usr/bin", "/bin") }, async () => {
       for (const args of [
         ["pair"],
+        ["acp", "--login"],
         ["serve"],
         ["serve", "--port", "4096"],
         ["serve", "--service"],
@@ -1117,6 +1138,30 @@ describe("OpenCode 2 pin and 1.x deprecation warning", { skip: !posix }, () => {
   });
 
   // #37
+  test("a linked .config parent can hold an existing private aiand cache directory", async () => {
+    const root = join(box.dir, "linked-parent");
+    const target = join(root, "dotfiles");
+    const xdg = join(root, ".config");
+    const bin = join(root, "bin");
+    const calls = join(root, "calls");
+    mkdirSync(join(target, "aiand"), { recursive: true, mode: 0o700 });
+    symlinkSync(target, xdg);
+    plantStub(bin, "opencode", `echo x >> "${calls}"\necho "1.18.32"`);
+    await withEnv(
+      {
+        AIAND_CONFIG_DIR: undefined,
+        XDG_CONFIG_HOME: xdg,
+        PATH: hermeticPath(bin, "/usr/bin", "/bin"),
+      },
+      async () => {
+        assert.equal(await surfaces.terminalMajor("opencode"), 1);
+        assert.equal(await surfaces.terminalMajor("opencode", { spawn: false }), 1);
+        assert.equal(await surfaces.terminalMajor("opencode"), 1);
+        assert.equal(readFileSync(calls, "utf8"), "x\n");
+      },
+    );
+  });
+
   test("terminalMajor ignores symlinked, invalid, or non-positive version caches and never writes through symlinks", async () => {
     const root = join(box.dir, "cache-hardening");
     const home = join(root, "home");

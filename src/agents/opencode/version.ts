@@ -359,15 +359,17 @@ function matchesExpectedRealDir(dir: string, real: string): boolean {
 /** Canonical config dir when it is a real, user-owned, non-group/world-writable directory. */
 function trustedConfigDirSync(dir: string): string | null {
   try {
-    const resolvedDir = resolve(dir);
-    const dirStats = lstatSync(resolvedDir);
+    // A dotfiles manager may link ~/.config. Resolve the parent, but never
+    // follow a link at the aiand directory or the cache file itself.
+    const resolved = resolve(dir);
+    const realDir = join(realpathSync(dirname(resolved)), basename(resolved));
+    const dirStats = lstatSync(realDir);
     if (!dirStats.isDirectory()) return null;
     const uid = process.getuid?.();
     if (uid !== undefined && (dirStats.uid !== uid || (dirStats.mode & 0o022) !== 0)) {
       return null;
     }
-    const realDir = realpathSync(resolvedDir);
-    return matchesExpectedRealDir(resolvedDir, realDir) ? realDir : null;
+    return realDir;
   } catch {
     return null;
   }

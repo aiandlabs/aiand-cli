@@ -51,7 +51,6 @@ function desktopAppPath(): string | null {
 const NO_INLINE_CONFIG = new Set([
   "serve",
   "pair",
-  "acp",
   "mcp",
   "plugin",
   "debug",
@@ -112,6 +111,10 @@ function firstPositional(args: string[]): string | undefined {
 export function v2Launch(args: string[]): { args: string[]; inline: boolean } {
   const command = firstPositional(args);
   if (command !== undefined && NO_INLINE_CONFIG.has(command)) return { args: [], inline: false };
+  // ACP starts a private stdio server unless the user only wants to sign in.
+  if (command === "acp") {
+    return { args: [], inline: !args.some((arg) => arg === "--login" || arg === "--login=true") };
+  }
   if (
     args.some((arg) => arg === "--standalone" || arg === "--server" || arg.startsWith("--server="))
   ) {

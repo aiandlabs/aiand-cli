@@ -577,7 +577,22 @@ export const opencodeAdapter: AgentAdapter = {
   },
   async sessionLaunch(input: SessionLaunchInput) {
     await enableGuard({ force: false });
-    // Works without on: inline OPENCODE_CONFIG_CONTENT uses a throwaway 0600 {file:} key instead of child env, cleaned after exit; inline config needs a concrete model.
+    const env = opencodeNoModelsFetchEnv(input.telemetry);
+    // run-agent owns the server choice. Decide before creating a temporary key.
+    const launch = (await usesSharedService(OPENCODE_BIN))
+      ? v2Launch(withoutServer(input.args ?? []))
+      : undefined;
+    const routing = launch ? { args: launch.args, stripPassthroughFlags: ["--server"] } : {};
+    if (launch && !launch.inline) {
+      if (input.model !== undefined) {
+        throw new CliError("Remove --model. This command uses OpenCode's saved config.");
+      }
+      process.stderr.write(
+        "This command uses OpenCode's saved config. aiand won't pass a temporary key or model.\n",
+      );
+      return { ...routing, env, stripEnv: ["OPENCODE_CONFIG_CONTENT"] };
+    }
+
     const models = modelsFromCatalog(input.catalog);
     const servable = input.catalog.filter((entry) => Object.hasOwn(models, entry.id));
     const model = input.model ?? resolveDefault(servable, input.profileModel);
@@ -586,16 +601,7 @@ export const opencodeAdapter: AgentAdapter = {
         hint: "Pass --model with an id from `aiand models`.",
       });
     }
-    const env = opencodeNoModelsFetchEnv(input.telemetry);
-    // run-agent owns the server choice. Decide before creating a temporary key.
-    const launch = (await usesSharedService(OPENCODE_BIN))
-      ? v2Launch(withoutServer(input.args ?? []))
-      : undefined;
-    const routing = launch ? { args: launch.args, stripPassthroughFlags: ["--server"] } : {};
-    if (launch && !launch.inline) {
-      return { ...routing, env, stripEnv: ["OPENCODE_CONFIG_CONTENT"] };
-    }
-
+    // The inline config references a temporary key file. Only its path enters the child environment.
     const dir = await makeOverlayDir("aiand-opencode-");
     const keyFile = join(dir, "key");
     const cleanup = () => rm(dir, { recursive: true, force: true });
