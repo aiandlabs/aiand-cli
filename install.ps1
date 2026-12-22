@@ -1388,6 +1388,7 @@ function Receive-PrebuiltFile {
     $unreachable = Format-PrebuiltText "error: could not reach $Url; the existing installation was left unchanged.$hint"
     $untrusted = Format-PrebuiltText "error: could not reach ${Url}: its certificate is not trusted on this computer. On a network that inspects HTTPS, the company's root certificate must be in the Windows certificate store (Trusted Root Certification Authorities). The existing installation was left unchanged."
     $tooLarge = Format-PrebuiltText "error: $Url is larger than $($MaxBytes / 1MB) MiB, which no @aiand/cli release asset is; stopped downloading it and installed nothing"
+    $httpsOnly = $Url.StartsWith('https://')
     $status = 0
     if (-not $script:FullLanguage) {
         # Constrained Language Mode cannot reach HttpWebRequest. Invoke-WebRequest
@@ -1409,6 +1410,14 @@ function Receive-PrebuiltFile {
             $status = [int]$failed.StatusCode
         }
         if ($status -ne 200) { Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue }
+        if ($status -eq 200 -and $httpsOnly) {
+            $finalScheme = ''
+            try { $finalScheme = [string]$response.BaseResponse.ResponseUri.Scheme } catch { $finalScheme = '' }
+            if ($finalScheme -ne '' -and $finalScheme -cne 'https') {
+                Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
+                throw $unreachable
+            }
+        }
         if ($status -eq 200 -and (Test-Path -LiteralPath $Destination) -and (Get-Item -LiteralPath $Destination).Length -gt $MaxBytes) {
             Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
             throw $tooLarge
@@ -1418,17 +1427,33 @@ function Receive-PrebuiltFile {
         $inputStream = $null
         $outputStream = $null
         try {
-            $request = [System.Net.HttpWebRequest]::Create($Url)
-            $request.UserAgent = 'aiand-installer'
-            $request.AllowAutoRedirect = $true
-            $request.Timeout = 120000
-            $request.ReadWriteTimeout = 120000
-            try { $response = $request.GetResponse() } catch [System.Net.WebException] {
-                if ($_.Exception.Response) { $response = $_.Exception.Response }
-                elseif ($_.Exception.Status -eq [System.Net.WebExceptionStatus]::TrustFailure) { throw $untrusted }
-                else { throw $unreachable }
+            $currentUrl = $Url
+            for ($hop = 0; $hop -le 10; $hop++) {
+                $request = [System.Net.HttpWebRequest]::Create($currentUrl)
+                $request.UserAgent = 'aiand-installer'
+                $request.AllowAutoRedirect = $false
+                $request.Timeout = 120000
+                $request.ReadWriteTimeout = 120000
+                try { $response = $request.GetResponse() } catch [System.Net.WebException] {
+                    if ($_.Exception.Response) { $response = $_.Exception.Response }
+                    elseif ($_.Exception.Status -eq [System.Net.WebExceptionStatus]::TrustFailure) { throw $untrusted }
+                    else { throw $unreachable }
+                }
+                $status = [int]$response.StatusCode
+                if ($status -eq 301 -or $status -eq 302 -or $status -eq 303 -or $status -eq 307 -or $status -eq 308) {
+                    $location = $response.Headers['Location']
+                    $response.Dispose()
+                    $response = $null
+                    if (-not $location -or $hop -eq 10) { throw $unreachable }
+                    $nextUri = $null
+                    try { $nextUri = New-Object System.Uri -ArgumentList @($request.RequestUri, $location) } catch { throw $unreachable }
+                    if ($httpsOnly -and $nextUri.Scheme -cne 'https') { throw $unreachable }
+                    if (-not $httpsOnly -and $nextUri.Scheme -cne 'http' -and $nextUri.Scheme -cne 'https') { throw $unreachable }
+                    $currentUrl = $nextUri.AbsoluteUri
+                    continue
+                }
+                break
             }
-            $status = [int]$response.StatusCode
             if ($status -eq 200) {
                 if ($response.ContentLength -gt $MaxBytes) { throw $tooLarge }
                 $inputStream = $response.GetResponseStream()
@@ -1475,7 +1500,19 @@ function Copy-BundleFile {
 function Get-ReleaseFile {
     param([Parameter(Mandatory = $true)][string]$Name, [Parameter(Mandatory = $true)][string]$Url, [Parameter(Mandatory = $true)][string]$Destination, [Parameter(Mandatory = $true)][long]$MaxBytes)
     if ($script:FromDir -ne '') { return (Copy-BundleFile -Name $Name -Destination $Destination -MaxBytes $MaxBytes) }
-    return (Receive-PrebuiltFile -Url $Url -Destination $Destination -MaxBytes $MaxBytes)
+    $hadNoProxy = Test-Path env:NO_PROXY
+    $prevNoProxy = $env:NO_PROXY
+    $hadNoProxyLower = Test-Path env:no_proxy
+    $prevNoProxyLower = $env:no_proxy
+    $bypass = Get-NoProxyWithLoopback
+    $env:NO_PROXY = $bypass
+    $env:no_proxy = $bypass
+    try {
+        return (Receive-PrebuiltFile -Url $Url -Destination $Destination -MaxBytes $MaxBytes)
+    } finally {
+        if ($hadNoProxy) { $env:NO_PROXY = $prevNoProxy } else { Remove-Item env:NO_PROXY -ErrorAction SilentlyContinue }
+        if ($hadNoProxyLower) { $env:no_proxy = $prevNoProxyLower } else { Remove-Item env:no_proxy -ErrorAction SilentlyContinue }
+    }
 }
 function Test-LoopbackUrl {
     param([Parameter(Mandatory = $true)][string]$Url)
@@ -2615,6 +2652,12 @@ function Invoke-Main {
     }
     if ($env:AIAND_INSTALL_RELEASES_URL -and -not (Test-LoopbackUrl -Url $env:AIAND_INSTALL_RELEASES_URL)) {
         Stop-Installer (Format-PrebuiltText "error: the release URL $($env:AIAND_INSTALL_RELEASES_URL) is not allowed in AIAND_INSTALL_RELEASES_URL, which is for the installer tests' loopback double; name a company mirror with --mirror")
+    }
+    if ($env:AIAND_INSTALL_NPM_REGISTRY) {
+        $envRegistry = $env:AIAND_INSTALL_NPM_REGISTRY.TrimEnd('/')
+        if ($envRegistry -cne 'https://registry.npmjs.org' -and -not (Test-LoopbackUrl -Url $envRegistry)) {
+            Stop-Installer (Format-PrebuiltText "error: the npm registry $envRegistry is not allowed; set a company registry in the npm config (npm config set registry <url>) instead")
+        }
     }
     if ($script:FromPath -ne '' -and $mirror -ne '') { Stop-Installer 'error: --from installs an offline bundle with no network, and --mirror downloads from a mirror; use one of them' }
     if ($script:FromPath -ne '' -and $channelFlag -ne '') { Stop-Installer 'error: --from installs an offline bundle, and --channel picks a release channel; use one of them' }

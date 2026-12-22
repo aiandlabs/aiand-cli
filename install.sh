@@ -264,13 +264,12 @@ print_agent_summary() {
 }
 
 node_meets_minimum() {
-  local version major minor
+  local version major minor ver_re='^([0-9]{1,9})\.([0-9]{1,9})(\.|$)'
   version="$(node -p "process.versions.node" 2>/dev/null || echo "0.0.0")"
-  major="${version%%.*}"
-  minor="${version#*.}"
-  minor="${minor%%.*}"
-  [[ "${major}" =~ ^[0-9]+$ && "${minor}" =~ ^[0-9]+$ ]] || return 1
-  ((major > MIN_NODE_MAJOR || (major == MIN_NODE_MAJOR && minor >= MIN_NODE_MINOR)))
+  [[ "${version}" =~ ${ver_re} ]] || return 1
+  major="${BASH_REMATCH[1]}"
+  minor="${BASH_REMATCH[2]}"
+  ((10#${major} > MIN_NODE_MAJOR || (10#${major} == MIN_NODE_MAJOR && 10#${minor} >= MIN_NODE_MINOR)))
 }
 
 # True iff package.json's top-level `name` is @aiand/cli. A grep for the
@@ -1402,14 +1401,29 @@ prebuilt_compare_versions() {
 # curl writes at most $3 bytes of the body to $2; print its final HTTP status.
 # 403 and 429 use the npm helper's existing rate-limit diagnostic.
 download_prebuilt_file() {
-  local url="$1" destination="$2" MAX_BYTES="$3" status curl_status=0 size=0
+  local url="$1" destination="$2" MAX_BYTES="$3" status curl_status=0 size=0 bypass
+  local -a proto_args
   if ! command -v curl >/dev/null 2>&1; then
     prebuilt_error 'Missing required command: curl'
     return 1
   fi
-  status="$(curl -sS -L --max-time 120 --max-filesize "${MAX_BYTES}" -o "${destination}" -w '%{http_code}' "${url}")" || curl_status="$?"
+  bypass="$(no_proxy_with_loopback)"
+  if [[ "${url}" == https://* ]]; then
+    proto_args=(--proto '=https' --proto-redir '=https')
+  else
+    proto_args=(--proto '=http,https' --proto-redir '=http,https')
+  fi
+  # -q (must be first) disables .curlrc; unsetting CURL_HOME, CURL_CA_BUNDLE,
+  # SSL_CERT_FILE and SSL_CERT_DIR keeps project-environment variables from
+  # weakening TLS trust or overriding curl's system CA store.
+  status="$(
+    unset CURL_HOME CURL_CA_BUNDLE SSL_CERT_FILE SSL_CERT_DIR
+    NO_PROXY="${bypass}" no_proxy="${bypass}" \
+      curl -q -sS -L "${proto_args[@]}" --max-time 120 --max-filesize "${MAX_BYTES}" -o "${destination}" -w '%{http_code}' -- "${url}"
+  )" || curl_status="$?"
   if [[ -f "${destination}" ]]; then
     size="$(wc -c <"${destination}")" || size=0
+    size="${size//[[:space:]]/}"
   fi
   if ((curl_status == 63 || size > MAX_BYTES)); then
     prebuilt_error "${url} is larger than $((MAX_BYTES / 1024 / 1024)) MiB, which no @aiand/cli release asset is; stopped downloading it and installed nothing"
@@ -2624,6 +2638,14 @@ main() {
   if [[ -n "${AIAND_INSTALL_RELEASES_URL:-}" ]] && ! allowed_loopback_url "${AIAND_INSTALL_RELEASES_URL}"; then
     prebuilt_error "the release URL ${AIAND_INSTALL_RELEASES_URL} is not allowed in AIAND_INSTALL_RELEASES_URL, which is for the installer tests' loopback double; name a company mirror with --mirror"
     exit 1
+  fi
+  if [[ -n "${AIAND_INSTALL_NPM_REGISTRY:-}" ]]; then
+    local env_registry="${AIAND_INSTALL_NPM_REGISTRY}"
+    while [[ "${env_registry}" == */ ]]; do env_registry="${env_registry%/}"; done
+    if [[ "${env_registry}" != 'https://registry.npmjs.org' ]] && ! allowed_loopback_url "${env_registry}"; then
+      prebuilt_error "the npm registry ${env_registry} is not allowed; set a company registry in the npm config (npm config set registry <url>) instead"
+      exit 1
+    fi
   fi
   if [[ -n "${FROM_PATH}" && -n "${mirror}" ]]; then
     echo "error: --from installs an offline bundle with no network, and --mirror downloads from a mirror; use one of them" >&2

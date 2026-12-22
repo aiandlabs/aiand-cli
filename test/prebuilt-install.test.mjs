@@ -9,6 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import http from "node:http";
+import https from "node:https";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import {
@@ -26,6 +27,7 @@ import {
   runInstaller,
   seedInstall,
 } from "./installer-fixtures.mjs";
+import { HAS_OPENSSL, makePki } from "./pki.mjs";
 
 const HOSTS = [
   ["install.sh", "sh", HAS_BASH ? false : "no bash on PATH"],
@@ -423,6 +425,39 @@ for (const [file, kind, skip] of HOSTS) {
         `expected loopback fetches to bypass HTTP_PROXY, saw: ${proxied.join(", ")}`,
       );
 
+      // #248 The prebuilt route (e.g. Node 22.20 below MIN_NODE_MINOR=21)
+      // must also keep loopback fetches direct when HTTP_PROXY is set.
+      const prebuiltVersion = nextVersion();
+      publishToDouble(double, prebuiltVersion, {
+        prebuilt: prebuiltFixtureBytes(prebuiltVersion),
+      });
+      const cPrebuilt = caseDir();
+      try {
+        const oldNode = controlledNodePath(cPrebuilt.dir, "old", { version: "22.20.0" });
+        const directPrebuilt = await runInstaller(kind, cPrebuilt.dir, {
+          env: {
+            ...releaseEnv(prebuiltVersion),
+            ...oldNode.env,
+            HTTP_PROXY: proxyUrl,
+            http_proxy: proxyUrl,
+            HTTPS_PROXY: proxyUrl,
+            https_proxy: proxyUrl,
+            NO_PROXY: "",
+            no_proxy: "",
+          },
+          path: oldNode.path,
+        });
+        assert.equal(directPrebuilt.status, 0, directPrebuilt.stderr);
+        assert.equal(packageAt(directPrebuilt.home).version, prebuiltVersion);
+        assert.equal(
+          proxied.length,
+          0,
+          `expected prebuilt loopback fetches to bypass HTTP_PROXY, saw: ${proxied.join(", ")}`,
+        );
+      } finally {
+        cPrebuilt.cleanup();
+      }
+
       // Non-loopback HTTPS mirror fetches route through HTTPS_PROXY via
       // NODE_USE_ENV_PROXY=1. NODE_OPTIONS keeps test/net-guard.mjs, which
       // lets a request through only when Node sends it to this proxy double.
@@ -480,6 +515,34 @@ for (const [file, kind, skip] of HOSTS) {
       for (const socket of sockets) socket.destroy();
       proxy.closeAllConnections();
       proxy.close();
+      c.cleanup();
+    }
+  });
+
+  // #248 Reject non-loopback AIAND_INSTALL_NPM_REGISTRY up front even when Node
+  // is below 22.21 and the installer would take the prebuilt route.
+  test(`${file} rejects non-loopback AIAND_INSTALL_NPM_REGISTRY on Node 22.20`, {
+    skip,
+  }, async () => {
+    const c = caseDir();
+    try {
+      const version = nextVersion();
+      publishToDouble(double, version, { prebuilt: prebuiltFixtureBytes(version) });
+      const fixture = controlledNodePath(c.dir, "old", { version: "22.20.0" });
+      const requestOffset = double.requests.length;
+      const run = await runInstaller(kind, c.dir, {
+        env: {
+          ...releaseEnv(version),
+          ...fixture.env,
+          AIAND_INSTALL_NPM_REGISTRY: "https://evil.example/npm",
+        },
+        path: fixture.path,
+      });
+      assert.notEqual(run.status, 0);
+      assert.match(run.stderr, /the npm registry .* is not allowed/);
+      assert.equal(existsSync(installDir(run.home)), false);
+      assert.equal(requestsSince(requestOffset).length, 0);
+    } finally {
       c.cleanup();
     }
   });
@@ -722,6 +785,90 @@ test("installer CONTROL patterns stay in sync across install.sh and install.ps1"
   assert.equal(kept.replace(shControl, " "), kept);
   assert.equal(kept.replace(psControl, " "), kept);
   assert.equal(kept.replace(psFmtControl, " "), kept);
+});
+
+// #248 Hardened prebuilt downloads: ignore .curlrc/CURL_HOME and env CA overrides
+// when Node 22.20 routes to the prebuilt installer, and enforce strict Node
+// version parsing and HTTPS-only redirects.
+test("install.sh prebuilt route ignores CURL_HOME/.curlrc and env CA overrides on Node 22.20", {
+  skip: !HAS_BASH ? "no bash on PATH" : !HAS_OPENSSL ? "no openssl on PATH" : false,
+}, async () => {
+  const c = caseDir();
+  const pki = makePki(join(c.dir, "pki"));
+  const server = https.createServer(
+    { cert: readFileSync(pki.certFile), key: readFileSync(pki.keyFile) },
+    (_req, res) => {
+      res.writeHead(200, { "content-type": "text/plain" }).end("should not be trusted\n");
+    },
+  );
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const curlHome = join(c.dir, "curl-home");
+    mkdirSync(curlHome, { recursive: true });
+    writeFileSync(join(curlHome, ".curlrc"), `insecure\ncacert = ${pki.caFile}\n`);
+    const fixture = controlledNodePath(c.dir, "old", { version: "22.20.0" });
+    const mirror = `https://127.0.0.1:${server.address().port}/releases`;
+    const run = await runInstaller("sh", c.dir, {
+      args: ["--mirror", mirror],
+      env: {
+        ...fixture.env,
+        AIAND_VERSION: "10.99.0",
+        CURL_HOME: curlHome,
+        CURL_CA_BUNDLE: pki.caFile,
+        SSL_CERT_FILE: pki.caFile,
+        SSL_CERT_DIR: join(c.dir, "pki"),
+      },
+      path: fixture.path,
+    });
+    assert.notEqual(run.status, 0);
+    assert.match(run.stderr, /its certificate is not trusted on this computer/);
+    assert.equal(existsSync(installDir(run.home)), false);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    c.cleanup();
+  }
+});
+
+test("install.sh node_meets_minimum parses versions strictly in base 10", {
+  skip: HAS_BASH ? false : "no bash on PATH",
+}, () => {
+  const source = readFileSync(join(ROOT, "install.sh"), "utf8");
+  const fn = source.match(/^node_meets_minimum\(\) \{\n[\s\S]*?\n\}\n/m)?.[0];
+  assert.ok(fn, "install.sh defines node_meets_minimum");
+  const cases = [
+    ["22.21.0", 0],
+    ["22.21.5", 0],
+    ["23.0.0", 0],
+    ["24.21.0", 0],
+    ["22.20.0", 1],
+    ["22.08.0", 1],
+    ["22.09.0", 1],
+    ["22", 1],
+    ["21.99.0", 1],
+    ["9999999999.0.0", 1],
+    ["not-a-version", 1],
+  ];
+  for (const [ver, expectedStatus] of cases) {
+    const run = spawnSync(
+      "bash",
+      [
+        "-c",
+        `set -euo pipefail\nMIN_NODE_MAJOR=22\nMIN_NODE_MINOR=21\nnode() { printf '%s\\n' "$1" >/dev/null; printf '%s\\n' ${JSON.stringify(ver)}; }\n${fn}\nnode_meets_minimum`,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(run.status, expectedStatus, `version=${ver} stderr=${run.stderr}`);
+  }
+});
+
+test("install.sh and install.ps1 restrict prebuilt redirects to HTTPS for https URLs", () => {
+  const shSource = readFileSync(join(ROOT, "install.sh"), "utf8");
+  const psSource = readFileSync(join(ROOT, "install.ps1"), "utf8");
+  assert.match(shSource, /proto_args=\(--proto '=https' --proto-redir '=https'\)/);
+  assert.match(shSource, /unset CURL_HOME CURL_CA_BUNDLE SSL_CERT_FILE SSL_CERT_DIR/);
+  assert.match(shSource, /curl -q -sS -L "\$\{proto_args\[@\]\}"/);
+  assert.match(psSource, /\$request\.AllowAutoRedirect = \$false/);
+  assert.match(psSource, /if \(\$httpsOnly -and \$nextUri\.Scheme -cne 'https'\)/);
 });
 
 test("macos-secrets-smoke keychain guard requires exact path equality", async () => {
