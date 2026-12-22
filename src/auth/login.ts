@@ -6,7 +6,6 @@ import { assertValidKey, openSession, type Session, withRefreshLock } from "../a
 import {
   type DeviceCodeResponse,
   pollForToken,
-  revokeTokens,
   startDeviceAuthorization,
   type TokenResponse,
   verificationUrl,
@@ -31,15 +30,10 @@ import type { PromptInput, PromptOutput } from "../cli/select.js";
 import { readStdin } from "../cli/stdin.js";
 import {
   bindingFor,
-  CONSOLE_KEYS_URL,
   CREDENTIAL_ORIGIN,
   type CredentialBinding,
-  isRoutableBaseUrl,
-  issuerBinding,
-  type LoadedCredential,
   legacyBinding,
   loadConfig,
-  loadCredential,
   maskKey,
   type ResolvedProfile,
   resolveProfile,
@@ -88,8 +82,8 @@ async function rebakeAfterSignIn(
 /**
  * Runs under the refresh lock just before the new sign-in is saved. `save`
  * goes ahead, with `retired` set once the old key is revoked; `ask` releases
- * the lock, asks, and saves on yes; `keep` keeps the old sign-in. Throwing
- * keeps it too.
+ * the lock, asks, and repeats this decision on yes; `keep` keeps the old
+ * sign-in. Throwing keeps it too.
  */
 export type BeforeSave = (
   incoming: IncomingSignIn,
@@ -98,15 +92,6 @@ export type BeforeSave = (
   | { kind: "ask"; confirm: () => Promise<boolean>; keep: Error }
   | { kind: "keep"; keep: Error }
 >;
-
-/** A stored sign-in's refresh token, or undefined when there is none or the store cannot be read. */
-async function storedRefreshToken(profile: string): Promise<string | undefined> {
-  try {
-    return (await loadCredential(profile))?.refresh_token;
-  } catch {
-    return undefined;
-  }
-}
 
 /** `error` with a note on the new key added to its hint, keeping its exit code. */
 function withNote(error: unknown, message: string | undefined, note: string): CliError {
@@ -145,83 +130,33 @@ export async function replaceAndSave<T>(
   const attemptSave = (retired: boolean): Promise<SaveOutcome<T>> =>
     attemptCredentialSave(profile, incoming, retired, save);
   type Ask = { kind: "ask"; confirm: () => Promise<boolean>; keep: Error };
-  type First = SaveOutcome<T> | { kind: "ask"; ask: Ask; seen?: string };
-  const first: First = await withRefreshLock(profile, async (): Promise<First> => {
-    let step: Awaited<ReturnType<BeforeSave>>;
-    try {
-      step = beforeSave ? await beforeSave(incoming) : { kind: "save" as const, retired: false };
-    } catch (error) {
-      return { kind: "fail", error };
+  type Step = SaveOutcome<T> | { kind: "ask"; ask: Ask };
+  for (;;) {
+    const current: Step = await withRefreshLock(profile, async (): Promise<Step> => {
+      let step: Awaited<ReturnType<BeforeSave>>;
+      try {
+        step = beforeSave ? await beforeSave(incoming) : { kind: "save" as const, retired: false };
+      } catch (error) {
+        return { kind: "fail", error };
+      }
+      if (step.kind === "save") return attemptSave(step.retired === true);
+      if (step.kind === "keep") return { kind: "fail", error: step.keep };
+      return { kind: "ask", ask: step };
+    });
+    if (current.kind === "saved") return current.value;
+    if (current.kind === "partial") throw current.error;
+    if (current.kind === "fail") {
+      return failUnsaved(current.error, current.message, current.skipDiscard);
     }
-    if (step.kind === "save") return attemptSave(step.retired === true);
-    if (step.kind === "keep") return { kind: "fail", error: step.keep };
-    return { kind: "ask", ask: step, seen: await storedRefreshToken(profile) };
-  });
-  if (first.kind === "saved") return first.value;
-  if (first.kind === "partial") throw first.error;
-  if (first.kind === "fail") return failUnsaved(first.error, first.message, first.skipDiscard);
-  let yes: boolean;
-  try {
-    yes = await first.ask.confirm();
-  } catch (error) {
-    // Ctrl-C at the question is a no: the new key must not outlive it.
-    return failUnsaved(error);
+    let yes: boolean;
+    try {
+      yes = await current.ask.confirm();
+    } catch (error) {
+      // Ctrl-C at the question is a no: the new key must not outlive it.
+      return failUnsaved(error);
+    }
+    if (!yes) return failUnsaved(current.ask.keep);
   }
-  if (!yes) return failUnsaved(first.ask.keep);
-  const second = await withRefreshLock(profile, async () => {
-    const rotatedRevoked = await revokeRotatedDuringQuestion(
-      profile,
-      first.seen,
-      incoming.accessToken,
-    );
-    return attemptSave(rotatedRevoked);
-  });
-  if (second.kind === "saved") return second.value;
-  if (second.kind === "partial") throw second.error;
-  return failUnsaved(second.error, second.message, second.skipDiscard);
-}
-
-/**
- * The stored sign-in rotated while the question was open (Codex runs `aiand
- * key export` per session): the save is about to overwrite the only copy of
- * its refresh token, so revoke it first. The user already chose to replace a
- * sign-in whose key stays valid, so a failure here is a warning, not a stop.
- * Returns true when that rotated key was revoked, so a save failure reports it.
- */
-async function revokeRotatedDuringQuestion(
-  profile: string,
-  seen: string | undefined,
-  incomingAccessToken: string,
-): Promise<boolean> {
-  let now: LoadedCredential | null;
-  try {
-    now = await loadCredential(profile);
-  } catch {
-    return false;
-  }
-  if (!now?.refresh_token || now.refresh_token === seen) return false;
-  if (now.access_token === incomingAccessToken) return false;
-  if (now.origin === CREDENTIAL_ORIGIN.PASTE) return false;
-  let binding: CredentialBinding | null = null;
-  try {
-    binding = await issuerBinding(profile, now);
-  } catch {
-    binding = null;
-  }
-  const result =
-    binding && isRoutableBaseUrl(binding.auth_url)
-      ? await revokeTokens(binding.auth_url, now.refresh_token)
-      : null;
-  if (result?.revoked) {
-    err(style.dim("Revoked the key this profile rotated to while the question was open."));
-    return true;
-  }
-  err(
-    style.yellow(
-      `The sign-in for "${safeLine(profile)}" rotated while the question was open, and its new key (${safeLine(maskKey(now.access_token))}) could not be revoked: revoke it at ${CONSOLE_KEYS_URL}.`,
-    ),
-  );
-  return false;
 }
 
 export type DeviceLoginOptions = {
