@@ -103,7 +103,7 @@ export function startRefusedError(
   });
 }
 
-const NPM_PATH = /^npm_config_(cafile|userconfig|globalconfig|prefix)$/i;
+const NPM_PATH = /^npm_config_(cache|cafile|userconfig|globalconfig|logs[-_]dir|prefix)$/i;
 
 // npm 10 treats ${NAME?} literally. Newer npm can expand it to an empty
 // string, which can turn a relative path into an absolute one. Only ask
@@ -143,8 +143,8 @@ async function npmSupportsOptionalVars(env: NodeJS.ProcessEnv, cwd: string): Pro
   return result.status === 0 && output.trim() === "test-ok";
 }
 
-// npm runs in a temporary directory. Resolve the user's config files,
-// certificates and install prefix from the directory where aiand started.
+// npm runs in a temporary directory. Resolve its paths from the directory
+// where aiand started so they survive cleanup.
 export function resolveNpmInstallPaths(
   env: NodeJS.ProcessEnv,
   platform: NodeJS.Platform = process.platform,

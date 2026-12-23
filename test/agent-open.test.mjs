@@ -1419,6 +1419,8 @@ describe("installIfMissing", () => {
 
   test("npm receives install paths relative to the original working directory", async () => {
     const cases = [
+      ["npm_config_cache", "./.npm", resolve(".npm")],
+      ["npm_config_logs_dir", "../npm-logs", resolve("../npm-logs")],
       ["npm_config_cafile", "./corp.pem", resolve("corp.pem")],
       ["npm_config_userconfig", "./user.npmrc", resolve("user.npmrc")],
       ["npm_config_globalconfig", "../global.npmrc", resolve("../global.npmrc")],
@@ -1436,6 +1438,15 @@ describe("installIfMissing", () => {
         withNpm(dir, script, () => onTty("", () => installIfMissing(adapter))),
       );
       assert.equal(readFileSync(captured, "utf8"), expected, value);
+    }
+  });
+
+  test("npm log paths can reference the original cache with either spelling", () => {
+    for (const key of ["npm_config_logs_dir", "NPM_CONFIG_LOGS-DIR"]) {
+      const env = { NPM_CONFIG_CACHE: ".npm", [key]: `./\${NPM_CONFIG_CACHE}/logs` };
+      resolveNpmInstallPaths(env);
+      assert.equal(env.NPM_CONFIG_CACHE, resolve(".npm"));
+      assert.equal(env[key], resolve(".npm/logs"));
     }
   });
 
