@@ -1417,7 +1417,7 @@ describe("installIfMissing", () => {
     }
   });
 
-  test("npm resolves install paths from the caller and expands its own settings", async () => {
+  test("npm receives install paths relative to the original working directory", async () => {
     const cases = [
       ["npm_config_cafile", "./corp.pem", resolve("corp.pem")],
       ["npm_config_userconfig", "./user.npmrc", resolve("user.npmrc")],
@@ -1426,17 +1426,37 @@ describe("installIfMissing", () => {
       ["PREFIX", "./tools", resolve("tools")],
       ["NPM_CONFIG_CAFILE", " ../certs/corp.pem ", resolve("../certs/corp.pem")],
       ["npm_config_cafile", "~/corp.pem", "~/corp.pem"],
-      ["npm_config_cafile", `\${CA_HOME}/corp.pem`, `\${CA_HOME}/corp.pem`],
-      ["npm_config_cafile", `\${CA_DIR}/../corp.pem`, `${process.cwd()}/\${CA_DIR}/../corp.pem`],
+      ["npm_config_cafile", `\${CA_DIR}/../corp.pem`, resolve("certs/corp.pem")],
     ];
     for (const [key, value, expected] of cases) {
       const { adapter, agent, dir } = installable();
       const captured = join(dir, "setting");
       const script = `printf '%s' "$${key}" > "${captured}"\ntouch "${agent}"`;
-      await withEnv({ [key]: value, CA_HOME: dir, CA_DIR: "certs/local" }, () =>
+      await withEnv({ [key]: value, CA_DIR: "certs/local" }, () =>
         withNpm(dir, script, () => onTty("", () => installIfMissing(adapter))),
       );
       assert.equal(readFileSync(captured, "utf8"), expected, value);
+    }
+  });
+
+  test("npm expands PREFIX and Node reads its CA path literally", () => {
+    const env = {
+      HOME: "/example",
+      PREFIX: `\${HOME}/.local`,
+      NODE_EXTRA_CA_CERTS: `\${HOME}/corp.pem`,
+    };
+    resolveNpmInstallPaths(env, "linux", "/work");
+    assert.equal(env.PREFIX, "/example/.local");
+    assert.equal(env.NODE_EXTRA_CA_CERTS, `/work/\${HOME}/corp.pem`);
+
+    // Leave a leading tilde for npm, which knows the user's home directory.
+    for (const [platform, prefix] of [
+      ["linux", "~/.local"],
+      ["win32", "~\\.local"],
+    ]) {
+      const env = { PREFIX: prefix };
+      resolveNpmInstallPaths(env, platform);
+      assert.equal(env.PREFIX, prefix);
     }
   });
 
@@ -1448,28 +1468,87 @@ describe("installIfMissing", () => {
     ]) {
       resolveNpmInstallPaths(env);
       assert.equal(env.NODE_EXTRA_CA_CERTS, resolve("corp.pem"));
-      assert.equal(env.npm_config_cafile, ref);
+      assert.equal(env.npm_config_cafile, resolve("corp.pem"));
     }
   });
 
   test("npm resolves a config under its prefix regardless of environment order", () => {
-    const ref = `\${npm_config_prefix}/company.npmrc`;
-    for (const env of [
-      { npm_config_userconfig: ref, npm_config_prefix: "tools" },
-      { npm_config_prefix: "tools", npm_config_userconfig: ref },
-    ]) {
-      resolveNpmInstallPaths(env);
-      assert.equal(env.npm_config_prefix, resolve("tools"));
-      assert.equal(env.npm_config_userconfig, ref);
+    for (const base of ["", "./", "under/"]) {
+      const ref = `${base}\${npm_config_prefix}/company.npmrc`;
+      for (const env of [
+        { npm_config_userconfig: ref, npm_config_prefix: "tools" },
+        { npm_config_prefix: "tools", npm_config_userconfig: ref },
+      ]) {
+        resolveNpmInstallPaths(env);
+        assert.equal(env.npm_config_prefix, resolve("tools"));
+        assert.equal(env.npm_config_userconfig, resolve(base, "tools/company.npmrc"));
+      }
     }
+  });
+
+  test("npm 10 keeps the question mark literal and newer npm expands optional variables", async () => {
+    for (const supported of [false, true]) {
+      const { adapter, agent, dir } = installable();
+      const captured = join(dir, "setting");
+      const script = [
+        'if [ "$1" = config ]; then',
+        `  printf '%s\\n' "$npm_config_prefix" "$npm_config_cache" "$npm_config_userconfig" ` +
+          `"$npm_config_logs_max" "$npm_config_update_notifier" > "${captured}.probe"`,
+        `  echo '${supported ? "test-ok" : "literal"}'`,
+        "  exit 0",
+        "fi",
+        `printf '%s' "$npm_config_userconfig" > "${captured}"`,
+        `touch "${agent}"`,
+      ].join("\n");
+      const variable = `\${TEAM?}`;
+      const ref = `${variable}/company.npmrc`;
+      await withEnv(
+        { npm_config_prefix: "tools", npm_config_userconfig: ref, TEAM: undefined },
+        () => withNpm(dir, script, () => onTty("", () => installIfMissing(adapter))),
+      );
+      const [prefix, cache, config, logs, notifier] = readFileSync(
+        `${captured}.probe`,
+        "utf8",
+      ).split(/\r?\n/);
+      assert.equal(prefix, resolve("tools"));
+      assert.equal(logs, "0");
+      assert.equal(notifier, "false");
+      assert.equal(cache, join(dirname(config), "cache"));
+      assert.equal(existsSync(dirname(cache)), false);
+      // On Windows npm also needs the preceding path separator escaped.
+      const backslashes = process.platform === "win32" ? "\\\\" : "\\";
+      const literal = resolve(ref).replace(variable, `${backslashes}${variable}`);
+      assert.equal(readFileSync(captured, "utf8"), supported ? resolve("/company.npmrc") : literal);
+    }
+  });
+
+  test("npm preserves trailing spaces supplied by a variable", () => {
+    const env = { FILE: "company.npmrc ", npm_config_userconfig: `\${FILE}` };
+    resolveNpmInstallPaths(env, "linux", "/work");
+    assert.equal(env.npm_config_userconfig, "/work/company.npmrc /.");
+  });
+
+  test("npm gets literal references when a path is escaped or contains another variable", () => {
+    const target = `\${TARGET}`;
+    const literal = `\\${target}`;
+    const env = {
+      PREFIX: target,
+      TARGET: "tools",
+      npm_config_cafile: `${literal}/corp.pem`,
+      npm_config_userconfig: `\${PREFIX}/company.npmrc`,
+    };
+    resolveNpmInstallPaths(env, "linux", "/work");
+    assert.equal(env.PREFIX, "/work/tools");
+    assert.equal(env.npm_config_cafile, `/work/${literal}/corp.pem`);
+    assert.equal(env.npm_config_userconfig, `/work/${literal}/company.npmrc`);
   });
 
   test("Windows npm paths keep their drive and match variable names regardless of case", () => {
     for (const [file, expected] of [
-      [`\${userprofile}/corp.pem`, `\${userprofile}/corp.pem`],
-      [`D:certs/\${PEM}`, `D:\\project/certs/\${PEM}`],
-      [`\${DIR}/\${PEM}`, `D:\\project/certs/\${PEM}`],
-      [`/certs/\${PEM}`, `D:/certs/\${PEM}`],
+      [`\${userprofile}/corp.pem`, "D:\\home\\corp.pem"],
+      [`D:certs/\${PEM}`, "D:\\project\\certs\\corp.pem"],
+      [`\${DIR}/\${PEM}`, "D:\\project\\certs\\corp.pem"],
+      [`/certs/\${PEM}`, "D:\\certs\\corp.pem"],
     ]) {
       const env = {
         USERPROFILE: "D:\\home",

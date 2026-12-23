@@ -103,46 +103,90 @@ export function startRefusedError(
   });
 }
 
+const NPM_PATH = /^npm_config_(cafile|userconfig|globalconfig|prefix)$/i;
+
+// npm 10 treats ${NAME?} literally. Newer npm can expand it to an empty
+// string, which can turn a relative path into an absolute one. Only ask
+// the installed npm when a path actually uses this syntax.
+async function npmSupportsOptionalVars(env: NodeJS.ProcessEnv, cwd: string): Promise<boolean> {
+  const needed = Object.entries(env).some(
+    ([key, value]) =>
+      (NPM_PATH.test(key) || key.toUpperCase() === "PREFIX") &&
+      /\$\{[^${}?]+\?\}/.test(value ?? ""),
+  );
+  if (!needed) return false;
+
+  // Windows' npm.cmd uses the install prefix to choose which npm to run.
+  // Keep that choice and use a private cache for this offline check.
+  const probe = { ...env };
+  resolveNpmInstallPaths(probe);
+  for (const key of Object.keys(probe)) {
+    if (/^npm_config_/i.test(key) && !/^npm_config_prefix$/i.test(key)) delete probe[key];
+  }
+  probe.npm_config_cache = join(cwd, "cache");
+  probe.npm_config_logs_max = "0";
+  probe.npm_config_update_notifier = "false";
+  probe.npm_config_userconfig = join(cwd, "user.npmrc");
+  probe.npm_config_globalconfig = join(cwd, "global.npmrc");
+  probe.npm_config_heading = `test-\${AIAND_NPM_VALUE?}`;
+  probe.AIAND_NPM_VALUE = "ok";
+  let output = "";
+  const result = await spawnChild(
+    "npm",
+    ["config", "get", "heading", "--global", "--offline"],
+    { cwd, env: probe, stdio: ["ignore", "pipe", "ignore"], timeout: 5000 },
+    (child) =>
+      child.stdout?.on("data", (chunk) => {
+        if (output.length < 64) output += chunk;
+      }),
+  );
+  return result.status === 0 && output.trim() === "test-ok";
+}
+
 // npm runs in a temporary directory. Resolve the user's config files,
 // certificates and install prefix from the directory where aiand started.
 export function resolveNpmInstallPaths(
   env: NodeJS.ProcessEnv,
   platform: NodeJS.Platform = process.platform,
   cwd = process.cwd(),
+  optionalVars = false,
 ): void {
   const windows = platform === "win32";
   const path = windows ? win32 : posix;
-  const envKey = (name: string) =>
-    windows ? (Object.keys(env).find((k) => k.toUpperCase() === name.toUpperCase()) ?? name) : name;
-
-  // npm settings can refer to these paths or to each other. Resolve plain
-  // paths before looking at references, regardless of environment order.
-  for (const key of [envKey(EXTRA_CA_VAR), envKey("PREFIX")]) {
-    const value = env[key];
-    if (value && (windows || !path.isAbsolute(value))) env[key] = path.resolve(cwd, value);
-  }
-  const fromHome = (file: string) => file.startsWith("~/") || (windows && file.startsWith("~\\"));
-  const templates: [string, string][] = [];
-  for (const [key, value] of Object.entries(env)) {
-    if (!value || !/^npm_config_(cafile|userconfig|globalconfig|prefix)$/i.test(key)) continue;
-    const file = value.trim();
-    if (file.includes("${")) templates.push([key, file]);
-    else if (!fromHome(file)) env[key] = path.resolve(cwd, file);
-  }
-  for (const [key, file] of templates) {
-    // A leading variable can supply an absolute path or a home directory.
-    // Leave substitutions to npm so it expands them before resolving "..".
-    const start = file.replace(/^\$\{([^${}]+)\}/, (ref, name: string) => env[envKey(name)] ?? ref);
-    if (fromHome(start)) continue;
-    if (windows && /^[\\/](?![\\/])/.test(start)) {
-      // A single leading slash uses the caller's drive.
-      env[key] = path.parse(cwd).root.slice(0, -1) + file;
-    } else if (!path.isAbsolute(start)) {
-      const drive = path.parse(start).root;
-      const relative = drive ? start.slice(drive.length) : file;
-      // A backslash before a variable would escape it in npm's config parser.
-      env[key] = `${path.resolve(cwd, drive)}/${relative}`;
+  const fold = (key: string) => (windows ? key.toUpperCase() : key);
+  // npm expands references once, before resolving paths. Using an already
+  // absolute prefix in ./${npm_config_prefix} would repeat the working directory.
+  const entries = Object.entries(env);
+  const original = new Map(entries.map(([key, value]) => [fold(key), value]));
+  const reference = /(?<!\\)(\\*)\$\{([^${}?]+)(\?)?\}/g;
+  for (const [key, value] of entries) {
+    if (!value) continue;
+    if (fold(key) === EXTRA_CA_VAR) {
+      // Node reads this as a literal path.
+      if (windows || !path.isAbsolute(value)) env[key] = path.resolve(cwd, value);
+      continue;
     }
+    if (fold(key) !== "PREFIX" && !NPM_PATH.test(key)) continue;
+
+    const file = value
+      .trim()
+      .replace(reference, (match, escapes: string, name: string, optional) => {
+        // Pairs of backslashes give one literal backslash. An odd one quotes the reference.
+        if (escapes.length % 2) return match.slice((escapes.length + 1) / 2);
+        const variable = optional && !optionalVars ? `${name}?` : name;
+        const raw =
+          original.get(fold(variable)) ??
+          (optional && optionalVars ? "" : match.slice(escapes.length));
+        return escapes.slice(escapes.length / 2) + raw;
+      });
+    // Leave the home directory to npm. Quote any literal references left after
+    // substitution so npm can't expand them a second time.
+    const fromHome = file.startsWith("~/") || (windows && file.startsWith("~\\"));
+    const resolved = fromHome ? file : path.resolve(cwd, file);
+    const quoted = resolved.replace(reference, (match, escapes: string) => `${escapes}\\${match}`);
+    // npm trims before expanding variables. A final "/." protects trailing
+    // spaces from the second trim and disappears when npm resolves the path.
+    env[key] = /\s$/.test(quoted) ? `${quoted}/.` : quoted;
   }
 }
 
@@ -164,13 +208,14 @@ export async function installIfMissing(adapter: AgentAdapter): Promise<void> {
   // Install scripts run third-party code: never hand them the session key,
   // an untrusted repo cwd, $HOME, or a shared world-writable temp dir.
   const env = await withStoreTrust(scrubAgentEnv(process.env));
-  resolveNpmInstallPaths(env);
   const cwd = await makePrivateTempDir("aiand-npm-install-");
   let npm: { status: number | null; signal: NodeJS.Signals | null } | { error: Error };
   try {
     // An empty node_modules directory stops npm's ancestor walk from picking up
     // a package.json or .npmrc planted in a shared parent like /tmp.
     await mkdir(join(cwd, "node_modules"), { mode: PRIVATE_DIR_MODE });
+    const optionalVars = await npmSupportsOptionalVars(env, cwd).catch(() => false);
+    resolveNpmInstallPaths(env, process.platform, process.cwd(), optionalVars);
     npm = await spawnChild(bin, args, { stdio: "inherit", env, cwd }).catch((error: Error) => ({
       error,
     }));
