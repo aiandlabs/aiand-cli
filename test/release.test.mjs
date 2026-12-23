@@ -20,9 +20,12 @@ import test, { describe } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const {
+  PREBUILT_PLATFORMS,
   nextVersion,
   cutRelease,
   prebuiltReleaseManifest,
+  readReleaseAsset,
+  readVerifiedRelease,
   readChangeNotes,
   releaseNotes,
   nextChannelVersion,
@@ -75,6 +78,7 @@ function stagePrebuiltInputs(directory, version) {
     "aiand-linux-x64",
     "aiand-linux-arm64",
     "aiand-win32-x64.exe",
+    "aiand-win32-arm64.exe",
   ];
   for (const [index, name] of inputs.entries()) {
     writeFileSync(join(directory, name), `prebuilt asset ${index}: ${name}\n`);
@@ -83,6 +87,19 @@ function stagePrebuiltInputs(directory, version) {
 }
 
 describe("prebuiltReleaseManifest", () => {
+  test("PREBUILT_PLATFORMS covers all 6 standalone release targets including win32-arm64 and is frozen", () => {
+    assert.deepEqual(PREBUILT_PLATFORMS, [
+      ["darwin-arm64", "aiand-darwin-arm64"],
+      ["darwin-x64", "aiand-darwin-x64"],
+      ["linux-x64", "aiand-linux-x64"],
+      ["linux-arm64", "aiand-linux-arm64"],
+      ["win32-x64", "aiand-win32-x64.exe"],
+      ["win32-arm64", "aiand-win32-arm64.exe"],
+    ]);
+    assert.equal(Object.isFrozen(PREBUILT_PLATFORMS), true);
+    for (const entry of PREBUILT_PLATFORMS) assert.equal(Object.isFrozen(entry), true);
+  });
+
   test("returns the complete asset list and deterministic lowercase SHA256SUMS", (t) => {
     const directory = temporaryDirectory(t);
     const inputs = stagePrebuiltInputs(directory, "1.2.3");
@@ -182,31 +199,17 @@ describe("prebuiltReleaseManifest", () => {
     );
   });
 
-  test("requirePrebuilts: false validates core assets and whichever prebuilts exist", (t) => {
-    const directory = temporaryDirectory(t);
-    for (const name of ["aiand-cli-1.2.3.tgz", "install.sh", "install.ps1", "aiand-linux-x64"]) {
-      writeFileSync(join(directory, name), `asset ${name}\n`);
+  test("requires every platform's prebuilt, win32-arm64 included", (t) => {
+    for (const [, name] of PREBUILT_PLATFORMS) {
+      const directory = temporaryDirectory(t);
+      stagePrebuiltInputs(directory, "1.2.3");
+      rmSync(join(directory, name));
+      assert.throws(
+        () => prebuiltReleaseManifest(directory, "1.2.3"),
+        (error) => error.message.includes(name),
+        `${name} must be required`,
+      );
     }
-    const { assets, sha256sums } = prebuiltReleaseManifest(directory, "1.2.3", {
-      requirePrebuilts: false,
-    });
-    assert.deepEqual(assets, [
-      "aiand-cli-1.2.3.tgz",
-      "install.sh",
-      "install.ps1",
-      "aiand-linux-x64",
-      "SHA256SUMS",
-    ]);
-    assert.match(sha256sums, /aiand-linux-x64\n$/);
-    assert.throws(
-      () => prebuiltReleaseManifest(directory, "1.2.3-rc.1", { requirePrebuilts: false }),
-      /x\.y\.z/,
-    );
-    writeFileSync(join(directory, "unexpected.txt"), "extra\n");
-    assert.throws(
-      () => prebuiltReleaseManifest(directory, "1.2.3", { requirePrebuilts: false }),
-      /unexpected release asset: unexpected\.txt/,
-    );
   });
 
   test("accepts inputs that were chmodded or moved after their last write", (t) => {
@@ -238,6 +241,19 @@ describe("prebuiltReleaseManifest", () => {
     assert.equal(success.stderr, "");
     assert.equal(existsSync(join(directory, "SHA256SUMS")), false);
 
+    // Explicit version argument overrides package.json (used when staging a release).
+    const explicitDir = temporaryDirectory(t);
+    stagePrebuiltInputs(explicitDir, "9.8.7");
+    const explicitRun = spawnSync(
+      process.execPath,
+      [script, "prebuilt-sums", explicitDir, "9.8.7"],
+      {
+        encoding: "utf8",
+      },
+    );
+    assert.equal(explicitRun.status, 0, explicitRun.stderr);
+    assert.equal(explicitRun.stdout, prebuiltReleaseManifest(explicitDir, "9.8.7").sha256sums);
+
     writeFileSync(join(directory, "unexpected.txt"), "invalid staging\n");
     const invalid = run();
     assert.notEqual(invalid.status, 0);
@@ -253,6 +269,121 @@ describe("prebuiltReleaseManifest", () => {
     assert.equal(escaped.stderr.includes("##["), false);
     assert.match(escaped.stderr, /\\u0023\\u0023\\u005berror\]masked/);
     assert.equal(existsSync(join(directory, "SHA256SUMS")), false);
+
+    // Reject extra arguments to prebuilt-sums and prebuilt-platforms.
+    const extraSumsArg = spawnSync(
+      process.execPath,
+      [script, "prebuilt-sums", explicitDir, "9.8.7", "extra"],
+      { encoding: "utf8" },
+    );
+    assert.notEqual(extraSumsArg.status, 0);
+    const extraPlatformsArg = spawnSync(process.execPath, [script, "prebuilt-platforms", "extra"], {
+      encoding: "utf8",
+    });
+    assert.notEqual(extraPlatformsArg.status, 0);
+  });
+
+  test("rejects a FIFO in place of a release asset without blocking", (t) => {
+    if (process.platform === "win32") {
+      t.skip("mkfifo is POSIX-only");
+      return;
+    }
+    const directory = temporaryDirectory(t);
+    stagePrebuiltInputs(directory, "1.2.3");
+    const fifo = join(directory, "aiand-win32-arm64.exe");
+    rmSync(fifo);
+    const made = spawnSync("mkfifo", [fifo], { encoding: "utf8" });
+    if (made.error || made.status !== 0) {
+      t.skip("mkfifo unavailable");
+      return;
+    }
+    assert.throws(
+      () => prebuiltReleaseManifest(directory, "1.2.3"),
+      /aiand-win32-arm64\.exe is not a regular file/,
+    );
+  });
+
+  // #248
+  test("readReleaseAsset rejects path traversal, unsafe names, symlinked roots, and oversized files", (t) => {
+    const parent = temporaryDirectory(t);
+    const root = join(parent, "stage");
+    mkdirSync(root);
+    writeFileSync(join(parent, "secret.txt"), "outside\n");
+    mkdirSync(join(root, "nested"));
+    writeFileSync(join(root, "nested", "inner.txt"), "nested\n");
+    writeFileSync(join(root, "install.sh"), "ok\n");
+
+    // Path traversal, subdirectories, dot segments, ADS/colon, NUL, and non-strings.
+    for (const bad of [
+      "../secret.txt",
+      "..\\secret.txt",
+      "/etc/passwd",
+      "nested/inner.txt",
+      ".",
+      "..",
+      "",
+      "install.sh\0.txt",
+      "install.sh:stream",
+      null,
+      undefined,
+      123,
+    ]) {
+      assert.throws(
+        () => readReleaseAsset(root, bad),
+        /invalid release asset name:/,
+        `expected rejection for ${String(bad)}`,
+      );
+    }
+
+    // Error messages escape GitHub Actions workflow commands and control chars.
+    assert.throws(
+      () => readReleaseAsset(root, "::error::injected\x1b[31m"),
+      (error) =>
+        error.message.includes("\\u003a\\u003aerror\\u003a\\u003ainjected\\u001b[31m") &&
+        !error.message.includes("::") &&
+        !error.message.includes("\x1b"),
+    );
+
+    // Non-directory root is refused.
+    assert.throws(
+      () => readReleaseAsset(join(root, "install.sh"), "install.sh"),
+      /must be a directory/,
+    );
+
+    // Symlinked root (direct and via parent) is refused even when called directly.
+    const linkedRoot = join(parent, "linked-stage");
+    if (symlinkOrSkip(t, root, linkedRoot, "dir")) {
+      assert.throws(() => readReleaseAsset(linkedRoot, "install.sh"), /symbolic links/);
+    }
+
+    // Size cap rejects files exceeding maxBytes (and accepts exact boundary).
+    writeFileSync(join(root, "sized.bin"), Buffer.alloc(128, 0x41));
+    assert.equal(readReleaseAsset(root, "sized.bin", true, { maxBytes: 128 }).length, 128);
+    assert.throws(
+      () => readReleaseAsset(root, "sized.bin", true, { maxBytes: 127 }),
+      /release asset sized\.bin exceeds maximum size of 127 bytes/,
+    );
+    assert.throws(
+      () => readReleaseAsset(root, "sized.bin", true, { maxBytes: -1 }),
+      /invalid release asset size limit/,
+    );
+
+    // Default SHA256SUMS cap (1 MiB) rejects oversized SHA256SUMS.
+    writeFileSync(join(root, "SHA256SUMS"), Buffer.alloc(1024 * 1024 + 1, 0x61));
+    assert.throws(
+      () => readReleaseAsset(root, "SHA256SUMS", true),
+      /release asset SHA256SUMS exceeds maximum size/,
+    );
+
+    // Streaming mode hashes assets without buffering every file in memory.
+    const releaseDir = temporaryDirectory(t);
+    stagePrebuiltInputs(releaseDir, "1.2.3");
+    const streamed = readVerifiedRelease(releaseDir, "1.2.3", { includeFiles: false });
+    const buffered = readVerifiedRelease(releaseDir, "1.2.3");
+    assert.equal(streamed.sha256sums, buffered.sha256sums);
+    assert.deepEqual(streamed.assets, buffered.assets);
+    assert.equal(streamed.files.size, 0);
+    assert.equal(buffered.files.size, buffered.assets.length - 1);
   });
 });
 

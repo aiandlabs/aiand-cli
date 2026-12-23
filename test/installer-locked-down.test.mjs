@@ -231,8 +231,9 @@ describe("a program application control would not start", () => {
       assert.match(line, /left unchanged/);
       assert.match(line, /https:\/\/example\.invalid\/guide$/);
     }
-    assert.match(prebuilt, /C:\\x\\aiand\.exe.*install Node\.js 22\+ for all users/);
+    assert.match(prebuilt, /C:\\x\\aiand\.exe.*install Node\.js 22\.21 or later for all users/);
     assert.match(node, /C:\\n\\node\.exe.*Node\.js installed for one user/);
+    assert.match(node, /Install Node\.js 22\.21 or later for all users/);
   });
 });
 

@@ -192,7 +192,9 @@ runs at the model's engine default.
 
 **restore** - `aiand restore <agent> --force`: the break-glass byte-for-byte
 snapshot restore. Overwrites any edits made since `on`, which is why it is
-never what plain `off` does. _Avoid:_ rollback.
+never what plain `off` does. Adapters that keep no snapshot copy (such as
+`copilot-app`, whose `data.db` also holds the app's own data) refuse and point
+to `aiand <agent> off`. _Avoid:_ rollback.
 
 **uninstall** - `bash install.sh uninstall` (Windows:
 `install.ps1 uninstall`): turn every aiand-routed agent off (`init --off`),
@@ -326,6 +328,9 @@ automatic key rotation follows the same origin rule and also swaps only where
 the rotated key is the one baked, so a config wired from another profile
 keeps its org. Adapters with no
 plaintext key to swap are skipped, with a re-run-`on` note where one applies.
+When the open GitHub Copilot app blocks a rotation, aiand records a
+fingerprint of the stale key along with its profile and wired origin (never
+the key) and finishes the swap on the next command run after the app closes.
 _Avoid:_ rewire, resync.
 
 ## Models

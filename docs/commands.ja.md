@@ -16,7 +16,7 @@
 | `aiand <agent> on\|off\|status` | コーディングエージェントの接続・解除・スロット別の準拠状態（`✓ 許可` / `✗ ブロック`）を確認 |
 | `aiand init` | インストール済みのエージェントを検出して、まとめて接続を設定 |
 | `aiand run-agent <agent>` | 1 回のセッションだけ、エージェントを ai& で実行 |
-| `aiand restore <agent> --force` | エージェントの設定を aiand の導入前の状態に戻す |
+| `aiand restore <agent> --force` | エージェントの設定を aiand の導入前の状態に戻す(GitHub Copilot アプリは対象外。`aiand copilot-app off` を使用) |
 | `aiand run <prompt>` | プロンプトを 1 回送り、結果を標準出力にストリーミング |
 | `aiand chat` | 対話モード |
 | `aiand models` | モデルの一覧(請求通貨での料金つき) |

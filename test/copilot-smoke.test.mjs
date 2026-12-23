@@ -13,6 +13,7 @@ const DEFAULT_MODEL = "zai-org/glm-5.3";
 const EXPLICIT_MODEL = "other/model";
 const VERSION_ARGS = ["--no-auto-update", "--version"];
 const DEFAULT_ARGS = ["-p", "hi", "-s", "--no-auto-update"];
+const REASONING_ARGS = [...DEFAULT_ARGS, "--reasoning-effort", "high"];
 const EXPLICIT_ARGS = [...DEFAULT_ARGS, "--model", "aiand/other/model"];
 const HOST_GITHUB_TOKENS = {
   COPILOT_GITHUB_TOKEN: "host-copilot-token-must-not-leak",
@@ -48,7 +49,11 @@ const provider = providers.providers.find((entry) => entry.name === "aiand");
 if (!provider) throw new Error("the generated providers.json has no aiand provider");
 
 const modelFlag = args.indexOf("--model");
-const journey = modelFlag === -1 ? "default" : "model";
+const journey = args.includes("--reasoning-effort")
+  ? "reasoning"
+  : modelFlag === -1
+    ? "default"
+    : "model";
 const selection = modelFlag === -1 ? settings.model : args[modelFlag + 1];
 const prefix = provider.name + "/";
 if (typeof selection !== "string" || !selection.startsWith(prefix)) {
@@ -199,8 +204,10 @@ function assertSuccessfulRun(run, channel, version) {
   assert.deepEqual(evidence, [`Copilot CLI release: channel=${channel} version=${version}`]);
   for (const passage of [
     "PASS aiand copilot on",
+    "PASS the row carries the published reasoning levels and vision",
     "PASS copilot default request model audit",
     "PASS copilot -p routes the slashed default through the gateway",
+    "PASS copilot -p --reasoning-effort high runs on the row's levels",
     "PASS copilot --model request model audit",
     "PASS copilot --model selects the other provider-qualified id",
     "PASS copilot off deletes both files on created",
@@ -211,7 +218,7 @@ function assertSuccessfulRun(run, channel, version) {
   const invocations = run.invocations();
   assert.deepEqual(
     invocations.map((invocation) => invocation.args),
-    [VERSION_ARGS, DEFAULT_ARGS, EXPLICIT_ARGS],
+    [VERSION_ARGS, DEFAULT_ARGS, REASONING_ARGS, EXPLICIT_ARGS],
   );
   for (const { args, env } of invocations) {
     assert.ok(args.includes("--no-auto-update"));

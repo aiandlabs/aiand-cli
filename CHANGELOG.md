@@ -7,6 +7,164 @@ breaking changes while the command surface settles.
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-23
+
+### Added
+
+- Open Sakana Code with `aiand sakana` on macOS and Linux. Choose an ai& model with `/model` or `--model` without changing your usual Sakana settings.
+- `aiand login --keep-remote` replaces a sign-in and leaves the key the old one created valid on the server.
+- `aiand opencode on` works with only OpenCode Desktop installed, since the app reads the same `opencode.json` as the terminal `opencode`. `aiand opencode` wires the config and tells you to open the app without launching it; `aiand opencode status` and `aiand status` list the terminal program and the desktop app separately; `--help` explains which program each command affects. `aiand run-agent opencode` with only the app installed stops before any sign-in.
+- `aiand copilot-app on` and `status` (including `aiand status`, and a new `notes` field in `status --json`) say when the GitHub Copilot app's signed-in GitHub account has no Copilot access, when none is signed in, or when the access could not be read: the app will not start a session without it, even on ai&. Copilot Free is enough on github.com; a GitHub Enterprise Server account needs a seat. They read only the access the app cached, never its tokens.
+- Pi and Jouzu now inspect and refresh their model pickers during compliance checks and sync, pruning disallowed entries and restoring newly allowed models without changing the active model.
+- Name the macOS user and device managed-policy paths in the CLI contracts and system-proxy guides, including `MACOS_USER_POLICY_PATH` with effective-OS-account derivation and unchanged device precedence.
+- Read root-owned macOS user managed preferences from the effective OS account's managed-preferences path, with device settings and source paths taking precedence setting by setting.
+- Add real CLI integration coverage for Oh My Pi managed-telemetry suppression during `run-agent` launches and subtractive `omp on/off` restoration. (#5182)
+- Apply managed `telemetry: false` during `aiand omp on` by suppressing update checks and unauthenticated provider discovery, with selective cleanup during `aiand omp off`. (#5130)
+- Added deterministic Codex TOML properties for LF/CRLF scanning and dotted-key editing, plus real CLI on/off coverage for multiline strings, quoted keys, and unrelated tables. Documented the root-dotted byte-restoration counterexample as a deferred property.
+- Add deterministic Hermes dotenv property coverage and real CLI coverage for quoted multi-line entry preservation.
+- Added deterministic Hermes YAML edit, probe, refusal, and on/off properties, plus a real-CLI regression for comments, anchors, aliases, nested lookalikes, and model endpoint restoration.
+- Added deterministic JSONC property and real-CLI regression specifications, with current production defects recorded as todos pending protected-path repairs.
+- Added real-CLI coverage to verify that OpenCode setup and launch requests do not include repository guidance files.
+- Added real-CLI coverage for untrusted `.envrc` and devcontainer environment base URL overrides.
+- Added real-CLI regression coverage for OpenCode launches and permanent wiring in an untrusted repo containing planted programs.
+- Added real-CLI coverage for project agent base URL overrides in an untrusted repo, including launch refusals and Codex selected-gateway routing.
+- Added real-CLI regression coverage for credential-safe gateway redirect handling.
+- Added `release-verify all <tarball>` to run manifest, lockfile, and clean tagged-rebuild checks in sequence.
+- Added release-tarball verification against a clean rebuild of the released version tag, with reporting of the first archive difference. The `sbom` subcommand and SBOM generation are intentionally omitted pending the follow-up SBOM integration work.
+- Added maintainer checks for the release package manifest and lockfile.
+- Add real-CLI integration coverage for HTTP and userinfo-bearing redirects in model listing and pasted-key sign-in.
+- Add real-CLI cross-host redirect coverage for device sign-in and persistent agent `on` requests.
+- Add cross-host redirect isolation coverage for credential-bearing run and status requests, plus a signed-out public-catalog redirect control.
+- Added real-CLI coverage for refusing a self-signed TLS gateway until its certificate is explicitly trusted.
+- Added seeded Claude Code on/off interruption coverage for exact file generations, including the two-stage off write, and post-interruption local status checks.
+- Added seeded Codex on/off interruption coverage for exact file generations and post-interruption local status checks.
+- Added seeded GitHub Copilot CLI on/off interruption coverage for exact file generations and post-interruption local status checks.
+- Added seeded process-kill coverage for Hermes on/off writes, including exact file-generation checks and local status agreement after interruption.
+- Added seeded Jouzu `on`/`off` interruption coverage for exact file generations and immediate local-status agreement.
+- Added seeded Oh My Pi `on`/`off` process-kill coverage for exact file generations and immediate local-status agreement.
+- Added seeded OpenCode on/off interruption coverage for exact file generations and post-interruption local status checks.
+- Added seeded Pi on/off interruption coverage for exact generations of all three managed files and snapshots, with post-interruption local status checks.
+- Claude Code on/off disk-full coverage checks complete file generations, temporary-file cleanup, and post-failure local status.
+- Extended disk-full integration coverage to GitHub Copilot CLI on/off writes.
+- Added Oh My Pi on/off disk-full coverage for every recorded atomic temporary-file write, including preserved generations, staging cleanup, and post-failure local status.
+- Added OpenCode on/off disk-full coverage for exact file generations, staging-file cleanup, and post-failure local status checks.
+- Added OpenCode on/off read-only coverage for exact file generations, concise diagnostics, staging-file cleanup, and post-failure local status checks.
+- Added Pi on/off disk-full coverage for every recorded atomic temporary-file write, including preserved generations, staging cleanup, and post-failure local status.
+- Each GitHub release carries CycloneDX bills of materials: `aiand-cli-<version>.sbom.cdx.json` for what you install (it lists no components, since the CLI has no runtime dependencies) and `aiand-cli-<version>.toolchain.sbom.cdx.json` for the build toolchain. Both are listed in `SHA256SUMS`.
+
+### Changed
+
+- Rebuilt `code.aiand.com` (`site/`) as a zero-dependency, registry-driven bilingual (English and Japanese) static site with accessible agent and OS installer tabs, policy compliance and drift previews, enterprise documentation links, and dark-mode styling.
+- `aiand copilot-app on` makes the ai& model the one the app's new sessions start on, instead of Copilot Fusion; `status` shows it, and `off` puts back the model the app had selected before, unless you picked another provider's model since. When you picked another ai& model since, `off` says it replaced that pick, since the ai& provider goes with `off`.
+- A push to `main` publishes to npm `next` only once the repository variable `PUBLISH_NEXT` is `true`. Until npm's trusted publisher for the `next` environment is set up, the Publish workflow skips its jobs on `main` instead of failing at `npm publish` with `ENEEDAUTH` on every merge. Tag releases are unchanged.
+- Correct the bilingual IT administrator telemetry documentation to include managed OpenCode and Oh My Pi discovery and update suppression. (#5177)
+- Apply managed `telemetry: false` when opening an already-wired Oh My Pi, retaining user settings for selective cleanup during `aiand omp off`. (#5143)
+- Propagate managed `telemetry: false` to OpenCode session launches and bare opens so it overrides model-catalog discovery opt-ins. (#5131)
+
+### Fixed
+
+- A server-sent event line over 1 MiB now stops the stream however the gateway's bytes are split across network reads. Before, a line that ended in the same read that took it past the cap got through as one oversized delta. The cap no longer counts a CRLF line ending's CR, and an over-long line after `[DONE]` ends the read without discarding the answer that already arrived. (#103, thanks @willbohn)
+- Show each `redirect` host's `via` origin in the generated English and Japanese IT administrator network guides and include `[analytics] enabled = false` in the Codex safeguard summary. Clarify that `aiand run-agent pi` sets `enableInstallTelemetry: false` in its throwaway session overlay without modifying `~/.pi/agent/settings.json` or inheriting `enableInstallTelemetry` from it. The launcher can still read Pi's user settings to find the session directory. (#233, follow-up to #170, thanks @willbohn)
+- `aiand login --paste` in a terminal now exits once it has signed you in, instead of staying open until Ctrl-C.
+- Claude Code through ai& (`aiand claude on`, `aiand claude` and
+  `aiand run-agent claude`) now sees your skills' descriptions, not just their
+  names. Claude Code sized its skill list at 1% of the context window: 6,000
+  characters under the 200k window ai& 0.4.0 to 0.8.0 set, 7,864 on a 256k
+  model and 3,932 on a 128k one, and past that it dropped the descriptions it
+  uses to pick a skill. ai& now sets `SLASH_COMMAND_TOOL_CHAR_BUDGET=30000`,
+  what Claude Code gives Anthropic's own 1M models; `aiand claude off` puts
+  back yours. Run `aiand claude on` again to update an existing setup.
+- `--profile`, `--base-url` and `--lang` before `run-agent` now apply to aiand for every agent when the command has `--`. Before, they were passed to the agent after its own arguments.
+- When a second request gets a 401 after another request already renewed the login, it now retries with the renewed login instead of renewing it again.
+- Signing in again revokes the key the old sign-in created after the new tokens arrive and before they are stored, under the profile's refresh lock, so a failed revoke keeps the old sign-in intact and a token rotated during login is the one revoked. When the old key cannot be revoked (a failed revoke, no refresh token, or no recorded issuer), a terminal asks whether to replace the sign-in anyway; no, Ctrl-C, or no terminal keeps the old sign-in and revokes the new key. A save that fails after the old key was revoked checks whether the new key was already written to the secret store before revoking it, avoiding a profile left on a revoked key. A new key that cannot be revoked is named (masked) in the error. Pasting the key that is already stored leaves it valid.
+- `aiand run-agent opencode`, and `aiand opencode` when your own model is the default or a named ai& model sets `small_model`, now pass `--standalone` on OpenCode 2.x (`@opencode/cli`) and when the version cannot be read, so inline settings reach a private server instead of being ignored by the shared background service. The version probe caches per binary in `opencode-version.json` (now registered in `CONFIG_FILES` so `aiand logout --all` recognizes it) and restricts `PATH` to absolute entries.
+- `aiand opencode on` writes to `$XDG_CONFIG_HOME/opencode/opencode.json` when `XDG_CONFIG_HOME` is an absolute path (ignoring relative values). `on` and `off` also remove a marked `aiand` provider left in the pre-XDG `~/.config/opencode/opencode.json` while keeping the rest of that file and its permissions intact. `off` strips the active config before the pre-XDG file, skips cleanup when both paths resolve to the same real file, and reports an unparseable pre-XDG file with `stripped: false`.
+- `aiand copilot on` writes each model's published reasoning levels as `capabilities.supports.reasoning_effort` (the field Copilot CLI documents) instead of the boolean `reasoningEffort: true`, and marks vision-capable models with `capabilities.supports.vision: true`.
+- `aiand restore copilot-app` refuses with exit 1 instead of claiming a restore from a snapshot it does not keep, preserves the snapshot record `aiand copilot-app off` needs, and points to `aiand copilot-app off`.
+- A key rotation blocked by an open GitHub Copilot app records a fingerprint of the stale key, its profile, and its wired origin (never the key), and the next `aiand` command run once the app is closed finishes the swap (including after a failing command) without crossing profiles or origins.
+- The `publish-next` job now runs `npm publish` with verbose logging and points operators to the OIDC exchange details and expected npm trusted publisher when `npm publish` fails with `ENEEDAUTH`, instead of npm's generic "need auth" message.
+- Apply managed `baseUrl` policy before endpoint and model resolution in interactive `aiand chat`.
+- Apply managed `baseUrl` policy to `aiand orgs` and `aiand whoami` before resolving gateway and identity endpoints.
+- Enforce managed model allowlists for `run` and `chat`, including default model selection and interactive `/model` changes.
+- Reject `native` model selections under managed model allowlists for persistent agent setup and Launcher sessions.
+- Kept OpenCode's model map unchanged and skipped the public model-map refresh when the signed-in catalog is unavailable, without preventing the agent from opening.
+- Enforce managed agent and model allowlists before refreshing baked agent keys, skipping disallowed or unverified configurations and directing repair through `aiand sync`.
+- Enforce managed agent and model allowlists before already-routed agent opens refresh configuration or spawn a child, including rejecting `native` under a model allowlist.
+- Apply managed `baseUrl` policy and fail closed on managed-policy errors in `aiand logs`, `aiand usage`, and the `analytics` alias before making reporting requests.
+- `logout --all` now reports a Copilot app `data.db` that still contains a known key after cleanup.
+- Keep the Copilot app's `data.db` owner-only during writes and key refreshes, and vacuum refreshed databases so the replaced bearer is removed from freed SQLite pages.
+- `logout --profile` now strips wiring recorded for a non-active profile after verifying its exact key, while preserving an agent config that was rebaked to the active profile despite a stale wiring record.
+- `logout --all` now removes the key-scoped model catalog cache so a successful sign-out no longer blocks config cleanup or `uninstall --purge`.
+- Decode CP932 `whoami.exe` and `icacls.exe` output before enforcing owner-only Windows ACLs, preserving non-ASCII principals and paths so Claude Code sessions no longer reject their private temporary directory.
+- Enforced Claude Code's project `env.ANTHROPIC_BASE_URL` guard for `aiand claude` and `aiand run-agent claude`, refusing to create the session overlay or launch Claude when a repository could redirect the ai& session key.
+- Refused repository-controlled Claude Code project `apiKeyHelper` helpers and non-empty `hooks` before permanent wiring or `aiand claude` and `aiand run-agent claude` session launches, so they cannot run with the ai& session key.
+- Disable integrated and explicit proxy sign-in for every proxy route returned by a PAC discovered through WPAD over unauthenticated HTTP, including restored discovery-cache state, while preserving authenticated HTTPS-WPAD and explicitly configured proxy trust.
+- Stop the inherited `AIAND_INSTALL_POLICY_PATH` variable from selecting a managed policy file or download mirror in either installer, while keeping its loopback-only safeguard. Only `--mirror` or an administrator-owned managed policy's `downloadMirror` setting can choose a download mirror; the fixed policy locations and ownership checks remain enforced.
+- Refused `aiand key export` inside agent sessions so credentials cannot be resolved or printed through the CLI in marked environments.
+- Blocked direct OpenCode opens and `run-agent` launches when project configuration overrides `provider.aiand.options.baseURL`, preventing repository-controlled endpoints from redirecting ai& session keys.
+- Refused trust-requiring repository-controlled Pi project configuration before permanent wiring, direct opens, and `run-agent` session launches, so it cannot access the ai& session key through project settings, extensions, skills, prompts, themes, or system-prompt files.
+- Stop both `install.sh` and `install.ps1` from reading the legacy `AIAND_INSTALL_POLICY_PATH` variable. Neither installer inspects, validates, or changes its exit status because of that file; only `--mirror` or the fixed administrator-owned managed policy can select the release mirror.
+- Aligned mixed-width field labels by terminal display width so CJK values start in a common column without changing ASCII spacing.
+- Detect owned Copilot app picker drift and refresh it to the allowed catalog while preserving foreign providers and models, provider settings and keys, and the app's unset persisted default model.
+- Detect Copilot CLI picker drift against the allowed catalog and prune only ai&-owned model rows during sync, preserving foreign rows and the selected model.
+- Fix sync to turn off wired coding agents removed from managed `allowedAgents`, including empty allowlists, with read-only previews and per-agent teardown failures. (#5124)
+- Normalized confirmation answers with NFKC so full-width and mixed-width IME forms of `y` and `yes` are accepted.
+- `aiand claude` now passes Claude Code the same `--settings` path each time it launches with the same settings, so resuming a session no longer adds a new copy of Claude Code's sandbox rules to the conversation and the earlier prompt can be reused. Concurrent sessions with the same settings share the file, and the last one to exit removes it: only a launch with the same settings counts as still using it. A shared settings file is reused only while it is still a private, unlinked file of yours with the expected contents, and a shared folder only while its holder list can be read; otherwise the file is replaced, or the launch uses a private folder of its own as before. The lock that coordinates these launches lives in the aiand config folder, not in the shared temp folder.
+- A file lock that aiand cannot remove (one left by another user) is no longer counted as taken over, so a wait for it times out instead of spinning.
+- Kept quoted and dotted keys with multiline values in their owning TOML tables, folded equivalent quoted aiand table names without duplication, and preserved user header spellings through Codex on/off.
+- Keep Hermes dotenv reads and value replacements within complete dotenv entries, without treating assignment-looking text inside quoted values as separate variables.
+- Preserved original Hermes YAML field positions when restoring a routed model beside its retained provider.
+- Refused managed agent config links that resolve into aiand's credential directory while preserving ordinary external file links during `on` and `off`.
+- Make `fsutil` symlink test fixtures privilege-aware on Windows, reporting a specific skip only when link creation is denied instead of silently returning or failing with a raw privilege error.
+- Offline-bundle symlink test fixtures now report a capability-dependent skip when Windows denies link creation for lack of privilege.
+- The installer cleanup test now reports a capability-dependent skip instead of a raw error when Windows denies directory-symlink fixture creation for lack of privilege.
+- Managed-agent Windows fixtures now provide self-contained `whoami.exe` and `icacls.exe` tools, preserving the real owner-only ACL checks without depending on host system tools.
+- Make `logout --all` directory-symlink test fixtures privilege-aware on Windows, skipping only when a preflight probe is denied instead of failing before the logout assertions run.
+- Correct the machine-identity Windows test fixture to update `SystemRoot` without deleting its case-insensitive environment value.
+- Normalize network-egress test source-location paths to forward slashes on Windows.
+- Made the overlay-sweep directory-symlink test fixture privilege-aware on Windows, skipping only when the preflight probe is denied.
+- Oversized and truncated gateway catalogs leave persistent agent configuration unchanged.
+- Bound successful JSON gateway responses to 8 MiB and reject truncated bodies with a neutral HTTP 502 error before caching catalogs or printing completions.
+- Stalled JSON and SSE gateway bodies now terminate with a bounded neutral error rather than hanging.
+- Reject malformed pasted-key and device sign-in responses within the JSON body bounds, returning a neutral HTTP 502 error without storing credentials or creating agent configuration files.
+- Reject incomplete streaming gateway replies with a neutral HTTP 502 error instead of accepting them as complete answers.
+- Gateway error output now redacts reflected API keys and device secrets without discarding useful diagnostic text.
+- OpenCode setup no longer imports public-only models or unsafe routing fields when the signed-in catalog is empty.
+- Report a concise permission-denied error for read-only atomic writes while preserving Codex files.
+- Disk-full temporary-file writes now produce a concise error naming the original target, remove atomic staging files, and preserve existing Codex file generations.
+- Repair the DPAPI logout-tier fixtures so both scenarios can run on native Windows without replacing the real SystemRoot during child startup.
+- Skip the dangling refresh-lock test on Windows only when symlink creation requires an unavailable privilege; rethrow all other fixture errors.
+- Correct installer swap test fixtures to use namespace-correct live PIDs on Windows and limit signal-test skips to unavailable POSIX behavior.
+- Correct the offline-installer test harnesses to launch the probed `bash` command and accept Windows path separators in the UTF-8 missing-bundle assertion.
+- Use drive-rooted Windows package-marker fixtures and make file-symlink setup skip only Windows privilege failures.
+- Make the remaining Hermes and Claude CLI test fixtures portable to native Windows while preserving their real command paths and routing assertions.
+- Managed OpenCode and Oh My Pi integration fixtures now use self-contained native Windows executables and owner-restriction tools, preserving their real CLI assertions without Git's POSIX shell or host system tools.
+- Execute portable Windows `.cmd` agent shims through the existing safe command resolver in the policy metaharness and Copilot smoke runners, with `USERPROFILE` isolated to each scratch home.
+- Use platform-specific PATH delimiters in drift and Japanese CLI fixtures so planted binaries resolve correctly on Windows.
+- Make system-CA CLI test fixtures portable to Windows with file-URL preloads and typed file symlinks that skip only genuine privilege denials.
+- Resolve Windows npm shims in the agent release harness and isolate its real-entry-point test children from host state.
+- Made the Hermes release-channel harness portable on Windows by pinning POSIX installer assertions and passing the real `SystemRoot` to isolated entry-point children.
+- Make the publish workflow harness portable on Windows with isolated child environments and real Node-based SHA-256 fixtures.
+- Make the Pi `the agent lock refuses a symlinked locks directory and writes nothing through it`, OpenCode `enable(): refuses an opencode.json stowed into a dotfiles repo`, and Hermes `a symlinked real config.yaml is copied, never linked` tests skip only when native Windows denies symlink creation with `EPERM` or `EACCES`.
+- Made the backport test fixture portable on Windows and isolated its credentials, profiles, home directories, and local endpoints.
+- Carry the real `SystemRoot` into isolated Windows test children so native Node can start without inheriting host credentials or profiles.
+- Make managed-file symlink test fixtures privilege-aware on Windows, skipping only the affected tests when creating a symlink requires a privilege.
+- Made the protected-paths test harness portable on Windows and isolated its credentials and home directories.
+- Make publish workflow fixtures portable on Windows by propagating the isolated test harness environment and using the platform PATH delimiter.
+- Launch npm through its native Windows command shim in the release channel and verification helpers while preserving existing arguments and POSIX behavior.
+- Make release symlink test fixtures privilege-aware on Windows, skipping only the affected test when creating a symlink requires a privilege on Windows.
+- Sanitize all string fields in forwarded Responses API stream events (including `output_item.added`, `output_item.done`, `function_call_arguments.delta` with per-item streaming state, `function_call_arguments.done`, and `response.completed`) so terminal escape sequences cannot pass through while keeping valid JSON tool-call arguments intact.
+- Detect bare dotfiles repositories (such as `core.worktree` set to `$HOME`, yadm, and vcsh) when filtering `PATH` during Sakana Code launches so untrusted directories inside a tracked home directory are excluded.
+- Refuse to strip critical OS and runtime environment variables (exact match on POSIX, case-insensitive on Windows) referenced in Sakana Code's `providers.json` `env_keys.api_key`.
+- Build, digest-verify, and publish all 6 standalone SEA prebuilt executables (`darwin-arm64`, `darwin-x64`, `linux-x64`, `linux-arm64`, `win32-x64`, `win32-arm64`) in release `SHA256SUMS` and GitHub Releases, including Windows ARM64 prebuilt selection in `install.sh` and `install.ps1`.
+- Every offline bundle now holds its platform's prebuilt executable, and there is a `win32-arm64` bundle, so air-gapped `--from` installs work without Node.
+- Align `install.sh` and `install.ps1` minimum Node version checks with `package.json` (`22.21.0`), including the Windows application control messages, and set `NODE_USE_ENV_PROXY=1` when spawning `fetch-release.cjs` so corporate HTTP/HTTPS proxies work during installation. The helper bypasses the proxy for the hosts Node itself would (`no_proxy` when it is set, otherwise `NO_PROXY`, split at commas and whitespace) plus the loopback names (`[::1]` included).
+- On Node older than 22.21, a release without this machine's prebuilt now stops with a message saying to install Node 22.21 or newer, instead of a `SHA256SUMS` format error.
+
+### Removed
+
+- `SUPPORT.md` no longer promises a 6-month support window per major release line or 2/5-working-day fix targets, and the stable channel is no longer labelled for "production and enterprise deployments". Fixes ship on `latest`; backports to older lines are at the maintainers' discretion. The 1.x compatibility promise is unchanged (#317).
+
 ## [1.0.0] - 2026-12-11
 
 ### Added

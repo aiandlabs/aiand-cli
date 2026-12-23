@@ -133,8 +133,8 @@ if ($env:AIAND_SOURCE -and $env:AIAND_SOURCE.Trim() -ne '') { $Source = $env:AIA
 if ($env:AIAND_DIR -and $env:AIAND_DIR.Trim() -ne '') { $InstallDir = $env:AIAND_DIR.Trim() } else { $InstallDir = (Join-Path (Join-Path $UserHome '.aiand') 'cli') }
 $BinDir = (Join-Path (Join-Path $UserHome '.local') 'bin')
 $MinNodeMajor = 22
-$MinNodeMinor = 0
-$MinNodeVersion = "$MinNodeMajor"
+$MinNodeMinor = 21
+$MinNodeVersion = "$MinNodeMajor.$MinNodeMinor"
 $OwnershipMarker = '.aiand-installer-owned'
 # Baked into every launcher install.ps1 (and install.sh) writes; its presence
 # is how uninstall and re-install tell ours from a foreign file.
@@ -205,9 +205,9 @@ function Get-AppControlMessage {
     param([Parameter(Mandatory = $true)][string]$Program, [switch]$Prebuilt)
     $text = "error: Windows application control (AppLocker, App Control for Business, or a Software Restriction Policy) would not start $Program, so the existing installation was left unchanged."
     if ($Prebuilt) {
-        $text += ' It is the prebuilt aiand.exe, already checked against the release SHA256SUMS. Ask IT to allow it, or install Node.js 22+ for all users (under Program Files) and run the installer again: it then installs the Node.js build instead.'
+        $text += ' It is the prebuilt aiand.exe, already checked against the release SHA256SUMS. Ask IT to allow it, or install Node.js 22.21 or later for all users (under Program Files) and run the installer again: it then installs the Node.js build instead.'
     } else {
-        $text += ' Node.js installed for one user (nvm-windows, a per-user installer) runs from a folder application control does not allow. Install Node.js 22+ for all users (under Program Files), or ask IT to allow it.'
+        $text += ' Node.js installed for one user (nvm-windows, a per-user installer) runs from a folder application control does not allow. Install Node.js 22.21 or later for all users (under Program Files), or ask IT to allow it.'
     }
     return "$text What IT needs to allow: $AdminGuideUrl"
 }
@@ -635,12 +635,13 @@ const tls = require("tls");
 const zlib = require("zlib");
 
 // A company that inspects HTTPS installs its root in the OS certificate store,
-// which Node reads only when asked. The tls calls below came in Node 22.19;
-// the CLI itself needs 22.21, but this helper also runs on the older Node the
-// installer accepts, which keeps its own roots and NODE_EXTRA_CA_CERTS. On
-// Linux the store is the distribution's bundle, read here directly: Node's
-// own read follows SSL_CERT_FILE and SSL_CERT_DIR, which a project's
-// environment can set (the same rule as the CLI's src/cli/system-ca.ts).
+// which Node reads only when asked. The tls calls below came in Node 22.19,
+// and the installer runs this helper only on Node 22.21 or later, the CLI's
+// own floor; the typeof checks below only guard a Node started some other
+// way, which keeps its own roots and NODE_EXTRA_CA_CERTS. On Linux the
+// store is the distribution's bundle, read here directly: Node's own read
+// follows SSL_CERT_FILE and SSL_CERT_DIR, which a project's environment can
+// set (the same rule as the CLI's src/cli/system-ca.ts).
 const LINUX_BUNDLES = [
   "/etc/ssl/certs/ca-certificates.crt",
   "/etc/pki/tls/certs/ca-bundle.crt",
@@ -1254,6 +1255,25 @@ function Test-ReparseItem {
     param($Item)
     return ([string]$Item.Attributes) -match 'ReparsePoint'
 }
+# NODE_USE_ENV_PROXY=1 makes the helper send non-loopback fetches through
+# HTTPS_PROXY/HTTP_PROXY, as the CLI does. Node's fetch reads no_proxy when it
+# is set, even empty, and NO_PROXY only otherwise (on Windows they are one
+# variable); it splits the list at commas and whitespace, and a list of
+# exactly "*" bypasses every host. So return that one list, split the same
+# way, plus the loopback names (IPv6 in brackets, the form Node compares), for
+# both variables: a loopback mirror or registry stays direct, and every other
+# host is routed as Node alone would. Plain arrays keep it working in
+# ConstrainedLanguage mode.
+function Get-NoProxyWithLoopback {
+    if (Test-Path env:no_proxy) { $list = [string]$env:no_proxy } else { $list = [string]$env:NO_PROXY }
+    if ($list -ceq '*') { return '*' }
+    $merged = @()
+    foreach ($entry in (($list + ',127.0.0.1,localhost,::1,[::1]') -split '[,\s]')) {
+        if ($entry -ne '' -and $merged -notcontains $entry) { $merged += $entry }
+    }
+    return ($merged -join ',')
+}
+
 # Stage 3, release path: resolve the release, then download, verify, and
 # unpack it into a staging sibling. Sets StagingDir and ReleaseVersion; any
 # failure throws with the old install untouched.
@@ -1282,13 +1302,27 @@ function Fetch-ReleaseToStaging {
     if ($script:SumsPin -ne '') { $helperArgs += ('--sums-sha256=' + $script:SumsPin) }
     # Under redirection, 5.1 turns native stderr into error records, which
     # 'Stop' would throw on: collect both streams and replay stderr as text.
+    $hadNodeUseEnvProxy = Test-Path env:NODE_USE_ENV_PROXY
+    $prevNodeUseEnvProxy = $env:NODE_USE_ENV_PROXY
+    $hadNoProxy = Test-Path env:NO_PROXY
+    $prevNoProxy = $env:NO_PROXY
+    $hadNoProxyLower = Test-Path env:no_proxy
+    $prevNoProxyLower = $env:no_proxy
+    $bypass = Get-NoProxyWithLoopback
+    $env:NODE_USE_ENV_PROXY = '1'
+    $env:NO_PROXY = $bypass
+    $env:no_proxy = $bypass
     $ErrorActionPreference = 'Continue'
     $lines = @()
     $code = 1
-    try { $lines = @(& $nodeCmd @helperArgs 2>&1); $code = $LASTEXITCODE } catch {
+    try { $lines = @(& $nodeCmd --disable-warning=UNDICI-EHPA @helperArgs 2>&1); $code = $LASTEXITCODE } catch {
         $ErrorActionPreference = 'Stop'
         if (Test-AppControlBlock $_) { throw (Get-AppControlMessage -Program $nodeCmd) }
         throw
+    } finally {
+        if ($hadNodeUseEnvProxy) { $env:NODE_USE_ENV_PROXY = $prevNodeUseEnvProxy } else { Remove-Item env:NODE_USE_ENV_PROXY -ErrorAction SilentlyContinue }
+        if ($hadNoProxy) { $env:NO_PROXY = $prevNoProxy } else { Remove-Item env:NO_PROXY -ErrorAction SilentlyContinue }
+        if ($hadNoProxyLower) { $env:no_proxy = $prevNoProxyLower } else { Remove-Item env:no_proxy -ErrorAction SilentlyContinue }
     }
     $ErrorActionPreference = 'Stop'
     $version = ''
@@ -1321,11 +1355,13 @@ function Get-PrebuiltAssetName {
     }
     $architecture = ''
     try { $architecture = "$([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)".ToLowerInvariant() } catch {
-        if ($env:PROCESSOR_ARCHITECTURE) { $architecture = $env:PROCESSOR_ARCHITECTURE.ToLowerInvariant() }
+        if ($env:PROCESSOR_ARCHITEW6432) { $architecture = $env:PROCESSOR_ARCHITEW6432.ToLowerInvariant() }
+        elseif ($env:PROCESSOR_ARCHITECTURE) { $architecture = $env:PROCESSOR_ARCHITECTURE.ToLowerInvariant() }
     }
     if ($architecture -eq 'amd64' -or $architecture -eq 'x86_64') { $architecture = 'x64' }
     if ($architecture -eq 'aarch64') { $architecture = 'arm64' }
     if ($windows -and $architecture -eq 'x64') { return 'aiand-win32-x64.exe' }
+    if ($windows -and $architecture -eq 'arm64') { return 'aiand-win32-arm64.exe' }
     if ($mac -and $architecture -eq 'arm64') { return 'aiand-darwin-arm64' }
     if ($mac -and $architecture -eq 'x64') { return 'aiand-darwin-x64' }
     if ($linux -and $architecture -eq 'x64') { return 'aiand-linux-x64' }
@@ -1352,6 +1388,7 @@ function Receive-PrebuiltFile {
     $unreachable = Format-PrebuiltText "error: could not reach $Url; the existing installation was left unchanged.$hint"
     $untrusted = Format-PrebuiltText "error: could not reach ${Url}: its certificate is not trusted on this computer. On a network that inspects HTTPS, the company's root certificate must be in the Windows certificate store (Trusted Root Certification Authorities). The existing installation was left unchanged."
     $tooLarge = Format-PrebuiltText "error: $Url is larger than $($MaxBytes / 1MB) MiB, which no @aiand/cli release asset is; stopped downloading it and installed nothing"
+    $httpsOnly = $Url.StartsWith('https://')
     $status = 0
     if (-not $script:FullLanguage) {
         # Constrained Language Mode cannot reach HttpWebRequest. Invoke-WebRequest
@@ -1373,6 +1410,14 @@ function Receive-PrebuiltFile {
             $status = [int]$failed.StatusCode
         }
         if ($status -ne 200) { Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue }
+        if ($status -eq 200 -and $httpsOnly) {
+            $finalScheme = ''
+            try { $finalScheme = [string]$response.BaseResponse.ResponseUri.Scheme } catch { $finalScheme = '' }
+            if ($finalScheme -ne '' -and $finalScheme -cne 'https') {
+                Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
+                throw $unreachable
+            }
+        }
         if ($status -eq 200 -and (Test-Path -LiteralPath $Destination) -and (Get-Item -LiteralPath $Destination).Length -gt $MaxBytes) {
             Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
             throw $tooLarge
@@ -1382,17 +1427,33 @@ function Receive-PrebuiltFile {
         $inputStream = $null
         $outputStream = $null
         try {
-            $request = [System.Net.HttpWebRequest]::Create($Url)
-            $request.UserAgent = 'aiand-installer'
-            $request.AllowAutoRedirect = $true
-            $request.Timeout = 120000
-            $request.ReadWriteTimeout = 120000
-            try { $response = $request.GetResponse() } catch [System.Net.WebException] {
-                if ($_.Exception.Response) { $response = $_.Exception.Response }
-                elseif ($_.Exception.Status -eq [System.Net.WebExceptionStatus]::TrustFailure) { throw $untrusted }
-                else { throw $unreachable }
+            $currentUrl = $Url
+            for ($hop = 0; $hop -le 10; $hop++) {
+                $request = [System.Net.HttpWebRequest]::Create($currentUrl)
+                $request.UserAgent = 'aiand-installer'
+                $request.AllowAutoRedirect = $false
+                $request.Timeout = 120000
+                $request.ReadWriteTimeout = 120000
+                try { $response = $request.GetResponse() } catch [System.Net.WebException] {
+                    if ($_.Exception.Response) { $response = $_.Exception.Response }
+                    elseif ($_.Exception.Status -eq [System.Net.WebExceptionStatus]::TrustFailure) { throw $untrusted }
+                    else { throw $unreachable }
+                }
+                $status = [int]$response.StatusCode
+                if ($status -eq 301 -or $status -eq 302 -or $status -eq 303 -or $status -eq 307 -or $status -eq 308) {
+                    $location = $response.Headers['Location']
+                    $response.Dispose()
+                    $response = $null
+                    if (-not $location -or $hop -eq 10) { throw $unreachable }
+                    $nextUri = $null
+                    try { $nextUri = New-Object System.Uri -ArgumentList @($request.RequestUri, $location) } catch { throw $unreachable }
+                    if ($httpsOnly -and $nextUri.Scheme -cne 'https') { throw $unreachable }
+                    if (-not $httpsOnly -and $nextUri.Scheme -cne 'http' -and $nextUri.Scheme -cne 'https') { throw $unreachable }
+                    $currentUrl = $nextUri.AbsoluteUri
+                    continue
+                }
+                break
             }
-            $status = [int]$response.StatusCode
             if ($status -eq 200) {
                 if ($response.ContentLength -gt $MaxBytes) { throw $tooLarge }
                 $inputStream = $response.GetResponseStream()
@@ -1439,7 +1500,19 @@ function Copy-BundleFile {
 function Get-ReleaseFile {
     param([Parameter(Mandatory = $true)][string]$Name, [Parameter(Mandatory = $true)][string]$Url, [Parameter(Mandatory = $true)][string]$Destination, [Parameter(Mandatory = $true)][long]$MaxBytes)
     if ($script:FromDir -ne '') { return (Copy-BundleFile -Name $Name -Destination $Destination -MaxBytes $MaxBytes) }
-    return (Receive-PrebuiltFile -Url $Url -Destination $Destination -MaxBytes $MaxBytes)
+    $hadNoProxy = Test-Path env:NO_PROXY
+    $prevNoProxy = $env:NO_PROXY
+    $hadNoProxyLower = Test-Path env:no_proxy
+    $prevNoProxyLower = $env:no_proxy
+    $bypass = Get-NoProxyWithLoopback
+    $env:NO_PROXY = $bypass
+    $env:no_proxy = $bypass
+    try {
+        return (Receive-PrebuiltFile -Url $Url -Destination $Destination -MaxBytes $MaxBytes)
+    } finally {
+        if ($hadNoProxy) { $env:NO_PROXY = $prevNoProxy } else { Remove-Item env:NO_PROXY -ErrorAction SilentlyContinue }
+        if ($hadNoProxyLower) { $env:no_proxy = $prevNoProxyLower } else { Remove-Item env:no_proxy -ErrorAction SilentlyContinue }
+    }
 }
 function Test-LoopbackUrl {
     param([Parameter(Mandatory = $true)][string]$Url)
@@ -1591,6 +1664,9 @@ function Fetch-PrebuiltToStaging {
     }
     if ($script:FromDir -ne '' -and $assetHashes.Count -eq 0) {
         throw (Format-PrebuiltText "error: the offline bundle at $($script:FromDir) has no $asset, the prebuilt this machine needs without Node $MinNodeVersion. Use the bundle for this platform, or install Node $MinNodeVersion or newer and run this again.")
+    }
+    if ($assetHashes.Count -eq 0) {
+        throw (Format-PrebuiltText "error: release v$version has no $asset, the prebuilt this machine needs without Node $MinNodeVersion. Install Node $MinNodeVersion or newer and run this again.")
     }
     if ($assetHashes.Count -ne 1 -or $shHashes.Count -ne 1 -or $psHashes.Count -ne 1) {
         throw (Format-PrebuiltText "error: $sumsUrl must contain exactly one SHA-256 line each for $asset, install.sh, and install.ps1")
@@ -2576,6 +2652,12 @@ function Invoke-Main {
     }
     if ($env:AIAND_INSTALL_RELEASES_URL -and -not (Test-LoopbackUrl -Url $env:AIAND_INSTALL_RELEASES_URL)) {
         Stop-Installer (Format-PrebuiltText "error: the release URL $($env:AIAND_INSTALL_RELEASES_URL) is not allowed in AIAND_INSTALL_RELEASES_URL, which is for the installer tests' loopback double; name a company mirror with --mirror")
+    }
+    if ($env:AIAND_INSTALL_NPM_REGISTRY) {
+        $envRegistry = $env:AIAND_INSTALL_NPM_REGISTRY.TrimEnd('/')
+        if ($envRegistry -cne 'https://registry.npmjs.org' -and -not (Test-LoopbackUrl -Url $envRegistry)) {
+            Stop-Installer (Format-PrebuiltText "error: the npm registry $envRegistry is not allowed; set a company registry in the npm config (npm config set registry <url>) instead")
+        }
     }
     if ($script:FromPath -ne '' -and $mirror -ne '') { Stop-Installer 'error: --from installs an offline bundle with no network, and --mirror downloads from a mirror; use one of them' }
     if ($script:FromPath -ne '' -and $channelFlag -ne '') { Stop-Installer 'error: --from installs an offline bundle, and --channel picks a release channel; use one of them' }

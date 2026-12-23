@@ -118,8 +118,8 @@ FROM_DIR=""
 SUMS_PIN="${AIAND_SUMS_SHA256:-}"
 INSTALL_DIR="${AIAND_DIR:-${HOME}/.aiand/cli}"
 MIN_NODE_MAJOR=22
-MIN_NODE_MINOR=0
-MIN_NODE_VERSION="${MIN_NODE_MAJOR}"
+MIN_NODE_MINOR=21
+MIN_NODE_VERSION="${MIN_NODE_MAJOR}.${MIN_NODE_MINOR}"
 INSTALL_NOTES=()
 STAGING_DIR=""
 DOWNLOAD_DIR=""
@@ -264,13 +264,12 @@ print_agent_summary() {
 }
 
 node_meets_minimum() {
-  local version major minor
+  local version major minor ver_re='^([0-9]{1,9})\.([0-9]{1,9})(\.|$)'
   version="$(node -p "process.versions.node" 2>/dev/null || echo "0.0.0")"
-  major="${version%%.*}"
-  minor="${version#*.}"
-  minor="${minor%%.*}"
-  [[ "${major}" =~ ^[0-9]+$ && "${minor}" =~ ^[0-9]+$ ]] || return 1
-  ((major > MIN_NODE_MAJOR || (major == MIN_NODE_MAJOR && minor >= MIN_NODE_MINOR)))
+  [[ "${version}" =~ ${ver_re} ]] || return 1
+  major="${BASH_REMATCH[1]}"
+  minor="${BASH_REMATCH[2]}"
+  ((10#${major} > MIN_NODE_MAJOR || (10#${major} == MIN_NODE_MAJOR && 10#${minor} >= MIN_NODE_MINOR)))
 }
 
 # True iff package.json's top-level `name` is @aiand/cli. A grep for the
@@ -573,12 +572,13 @@ const tls = require("tls");
 const zlib = require("zlib");
 
 // A company that inspects HTTPS installs its root in the OS certificate store,
-// which Node reads only when asked. The tls calls below came in Node 22.19;
-// the CLI itself needs 22.21, but this helper also runs on the older Node the
-// installer accepts, which keeps its own roots and NODE_EXTRA_CA_CERTS. On
-// Linux the store is the distribution's bundle, read here directly: Node's
-// own read follows SSL_CERT_FILE and SSL_CERT_DIR, which a project's
-// environment can set (the same rule as the CLI's src/cli/system-ca.ts).
+// which Node reads only when asked. The tls calls below came in Node 22.19,
+// and the installer runs this helper only on Node 22.21 or later, the CLI's
+// own floor; the typeof checks below only guard a Node started some other
+// way, which keeps its own roots and NODE_EXTRA_CA_CERTS. On Linux the
+// store is the distribution's bundle, read here directly: Node's own read
+// follows SSL_CERT_FILE and SSL_CERT_DIR, which a project's environment can
+// set (the same rule as the CLI's src/cli/system-ca.ts).
 const LINUX_BUNDLES = [
   "/etc/ssl/certs/ca-certificates.crt",
   "/etc/pki/tls/certs/ca-bundle.crt",
@@ -1186,6 +1186,39 @@ prepare_offline_bundle() {
   log "Installing from the offline bundle at ${from}; nothing is downloaded"
 }
 
+# NODE_USE_ENV_PROXY=1 makes the helper send non-loopback fetches through
+# HTTPS_PROXY/HTTP_PROXY, as the CLI does. Node's fetch reads no_proxy when it
+# is set, even empty, and NO_PROXY only otherwise; it splits the list at
+# commas and whitespace, and a list of exactly "*" bypasses every host. So
+# print that one list, split the same way, plus the loopback names (IPv6 in
+# brackets, the form Node compares), for both variables: a loopback mirror or
+# registry stays direct, and every other host is routed as Node alone would.
+no_proxy_with_loopback() {
+  local list
+  if [[ -n "${no_proxy+set}" ]]; then
+    list="${no_proxy}"
+  else
+    list="${NO_PROXY:-}"
+  fi
+  if [[ "${list}" == "*" ]]; then
+    printf '%s\n' '*'
+    return 0
+  fi
+  local rest="${list//[[:space:]]/,},127.0.0.1,localhost,::1,[::1]," merged="" entry
+  while [[ -n "${rest}" ]]; do
+    entry="${rest%%,*}"
+    rest="${rest#*,}"
+    if [[ -z "${entry}" ]]; then
+      continue
+    fi
+    case ",${merged}," in
+      *",${entry},"*) continue ;;
+    esac
+    merged="${merged:+${merged},}${entry}"
+  done
+  printf '%s\n' "${merged}"
+}
+
 # Stage 3, release path: resolve the release, then download, verify, and
 # unpack it into a staging sibling. Sets STAGING_DIR and RELEASE_VERSION;
 # any failure exits 1 with the old install untouched.
@@ -1215,7 +1248,9 @@ fetch_release_to_staging() {
   if [[ -n "${SUMS_PIN}" ]]; then
     args+=("--sums-sha256=${SUMS_PIN}")
   fi
-  if ! RELEASE_VERSION="$(node "${DOWNLOAD_DIR}/fetch-release.cjs" "${args[@]}")" || [[ -z "${RELEASE_VERSION}" ]]; then
+  local bypass
+  bypass="$(no_proxy_with_loopback)"
+  if ! RELEASE_VERSION="$(NO_PROXY="${bypass}" no_proxy="${bypass}" NODE_USE_ENV_PROXY=1 node --disable-warning=UNDICI-EHPA "${DOWNLOAD_DIR}/fetch-release.cjs" "${args[@]}")" || [[ -z "${RELEASE_VERSION}" ]]; then
     echo "error: no verified release was installed; the existing installation was left unchanged." >&2
     exit 1
   fi
@@ -1310,6 +1345,7 @@ prebuilt_asset_name() {
       ;;
     MINGW* | MSYS* | CYGWIN*)
       case "${arch}" in
+        arm64 | aarch64 | ARM64) printf '%s\n' 'aiand-win32-arm64.exe'; return 0 ;;
         x86_64 | amd64 | AMD64) printf '%s\n' 'aiand-win32-x64.exe'; return 0 ;;
       esac
       ;;
@@ -1365,14 +1401,29 @@ prebuilt_compare_versions() {
 # curl writes at most $3 bytes of the body to $2; print its final HTTP status.
 # 403 and 429 use the npm helper's existing rate-limit diagnostic.
 download_prebuilt_file() {
-  local url="$1" destination="$2" MAX_BYTES="$3" status curl_status=0 size=0
+  local url="$1" destination="$2" MAX_BYTES="$3" status curl_status=0 size=0 bypass
+  local -a proto_args
   if ! command -v curl >/dev/null 2>&1; then
     prebuilt_error 'Missing required command: curl'
     return 1
   fi
-  status="$(curl -sS -L --max-time 120 --max-filesize "${MAX_BYTES}" -o "${destination}" -w '%{http_code}' "${url}")" || curl_status="$?"
+  bypass="$(no_proxy_with_loopback)"
+  if [[ "${url}" == https://* ]]; then
+    proto_args=(--proto '=https' --proto-redir '=https')
+  else
+    proto_args=(--proto '=http,https' --proto-redir '=http,https')
+  fi
+  # -q (must be first) disables .curlrc; unsetting CURL_HOME, CURL_CA_BUNDLE,
+  # SSL_CERT_FILE and SSL_CERT_DIR keeps project-environment variables from
+  # weakening TLS trust or overriding curl's system CA store.
+  status="$(
+    unset CURL_HOME CURL_CA_BUNDLE SSL_CERT_FILE SSL_CERT_DIR
+    NO_PROXY="${bypass}" no_proxy="${bypass}" \
+      curl -q -sS -L "${proto_args[@]}" --max-time 120 --max-filesize "${MAX_BYTES}" -o "${destination}" -w '%{http_code}' -- "${url}"
+  )" || curl_status="$?"
   if [[ -f "${destination}" ]]; then
     size="$(wc -c <"${destination}")" || size=0
+    size="${size//[[:space:]]/}"
   fi
   if ((curl_status == 63 || size > MAX_BYTES)); then
     prebuilt_error "${url} is larger than $((MAX_BYTES / 1024 / 1024)) MiB, which no @aiand/cli release asset is; stopped downloading it and installed nothing"
@@ -1600,6 +1651,10 @@ fetch_prebuilt_to_staging() {
   fi
   if [[ -n "${FROM_DIR}" ]] && ((asset_count == 0)); then
     prebuilt_error "the offline bundle at ${FROM_DIR} has no ${asset}, the prebuilt this machine needs without Node ${MIN_NODE_VERSION}. Use the bundle for this platform, or install Node ${MIN_NODE_VERSION} or newer and run this again."
+    stop_prebuilt_install
+  fi
+  if ((asset_count == 0)); then
+    prebuilt_error "release v${version} has no ${asset}, the prebuilt this machine needs without Node ${MIN_NODE_VERSION}. Install Node ${MIN_NODE_VERSION} or newer and run this again."
     stop_prebuilt_install
   fi
   if ((asset_count != 1 || sh_count != 1 || ps_count != 1)); then
@@ -2583,6 +2638,14 @@ main() {
   if [[ -n "${AIAND_INSTALL_RELEASES_URL:-}" ]] && ! allowed_loopback_url "${AIAND_INSTALL_RELEASES_URL}"; then
     prebuilt_error "the release URL ${AIAND_INSTALL_RELEASES_URL} is not allowed in AIAND_INSTALL_RELEASES_URL, which is for the installer tests' loopback double; name a company mirror with --mirror"
     exit 1
+  fi
+  if [[ -n "${AIAND_INSTALL_NPM_REGISTRY:-}" ]]; then
+    local env_registry="${AIAND_INSTALL_NPM_REGISTRY}"
+    while [[ "${env_registry}" == */ ]]; do env_registry="${env_registry%/}"; done
+    if [[ "${env_registry}" != 'https://registry.npmjs.org' ]] && ! allowed_loopback_url "${env_registry}"; then
+      prebuilt_error "the npm registry ${env_registry} is not allowed; set a company registry in the npm config (npm config set registry <url>) instead"
+      exit 1
+    fi
   fi
   if [[ -n "${FROM_PATH}" && -n "${mirror}" ]]; then
     echo "error: --from installs an offline bundle with no network, and --mirror downloads from a mirror; use one of them" >&2

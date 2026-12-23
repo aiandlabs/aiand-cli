@@ -6,7 +6,7 @@ import { toolCallingCatalog } from "./catalog.js";
 import { buildComplianceContext, inspectAgentCompliance } from "./compliance.js";
 import { AGENTS } from "./registry.js";
 import { assertAgentAllowedByPolicy, resolveSignedInCatalog } from "./setup.js";
-import type { AgentAdapter } from "./types.js";
+import { type AgentAdapter, KeyRefreshDeferredError } from "./types.js";
 import { wiredApiUrl } from "./wired.js";
 
 /** One agent's key-refresh outcome, after a fresh credential is stored. */
@@ -61,7 +61,11 @@ export function printRebakeNotes(notes: readonly RebakeNote[]): void {
  */
 export async function rebakeAgentKeys(
   apiKey: string,
-  { previousKey, skip }: { previousKey?: string; skip?: ReadonlySet<string> } = {},
+  {
+    previousKey,
+    skip,
+    profile,
+  }: { previousKey?: string; skip?: ReadonlySet<string>; profile?: string } = {},
 ): Promise<RebakeNote[]> {
   const notes: RebakeNote[] = [];
 
@@ -94,7 +98,7 @@ export async function rebakeAgentKeys(
       // note stands either way (a throwing probe is never a silent skip).
       const note = probeFailedNote(adapter.id, probeError);
       try {
-        await adapter.refreshKey({ apiKey, previousKey });
+        await adapter.refreshKey({ apiKey, previousKey, profile });
       } catch (error) {
         note.note += ` Refresh also failed: ${reason(error)}`;
       }
@@ -103,9 +107,13 @@ export async function rebakeAgentKeys(
     }
 
     try {
-      if (!(await adapter.refreshKey({ apiKey, previousKey }))) continue;
+      if (!(await adapter.refreshKey({ apiKey, previousKey, profile }))) continue;
       notes.push({ agent: adapter.id, state: "refreshed", note: "Key refreshed." });
     } catch (error) {
+      if (error instanceof KeyRefreshDeferredError) {
+        notes.push({ agent: adapter.id, state: "skipped", note: reason(error) });
+        continue;
+      }
       notes.push({
         agent: adapter.id,
         state: "failed",
@@ -255,5 +263,8 @@ export async function rebakeForBinding(
       await skipForPolicy(adapter, error);
     }
   }
-  return [...notes, ...(await rebakeAgentKeys(apiKey, { skip, previousKey }))];
+  return [
+    ...notes,
+    ...(await rebakeAgentKeys(apiKey, { skip, previousKey, profile: profileName })),
+  ];
 }

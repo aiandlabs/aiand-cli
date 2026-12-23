@@ -1,18 +1,39 @@
 name: Packages
 
-# The enterprise packages: an MSI and an MSIX for Windows x64 and arm64, a
-# universal macOS pkg, the managed-policy templates (Group Policy, Intune,
-# macOS profiles, Linux) and winget manifests. Each package is installed on a
-# fresh runner the way IT deploys it (msiexec /qn, Add-AppxPackage,
-# installer -pkg), checked with managed policy applied at the machine
-# location, and removed again.
+# The enterprise packages and standalone prebuilt executables: an MSI and an
+# MSIX for Windows x64 and arm64, a universal macOS pkg, standalone SEA
+# executables for all 6 platforms (darwin/linux/win32 x x64/arm64), the
+# managed-policy templates (Group Policy, Intune, macOS profiles, Linux) and
+# winget manifests. Each package is installed on a fresh runner the way IT
+# deploys it (msiexec /qn, Add-AppxPackage, installer -pkg), checked with
+# managed policy applied at the machine location, and removed again.
 #
 # CI calls this for every pull request and push to main; publish.yml calls it
 # for a release and attaches every file it uploads (artifacts named
-# packages-*). Nothing is signed yet: scripts/build-packages.mjs signs when
-# the signing variables are set, and none are set here.
+# packages-* and prebuilt-*, verifying each prebuilt against its SHA-256
+# workflow output). Nothing is signed yet: scripts/build-packages.mjs signs
+# when the signing variables are set, and none are set here.
 on:
   workflow_call:
+    outputs:
+      sha256-darwin-arm64:
+        description: SHA-256 digest of aiand-darwin-arm64
+        value: ${{ jobs.prebuilt-digests.outputs.sha256-darwin-arm64 }}
+      sha256-darwin-x64:
+        description: SHA-256 digest of aiand-darwin-x64
+        value: ${{ jobs.prebuilt-digests.outputs.sha256-darwin-x64 }}
+      sha256-linux-x64:
+        description: SHA-256 digest of aiand-linux-x64
+        value: ${{ jobs.prebuilt-digests.outputs.sha256-linux-x64 }}
+      sha256-linux-arm64:
+        description: SHA-256 digest of aiand-linux-arm64
+        value: ${{ jobs.prebuilt-digests.outputs.sha256-linux-arm64 }}
+      sha256-win32-x64:
+        description: SHA-256 digest of aiand-win32-x64.exe
+        value: ${{ jobs.prebuilt-digests.outputs.sha256-win32-x64 }}
+      sha256-win32-arm64:
+        description: SHA-256 digest of aiand-win32-arm64.exe
+        value: ${{ jobs.prebuilt-digests.outputs.sha256-win32-arm64 }}
   workflow_dispatch:
 
 permissions:
@@ -77,6 +98,7 @@ jobs:
       # msiexec as Intune, Configuration Manager and Group Policy software
       # installation run it: per machine, silent, no restart.
       - name: Install, check and remove the MSI
+        timeout-minutes: 10
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -137,6 +159,18 @@ jobs:
           Remove-AppxPackage -Package $package.PackageFullName
           if (Get-AppxPackage -Name 'aiand.cli') { throw 'Remove-AppxPackage left aiand.cli' }
           Write-Output "MSIX install, policy and removal: ok"
+      - name: Check the prebuilt executable
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (node -p "require('./package.json').version").Trim()
+          $actual = (& ".scratch/prebuilt/aiand-win32-${{ matrix.arch }}.exe" --version).Trim()
+          if ($actual -ne $version) { throw "prebuilt --version is '$actual', expected '$version'" }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: prebuilt-win32-${{ matrix.arch }}
+          path: .scratch/prebuilt/aiand-win32-${{ matrix.arch }}.exe
+          if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: packages-windows-${{ matrix.arch }}
@@ -233,6 +267,71 @@ jobs:
           name: packages-macos
           path: .scratch/packages/*.pkg
           if-no-files-found: error
+
+  linux-binary:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.23.4
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - run: node scripts/build-prebuilt.mjs .scratch/prebuilt
+      - run: test "$(.scratch/prebuilt/aiand-linux-${{ matrix.arch }} --version)" = "$(node -p "require('./package.json').version")"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: prebuilt-linux-${{ matrix.arch }}
+          path: .scratch/prebuilt/aiand-linux-${{ matrix.arch }}
+          if-no-files-found: error
+
+  prebuilt-digests:
+    needs: [windows, macos-binary, linux-binary]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      sha256-darwin-arm64: ${{ steps.digests.outputs.sha256-darwin-arm64 }}
+      sha256-darwin-x64: ${{ steps.digests.outputs.sha256-darwin-x64 }}
+      sha256-linux-x64: ${{ steps.digests.outputs.sha256-linux-x64 }}
+      sha256-linux-arm64: ${{ steps.digests.outputs.sha256-linux-arm64 }}
+      sha256-win32-x64: ${{ steps.digests.outputs.sha256-win32-x64 }}
+      sha256-win32-arm64: ${{ steps.digests.outputs.sha256-win32-arm64 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.23.4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: prebuilt-*
+          path: ${{ runner.temp }}/prebuilts
+      # One artifact per PREBUILT_PLATFORMS entry, each holding only its
+      # executable; the digests go to publish.yml as this workflow's outputs.
+      - name: Compute prebuilt SHA-256 digests
+        id: digests
+        run: |
+          set -euo pipefail
+          DIR="$RUNNER_TEMP/prebuilts"
+          node scripts/release.mjs prebuilt-platforms > "$RUNNER_TEMP/prebuilt-platforms"
+          while read -r platform name; do
+            digest="$(bash .github/scripts/check-artifact.sh --print-sha256 "$DIR/prebuilt-$platform" "$name")"
+            echo "sha256-$platform=$digest" >> "$GITHUB_OUTPUT"
+            echo "$digest  $name"
+          done < "$RUNNER_TEMP/prebuilt-platforms"
 
   policy-templates:
     runs-on: ubuntu-latest

@@ -6,11 +6,13 @@ import { basename, dirname, join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import type { Model } from "../../api/models.js";
-import { safeLine } from "../../cli/output.js";
 import { systemToolEnv } from "../../cli/spawn-env.js";
 import { findWindowsExecutable, type PathLookup } from "../../cli/win-spawn.js";
 import { PRIVATE_FILE_MODE, restrictToOwner } from "../../fsutil.js";
+import { cleanPickerText, isSafeModelId } from "../copilot/picker-text.js";
 import { gitWorkTreeFor } from "../managed-file.js";
+
+export { cleanPickerText };
 
 /**
  * SQLite access to the Copilot desktop app's provider store in data.db.
@@ -32,20 +34,76 @@ import { gitWorkTreeFor } from "../managed-file.js";
  */
 
 let databaseSync: typeof DatabaseSync | null | undefined;
+let databaseSyncLoad: Promise<typeof DatabaseSync | null> | undefined;
+
+/** True for Node 22's experimental node:sqlite warning that would pollute --json stderr. */
+function isSqliteExperimentalWarning(warning: unknown, type?: unknown): boolean {
+  const name =
+    typeof type === "string"
+      ? type
+      : typeof type === "object" && type !== null && "type" in type
+        ? String((type as { type?: unknown }).type ?? "")
+        : warning instanceof Error
+          ? warning.name
+          : "";
+  const message = warning instanceof Error ? warning.message : String(warning ?? "");
+  return name === "ExperimentalWarning" && /^SQLite is an experimental feature\b/i.test(message);
+}
+
+/** Run `fn` while dropping only Node's SQLite ExperimentalWarning from stderr. */
+export async function withSqliteWarningSuppressed<T>(fn: () => Promise<T>): Promise<T> {
+  const originalEmitWarning = process.emitWarning;
+  const originalListeners = process.listeners("warning");
+  const filterWarning = (warning: Error): void => {
+    if (isSqliteExperimentalWarning(warning)) return;
+    for (const listener of originalListeners) {
+      (listener as (w: Error) => void).call(process, warning);
+    }
+  };
+  process.emitWarning = ((warning: string | Error, ...args: unknown[]) => {
+    if (isSqliteExperimentalWarning(warning, args[0])) return;
+    return (originalEmitWarning as (...params: unknown[]) => void).call(process, warning, ...args);
+  }) as typeof process.emitWarning;
+  if (originalListeners.length > 0) {
+    for (const listener of originalListeners) {
+      process.removeListener("warning", listener as (...args: unknown[]) => void);
+    }
+    process.prependListener("warning", filterWarning);
+  }
+  try {
+    return await fn();
+  } finally {
+    // Drain any warning queued via process.nextTick during import before restoring listeners.
+    await new Promise<void>((resolve) => process.nextTick(resolve));
+    if (process.emitWarning !== originalEmitWarning) {
+      process.emitWarning = originalEmitWarning;
+    }
+    if (originalListeners.length > 0) {
+      process.removeListener("warning", filterWarning);
+      for (let i = originalListeners.length - 1; i >= 0; i -= 1) {
+        process.prependListener("warning", originalListeners[i] as (...args: unknown[]) => void);
+      }
+    }
+  }
+}
 
 async function loadDatabaseSync(): Promise<typeof DatabaseSync | null> {
-  if (databaseSync === undefined) {
+  if (databaseSync !== undefined) return databaseSync;
+  databaseSyncLoad ??= withSqliteWarningSuppressed(async () => {
     try {
       // Runtime-selected on purpose: node:sqlite is flag-free only on Node
       // >= 22.13 and the engines floor is 22.0.0 — a static import would
       // crash the CLI at load below that. The sqlite3 CLI is the fallback.
       const sqlite = await import("node:sqlite");
-      databaseSync = sqlite.DatabaseSync;
+      return sqlite.DatabaseSync;
     } catch {
-      databaseSync = null;
+      return null;
     }
-  }
-  return databaseSync;
+  }).then((loaded) => {
+    databaseSync = loaded;
+    return loaded;
+  });
+  return databaseSyncLoad;
 }
 
 /**
@@ -307,15 +365,6 @@ export function isCopilotProviderId(id: unknown): id is string {
   return typeof id === "string" && COPILOT_PROVIDER_ID.test(id);
 }
 
-function isSafeModelId(id: unknown): id is string {
-  return (
-    typeof id === "string" &&
-    id.length > 0 &&
-    id.length <= MAX_PICKER_TEXT_LENGTH &&
-    cleanPickerText(id) === id
-  );
-}
-
 /** One catalog model rendered for the app's provider_models row shape. */
 export type CopilotAppModel = {
   id: string;
@@ -447,7 +496,7 @@ function isOwnedByCurrentUser(uid: number): boolean {
   return typeof process.getuid !== "function" || uid === process.getuid();
 }
 
-async function assertRegularSidecars(dbPath: string): Promise<void> {
+export async function assertRegularSidecars(dbPath: string): Promise<void> {
   for (const suffix of ["-wal", "-shm", "-journal"]) {
     try {
       const sidecar = await lstat(`${dbPath}${suffix}`);
@@ -544,23 +593,6 @@ function desiredPickerRows(catalog: readonly Model[]): PickerRow[] {
       supported_reasoning_efforts: model.reasoningEfforts.trim() || null,
     }))
     .sort((a, b) => a.model_id.localeCompare(b.model_id));
-}
-
-const MAX_PICKER_TEXT_LENGTH = 512;
-const PRE_SANITIZE_STRIP =
-  /[\x00-\x06\x08\x0b\x0c\x0e-\x17\x19\x1c-\x1f\x7f\p{Cf}\p{Co}\p{Cs}\p{NChar}\u{e0000}-\u{e007f}]/gu;
-const UNPRINTABLE_ALL = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cs}\p{NChar}\u{e0000}-\u{e007f}]/gu;
-
-/** Strip escape sequences, control, bidi, format, private-use, non-character, and Unicode tag characters. */
-export function cleanPickerText(value: string): string {
-  const cleaned = safeLine(value.replace(PRE_SANITIZE_STRIP, ""))
-    .replace(UNPRINTABLE_ALL, "")
-    .replace(/[\p{Zs}]+/gu, " ")
-    .trim();
-  if (cleaned.length <= MAX_PICKER_TEXT_LENGTH) return cleaned;
-  return `${Array.from(cleaned)
-    .slice(0, MAX_PICKER_TEXT_LENGTH - 1)
-    .join("")}…`;
 }
 
 /** Compare stable picked values; only read-only reporting may skip metadata validation. */

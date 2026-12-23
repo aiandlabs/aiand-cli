@@ -1,5 +1,9 @@
 import type { RequestOptions } from "../api/client.js";
 import type { Model } from "../api/models.js";
+import { CliError } from "../cli/errors.js";
+
+/** Thrown by `refreshKey` when the rotation was saved for later rather than lost. */
+export class KeyRefreshDeferredError extends CliError {}
 
 export type Verb = "on" | "off" | "status";
 
@@ -174,7 +178,7 @@ export type AgentAdapter = {
   // files, or undefined when the config is not ours or unreadable. Rebake
   // judges an agent `on` never recorded by this, so an adapter that bakes a
   // key leaves it out only if it cannot tell where the config points.
-  refreshKey?(input: { apiKey: string; previousKey?: string }): Promise<boolean>;
+  refreshKey?(input: { apiKey: string; previousKey?: string; profile?: string }): Promise<boolean>;
   // ^ Swap ONLY the baked API-key literal in an already-active config, leaving
   // (with `previousKey`: only when that exact key is the one baked)
   // model ids and every unrelated key/byte untouched. Idempotent: a
@@ -183,6 +187,11 @@ export type AgentAdapter = {
   // bakes a key but cannot swap it leaves this out, and rebake tells the user
   // to re-run `aiand <id> on`; one that bakes no key at all (Codex asks
   // `aiand key export`) defines it as `false` so rebake stays silent.
+  restoreUnsupported?: string;
+  // ^ Why `restore --force` cannot put this agent back byte for byte, for
+  // adapters whose config shares a file with the app's own data (the
+  // Copilot app's data.db). `restore` refuses with it instead of claiming a
+  // restore it did not do.
   launcherOnly?: boolean; // adapters with session-only routing: on/off unsupported
   configOnly?: boolean; // adapters whose agent is a GUI app: open wires but never spawns
   openLaunchesSession?: boolean; // bare `aiand <id>` runs one session (run-agent), never `on`

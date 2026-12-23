@@ -7,6 +7,8 @@ import { msg } from "../../cli/i18n.js";
 import { systemToolEnv } from "../../cli/spawn-env.js";
 import { windowsSystemTool } from "../../cli/win-spawn.js";
 import { agentHome, DEFAULT_BASE_URL, isRoutableBaseUrl, trimSlash } from "../../config.js";
+import type { LoadedPolicy } from "../../policy.js";
+import { OFF_AGENT_LOCK_WAIT_MS, withAgentConfigLock } from "../pi/lock.js";
 import { clearAddedState, getAddedState, recordAddedState } from "../snapshot.js";
 import type {
   AgentAdapter,
@@ -26,11 +28,18 @@ import {
   previousSelection,
   readSelectedModel,
   restoreSelection,
-  type SelectionRecord,
   selectedAiandModel,
   selectionFor,
   setSelectedModelSql,
 } from "./app-state.js";
+import {
+  type AppProviderRow,
+  COPILOT_APP_ID,
+  COPILOT_APP_LOCK,
+  type CopilotAppRecord,
+  finishPendingKey,
+  refreshAppKey,
+} from "./pending-key.js";
 import {
   COPILOT_APP_PROVIDER_PREFIX,
   cleanPickerText,
@@ -49,25 +58,12 @@ import {
   vacuumCopilotSql,
 } from "./sqlite.js";
 
-const COPILOT_APP_ID = "copilot-app";
-
 /**
  * The app's provider name in the picker. The name is not the ownership
  * marker (the recorded row id is), so the human-readable brand form is
  * safe here.
  */
 const COPILOT_APP_PROVIDER_NAME = "ai&";
-
-/**
- * What enable() recorded so off can tell its rows from the user's. The
- * provider row id is the only per-row ownership proof: the `aiand-`
- * prefix is a naming convention, not a marker, so a user-made `aiand-`
- * row must never be deleted as ours.
- */
-type CopilotAppRecord = SelectionRecord & {
-  /** The model_providers row id `on` wrote (and reuses on re-on). */
-  providerId?: string;
-};
 
 /** The app's config tree: ~/.copilot/, or $COPILOT_HOME when set. */
 function copilotAppHomeDir(): string {
@@ -208,14 +204,6 @@ function copilotAppSettingsJson(baseUrl: string, apiKey: string): string {
     wireApi: "completions",
   });
 }
-
-/** The app provider row plus its settings object, parsed back for the header. */
-type AppProviderRow = {
-  id: string;
-  name: string;
-  settings: Record<string, unknown>;
-  apiKey: string | undefined;
-};
 
 /**
  * The row `on` wrote, identified by the record's id when one exists;
@@ -380,19 +368,21 @@ async function refreshModels(input?: RefreshModelsInput): Promise<string[]> {
   const catalog = input?.catalog;
   if (!catalog) return [];
   try {
-    const inspection = await ownedPickerInspection(catalog);
-    if (!inspection?.stale) return [];
-    // Only a write needs the desktop app to be quit. No bearer material is
-    // replaced here, so unlike off/key rotation this must not VACUUM.
-    await refuseRunningApp({ force: false });
-    await guardSchema(() =>
-      replaceCopilotAppModels(
-        copilotDataDbPath(),
-        inspection.providerId,
-        copilotAppModels(catalog),
-      ),
-    );
-    return [];
+    return await withAgentConfigLock(COPILOT_APP_LOCK, async () => {
+      const inspection = await ownedPickerInspection(catalog);
+      if (!inspection?.stale) return [];
+      // Only a write needs the desktop app to be quit. No bearer material is
+      // replaced here, so unlike off/key rotation this must not VACUUM.
+      await refuseRunningApp({ force: false });
+      await guardSchema(() =>
+        replaceCopilotAppModels(
+          copilotDataDbPath(),
+          inspection.providerId,
+          copilotAppModels(catalog),
+        ),
+      );
+      return [];
+    });
   } catch (error) {
     const message = cleanPickerText(
       error instanceof Error ? error.message : String(error ?? "unknown error"),
@@ -411,6 +401,10 @@ async function enable(input: EnableInput): Promise<EnableResult> {
       hint: "Open the GitHub Copilot app once so it can create its config database, then run aiand copilot-app on again.",
     });
   }
+  return withAgentConfigLock(COPILOT_APP_LOCK, () => enableLocked(dbPath, input));
+}
+
+async function enableLocked(dbPath: string, input: EnableInput): Promise<EnableResult> {
   const settingsJson = copilotAppSettingsJson(copilotAppBaseUrl(input.baseUrl), input.apiKey);
   // The guarded write returns the row id it committed: the durable
   // ownership proof off deletes by, recorded only
@@ -514,6 +508,10 @@ function rowShapeMatchesOurs(row: Record<string, string | number | null>): boole
 async function disable(): Promise<DisableResult> {
   const dbPath = copilotDataDbPath();
   if (!existsSync(dbPath)) return { stripped: false };
+  return withAgentConfigLock(COPILOT_APP_LOCK, () => disableLocked(dbPath), OFF_AGENT_LOCK_WAIT_MS);
+}
+
+async function disableLocked(dbPath: string): Promise<DisableResult> {
   const result = await guardSchema(async () => {
     const prefixRows = await queryCopilotSql(
       dbPath,
@@ -592,6 +590,12 @@ export const copilotAppAdapter: AgentAdapter = {
   managedFiles(): string[] {
     return [];
   },
+  // data.db is the app's whole database (conversations and settings too), so
+  // aiand keeps no copy: rolling it back would undo the app's own changes
+  // since `on`. `on` only adds rows under its own provider id and never
+  // edits a row of yours, so `off` already puts the database back.
+  restoreUnsupported:
+    "The app keeps its providers in data.db together with its own data, so aiand keeps no copy of it. aiand only adds its own provider and model rows and never changes yours: run `aiand copilot-app off` to remove them.",
   keyScanFiles(): string[] {
     return [copilotDataDbPath()];
   },
@@ -603,42 +607,21 @@ export const copilotAppAdapter: AgentAdapter = {
   enableGuard: refuseRunningApp,
   offGuard: refuseRunningApp,
   disable,
-  async refreshKey(input: { apiKey: string; previousKey?: string }): Promise<boolean> {
-    const dbPath = copilotDataDbPath();
-    let provider: AppProviderRow | null;
-    try {
-      provider = await findAppProvider(
-        (await getAddedState<CopilotAppRecord>(COPILOT_APP_ID))?.providerId,
-      );
-    } catch {
-      return false;
-    }
-    if (!provider) return false;
-    // Same-key rotation is a no-op that still counts as touched; a
-    // rotation swaps only the key it replaced.
-    if (provider.apiKey === undefined) return false;
-    if (provider.apiKey === input.apiKey) return true;
-    if (input.previousKey !== undefined && provider.apiKey !== input.previousKey) return false;
-    // Guard only once a write is due: the app rewrites data.db on exit
-    // and would clobber the swap.
-    await refuseRunningApp({ force: false });
-    const headers = JSON.parse(String(provider.settings.headersJson ?? "{}")) as Record<
-      string,
-      unknown
-    >;
-    headers.Authorization = `Bearer ${input.apiKey}`;
-    const settings = { ...provider.settings, headersJson: JSON.stringify(headers) };
-    try {
-      await execCopilotSql(dbPath, [
-        `UPDATE model_providers SET settings_json = ${sqlString(JSON.stringify(settings))} WHERE id = ${sqlString(provider.id)};`,
-      ]);
-    } catch (error) {
-      if (isCopilotSchemaError(error)) return false;
-      throw error;
-    }
-    // The committed replacement is already durable: a vacuum failure must
-    // reject the refresh, not masquerade as an unchanged provider row.
-    await vacuumCopilotSql(dbPath);
-    return true;
-  },
+  refreshKey: (input: { apiKey: string; previousKey?: string; profile?: string }) =>
+    refreshAppKey(input, {
+      dbPath: copilotDataDbPath,
+      findProvider: findAppProvider,
+      isRunning: copilotAppProcessRunning,
+    }),
 };
+
+/** Finish a key rotation the open app blocked, once it is closed. */
+export const finishPendingAppKey = (options?: {
+  readPolicy?: () => Promise<LoadedPolicy>;
+}): Promise<string | undefined> =>
+  finishPendingKey({
+    dbPath: copilotDataDbPath,
+    findProvider: findAppProvider,
+    isRunning: copilotAppProcessRunning,
+    readPolicy: options?.readPolicy,
+  });
