@@ -125,24 +125,21 @@ describe("Registered agents documentation coverage", () => {
     ...AGENTS.flatMap((agent) => agent.aliases ?? []),
   ]);
 
-  test("every registered agent appears in README.md and README.ja.md supported-agents tables", () => {
-    const enTable = extractSection(
-      readFileSync(join(ROOT, "README.md"), "utf8"),
-      "## Supported agents",
-    );
+  test("every registered agent appears in README.md and README.ja.md agent tables", () => {
+    const enTable = extractSection(readFileSync(join(ROOT, "README.md"), "utf8"), "## Quick start");
     const jaTable = extractSection(
       readFileSync(join(ROOT, "README.ja.md"), "utf8"),
-      "## 対応エージェント",
+      "## クイックスタート",
     );
 
     for (const id of registeredIds) {
       assert.ok(
         enTable.includes(`\`aiand ${id}\``),
-        `README.md Supported agents table is missing registered agent "${id}"`,
+        `README.md agent table is missing registered agent "${id}"`,
       );
       assert.ok(
         jaTable.includes(`\`aiand ${id}\``),
-        `README.ja.md 対応エージェント table is missing registered agent "${id}"`,
+        `README.ja.md agent table is missing registered agent "${id}"`,
       );
     }
   });

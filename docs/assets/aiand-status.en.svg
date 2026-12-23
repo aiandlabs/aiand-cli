@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="792" height="328" viewBox="0 0 792 328" role="img" aria-labelledby="title">
+  <title id="title">aiand status after connecting OpenCode and Codex</title>
+  <rect x=".5" y=".5" width="791" height="327" rx="10" fill="#151517" stroke="#303037" />
+  <path d="M1 34.5V10.5a9.5 9.5 0 0 1 9.5-9.5h771a9.5 9.5 0 0 1 9.5 9.5v24z" fill="#1F1F23" />
+  <path d="M1 34.5h790" stroke="#303037" />
+  <circle cx="22" cy="17.5" r="5.5" fill="#E2091A" />
+  <circle cx="41" cy="17.5" r="5.5" fill="#4A4A52" />
+  <circle cx="60" cy="17.5" r="5.5" fill="#4A4A52" />
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" fill="#F4F4F6">
+    <text y="70"><tspan x="24" fill="#FF5A66">❯</tspan> <tspan x="41">aiand opencode on</tspan></text>
+    <text y="93" fill="#A6A6B0"><tspan x="24">OpenCode is now using ai&amp;.</tspan></text>
+    <text y="139"><tspan x="24" fill="#FF5A66">❯</tspan> <tspan x="41">aiand codex on</tspan></text>
+    <text y="162" fill="#A6A6B0"><tspan x="24">Codex is now using ai&amp;.</tspan></text>
+    <text y="208"><tspan x="24" fill="#FF5A66">❯</tspan> <tspan x="41">aiand status</tspan></text>
+    <text y="231" fill="#A6A6B0"><tspan x="24">AGENT</tspan> <tspan x="134">STATE</tspan> <tspan x="193">MODEL</tspan> <tspan x="429">POLICY</tspan></text>
+    <text y="254"><tspan x="24">opencode</tspan> <tspan x="134">on</tspan> <tspan x="193">aiand/meta/muse-spark-open</tspan> <tspan x="429">verified</tspan></text>
+    <text y="277"><tspan x="24">claude</tspan> <tspan x="134">on</tspan> <tspan x="193">amazon-fmr/ergo</tspan> <tspan x="429">verified</tspan></text>
+    <text y="300"><tspan x="24">codex</tspan> <tspan x="134">on</tspan> <tspan x="193">meta/muse-spark-open</tspan> <tspan x="429">verified</tspan></text>
+  </g>
+</svg>

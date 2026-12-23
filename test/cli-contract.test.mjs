@@ -213,8 +213,8 @@ function runtimeDispatchContract() {
   ]);
 }
 
-const english = readExitContract(new URL("../README.md", import.meta.url), "Exit codes");
-const japanese = readExitContract(new URL("../README.ja.md", import.meta.url), "終了コード");
+const english = readExitContract(new URL("../docs/commands.md", import.meta.url), "Exit codes");
+const japanese = readExitContract(new URL("../docs/commands.ja.md", import.meta.url), "終了コード");
 // Literal 1.0 manifest: append new pairs; never rewrite or reorder enrolled rows.
 const stableExitManifest = [
   { key: "OK", code: 0 },
@@ -238,7 +238,7 @@ for (const { key, code } of english) {
   });
 }
 
-test("stable exit-code manifest matches runtime and both READMEs", () => {
+test("stable exit-code manifest matches runtime and both references", () => {
   assertStableRows(
     "exit codes",
     stableExitManifest,
@@ -258,11 +258,11 @@ test("stable exit-code manifest matches runtime and both READMEs", () => {
 });
 
 const englishDispatch = readDispatchContract(
-  new URL("../README.md", import.meta.url),
+  new URL("../docs/commands.md", import.meta.url),
   "Command and agent name contract",
 );
 const japaneseDispatch = readDispatchContract(
-  new URL("../README.ja.md", import.meta.url),
+  new URL("../docs/commands.ja.md", import.meta.url),
   "コマンド名とエージェント名のコントラクト",
 );
 
@@ -312,7 +312,7 @@ for (const { kind, name, aliases } of englishDispatch) {
   });
 }
 
-test("stable dispatch manifest matches runtime and both READMEs", () => {
+test("stable dispatch manifest matches runtime and both references", () => {
   assertStableRows(
     "dispatch",
     stableDispatchManifest,
@@ -493,9 +493,12 @@ const sandbox = withTestEnv("aiand-cli-contract-", (dir) => {
   process.env.AIAND_CONFIG_DIR = join(dir, "config");
 });
 
-const englishFlags = readFlagContract(new URL("../README.md", import.meta.url), "Flag contract");
+const englishFlags = readFlagContract(
+  new URL("../docs/commands.md", import.meta.url),
+  "Flag contract",
+);
 const japaneseFlags = readFlagContract(
-  new URL("../README.ja.md", import.meta.url),
+  new URL("../docs/commands.ja.md", import.meta.url),
   "フラグのコントラクト",
 );
 
@@ -672,7 +675,7 @@ const stableFlagManifest = [
   { owner: "agent:jouzu", long: "--quiet", short: "-q", takesValue: false },
 ];
 
-test("stable flag manifest matches runtime and both READMEs", async () => {
+test("stable flag manifest matches runtime and both references", async () => {
   assertStableRows(
     "flags",
     stableFlagManifest,
@@ -894,11 +897,11 @@ function normalizePaths(rows) {
 }
 
 const englishPaths = readPathContract(
-  new URL("../README.md", import.meta.url),
+  new URL("../docs/configuration.md", import.meta.url),
   "Config file location contract",
 );
 const japanesePaths = readPathContract(
-  new URL("../README.ja.md", import.meta.url),
+  new URL("../docs/configuration.ja.md", import.meta.url),
   "設定ファイルの場所のコントラクト",
 );
 
@@ -1051,7 +1054,7 @@ const pathOwners = {
   },
 };
 
-test("stable path manifest matches runtime owners and both READMEs", () => {
+test("stable path manifest matches runtime owners and both references", () => {
   assertStableRows(
     "paths",
     stablePathManifest,
@@ -1204,11 +1207,11 @@ function normalizeJson(rows) {
 }
 
 const englishJson = readJsonContract(
-  new URL("../README.md", import.meta.url),
+  new URL("../docs/commands.md", import.meta.url),
   "JSON output contract",
 );
 const japaneseJson = readJsonContract(
-  new URL("../README.ja.md", import.meta.url),
+  new URL("../docs/commands.ja.md", import.meta.url),
   "JSON 出力コントラクト",
 );
 
@@ -2606,7 +2609,7 @@ test("JSON output logout --json reference permits extensions and an omitted note
   }
 });
 
-test("stable JSON manifest matches both READMEs", () => {
+test("stable JSON manifest matches both references", () => {
   assertStableRows(
     "JSON fields",
     stableJsonManifest,

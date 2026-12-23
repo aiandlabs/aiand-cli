@@ -2,7 +2,7 @@
 
 # Windows でのキーの保存: コスト、リスク、テスト計画
 
-Windows の DPAPI 方式がどのように動くかは、`CONTEXT.md`(Storage tier)と README([API キーの保存場所](../README.ja.md#api-キーの保存場所))にあります。このメモは、実際の多数のマシンに展開して運用する方に向けたものです。
+Windows の DPAPI 方式がどのように動くかは、`CONTEXT.md`(Storage tier)と [API キーの保存場所](signing-in.ja.md#api-キーの保存場所)にあります。このメモは、実際の多数のマシンに展開して運用する方に向けたものです。
 
 ## 読み取りのコスト
 
@@ -35,7 +35,7 @@ ACL の変更では防げないことが 1 つあります。制限をかける�
 
 用意されている対策:
 
-- `AIAND_KEY_STORAGE=file` を設定すると、新しい書き込みでは DPAPI と PowerShell を使いません(`AIAND_SECRET_STORE_MASTER_KEY` を指定すると、フォルダーのコピーに対してファイルが暗号化されます)。フォールバックの警告にもこの変数が示されます。ただし、すでに DPAPI にあるキーの**読み取り**で PowerShell が起動するのは止められません。プロファイルは、サインインしたときの保存先を記録しているためです。プロファイルを DPAPI から移すには、`AIAND_API_KEY` を未設定にして `AIAND_KEY_STORAGE=file` を設定し、そのプロファイルに対して `aiand login --force` を実行してください。サインインの際、古いキーを読むために PowerShell が 1 回起動することがあります。
+- `AIAND_KEY_STORAGE=file` を設定すると、新しい書き込みでは DPAPI と PowerShell を使いません(`AIAND_SECRET_STORE_MASTER_KEY` を指定すると、フォルダーのコピーに対してファイルが暗号化されます)。フォールバックの警告にもこの変数が示されます。ただし、すでに DPAPI にあるキーの**読み取り**で PowerShell が起動するのは止められません。プロファイルは、サインインしたときの保存先を記録しているためです。プロファイルを DPAPI から移すには、`AIAND_API_KEY` を未設定にして `AIAND_KEY_STORAGE=file` を設定し、そのプロファイルに対して `aiand login --force` を実行してください。サインインの際、古いキーを読むために PowerShell が 1 回起動することがあります。PowerShell がブロックされているとこの読み取りは失敗し、古いキーは無効化されません。[コンソール](https://console.aiand.com/api-keys)で無効化してください。
 - コマンドラインは固定で、識別できます。常に `<SystemRoot>\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -Command <dpapiScript>` であり、`-ExecutionPolicy Bypass` や `-EncodedCommand` は使わず、シークレットは argv にも環境変数にも含まれません。セキュリティチームは、これを基準に許可リストへ登録できます。
 
 ## 実際の Windows マシンでのテスト計画

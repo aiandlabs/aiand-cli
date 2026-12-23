@@ -2,9 +2,9 @@
 
 # Windows key storage: cost, risks, and a test plan
 
-How the Windows DPAPI tier works is in `CONTEXT.md` (Storage tier) and the
-README (Where your key is stored). This note is for whoever has to run it on a real
-fleet.
+How the Windows DPAPI tier works is in `CONTEXT.md` (Storage tier) and in
+[Where your key is stored](signing-in.md#where-your-key-is-stored). This note is
+for whoever has to run it on a real fleet.
 
 ## What a read costs
 
@@ -99,6 +99,8 @@ Mitigations that exist:
   tier when it signs in. To move a profile off DPAPI, unset `AIAND_API_KEY`,
   set `AIAND_KEY_STORAGE=file`, and run `aiand login --force` for that
   profile. The sign-in can still start PowerShell once, to read the old key.
+  If PowerShell is blocked, that read fails and the old key is not revoked: revoke
+  it in the [console](https://console.aiand.com/api-keys).
 - The command line is stable and identifiable: always
   `<SystemRoot>\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile
   -NonInteractive -Command <dpapiScript>`, never `-ExecutionPolicy Bypass`,

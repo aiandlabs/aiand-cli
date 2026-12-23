@@ -51,6 +51,9 @@ node scripts/demo/run.mjs all --lang all --transcript --write
 
 Then re-render the media (below) so the recordings match the transcripts.
 
+The terminal image in the READMEs, `docs/assets/aiand-status.<lang>.svg`, is drawn
+by hand from scene `s7`. If the test names a line in it, edit that text in the SVG.
+
 ## Changing a scene
 
 Edit `scenes.mjs`, then regenerate the tapes and transcripts:

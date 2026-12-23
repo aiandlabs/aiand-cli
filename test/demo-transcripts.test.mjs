@@ -4,6 +4,7 @@
 // A failure here means CLI wording changed since the videos were recorded:
 //   node scripts/demo/run.mjs all --lang all --transcript --write
 // then re-render the media (node scripts/demo/render.mjs, or the Demos workflow).
+// The README's docs/assets/aiand-status.<lang>.svg is drawn by hand: edit its text.
 // The tapes VHS types from are generated from the same scenes and must be current.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -43,6 +44,34 @@ function firstDifference(expected, actual) {
   }
   return "";
 }
+
+describe("README terminal image", () => {
+  for (const lang of LANGS) {
+    test(`aiand-status.${lang}.svg shows only lines from the s7 transcript`, () => {
+      const words = (line) => line.trim().replace(/\s+/g, " ");
+      const recorded = readFileSync(transcriptPath(ROOT, "s7", lang), "utf8")
+        .split("\n")
+        .map(words);
+      const svg = readFileSync(join(ROOT, `docs/assets/aiand-status.${lang}.svg`), "utf8");
+      const shown = [...svg.matchAll(/<text[^>]*>(.*?)<\/text>/g)].map(([, text]) =>
+        words(
+          [...text.matchAll(/(?:^|>)([^<]*)/g)]
+            .map(([, run]) => run)
+            .join("")
+            .replace("❯", "$")
+            .replaceAll("&amp;", "&"),
+        ),
+      );
+      assert.ok(shown.length > 0, "the image has text rows");
+      for (const line of shown) {
+        assert.ok(
+          recorded.some((row) => row === line || row.startsWith(`${line} `)),
+          `not in s7.${lang}.txt: ${line}`,
+        );
+      }
+    });
+  }
+});
 
 describe("demo transcripts match the CLI", { skip, concurrency: 4 }, () => {
   for (const sceneId of Object.keys(SCENES)) {
