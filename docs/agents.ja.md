@@ -188,7 +188,7 @@ aiand copilot off
 aiand run-agent copilot  # または: 1 回の Copilot CLI セッションを ai& で実行。設定には何も書き込まない
 ```
 
-`on` は、ライブのカタログにあるすべてのモデルとともに、`aiand` プロバイダーを `~/.copilot/providers.json`(または `$COPILOT_HOME/providers.json`)に書き込み、`~/.copilot/settings.json` に `aiand/<id>` のモデルを固定します。これは、`copilot` をそのまま起動するために必要です。BYOK のプロバイダーには、組み込みの既定のモデルがないためです。ほかのプロバイダーとその行には触れません。プロバイダーの行にはセッションのキーそのものが入るので、GitHub のサインインは関係しません。モデルを切り替えるには `--model <id>` を指定します。`off` は、置き換えられた `model` の選択を元に戻すか、追加したキーを削除します。そのあいだにご自身で変更した値は残します。Copilot をつないでいる間、キーはこのファイルに保存されるので、dotfiles のリポジトリに含めないでください。`--model native` を指定すると、settings.json のモデルはそのままになります。
+`on` は、ライブのカタログにあるすべてのモデルとともに、`aiand` プロバイダーを `~/.copilot/providers.json`(または `$COPILOT_HOME/providers.json`)に書き込み、`~/.copilot/settings.json` に `aiand/<id>` のモデルを固定します。これは、`copilot` をそのまま起動するために必要です。BYOK のプロバイダーには、組み込みの既定のモデルがないためです。ほかのプロバイダーとその行には触れません。プロバイダーの行にはセッションのキーそのものが入るので、GitHub のサインインは関係しません。モデルを切り替えるには `--model <id>` を指定します。`off` は、置き換えられた `model` の選択を元に戻すか、追加したキーを削除します。そのあいだにご自身で変更した値は残します。Copilot をつないでいる間、キーはこのファイルに保存されるので、dotfiles のリポジトリに含めないでください。`--model native` を指定すると、settings.json のモデルはそのままになります。各モデル行には公開されている推論レベル(`capabilities.supports.reasoning_effort`)が記載され、Copilot はそのレベルだけを提示します。`--reasoning-effort` で指定でき、未指定のときはモデルの既定で動きます。画像に対応するモデルには `vision` が付き、ツールが返す画像も Copilot から送信されます。
 
 `aiand copilot` と `aiand run-agent copilot` の両方の起動経路では、`--deny-tool=shell(aiand key export)` を渡し、Copilot CLI がシェルからの直接的な `aiand key export` コマンドを拒否するようにします。これは起動時だけの保護です。恒久的な接続設定を行ったあとに `copilot` をそのまま起動する場合には適用されません。これは OS のファイルシステムやネットワークのサンドボックスではなく、コマンドポリシーです。間接的な呼び出し、ほかのプログラムの実行、キーを含む `providers.json` の読み取りは防ぎません。
 
@@ -202,7 +202,7 @@ aiand run-agent copilot  # または: 1 回の Copilot CLI セッションを ai
 
 アプリはプロバイダーとモデルの選択をセッションごとに保持するため、選択したモデルでリクエストを処理するという aiand の保証の例外になります。GitHub Copilot や別のプロバイダーに切り替えたセッションからのリクエストは、ai& ではなく、そのプロバイダーとモデルに送信されます。そのため、補助／バックグラウンドの通信を含め、デスクトップアプリのすべてのリクエストが選択した 1 つの ai& モデルを使うことを aiand は保証できません。
 
-`on` や `off` の前にアプリを終了してください。アプリは終了時にデータベースを書き換えるため、変更が上書きされてしまいます。`--force` を付けると、そのまま実行します。アプリは GUI なので、`run-agent copilot-app` はありません。`aiand copilot-app` だけを実行すると、アプリの接続を設定し、アプリの開き方を案内します。aiand は GUI アプリを起動できず、`copilot-app` のあとに何か続けるとエラーになります。
+`on` や `off` の前にアプリを終了してください。アプリは終了時にデータベースを書き換えるため、変更が上書きされてしまいます。`--force` を付けると、そのまま実行します。アプリは GUI なので、`run-agent copilot-app` はありません。`aiand copilot-app` だけを実行すると、アプリの接続を設定し、アプリの開き方を案内します。aiand は GUI アプリを起動できず、`copilot-app` のあとに何か続けるとエラーになります。`aiand restore copilot-app` は拒否されます。`data.db` にはアプリ自身のデータも含まれるため aiand はコピーを持たず、`on` は独自の行を追加するだけなので、データベースを戻すには `aiand copilot-app off` を使います。アプリの起動中にキーがローテーションされても更新できませんが、aiand がその旨を表示し、アプリ終了後に次に実行した aiand コマンドでキーを更新します(`aiand copilot-app on` でも更新できます)。
 
 ## Hermes Agent
 

@@ -505,7 +505,7 @@ that size with a message.
 | `aiand <agent> on\|off\|status` | Wire, unwire, or inspect per-slot compliance (`✓ allowed` / `✗ blocked`) |
 | `aiand init` | Detect installed agents and wire them in one go |
 | `aiand run-agent <agent>` | Run an agent on ai& for one session only |
-| `aiand restore <agent> --force` | Put an agent's config back as it was before aiand |
+| `aiand restore <agent> --force` | Put an agent's config back as it was before aiand (not the GitHub Copilot app; use `aiand copilot-app off`) |
 | `aiand run <prompt>` | One prompt, streamed to stdout |
 | `aiand chat` | Interactive conversation |
 | `aiand models` | The model catalog, with prices in your billing currency |

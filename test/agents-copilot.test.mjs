@@ -171,9 +171,142 @@ describe("copilot adapter", () => {
       name: "zai-org/glm-5.3",
       maxPromptTokens: 128000,
       maxContextWindowTokens: 128000,
+      capabilities: { supports: { vision: true } },
     });
-    assert.deepEqual(second.capabilities, { supports: { reasoningEffort: true } });
+    assert.deepEqual(second.capabilities, { supports: { reasoning_effort: ["low", "high"] } });
     assert.equal(second.maxPromptTokens, 128000);
+  });
+
+  test("buildCopilotModelEntries: each model's published levels, in the CLI's documented field", () => {
+    // Copilot CLI's config reference: `capabilities.supports.reasoning_effort`
+    // is the supported-level list; the boolean `reasoningEffort: true`
+    // enables no reasoning control (checked against 1.0.112).
+    const [kimi, glm, plain] = buildCopilotModelEntries([
+      catalogModel("moonshotai/kimi-k3", { reasoning_efforts: ["low", "high", "max"] }),
+      catalogModel("zai-org/glm-5.3", {
+        capabilities: ["tools", "vision"],
+        reasoning_efforts: ["low", "ultra", "high"],
+      }),
+      catalogModel("google/gemma-4-31b-it", { reasoning_efforts: [] }),
+    ]);
+    assert.deepEqual(kimi.capabilities, {
+      supports: { reasoning_effort: ["low", "high", "max"] },
+    });
+    // A level the CLI does not recognize is left out; vision rides alongside.
+    assert.deepEqual(glm.capabilities, {
+      supports: { reasoning_effort: ["low", "high"], vision: true },
+    });
+    assert.equal(plain.capabilities, undefined, "no levels, no vision: no capabilities");
+    for (const row of [kimi, glm, plain]) {
+      assert.equal(row.capabilities?.supports?.reasoningEffort, undefined);
+    }
+  });
+
+  test("buildCopilotModelEntries: malformed gateway capabilities and reasoning_efforts fail safe", () => {
+    const rows = buildCopilotModelEntries([
+      catalogModel("untrusted/missing-caps", {
+        capabilities: undefined,
+        reasoning_efforts: "high",
+      }),
+      catalogModel("untrusted/string-caps", {
+        capabilities: "no-vision",
+        reasoning_efforts: { high: true },
+      }),
+      catalogModel("untrusted/dup-and-hostile", {
+        name: "Evil\x1b[31mName\nLine",
+        capabilities: ["vision", 42, null],
+        reasoning_efforts: [
+          "high",
+          "low",
+          "high",
+          "__proto__",
+          "toString",
+          "low\n",
+          42,
+          null,
+          "max",
+        ],
+      }),
+      catalogModel("untrusted/non-string-name", {
+        name: null,
+        capabilities: null,
+        reasoning_efforts: null,
+      }),
+    ]);
+    assert.equal(rows[0].capabilities, undefined);
+    assert.equal(rows[1].capabilities, undefined, "string capabilities must not match substring");
+    assert.equal(rows[2].name, "EvilName Line");
+    assert.deepEqual(rows[2].capabilities, {
+      supports: { reasoning_effort: ["high", "low", "max"], vision: true },
+    });
+    assert.equal(rows[3].name, "untrusted/non-string-name");
+    assert.equal(rows[3].capabilities, undefined);
+  });
+
+  // #63
+  test("buildCopilotModelEntries: strips invisible/tag chars, rejects unsafe ids, normalizes context_window, and ignores prototype fields", () => {
+    const proto = {
+      name: "ProtoName",
+      capabilities: ["vision"],
+      reasoning_efforts: ["high"],
+      context_window: 999999,
+    };
+    const inherited = Object.assign(Object.create(proto), { id: "safe/inherited" });
+    const oversized = "a".repeat(600);
+    const rows = buildCopilotModelEntries([
+      null,
+      undefined,
+      "not-an-object",
+      [],
+      catalogModel(""),
+      catalogModel("hostile\u{E0000}id"),
+      catalogModel("bad\x1b[31mid"),
+      catalogModel(" leading-space"),
+      catalogModel("safe/unicode-name", {
+        name: "Safe\u{E0000}\u{E0041}\u200b\ufeff\u202eName",
+        context_window: 64000.9,
+      }),
+      catalogModel("safe/empty-after-strip", {
+        name: "\x1b[31m  \u{E0000}\u200b  ",
+        context_window: Number.NaN,
+      }),
+      catalogModel("safe/oversized-name", {
+        name: oversized,
+        context_window: -10,
+      }),
+      catalogModel("safe/infinite-window", {
+        name: "Finite Check",
+        context_window: Number.POSITIVE_INFINITY,
+      }),
+      catalogModel("safe/unicode-name", {
+        name: "Duplicate Should Be Dropped",
+      }),
+      inherited,
+    ]);
+    assert.deepEqual(
+      rows.map((row) => row.id),
+      [
+        "safe/unicode-name",
+        "safe/empty-after-strip",
+        "safe/oversized-name",
+        "safe/infinite-window",
+        "safe/inherited",
+      ],
+    );
+    assert.equal(rows[0].name, "SafeName");
+    assert.equal(rows[0].maxPromptTokens, 64000);
+    assert.equal(rows[0].maxContextWindowTokens, 64000);
+    assert.equal(rows[1].name, "safe/empty-after-strip");
+    assert.equal(rows[1].maxPromptTokens, undefined);
+    assert.equal(rows[1].maxContextWindowTokens, undefined);
+    assert.equal(rows[2].name.length, 512);
+    assert.ok(rows[2].name.endsWith("…"));
+    assert.equal(rows[2].maxPromptTokens, undefined);
+    assert.equal(rows[3].maxPromptTokens, undefined);
+    assert.equal(rows[4].name, "safe/inherited");
+    assert.equal(rows[4].capabilities, undefined);
+    assert.equal(rows[4].maxPromptTokens, undefined);
+    assert.deepEqual(buildCopilotModelEntries(null), []);
   });
 
   test("bakedBaseUrl(): reads back the URL `on` baked, and nothing once off", async () => {

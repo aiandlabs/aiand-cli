@@ -489,7 +489,11 @@ key itself, so no GitHub sign-in is involved. Pass `--model <id>` to switch
 models; `off` hands back the `model` selection it replaced, or drops the key it
 added, and leaves a value you changed in between. The key sits in that file
 while Copilot is wired, so keep it out of a dotfiles repo. `--model native`
-leaves settings.json's model as it is.
+leaves settings.json's model as it is. Each model row lists the reasoning
+levels the model publishes (`capabilities.supports.reasoning_effort`), so
+Copilot offers exactly those levels; `--reasoning-effort` picks one, and with
+none the model runs at its default. Models that take images are marked
+`vision`, so Copilot sends them images that tools return.
 
 Both `aiand copilot` and `aiand run-agent copilot` pass
 `--deny-tool=shell(aiand key export)` so Copilot CLI denies that direct shell
@@ -543,7 +547,12 @@ Quit the app before `on` or `off`, since it rewrites the database as it exits
 and would clobber the change; `--force` goes ahead anyway. The app is a GUI, so
 there is no `run-agent copilot-app`. Bare `aiand copilot-app` wires the app and
 tells you how to open it yourself: aiand cannot launch a GUI app, and anything
-after `copilot-app` errors.
+after `copilot-app` errors. `aiand restore copilot-app` refuses: `data.db`
+also holds the app's own data, so aiand keeps no copy of it, and `on` only
+adds rows of its own, so `aiand copilot-app off` is what puts the database
+back. A key rotation that happens while the app is open cannot update it;
+aiand says so, and the next aiand command you run after quitting the app
+updates the key (or run `aiand copilot-app on`).
 
 ## Hermes Agent
 
