@@ -106,6 +106,11 @@ export function startRefusedError(
 const NPM_PATH = /^npm_config_(cache|cafile|userconfig|globalconfig|logs[-_]dir|prefix)$/i;
 const NPM_REFERENCE = /(?<!\\)(\\*)\$\{([^${}?]+)(\?)?\}/g;
 
+// npm matches npm_config_* without regard to case, but reads PREFIX directly.
+function isNpmPath(key: string, platform: NodeJS.Platform = process.platform): boolean {
+  return NPM_PATH.test(key) || (platform === "win32" ? key.toUpperCase() : key) === "PREFIX";
+}
+
 // Pairs of backslashes give one literal backslash. An odd one quotes the reference.
 const isEscaped = (escapes: string) => escapes.length % 2 === 1;
 
@@ -117,7 +122,7 @@ async function npmSupportsOptionalVars(
   cwd: string,
 ): Promise<boolean | null> {
   const needed = Object.entries(env).some(([key, value]) => {
-    if (!value || (!NPM_PATH.test(key) && key.toUpperCase() !== "PREFIX")) return false;
+    if (!value || !isNpmPath(key)) return false;
     for (const [, escapes = "", , optional] of value.matchAll(NPM_REFERENCE)) {
       if (optional && !isEscaped(escapes)) return true;
     }
@@ -177,7 +182,7 @@ export function resolveNpmInstallPaths(
       if (windows || !path.isAbsolute(value)) env[key] = path.resolve(cwd, value);
       continue;
     }
-    if (fold(key) !== "PREFIX" && !NPM_PATH.test(key)) continue;
+    if (!isNpmPath(key, platform)) continue;
 
     const file = value
       .trim()

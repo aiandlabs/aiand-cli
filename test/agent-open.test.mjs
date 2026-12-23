@@ -1533,18 +1533,21 @@ describe("installIfMissing", () => {
     }
   });
 
-  test("npm checks optional variables only when they are not escaped", async () => {
+  test("npm only checks active optional references in paths it reads", async () => {
     const variable = `\${TEAM?}`;
     const escaped = `\\${variable}`;
-    for (const [path, needsCheck] of [
-      [`./${escaped}/.npm`, false],
-      [`./\\${escaped}/.npm`, true],
-      [`./${escaped}/${variable}/.npm`, true],
+    for (const [env, needsCheck] of [
+      [{ prefix: `${variable}/tools` }, process.platform === "win32"],
+      [{ PREFIX: `${variable}/tools` }, true],
+      [{ NPM_CONFIG_PREFIX: `${variable}/tools` }, true],
+      [{ npm_config_cache: `./${escaped}/.npm` }, false],
+      [{ npm_config_cache: `./\\${escaped}/.npm` }, true],
+      [{ npm_config_cache: `./${escaped}/${variable}/.npm` }, true],
     ]) {
       const { adapter, agent, dir } = installable();
       const script = `if [ "$1" = config ]; then exit 1; fi\ntouch "${agent}"`;
       const install = () => onTty("", () => installIfMissing(adapter));
-      await withEnv({ npm_config_cache: path }, () =>
+      await withEnv(env, () =>
         withNpm(dir, script, async () => {
           if (needsCheck) await assert.rejects(install(), /could not check how npm expands/);
           else await install();
