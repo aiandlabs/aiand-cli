@@ -104,6 +104,10 @@ export function startRefusedError(
 }
 
 const NPM_PATH = /^npm_config_(cache|cafile|userconfig|globalconfig|logs[-_]dir|prefix)$/i;
+const NPM_REFERENCE = /(?<!\\)(\\*)\$\{([^${}?]+)(\?)?\}/g;
+
+// Pairs of backslashes give one literal backslash. An odd one quotes the reference.
+const isEscaped = (escapes: string) => escapes.length % 2 === 1;
 
 // npm 10 treats ${NAME?} literally. Newer npm can expand it to an empty
 // string, which can turn a relative path into an absolute one. Only ask
@@ -112,11 +116,13 @@ async function npmSupportsOptionalVars(
   env: NodeJS.ProcessEnv,
   cwd: string,
 ): Promise<boolean | null> {
-  const needed = Object.entries(env).some(
-    ([key, value]) =>
-      (NPM_PATH.test(key) || key.toUpperCase() === "PREFIX") &&
-      /\$\{[^${}?]+\?\}/.test(value ?? ""),
-  );
+  const needed = Object.entries(env).some(([key, value]) => {
+    if (!value || (!NPM_PATH.test(key) && key.toUpperCase() !== "PREFIX")) return false;
+    for (const [, escapes = "", , optional] of value.matchAll(NPM_REFERENCE)) {
+      if (optional && !isEscaped(escapes)) return true;
+    }
+    return false;
+  });
   if (!needed) return false;
 
   // Windows' npm.cmd uses the install prefix to choose which npm to run.
@@ -164,7 +170,6 @@ export function resolveNpmInstallPaths(
   // absolute prefix in ./${npm_config_prefix} would repeat the working directory.
   const entries = Object.entries(env);
   const original = new Map(entries.map(([key, value]) => [fold(key), value]));
-  const reference = /(?<!\\)(\\*)\$\{([^${}?]+)(\?)?\}/g;
   for (const [key, value] of entries) {
     if (!value) continue;
     if (fold(key) === EXTRA_CA_VAR) {
@@ -176,9 +181,8 @@ export function resolveNpmInstallPaths(
 
     const file = value
       .trim()
-      .replace(reference, (match, escapes: string, name: string, optional) => {
-        // Pairs of backslashes give one literal backslash. An odd one quotes the reference.
-        if (escapes.length % 2) return match.slice((escapes.length + 1) / 2);
+      .replace(NPM_REFERENCE, (match, escapes: string, name: string, optional) => {
+        if (isEscaped(escapes)) return match.slice((escapes.length + 1) / 2);
         const variable = optional && !optionalVars ? `${name}?` : name;
         const raw =
           original.get(fold(variable)) ??
@@ -189,7 +193,10 @@ export function resolveNpmInstallPaths(
     // substitution so npm can't expand them a second time.
     const fromHome = file.startsWith("~/") || (windows && file.startsWith("~\\"));
     const resolved = fromHome ? file : path.resolve(cwd, file);
-    const quoted = resolved.replace(reference, (match, escapes: string) => `${escapes}\\${match}`);
+    const quoted = resolved.replace(
+      NPM_REFERENCE,
+      (match, escapes: string) => `${escapes}\\${match}`,
+    );
     // npm trims before expanding variables. A final "/." protects trailing
     // spaces from the second trim and disappears when npm resolves the path.
     env[key] = /\s$/.test(quoted) ? `${quoted}/.` : quoted;

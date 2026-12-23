@@ -1533,6 +1533,27 @@ describe("installIfMissing", () => {
     }
   });
 
+  test("npm checks optional variables only when they are not escaped", async () => {
+    const variable = `\${TEAM?}`;
+    const escaped = `\\${variable}`;
+    for (const [path, needsCheck] of [
+      [`./${escaped}/.npm`, false],
+      [`./\\${escaped}/.npm`, true],
+      [`./${escaped}/${variable}/.npm`, true],
+    ]) {
+      const { adapter, agent, dir } = installable();
+      const script = `if [ "$1" = config ]; then exit 1; fi\ntouch "${agent}"`;
+      const install = () => onTty("", () => installIfMissing(adapter));
+      await withEnv({ npm_config_cache: path }, () =>
+        withNpm(dir, script, async () => {
+          if (needsCheck) await assert.rejects(install(), /could not check how npm expands/);
+          else await install();
+        }),
+      );
+      assert.equal(existsSync(agent), !needsCheck);
+    }
+  });
+
   test("a failed or inconclusive npm check stops the install and removes the temporary directory", async () => {
     for (const check of ["echo test-ok; exit 1", "exit 0", "echo unexpected; exit 0"]) {
       const { adapter, agent, dir } = installable();
