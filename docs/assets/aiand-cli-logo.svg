@@ -41,7 +41,7 @@
       <path id="ribbon-overlap" fill="#08090B" opacity=".25" d="M217 153 268 204Q280 216 268 228L231 265 184 218Z" />
       <path id="chevron-upper" fill="url(#terminal-red)" d="M56 6Q69-7 82 6L274 198Q286 210 274 222L225 271 18 64Q5 51 18 38Z" />
       <path id="ribbon-highlight" fill="none" stroke="#FFFFFF" stroke-opacity=".2" stroke-width="2" stroke-linecap="round" d="M58 8Q69-3 80 8L266 194" />
-      <path id="cursor" fill="url(#terminal-graphite)" d="M140 338H442Q466 338 466 362V396.5Q466 420.5 442 420.5H69Z" />
+      <rect id="cursor" x="208" y="338" width="258" height="80" rx="24" fill="url(#terminal-graphite)" />
     </g>
     <g id="official-aiand-wordmark" transform="translate(96 0)">
       <path class="ink" d="m1036.05 174.114 102.7-59.232 27.43 45.579c-140.14 75.45-215.743 92.363-192.311 166.512 35.811 65.478 124.001 31.082 146.991 2.463l-70.6-67.493 42.37-23.43c16.5 16.189 56.74 54.391 62.04 59.247 3.54-1.734 16.73-9.813 20-31.494h58.22c-14.86 33.303-28.14 42.07-41.99 63.027l78.56 80.071h-68.68l-41.87-41.008c-102.57 84.123-227.969 43.61-244.725-27.506-20.512-87.072 40.084-129.654 72.947-140.061l-60.566-59.407 40.229-30.788z" id="official-ampersand" />
