@@ -1505,7 +1505,7 @@ describe("installIfMissing", () => {
         'if [ "$1" = config ]; then',
         `  printf '%s\\n' "$npm_config_prefix" "$npm_config_cache" "$npm_config_userconfig" ` +
           `"$npm_config_logs_max" "$npm_config_update_notifier" > "${captured}.probe"`,
-        `  echo '${supported ? "test-ok" : "literal"}'`,
+        supported ? "  echo test-ok" : '  echo "$npm_config_heading"',
         "  exit 0",
         "fi",
         `printf '%s' "$npm_config_userconfig" > "${captured}"`,
@@ -1530,6 +1530,29 @@ describe("installIfMissing", () => {
       const backslashes = process.platform === "win32" ? "\\\\" : "\\";
       const literal = resolve(ref).replace(variable, `${backslashes}${variable}`);
       assert.equal(readFileSync(captured, "utf8"), supported ? resolve("/company.npmrc") : literal);
+    }
+  });
+
+  test("a failed or inconclusive npm check stops the install and removes the temporary directory", async () => {
+    for (const check of ["echo test-ok; exit 1", "exit 0", "echo unexpected; exit 0"]) {
+      const { adapter, agent, dir } = installable();
+      const captured = join(dir, "probe-path");
+      const script = [
+        'if [ "$1" = config ]; then',
+        `  printf '%s' "$npm_config_cache" > "${captured}"`,
+        `  ${check}`,
+        "fi",
+        `touch "${agent}"`,
+      ].join("\n");
+      await withEnv({ TEAM: dir, npm_config_cache: `\${TEAM?}/.npm` }, () =>
+        withNpm(dir, script, () =>
+          onTty("", () =>
+            assert.rejects(installIfMissing(adapter), /could not check how npm expands/),
+          ),
+        ),
+      );
+      assert.equal(existsSync(agent), false);
+      assert.equal(existsSync(dirname(readFileSync(captured, "utf8"))), false);
     }
   });
 

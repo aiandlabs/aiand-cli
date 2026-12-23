@@ -108,7 +108,10 @@ const NPM_PATH = /^npm_config_(cache|cafile|userconfig|globalconfig|logs[-_]dir|
 // npm 10 treats ${NAME?} literally. Newer npm can expand it to an empty
 // string, which can turn a relative path into an absolute one. Only ask
 // the installed npm when a path actually uses this syntax.
-async function npmSupportsOptionalVars(env: NodeJS.ProcessEnv, cwd: string): Promise<boolean> {
+async function npmSupportsOptionalVars(
+  env: NodeJS.ProcessEnv,
+  cwd: string,
+): Promise<boolean | null> {
   const needed = Object.entries(env).some(
     ([key, value]) =>
       (NPM_PATH.test(key) || key.toUpperCase() === "PREFIX") &&
@@ -140,7 +143,10 @@ async function npmSupportsOptionalVars(env: NodeJS.ProcessEnv, cwd: string): Pro
         if (output.length < 64) output += chunk;
       }),
   );
-  return result.status === 0 && output.trim() === "test-ok";
+  if (result.status !== 0) return null;
+  const heading = output.trim();
+  if (heading === "test-ok") return true;
+  return heading === probe.npm_config_heading ? false : null;
 }
 
 // npm runs in a temporary directory. Resolve its paths from the directory
@@ -214,7 +220,9 @@ export async function installIfMissing(adapter: AgentAdapter): Promise<void> {
     // An empty node_modules directory stops npm's ancestor walk from picking up
     // a package.json or .npmrc planted in a shared parent like /tmp.
     await mkdir(join(cwd, "node_modules"), { mode: PRIVATE_DIR_MODE });
-    const optionalVars = await npmSupportsOptionalVars(env, cwd).catch(() => false);
+    const optionalVars = await npmSupportsOptionalVars(env, cwd).catch(() => null);
+    if (optionalVars === null)
+      throw failed("could not check how npm expands optional variables in paths");
     resolveNpmInstallPaths(env, process.platform, process.cwd(), optionalVars);
     npm = await spawnChild(bin, args, { stdio: "inherit", env, cwd }).catch((error: Error) => ({
       error,
@@ -329,6 +337,7 @@ function spawnChild(
   }
   onSpawn?.(child);
   child.once("error", reject);
-  child.once("exit", (status, signal) => resolve({ status, signal }));
+  // The npm check needs all of stdout, which can arrive after the process exits.
+  child.once(child.stdout ? "close" : "exit", (status, signal) => resolve({ status, signal }));
   return promise;
 }
