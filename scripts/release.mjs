@@ -19,21 +19,30 @@
  *     Print the npm dist-tag a stable release goes out under.
  *   node scripts/release.mjs is-newer <a> <b>
  *     Exit 0 when version a sorts above version b, 1 otherwise.
- *   node scripts/release.mjs prebuilt-sums <directory>
- *     Print SHA256SUMS for the validated prebuilt release assets in directory.
+ *   node scripts/release.mjs prebuilt-sums <directory> [<version>]
+ *     Print SHA256SUMS for the validated prebuilt release assets in directory
+ *     (version defaults to package.json's).
+ *   node scripts/release.mjs prebuilt-platforms
+ *     Print one "<platform> <executable name>" line per PREBUILT_PLATFORMS
+ *     entry, the list packages.yml and publish.yml loop over.
  */
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
   lstatSync,
+  openSync,
   readdirSync,
   readFileSync,
+  readSync,
   realpathSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { sbomNames } from "./sbom.mjs";
 
@@ -138,7 +147,7 @@ export function releaseBranchAllows(branch, version) {
   return Boolean(maintenance) && SEMVER.exec(version)?.[1] === maintenance[1];
 }
 
-function releaseErrorValue(value) {
+export function releaseErrorValue(value) {
   return String(value)
     .replace(
       /[\p{Cf}\u0000-\u001f\u007f-\u009f\u2028\u2029\u{e0000}-\u{e007f}]/gu,
@@ -149,16 +158,192 @@ function releaseErrorValue(value) {
 }
 
 /** The platforms scripts/build-prebuilt.mjs builds, with their executable names. */
-export const PREBUILT_PLATFORMS = [
-  ["darwin-arm64", "aiand-darwin-arm64"],
-  ["darwin-x64", "aiand-darwin-x64"],
-  ["linux-x64", "aiand-linux-x64"],
-  ["linux-arm64", "aiand-linux-arm64"],
-  ["win32-x64", "aiand-win32-x64.exe"],
-];
+export const PREBUILT_PLATFORMS = Object.freeze([
+  Object.freeze(["darwin-arm64", "aiand-darwin-arm64"]),
+  Object.freeze(["darwin-x64", "aiand-darwin-x64"]),
+  Object.freeze(["linux-x64", "aiand-linux-x64"]),
+  Object.freeze(["linux-arm64", "aiand-linux-arm64"]),
+  Object.freeze(["win32-x64", "aiand-win32-x64.exe"]),
+  Object.freeze(["win32-arm64", "aiand-win32-arm64.exe"]),
+]);
 
-/** Validate a prebuilt release directory and return its assets and SHA256SUMS body. */
-export function prebuiltReleaseManifest(directory, version, { requirePrebuilts = true } = {}) {
+const SAFE_ASSET_NAME = /^[A-Za-z0-9._-]+$/;
+const READ_CHUNK_BYTES = 64 * 1024;
+const MAX_SUMS_BYTES = 1024 * 1024;
+const MAX_RELEASE_ASSET_BYTES = 512 * 1024 * 1024;
+const NON_REGULAR_OPEN_CODES = new Set([
+  "ELOOP",
+  "EMLINK",
+  "EISDIR",
+  "ENXIO",
+  "EOPNOTSUPP",
+  "ENODEV",
+]);
+
+function assertSafeAssetName(name) {
+  if (typeof name !== "string" || !SAFE_ASSET_NAME.test(name) || name === "." || name === "..") {
+    throw new Error(`invalid release asset name: ${releaseErrorValue(name)}`);
+  }
+  return name;
+}
+
+function resolveReleaseRoot(directory) {
+  if (typeof directory !== "string" || directory.length === 0) {
+    throw new Error("release staging path must be a non-empty string");
+  }
+  const root = resolve(directory);
+  let directStat;
+  try {
+    directStat = lstatSync(root, { bigint: true });
+  } catch (error) {
+    throw new Error(`cannot read release directory: ${releaseErrorValue(error.code)}`);
+  }
+  if (directStat.isSymbolicLink()) {
+    throw new Error("release staging path must not include symbolic links");
+  }
+  let canonicalRoot;
+  try {
+    canonicalRoot = realpathSync(root);
+  } catch (error) {
+    throw new Error(`cannot read release directory: ${releaseErrorValue(error.code)}`);
+  }
+  if (canonicalRoot !== root) {
+    throw new Error("release staging path must not include symbolic links");
+  }
+  if (!directStat.isDirectory()) {
+    throw new Error("release staging path must be a directory, not a symlink");
+  }
+  return { root, rootStat: directStat };
+}
+
+function consumeReleaseAsset(
+  rootInfo,
+  name,
+  { required = true, maxBytes, keepBytes = true, onChunk } = {},
+) {
+  const safeName = assertSafeAssetName(name);
+  const limit = maxBytes ?? (safeName === "SHA256SUMS" ? MAX_SUMS_BYTES : MAX_RELEASE_ASSET_BYTES);
+  if (!Number.isSafeInteger(limit) || limit < 0) {
+    throw new Error(`invalid release asset size limit: ${releaseErrorValue(limit)}`);
+  }
+  const { root, rootStat } = rootInfo;
+  const filePath = join(root, safeName);
+  if (dirname(filePath) !== root || basename(filePath) !== safeName) {
+    throw new Error(`invalid release asset name: ${safeName}`);
+  }
+  let preStat;
+  try {
+    preStat = lstatSync(filePath, { bigint: true });
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      if (!required) return undefined;
+      throw new Error(`missing release asset: ${safeName}`);
+    }
+    throw new Error(`cannot inspect release asset ${safeName}: ${releaseErrorValue(error.code)}`);
+  }
+  validateReleaseAsset(safeName, preStat, limit);
+
+  const openFlags =
+    fsConstants.O_RDONLY |
+    (fsConstants.O_NOFOLLOW ?? 0) |
+    (fsConstants.O_NONBLOCK ?? 0) |
+    (fsConstants.O_NOCTTY ?? 0);
+  let fd;
+  try {
+    fd = openSync(filePath, openFlags);
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      if (!required) return undefined;
+      throw new Error(`missing release asset: ${safeName}`);
+    }
+    if (NON_REGULAR_OPEN_CODES.has(error.code)) {
+      throw new Error(`release asset ${safeName} is not a regular file`);
+    }
+    throw new Error(`cannot read release asset ${safeName}: ${releaseErrorValue(error.code)}`);
+  }
+  try {
+    const stat = fstatSync(fd, { bigint: true });
+    validateReleaseAsset(safeName, stat, limit);
+    if (preStat.dev !== stat.dev || preStat.ino !== stat.ino) {
+      throw new Error(`release asset ${safeName} changed during inspection`);
+    }
+
+    const chunk = Buffer.allocUnsafe(READ_CHUNK_BYTES);
+    const chunks = keepBytes ? [] : null;
+    let totalBytes = 0;
+    while (true) {
+      const readCount = readSync(fd, chunk, 0, chunk.length, null);
+      if (readCount === 0) break;
+      totalBytes += readCount;
+      if (totalBytes > limit) {
+        throw new Error(`release asset ${safeName} exceeds maximum size of ${limit} bytes`);
+      }
+      const view = chunk.subarray(0, readCount);
+      if (onChunk) onChunk(view);
+      if (chunks) chunks.push(Buffer.from(view));
+    }
+
+    const after = fstatSync(fd, { bigint: true });
+    validateReleaseAsset(safeName, after, limit);
+    if (
+      after.dev !== stat.dev ||
+      after.ino !== stat.ino ||
+      after.size !== stat.size ||
+      after.mtimeNs !== stat.mtimeNs ||
+      BigInt(totalBytes) !== stat.size
+    ) {
+      throw new Error(`release asset ${safeName} changed during inspection`);
+    }
+
+    let canonicalAfter;
+    let rootAfter;
+    let pathAfter;
+    try {
+      canonicalAfter = realpathSync(root);
+      rootAfter = lstatSync(root, { bigint: true });
+      pathAfter = lstatSync(filePath, { bigint: true });
+    } catch {
+      throw new Error(`release asset ${safeName} changed during inspection`);
+    }
+    if (
+      canonicalAfter !== root ||
+      !rootAfter.isDirectory() ||
+      rootAfter.dev !== rootStat.dev ||
+      rootAfter.ino !== rootStat.ino ||
+      pathAfter.dev !== stat.dev ||
+      pathAfter.ino !== stat.ino
+    ) {
+      throw new Error(`release asset ${safeName} changed during inspection`);
+    }
+
+    return chunks ? Buffer.concat(chunks, totalBytes) : null;
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith("release asset ")) throw error;
+    throw new Error(
+      `cannot read release asset ${safeName}: ${releaseErrorValue(error?.code ?? error?.message ?? "unknown")}`,
+    );
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * Open and read one release asset without following symbolic links or blocking
+ * on FIFOs, validating asset name, root path, file type, link count, size cap,
+ * and descriptor identity before and after reading.
+ */
+export function readReleaseAsset(root, name, required = true, { maxBytes } = {}) {
+  assertSafeAssetName(name);
+  const rootInfo = resolveReleaseRoot(root);
+  return consumeReleaseAsset(rootInfo, name, { required, maxBytes, keepBytes: true });
+}
+
+/**
+ * Validate a prebuilt release directory and read every asset once through its
+ * verified file descriptor. Returns the asset list, canonical SHA256SUMS text,
+ * retained asset byte map, and any existing SHA256SUMS bytes.
+ */
+export function readVerifiedRelease(directory, version, { includeFiles = true, keepFiles } = {}) {
   const match = SEMVER.exec(version);
   if (!match || match[0] !== version) {
     throw new Error(`version ${releaseErrorValue(version)} is not x.y.z`);
@@ -176,80 +361,67 @@ export function prebuiltReleaseManifest(directory, version, { requirePrebuilts =
     ...Object.values(sbomNames(version)),
   ];
   const allowed = new Set([...coreInputs, ...prebuiltNames, ...packageNames, "SHA256SUMS"]);
-  const root = resolve(directory);
-  let canonicalRoot;
-  try {
-    canonicalRoot = realpathSync(root);
-  } catch (error) {
-    throw new Error(`cannot read release directory: ${releaseErrorValue(error.code)}`);
-  }
-  if (canonicalRoot !== root) {
-    throw new Error("release staging path must not include symbolic links");
-  }
+  const rootInfo = resolveReleaseRoot(directory);
+  const { root } = rootInfo;
   let entries;
   try {
-    if (lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) entries = readdirSync(root);
+    entries = readdirSync(root);
   } catch (error) {
     throw new Error(`cannot read release directory: ${releaseErrorValue(error.code)}`);
   }
-  if (!entries) throw new Error("release staging path must be a directory, not a symlink");
   for (const name of entries.sort()) {
     if (!allowed.has(name)) throw new Error(`unexpected release asset: ${releaseErrorValue(name)}`);
   }
-  const previousSums = statReleaseAsset(root, "SHA256SUMS", false);
-  if (previousSums) validateReleaseAsset("SHA256SUMS", previousSums);
+  const sumsBytes =
+    consumeReleaseAsset(rootInfo, "SHA256SUMS", { required: false, keepBytes: true }) ?? null;
 
-  const inputs = [...coreInputs];
-  for (const name of coreInputs) validateReleaseAsset(name, statReleaseAsset(root, name));
-  for (const name of prebuiltNames) {
-    const stat = statReleaseAsset(root, name, requirePrebuilts);
-    if (stat) {
-      validateReleaseAsset(name, stat);
-      inputs.push(name);
-    }
+  const files = new Map();
+  const digests = new Map();
+  const inputs = [...coreInputs, ...prebuiltNames];
+  const shouldKeep = (name) => (keepFiles ? keepFiles.has(name) : includeFiles);
+
+  const hashAsset = (name, required) => {
+    const hash = createHash("sha256");
+    const keepBytes = shouldKeep(name);
+    const bytes = consumeReleaseAsset(rootInfo, name, {
+      required,
+      keepBytes,
+      onChunk: (view) => hash.update(view),
+    });
+    if (bytes === undefined) return false;
+    digests.set(name, hash.digest("hex"));
+    if (keepBytes) files.set(name, bytes);
+    return true;
+  };
+
+  for (const name of inputs) {
+    hashAsset(name, true);
   }
   for (const name of packageNames) {
-    const stat = statReleaseAsset(root, name, false);
-    if (stat) {
-      validateReleaseAsset(name, stat);
-      inputs.push(name);
-    }
+    if (hashAsset(name, false)) inputs.push(name);
   }
   const assets = [...inputs, "SHA256SUMS"];
 
-  const sha256sums = inputs
-    .map((name) => {
-      let bytes;
-      try {
-        bytes = readFileSync(join(root, name));
-      } catch (error) {
-        throw new Error(`cannot read release asset ${name}: ${releaseErrorValue(error.code)}`);
-      }
-      const digest = createHash("sha256").update(bytes).digest("hex");
-      return `${digest}  ${name}\n`;
-    })
-    .join("");
+  const sha256sums = inputs.map((name) => `${digests.get(name)}  ${name}\n`).join("");
+  return { assets, sha256sums, files, sumsBytes };
+}
+
+/** Validate a prebuilt release directory and return its assets and SHA256SUMS body. */
+export function prebuiltReleaseManifest(directory, version) {
+  const { assets, sha256sums } = readVerifiedRelease(directory, version, { includeFiles: false });
   return { assets, sha256sums };
 }
 
-function statReleaseAsset(root, name, required = true) {
-  try {
-    return lstatSync(join(root, name), { bigint: true });
-  } catch (error) {
-    if (error.code === "ENOENT") {
-      if (!required) return undefined;
-      throw new Error(`missing release asset: ${name}`);
-    }
-    throw new Error(`cannot inspect release asset ${name}: ${releaseErrorValue(error.code)}`);
-  }
-}
-
-function validateReleaseAsset(name, stat) {
-  if (!stat.isFile()) throw new Error(`release asset ${name} is not a regular file`);
+function validateReleaseAsset(name, stat, maxBytes = MAX_RELEASE_ASSET_BYTES) {
+  const safeName = releaseErrorValue(name);
+  if (!stat.isFile()) throw new Error(`release asset ${safeName} is not a regular file`);
   if (stat.nlink !== 1n) {
     throw new Error(
-      `release asset ${name} has ${stat.nlink} hard links; stage a copy with exactly one`,
+      `release asset ${safeName} has ${stat.nlink} hard links; stage a copy with exactly one`,
     );
+  }
+  if (stat.size > BigInt(maxBytes)) {
+    throw new Error(`release asset ${safeName} exceeds maximum size of ${maxBytes} bytes`);
   }
 }
 
@@ -472,14 +644,14 @@ function printNextVersion() {
 
 // Capture stdout outside the staging directory. Shell redirection opens the
 // destination before this command can validate existing staging entries.
-function prebuiltSums(directory) {
-  if (!directory) fail("usage: release.mjs prebuilt-sums <directory>");
-  const { sha256sums } = prebuiltReleaseManifest(directory, readVersion());
+function prebuiltSums(directory, version = readVersion()) {
+  if (!directory) fail("usage: release.mjs prebuilt-sums <directory> [<version>]");
+  const { sha256sums } = prebuiltReleaseManifest(directory, version);
   process.stdout.write(sha256sums);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [command, arg, other] = process.argv.slice(2);
+  const [command, arg, other, ...rest] = process.argv.slice(2);
   try {
     if (command === "prepare") prepare(arg);
     else if (command === "tag") tag();
@@ -487,10 +659,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     else if (command === "next-version") printNextVersion();
     else if (command === "dist-tag") console.log(stableDistTag(arg, other));
     else if (command === "is-newer") process.exitCode = compareVersions(arg, other) > 0 ? 0 : 1;
-    else if (command === "prebuilt-sums") prebuiltSums(arg);
-    else {
+    else if (command === "prebuilt-sums") {
+      if (rest.length > 0) fail("usage: release.mjs prebuilt-sums <directory> [<version>]");
+      prebuiltSums(arg, other);
+    } else if (command === "prebuilt-platforms") {
+      if (arg !== undefined) fail("usage: release.mjs prebuilt-platforms");
+      for (const [platform, name] of PREBUILT_PLATFORMS) console.log(`${platform} ${name}`);
+    } else {
       fail(
-        "usage: release.mjs <prepare <bump>|tag|notes <version>|next-version|dist-tag <version> [<npm latest>]|is-newer <a> <b>|prebuilt-sums <directory>>",
+        "usage: release.mjs <prepare <bump>|tag|notes <version>|next-version|dist-tag <version> [<npm latest>]|is-newer <a> <b>|prebuilt-sums <directory> [<version>]|prebuilt-platforms>",
       );
     }
   } catch (error) {

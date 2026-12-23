@@ -294,3 +294,16 @@ per-platform offline bundles (`aiand-offline-<version>-<platform>.{zip,tar.gz}`
 with `SHA256SUMS.offline`). All release assets remain hashed in `SHA256SUMS`
 (or `SHA256SUMS.offline` for the offline bundles) and validated by
 `scripts/release.mjs` before a draft release is published.
+
+## Update (1.0.1)
+
+The suitable-Node route now needs Node 22.21, the CLI's own floor, and its
+release helper runs with `NODE_USE_ENV_PROXY=1`, so the limitation above no
+longer holds: non-loopback fetches follow `HTTPS_PROXY`/`HTTP_PROXY` (https
+through a CONNECT tunnel, so TLS stays end to end against the same roots), and
+the host list Node itself would read (`no_proxy` when it is set, otherwise
+`NO_PROXY`), plus the loopback names, keeps a loopback mirror or registry and
+any listed host direct. Every release publishes
+all six prebuilts (`win32-arm64` included), and every offline bundle holds its
+platform's prebuilt. A release without the prebuilt a machine needs stops with
+a message naming the Node version that would install it instead.

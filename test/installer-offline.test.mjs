@@ -7,6 +7,7 @@ import {
   chmodSync,
   copyFileSync,
   existsSync,
+  linkSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -19,6 +20,7 @@ import { delimiter, dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { readLinuxPolicy } from "../dist/policy.js";
 import { buildOfflineBundles } from "../scripts/offline-bundle.mjs";
+import { PREBUILT_PLATFORMS } from "../scripts/release.mjs";
 import { CLOSED_URL } from "./helpers.mjs";
 import {
   caseDir,
@@ -155,8 +157,8 @@ function relocatedPolicyFixture(kind, dir, settings = {}) {
   return { installerPath, policy };
 }
 
-/** A release directory as publish.yml stages it, plus the host's prebuilt. */
-function stageRelease(dir, version, { prebuilt = true } = {}) {
+/** A release directory as publish.yml stages it, with all 6 platform prebuilts. */
+function stageRelease(dir, version, { omitPrebuilt = null } = {}) {
   const release = join(dir, `release-${version}`);
   mkdirSync(release, { recursive: true });
   const files = {
@@ -164,7 +166,14 @@ function stageRelease(dir, version, { prebuilt = true } = {}) {
     "install.sh": readFileSync(join(INSTALLER_DIR, "install.sh")),
     "install.ps1": readFileSync(join(INSTALLER_DIR, "install.ps1")),
   };
-  if (prebuilt) files[hostPrebuiltAssetName()] = prebuiltFixtureBytes(version);
+  const hostAsset = hostPrebuiltAssetName();
+  for (const [, name] of PREBUILT_PLATFORMS) {
+    if (name === omitPrebuilt) continue;
+    files[name] =
+      name === hostAsset
+        ? prebuiltFixtureBytes(version)
+        : Buffer.from(`prebuilt stub ${version}: ${name}\n`);
+  }
   for (const [name, bytes] of Object.entries(files)) writeFileSync(join(release, name), bytes);
   writeFileSync(
     join(release, "SHA256SUMS"),
@@ -251,15 +260,34 @@ for (const [file, kind, skip] of HOSTS) {
     const c = caseDir();
     try {
       const version = nextVersion();
-      const bundle = hostBundle(c.dir, version, { prebuilt: false });
+      // An older or custom offline directory whose SHA256SUMS omits the host prebuilt.
+      const missingFromSums = stageRelease(c.dir, version, {
+        omitPrebuilt: hostPrebuiltAssetName(),
+      });
       const fixture = controlledNodePath(c.dir);
       const run = await runInstaller(kind, c.dir, {
-        args: ["--from", bundle.directory],
+        args: ["--from", missingFromSums],
         env: { ...watchedEnv(), ...fixture.env },
         path: fixture.path,
       });
       assert.notEqual(run.status, 0);
-      assert.match(run.stderr, /has no aiand-.*the prebuilt this machine needs without Node/);
+      assert.match(
+        run.stderr,
+        /has no aiand-.*the prebuilt this machine needs without Node 22\.21/,
+      );
+
+      // Another platform's bundle lists the host prebuilt in SHA256SUMS, but does not hold it.
+      const out = join(c.dir, `bundles-other-${version}`);
+      const built = buildOfflineBundles(stageRelease(join(c.dir, "full"), version), out);
+      const other = built.find(({ name }) => !name.includes(HOST_PLATFORM));
+      assert.ok(other, "found another platform's bundle");
+      const wrongPlatform = await runInstaller(kind, c.dir, {
+        args: ["--from", join(out, other.name)],
+        env: { ...watchedEnv(), ...fixture.env },
+        path: fixture.path,
+      });
+      assert.notEqual(wrongPlatform.status, 0);
+      assert.match(wrongPlatform.stderr, /lists aiand-.* in its SHA256SUMS but does not hold it/);
     } finally {
       c.cleanup();
     }
@@ -272,7 +300,7 @@ for (const [file, kind, skip] of HOSTS) {
       const out = join(c.dir, "bundles");
       buildOfflineBundles(stageRelease(c.dir, version), out);
       const before = double.requests.length;
-      // Any bundle installs where Node 22 or newer is on PATH: the npm tarball is the same.
+      // Any bundle installs where Node 22.21 or newer is on PATH: the npm tarball is the same.
       const run = await runInstaller(kind, c.dir, {
         args: ["--from", join(out, `aiand-offline-${version}-win32-x64.zip`)],
         env: watchedEnv(),
@@ -852,11 +880,8 @@ test("offline bundles: one per platform, each checked against the release", () =
         `aiand-offline-${version}-linux-x64.tar.gz`,
         `aiand-offline-${version}-linux-arm64.tar.gz`,
         `aiand-offline-${version}-win32-x64.zip`,
+        `aiand-offline-${version}-win32-arm64.zip`,
       ],
-    );
-    assert.deepEqual(
-      built.filter(({ prebuilt }) => prebuilt).map(({ name }) => name),
-      built.filter(({ name }) => name.includes(HOST_PLATFORM)).map(({ name }) => name),
     );
     assert.equal(
       readFileSync(join(out, "SHA256SUMS.offline"), "utf8"),
@@ -866,7 +891,9 @@ test("offline bundles: one per platform, each checked against the release", () =
     const again = buildOfflineBundles(release, join(c.dir, "again"));
     assert.deepEqual(again, built);
 
-    for (const { name } of built) {
+    // Every bundle holds its platform's prebuilt executable.
+    for (const [index, { name }] of built.entries()) {
+      const [, prebuiltAsset] = PREBUILT_PLATFORMS[index];
       const unpacked = join(c.dir, `x-${name}`);
       mkdirSync(unpacked);
       extract(join(out, name), unpacked);
@@ -874,9 +901,24 @@ test("offline bundles: one per platform, each checked against the release", () =
       assert.ok(
         readFileSync(join(top, "SHA256SUMS")).equals(readFileSync(join(release, "SHA256SUMS"))),
       );
-      for (const file of [`aiand-cli-${version}.tgz`, "install.sh", "install.ps1"]) {
+      for (const file of [`aiand-cli-${version}.tgz`, "install.sh", "install.ps1", prebuiltAsset]) {
         assert.ok(readFileSync(join(top, file)).equals(readFileSync(join(release, file))), file);
       }
+    }
+  } finally {
+    c.cleanup();
+  }
+});
+
+test("offline bundles refuse a release missing any platform prebuilt", () => {
+  const c = caseDir();
+  try {
+    for (const [platform, asset] of PREBUILT_PLATFORMS) {
+      const release = stageRelease(join(c.dir, platform), "9.8.4", { omitPrebuilt: asset });
+      assert.throws(
+        () => buildOfflineBundles(release, join(c.dir, `out-${platform}`)),
+        new RegExp(`missing release asset: ${asset.replaceAll(".", "\\.")}`),
+      );
     }
   } finally {
     c.cleanup();
@@ -946,6 +988,47 @@ test("offline bundles refuse a release whose files do not match its SHA256SUMS",
       /unexpected release asset: stray\.txt/,
     );
     const linked = stageRelease(c.dir, "9.8.9");
+    const hardlinked = stageRelease(c.dir, "9.8.10");
+    linkSync(join(hardlinked, "SHA256SUMS"), join(c.dir, "sums-link"));
+    assert.throws(() => buildOfflineBundles(hardlinked, join(c.dir, "out-hardlink")), /hard links/);
+    // Escape GitHub Actions workflow commands in malformed SHA256SUMS lines.
+    const badSums = stageRelease(c.dir, "9.8.11");
+    writeFileSync(join(badSums, "SHA256SUMS"), "::error::injected\n");
+    assert.throws(
+      () => buildOfflineBundles(badSums, join(c.dir, "out-bad-sums")),
+      /\\u003a\\u003aerror\\u003a\\u003ainjected/,
+    );
+    // #248 Reject dot-segment names and oversized SHA256SUMS files.
+    writeFileSync(join(badSums, "SHA256SUMS"), `${"a".repeat(64)}  ..\n`);
+    assert.throws(
+      () => buildOfflineBundles(badSums, join(c.dir, "out-dot-sums")),
+      /SHA256SUMS has a line that is not/,
+    );
+    writeFileSync(join(badSums, "SHA256SUMS"), Buffer.alloc(1024 * 1024 + 1, 0x61));
+    assert.throws(
+      () => buildOfflineBundles(badSums, join(c.dir, "out-big-sums")),
+      /SHA256SUMS exceeds maximum size/,
+    );
+    // Reject a symlinked SHA256SUMS via O_NOFOLLOW.
+    const symSums = stageRelease(c.dir, "9.8.12");
+    const externalSums = join(c.dir, "external-sums");
+    writeFileSync(externalSums, readFileSync(join(symSums, "SHA256SUMS")));
+    rmSync(join(symSums, "SHA256SUMS"));
+    if (symlinkOrSkip(t, externalSums, join(symSums, "SHA256SUMS"), "file")) {
+      assert.throws(
+        () => buildOfflineBundles(symSums, join(c.dir, "out-sym-sums")),
+        /SHA256SUMS is not a regular file/,
+      );
+    }
+    // Reject a symlinked output directory so unrelated targets are never emptied.
+    const victimOut = join(c.dir, "victim-out");
+    mkdirSync(victimOut);
+    writeFileSync(join(victimOut, "keep.txt"), "safe\n");
+    const symOut = join(c.dir, "sym-out");
+    if (symlinkOrSkip(t, victimOut, symOut, "dir")) {
+      assert.throws(() => buildOfflineBundles(linked, symOut), /is not a directory/);
+      assert.equal(readFileSync(join(victimOut, "keep.txt"), "utf8"), "safe\n");
+    }
     if (!symlinkOrSkip(t, linked, join(c.dir, "linked-release"), "dir")) return;
     assert.throws(
       () => buildOfflineBundles(join(c.dir, "linked-release"), join(c.dir, "out-link")),

@@ -89,8 +89,8 @@ iex "& { $(irm https://github.com/aiandlabs/aiand-cli/releases/latest/download/i
 | --- | --- | --- |
 | `PowerShell runs in ConstrainedLanguage mode here …; installing with cmdlets only` | AppLocker、App Control、またはロックダウンのポリシー | 不要(情報の表示のみ) |
 | `aiand <version> is installed, but its launcher … would not run` | AppLocker のスクリプトの規則が `aiand.cmd` を拒否している | 表示されたコマンドを使うか、[AppLocker](#applocker) を参照 |
-| `Windows application control … would not start …aiand.exe` | ビルド済みの実行ファイルが拒否された | Node.js 22 以降をすべてのユーザー向けにインストールするか、そのファイルを許可する |
-| `Windows application control … would not start …node.exe` | 1 ユーザー向けにインストールした Node.js | Node.js 22 以降をすべてのユーザー向けにインストールする |
+| `Windows application control … would not start …aiand.exe` | ビルド済みの実行ファイルが拒否された | Node.js 22.21 以降をすべてのユーザー向けにインストールするか、そのファイルを許可する |
+| `Windows application control … would not start …node.exe` | 1 ユーザー向けにインストールした Node.js | Node.js 22.21 以降をすべてのユーザー向けにインストールする |
 | `Windows would not start <agent> (<path>)` | エージェントの実行ファイルが拒否された | そのエージェントを許可する([コーディングエージェント](#コーディングエージェント)) |
 | `このプログラムはグループ ポリシーによってブロックされています …`(Windows が表示) | `.cmd` ランチャーが拒否された | ランチャーを許可するか、ランチャーが起動するプログラムを直接実行する |
 | `PowerShell now runs in Constrained Language Mode here …` | サインイン後にポリシーが適用された | `aiand login` |

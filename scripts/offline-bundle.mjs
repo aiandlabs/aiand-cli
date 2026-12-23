@@ -9,9 +9,9 @@
  * publish.yml attaches to the GitHub release). Every file is checked against
  * that SHA256SUMS before it is bundled. Each bundle is a single top-level
  * directory `aiand-offline-<version>-<platform>/` with the SHA256SUMS
- * verbatim, the npm tarball, install.sh, install.ps1 and, when the release has
- * one, that platform's prebuilt executable: `.zip` for Windows, `.tar.gz`
- * elsewhere. `SHA256SUMS.offline` lists the bundles' own digests.
+ * verbatim, the npm tarball, install.sh, install.ps1 and that platform's
+ * prebuilt executable, which the release must have: `.zip` for Windows,
+ * `.tar.gz` elsewhere. `SHA256SUMS.offline` lists the bundles' own digests.
  * `install.sh --from` and `install.ps1 --from` read the archive or its
  * unpacked directory (docs/it-admin-install.md).
  */
@@ -21,7 +21,6 @@ import {
   lstatSync,
   mkdirSync,
   readdirSync,
-  readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -29,7 +28,12 @@ import {
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { deflateRawSync, gzipSync } from "node:zlib";
-import { PREBUILT_PLATFORMS, prebuiltReleaseManifest } from "./release.mjs";
+import {
+  PREBUILT_PLATFORMS,
+  readReleaseAsset,
+  readVerifiedRelease,
+  releaseErrorValue,
+} from "./release.mjs";
 
 const BUNDLE_SUMS = "SHA256SUMS.offline";
 
@@ -45,7 +49,11 @@ function parseSums(text) {
   for (const line of text.split(/\r?\n/)) {
     if (line.trim() === "") continue;
     const match = /^([0-9a-f]{64}) [ *]([A-Za-z0-9._-]+)$/.exec(line.trim());
-    if (!match) throw new Error(`SHA256SUMS has a line that is not "<sha256>  <name>": ${line}`);
+    if (!match || match[2] === "." || match[2] === "..") {
+      throw new Error(
+        `SHA256SUMS has a line that is not "<sha256>  <name>": ${releaseErrorValue(line)}`,
+      );
+    }
     if (listed.has(match[2])) throw new Error(`SHA256SUMS lists ${match[2]} twice`);
     listed.set(match[2], match[1]);
   }
@@ -53,15 +61,12 @@ function parseSums(text) {
 }
 
 /**
- * Validate `releaseDir` through `prebuiltReleaseManifest` and check that its
- * SHA256SUMS matches every file in the release.
+ * Validate `releaseDir` through `readVerifiedRelease` and check that its
+ * SHA256SUMS matches every file in the release, reading each file once through
+ * its verified descriptor.
  */
 function readRelease(releaseDir) {
-  const root = resolve(releaseDir);
-  const sumsStat = lstatSync(join(root, "SHA256SUMS"), { throwIfNoEntry: false });
-  if (!sumsStat) throw new Error("missing release file: SHA256SUMS");
-  if (!sumsStat.isFile()) throw new Error("release file SHA256SUMS is not a regular file");
-  const sums = readFileSync(join(root, "SHA256SUMS"));
+  const sums = readReleaseAsset(releaseDir, "SHA256SUMS", true);
   const listed = parseSums(sums.toString("utf8"));
   const tarballs = [...listed.keys()].filter((name) => /^aiand-cli-.+\.tgz$/.test(name));
   if (tarballs.length !== 1) {
@@ -71,8 +76,17 @@ function readRelease(releaseDir) {
   }
   const tarball = tarballs[0];
   const version = tarball.slice("aiand-cli-".length, -".tgz".length);
-  const manifest = prebuiltReleaseManifest(root, version, { requirePrebuilts: false });
-  const actual = parseSums(manifest.sha256sums);
+  const bundledNames = new Set([
+    tarball,
+    "install.sh",
+    "install.ps1",
+    ...PREBUILT_PLATFORMS.map(([, name]) => name),
+  ]);
+  const verified = readVerifiedRelease(releaseDir, version, { keepFiles: bundledNames });
+  if (!verified.sumsBytes?.equals(sums)) {
+    throw new Error("SHA256SUMS changed during validation");
+  }
+  const actual = parseSums(verified.sha256sums);
   for (const [name, digest] of actual) {
     if (!listed.has(name)) throw new Error(`SHA256SUMS does not list ${name}`);
     if (listed.get(name) !== digest) {
@@ -84,24 +98,26 @@ function readRelease(releaseDir) {
       throw new Error(`SHA256SUMS lists missing release asset: ${name}`);
     }
   }
-  const files = new Map();
-  for (const [name, digest] of actual) {
-    const bytes = readFileSync(join(root, name));
-    if (sha256(bytes) !== digest) {
+  for (const name of bundledNames) {
+    const digest = actual.get(name);
+    const bytes = verified.files.get(name);
+    if (!digest || !Buffer.isBuffer(bytes) || sha256(bytes) !== digest) {
       throw new Error(`${name} does not match its sha256 in SHA256SUMS`);
     }
-    files.set(name, bytes);
   }
-  return { version, sums, tarball, files };
+  return { version, sums, tarball, files: verified.files };
 }
 
 /** The entries of one platform's bundle, in archive order. */
 function bundleEntries(release, prebuilt) {
-  const names = [release.tarball, "install.sh", "install.ps1"];
-  if (release.files.has(prebuilt)) names.push(prebuilt);
+  const names = [release.tarball, "install.sh", "install.ps1", prebuilt];
   return [
     { name: "SHA256SUMS", bytes: release.sums },
-    ...names.map((name) => ({ name, bytes: release.files.get(name) })),
+    ...names.map((name) => {
+      const bytes = release.files.get(name);
+      if (!Buffer.isBuffer(bytes)) throw new Error(`missing verified release asset: ${name}`);
+      return { name, bytes };
+    }),
   ];
 }
 
@@ -269,7 +285,7 @@ export function buildOfflineBundles(releaseDir, outDir) {
     const name = `${top}${windows ? ".zip" : ".tar.gz"}`;
     const bytes = windows ? zip(top, entries) : tarGz(top, entries);
     writeFileSync(join(outDir, name), bytes);
-    written.push({ name, sha256: sha256(bytes), prebuilt: release.files.has(prebuilt) });
+    written.push({ name, sha256: sha256(bytes) });
   }
   writeFileSync(
     join(outDir, BUNDLE_SUMS),
@@ -279,17 +295,17 @@ export function buildOfflineBundles(releaseDir, outDir) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [releaseDir, outDir] = process.argv.slice(2);
-  if (!releaseDir || !outDir) {
+  const args = process.argv.slice(2);
+  const [releaseDir, outDir] = args;
+  if (args.length !== 2 || !releaseDir || !outDir) {
     process.stderr.write("usage: node scripts/offline-bundle.mjs <release-dir> <out-dir>\n");
     process.exit(2);
   }
   try {
-    for (const { name, prebuilt } of buildOfflineBundles(releaseDir, outDir)) {
-      process.stdout.write(`${name}${prebuilt ? "" : " (no prebuilt: needs Node 22 or newer)"}\n`);
-    }
+    for (const { name } of buildOfflineBundles(releaseDir, outDir))
+      process.stdout.write(`${name}\n`);
   } catch (error) {
-    process.stderr.write(`error: ${error.message}\n`);
+    process.stderr.write(`error: ${releaseErrorValue(error.message)}\n`);
     process.exit(1);
   }
 }
