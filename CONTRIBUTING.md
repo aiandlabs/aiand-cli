@@ -51,8 +51,10 @@ aiand config set auth-url http://127.0.0.1:8080
 npm ci
 npm run lint                        # tsc build + biome check + knip (unused code/deps)
 npm run fix                         # apply Biome's safe fixes and formatting
-npm test                            # builds, then node:test
-npm run test:coverage               # same suite, fails below the coverage floor
+npm test                            # builds, then full node:test suite (capped local concurrency)
+npm run test:unit                   # builds, then runs in-process unit tests only (~24s locally)
+npm test -- test/args.test.mjs      # run one test file through test/setup.mjs
+npm run test:coverage               # full suite, fails below the coverage floor
 npm run check:dist                  # asserts on the built binary
 npm run check:public                # repository hygiene checks
 node scripts/e2e.mjs                # agent-adapter and uninstall changes
@@ -77,8 +79,13 @@ and Japanese stay in sync with zero runtime dependencies:
 `npm test` preloads `test/setup.mjs`, which keeps the run off your machine:
 no browser opens, the OS keychain is stubbed out, and `fetch` to anything but
 loopback fails as if offline. Run test files through
-`npm test` (or `node --import ./test/setup.mjs --test <file>`), not bare
-`node --test`.
+`npm test -- <file>` (or `node --import ./test/setup.mjs --test <file>`), not bare
+`node --test`. Outside CI, `scripts/run-tests.mjs` caps `--test-concurrency` at
+`min(4, floor(cpus / 2))` so subprocess-heavy tests do not peg every core; set
+`AIAND_TEST_CONCURRENCY=auto` (or a number) or pass `--test-concurrency` to
+override. Use `npm run test:unit` for quick local iteration (in-process unit
+tests without CLI/gateway subprocesses; `npm test` and `npm run test:coverage`
+always run the full suite).
 
 ## Live gateway runs
 
