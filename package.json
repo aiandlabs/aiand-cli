@@ -63,10 +63,10 @@
     "test:coverage": "npm run build && node --import ./test/setup.mjs --test --experimental-test-coverage --test-coverage-include=\"dist/**\" --test-coverage-lines=95 --test-coverage-branches=89 --test-coverage-functions=92 test/*.test.mjs"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.10",
-    "@types/node": "22.20.7",
+    "@biomejs/biome": "2.6.11",
+    "@types/node": "22.20.8",
     "esbuild": "0.28.2",
-    "knip": "6.55.0",
+    "knip": "6.56.2",
     "postject": "1.0.0-alpha.6",
     "typescript": "7.0.2"
   }
