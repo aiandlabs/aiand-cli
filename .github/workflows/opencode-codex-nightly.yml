@@ -65,7 +65,7 @@ jobs:
           set -euo pipefail
           # Override .npmrc min-release-age only for this ephemeral audit install so
           # newly published latest/next releases are tested without changing repo policy.
-          # Only opencode-ai requires its postinstall to link the platform binary; Codex
+          # Only @opencode/cli requires its postinstall to link the platform binary; Codex
           # ships its binary via optionalDependencies and stays on --ignore-scripts.
           # This job carries no live gateway key or other secret.
           install_args=(-g)

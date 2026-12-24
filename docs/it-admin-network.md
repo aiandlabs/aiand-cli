@@ -75,7 +75,7 @@ Help text, install hints and error messages name these pages. The CLI never fetc
 
 ### OpenCode
 
-Checked at the version aiand installs: `1.18.32`
+Checked at the version aiand installs: `2.3.2`
 
 Language-server downloads happen only when `lsp` is configured (`OPENCODE_DISABLE_LSP_DOWNLOAD=1` stops them), and the Exa web search only with `OPENCODE_ENABLE_EXA`. OpenCode sends no telemetry of its own.
 
@@ -83,12 +83,12 @@ Language-server downloads happen only when `lsp` is configured (`OPENCODE_DISABL
 | --- | --- | --- | --- |
 | `api.aiand.com` | The ai& gateway, which `aiand opencode on` writes into OpenCode's configuration. | Required | Cannot be turned off |
 | `registry.npmjs.org` | Installing OpenCode with npm, which `aiand opencode` offers when it is missing, and its platform package. | Optional | Needed only to install it; npm uses your configured registry or mirror instead when you have one. |
-| `models.opencode.ai` | The models.dev model catalog, at startup when not cached and then hourly. OpenCode falls back to its bundled copy. ([source](https://github.com/anomalyco/opencode/blob/v1.18.32/packages/core/src/models-dev.ts)) | Optional | Already off when launched via `aiand opencode` or `aiand run-agent opencode` (`OPENCODE_DISABLE_MODELS_FETCH=1`). When running `opencode` directly, set `OPENCODE_DISABLE_MODELS_FETCH=1`, or `OPENCODE_MODELS_URL` for a mirror. |
-| `registry.npmjs.org` | OpenCode's update check and automatic upgrade, and a background install of its plugin package into the config directory. ([source](https://github.com/anomalyco/opencode/blob/v1.18.32/packages/opencode/src/installation/index.ts)) | Optional | `"autoupdate": false` in `opencode.json`, or `OPENCODE_DISABLE_AUTOUPDATE=1`. The plugin install has no switch; when it fails OpenCode only logs a warning. |
-| `github.com` | Downloads ripgrep when `rg` is not on `PATH`. ([source](https://github.com/anomalyco/opencode/blob/v1.18.32/packages/core/src/ripgrep/binary.ts)) | Optional | Install ripgrep beforehand. |
+| `models.opencode.ai` | OpenCode checks for a new model catalog at startup and every five minutes. It can also use a cached or bundled copy. ([source](https://github.com/anomalyco/opencode/blob/v2.3.2/packages/core/src/models-dev.ts)) | Optional | Already off when launched via `aiand opencode` or `aiand run-agent opencode` (`OPENCODE_DISABLE_MODELS_FETCH=1`). When running `opencode` directly, set `OPENCODE_DISABLE_MODELS_FETCH=1`, or `OPENCODE_MODELS_URL` for a mirror. |
+| `opencode.ai` | OpenCode checks for updates at `/update/api/` and sends its current version. ([source](https://github.com/anomalyco/opencode/blob/v2.3.2/packages/cli/src/services/updater.ts)) | Optional | Set `"autoupdate": false` in `opencode.json` or set `OPENCODE_DISABLE_AUTOUPDATE=1`. |
+| `registry.npmjs.org` | OpenCode downloads upgrades and plugin packages from npm. ([source](https://github.com/anomalyco/opencode/blob/v2.3.2/packages/cli/src/services/updater.ts)) | Optional | Turn off automatic updates and avoid npm plugins, or configure a registry mirror. |
+| `github.com` | Downloads ripgrep when `rg` is not on `PATH`. ([source](https://github.com/anomalyco/opencode/blob/v2.3.2/packages/core/src/ripgrep/binary.ts)) | Optional | Install ripgrep beforehand. |
 | `release-assets.githubusercontent.com` | Where GitHub serves the ripgrep download from. (via `github.com`) | Optional | Install ripgrep beforehand. |
-| `raw.githubusercontent.com` | Syntax-highlighting grammars for the terminal UI, fetched on first use and cached. ([source](https://github.com/anomalyco/opencode/blob/v1.18.32/packages/tui/src/parsers-config.ts)) | Optional | No switch found; without it those languages are shown without highlighting. |
-| `opncd.ai` | Session sharing, only when someone runs `/share`. ([source](https://github.com/anomalyco/opencode/blob/v1.18.32/packages/opencode/src/share/share-next.ts)) | Optional | `"share": "disabled"` in `opencode.json`, or `OPENCODE_DISABLE_SHARE=1`. |
+| `raw.githubusercontent.com` | Syntax-highlighting grammars for the terminal UI, fetched on first use and cached. ([source](https://github.com/anomalyco/opencode/blob/v2.3.2/packages/tui/src/parsers-config.ts)) | Optional | No switch found; without it those languages are shown without highlighting. |
 
 ### Claude Code
 
@@ -294,7 +294,6 @@ o33249.ingest.us.sentry.io
 omp.sh
 opencode.ai
 openrouter.ai
-opncd.ai
 origin-tracker.githubusercontent.com
 pi.dev
 pypi.org

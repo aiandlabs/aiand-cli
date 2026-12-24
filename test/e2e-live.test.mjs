@@ -19,6 +19,8 @@ import test from "node:test";
 import { codexAdapter } from "../dist/agents/codex/adapter.js";
 import { hermesAdapter } from "../dist/agents/hermes/adapter.js";
 import { opencodeAdapter } from "../dist/agents/opencode/adapter.js";
+import { usesSharedService, v2Launch } from "../dist/agents/opencode/surfaces.js";
+import { withEnv } from "./helpers.mjs";
 
 const bin = join(dirname(import.meta.dirname), "dist", "index.js");
 const PROMPT = "Reply with exactly the single word: pong";
@@ -95,7 +97,7 @@ test("hermes smoke: only the chosen model is requested", {
 if (skipReason) {
   test("live opencode e2e (skipped without key+binary)", { skip: skipReason }, () => {});
 } else {
-  test("live opencode e2e: on -> run -> assert", { timeout: LIVE_TEST_TIMEOUT_MS }, (t) => {
+  test("live opencode e2e: on -> run -> assert", { timeout: LIVE_TEST_TIMEOUT_MS }, async (t) => {
     // Sandbox both homes: the CLI resolves configs from AIAND_HOME, opencode
     // from HOME/XDG_CONFIG_HOME (USERPROFILE, HOMEDRIVE+HOMEPATH, APPDATA and
     // LOCALAPPDATA on win32). Pointing them all at one sandbox keeps the real
@@ -160,8 +162,12 @@ if (skipReason) {
 
       // (b) The real ask: `opencode run` against the live gateway through the
       // config step (a) just wrote, assert the deterministic word comes back.
+      // OpenCode 2.x uses a shared background service outside the sandbox;
+      // `--standalone` starts a private server that reads the sandbox config.
       phase = `opencode run "${PROMPT}"`;
-      runOut = execFileSync("opencode", ["run", PROMPT], {
+      const shared = await withEnv(sandboxEnv, () => usesSharedService("opencode"));
+      const opencodeRunArgs = [...(shared ? v2Launch(["run"]).args : []), "run", PROMPT];
+      runOut = execFileSync("opencode", opencodeRunArgs, {
         encoding: "utf8",
         env: sandboxEnv,
         timeout: LIVE_STEP_TIMEOUT_MS,

@@ -1,11 +1,14 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import { mkdir, rm } from "node:fs/promises";
 import { constants } from "node:os";
+import { join, posix, win32 } from "node:path";
 import { CliError, EXIT } from "../cli/errors.js";
 import { safeLine } from "../cli/output.js";
 import { confirm, isInteractive } from "../cli/prompt.js";
 import { agentPathEnv, childEnv, MASTER_KEY_VAR, scrubAgentEnv } from "../cli/spawn-env.js";
 import { resolveWindowsCommand } from "../cli/win-spawn.js";
-import { withStoreTrust } from "./ca-trust.js";
+import { makePrivateTempDir, PRIVATE_DIR_MODE } from "../fsutil.js";
+import { EXTRA_CA_VAR, withStoreTrust } from "./ca-trust.js";
 import { findOnPath } from "./detect.js";
 import type { AgentAdapter } from "./types.js";
 
@@ -100,6 +103,111 @@ export function startRefusedError(
   });
 }
 
+const NPM_PATH = /^npm_config_(cache|cafile|userconfig|globalconfig|logs[-_]dir|prefix)$/i;
+const NPM_REFERENCE = /(?<!\\)(\\*)\$\{([^${}?]+)(\?)?\}/g;
+
+// npm matches npm_config_* without regard to case, but reads PREFIX directly.
+function isNpmPath(key: string, platform: NodeJS.Platform = process.platform): boolean {
+  return NPM_PATH.test(key) || (platform === "win32" ? key.toUpperCase() : key) === "PREFIX";
+}
+
+// Pairs of backslashes give one literal backslash. An odd one quotes the reference.
+const isEscaped = (escapes: string) => escapes.length % 2 === 1;
+
+// npm 10 treats ${NAME?} literally. Newer npm can expand it to an empty
+// string, which can turn a relative path into an absolute one. Only ask
+// the installed npm when a path actually uses this syntax.
+async function npmSupportsOptionalVars(
+  env: NodeJS.ProcessEnv,
+  cwd: string,
+): Promise<boolean | null> {
+  const needed = Object.entries(env).some(([key, value]) => {
+    if (!value || !isNpmPath(key)) return false;
+    for (const [, escapes = "", , optional] of value.matchAll(NPM_REFERENCE)) {
+      if (optional && !isEscaped(escapes)) return true;
+    }
+    return false;
+  });
+  if (!needed) return false;
+
+  // Windows' npm.cmd uses the install prefix to choose which npm to run.
+  // Keep that choice and use a private cache for this offline check.
+  const probe = { ...env };
+  resolveNpmInstallPaths(probe);
+  for (const key of Object.keys(probe)) {
+    if (/^npm_config_/i.test(key) && !/^npm_config_prefix$/i.test(key)) delete probe[key];
+  }
+  probe.npm_config_cache = join(cwd, "cache");
+  probe.npm_config_logs_max = "0";
+  probe.npm_config_update_notifier = "false";
+  probe.npm_config_userconfig = join(cwd, "user.npmrc");
+  probe.npm_config_globalconfig = join(cwd, "global.npmrc");
+  probe.npm_config_heading = `test-\${AIAND_NPM_VALUE?}`;
+  probe.AIAND_NPM_VALUE = "ok";
+  let output = "";
+  const result = await spawnChild(
+    "npm",
+    ["config", "get", "heading", "--global", "--offline"],
+    { cwd, env: probe, stdio: ["ignore", "pipe", "ignore"], timeout: 5000 },
+    (child) =>
+      child.stdout?.on("data", (chunk) => {
+        if (output.length < 64) output += chunk;
+      }),
+  );
+  if (result.status !== 0) return null;
+  const heading = output.trim();
+  if (heading === "test-ok") return true;
+  return heading === probe.npm_config_heading ? false : null;
+}
+
+// npm runs in a temporary directory. Resolve its paths from the directory
+// where aiand started so they survive cleanup.
+export function resolveNpmInstallPaths(
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+  cwd = process.cwd(),
+  optionalVars = false,
+): void {
+  const windows = platform === "win32";
+  const path = windows ? win32 : posix;
+  const fold = (key: string) => (windows ? key.toUpperCase() : key);
+  // npm expands references once, before resolving paths. Using an already
+  // absolute prefix in ./${npm_config_prefix} would repeat the working directory.
+  const entries = Object.entries(env);
+  const original = new Map(entries.map(([key, value]) => [fold(key), value]));
+  for (const [key, value] of entries) {
+    if (!value) continue;
+    if (fold(key) === EXTRA_CA_VAR) {
+      // Node reads this as a literal path.
+      if (windows || !path.isAbsolute(value)) env[key] = path.resolve(cwd, value);
+      continue;
+    }
+    if (!isNpmPath(key, platform)) continue;
+
+    const file = value
+      .trim()
+      .replace(NPM_REFERENCE, (match, escapes: string, name: string, optional) => {
+        if (isEscaped(escapes)) return match.slice((escapes.length + 1) / 2);
+        const variable = optional && !optionalVars ? `${name}?` : name;
+        const raw =
+          original.get(fold(variable)) ??
+          (optional && optionalVars ? "" : match.slice(escapes.length));
+        return escapes.slice(escapes.length / 2) + raw;
+      });
+    // Leave the home directory to npm. Quote any literal references left after
+    // substitution so npm can't expand them a second time.
+    const fromHome = file.startsWith("~/") || (windows && file.startsWith("~\\"));
+    const resolved = fromHome ? file : path.resolve(cwd, file);
+    const quoted = resolved.replace(
+      NPM_REFERENCE,
+      (match, escapes: string) => `${escapes}\\${match}`,
+    );
+    // npm trims before expanding variables. A final "/." protects trailing
+    // spaces from the second trim and disappears when npm resolves the path.
+    env[key] = /\s$/.test(quoted) ? `${quoted}/.` : quoted;
+  }
+}
+
 export async function installIfMissing(adapter: AgentAdapter): Promise<void> {
   if (adapter.detect().installed) return;
   const { command, url } = adapter.install;
@@ -115,11 +223,25 @@ export async function installIfMissing(adapter: AgentAdapter): Promise<void> {
       exitCode: EXIT.NOT_FOUND,
       hint: [`Install it yourself with: ${command}`, ...npmInstallHelp(), `See: ${url}`].join("\n"),
     });
-  // Install scripts run third-party code: never hand them the session key.
+  // Install scripts run third-party code: never hand them the session key,
+  // an untrusted repo cwd, $HOME, or a shared world-writable temp dir.
   const env = await withStoreTrust(scrubAgentEnv(process.env));
-  const npm = await spawnChild(bin, args, { stdio: "inherit", env }).catch((error: Error) => ({
-    error,
-  }));
+  const cwd = await makePrivateTempDir("aiand-npm-install-");
+  let npm: { status: number | null; signal: NodeJS.Signals | null } | { error: Error };
+  try {
+    // An empty node_modules directory stops npm's ancestor walk from picking up
+    // a package.json or .npmrc planted in a shared parent like /tmp.
+    await mkdir(join(cwd, "node_modules"), { mode: PRIVATE_DIR_MODE });
+    const optionalVars = await npmSupportsOptionalVars(env, cwd).catch(() => null);
+    if (optionalVars === null)
+      throw failed("could not check how npm expands optional variables in paths");
+    resolveNpmInstallPaths(env, process.platform, process.cwd(), optionalVars);
+    npm = await spawnChild(bin, args, { stdio: "inherit", env, cwd }).catch((error: Error) => ({
+      error,
+    }));
+  } finally {
+    await rm(cwd, { recursive: true, force: true }).catch(() => {});
+  }
   if ("error" in npm) throw failed(npm.error.message);
   if (npm.status !== 0) throw failed(`npm exited with ${npm.status ?? "a signal"}`);
   if (!adapter.detect().installed) {
@@ -227,6 +349,7 @@ function spawnChild(
   }
   onSpawn?.(child);
   child.once("error", reject);
-  child.once("exit", (status, signal) => resolve({ status, signal }));
+  // The npm check needs all of stdout, which can arrive after the process exits.
+  child.once(child.stdout ? "close" : "exit", (status, signal) => resolve({ status, signal }));
   return promise;
 }

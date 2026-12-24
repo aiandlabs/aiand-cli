@@ -4,11 +4,15 @@
 // for each: where the config lives, which line a binary is, when a launch
 // needs a private server, and what `open`/`status` say with only the app.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
+  linkSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
+  realpathSync,
   statSync,
   symlinkSync,
   utimesSync,
@@ -32,6 +36,9 @@ import {
 } from "./helpers.mjs";
 
 const box = withTestEnv("aiand-oc-surfaces-", (dir) => {
+  delete process.env.OPENCODE_CONFIG_CONTENT;
+  delete process.env.OPENCODE_DISABLE_MODELS_FETCH;
+  delete process.env.OPENCODE_MODELS_URL;
   process.env.AIAND_HOME = join(dir, "home");
   process.env.AIAND_CONFIG_DIR = join(dir, "cfg");
   mkdirSync(process.env.AIAND_HOME, { recursive: true });
@@ -249,6 +256,10 @@ describe("--standalone for a 2.x launch", () => {
       ["--continue"],
       ["run", "hi"],
       ["mini"],
+      ["reload"],
+      ["--print-logs", "run", "hi"],
+      ["auth", "list"],
+      ["session", "list"],
       ["models"],
       ["."],
       // An option's value is not the subcommand.
@@ -256,7 +267,7 @@ describe("--standalone for a 2.x launch", () => {
       ["-m", "aiand/x", "run", "hi"],
       ["--session=abc", "run"],
     ]) {
-      assert.deepEqual(surfaces.standaloneArgs(args), ["--standalone"], args.join(" "));
+      assert.deepEqual(surfaces.v2Launch(args).args, ["--standalone"], args.join(" "));
     }
   });
 
@@ -266,12 +277,14 @@ describe("--standalone for a 2.x launch", () => {
       ["--server", "http://127.0.0.1:1"],
       ["--server=http://127.0.0.1:1"],
       ["service", "restart"],
+      ["serve"],
+      ["pair"],
       ["upgrade"],
       ["mcp", "list"],
       ["acp"],
       ["--log-level", "debug", "service", "status"],
     ]) {
-      assert.deepEqual(surfaces.standaloneArgs(args), [], args.join(" "));
+      assert.deepEqual(surfaces.v2Launch(args).args, [], args.join(" "));
     }
   });
 });
@@ -295,9 +308,55 @@ describe("opencode launches on each line", { skip: !posix }, () => {
         assert.deepEqual(session.args, ["--standalone"]);
         assert.deepEqual(session.stripPassthroughFlags, ["--server"]);
         assert.ok(session.env.OPENCODE_CONFIG_CONTENT);
-        assert.deepEqual((await launch(["service", "status"])).args, []);
       } finally {
         await session.cleanup();
+      }
+    });
+  });
+
+  test("acp starts its own private server and still receives the session settings", async () => {
+    const { bin } = npmInstall(join(box.dir, "acp-2"), "@opencode/cli", "2.3.2");
+    await withEnv({ PATH: hermeticPath(bin, "/usr/bin", "/bin") }, async () => {
+      const session = await launch(["acp"]);
+      try {
+        assert.deepEqual(session.args, []);
+        const config = JSON.parse(session.env.OPENCODE_CONFIG_CONTENT);
+        assert.equal(config.model, "aiand/zai-org/glm-5.3");
+        assert.match(config.provider.aiand.options.apiKey, /^\{file:.+\}$/);
+      } finally {
+        await session.cleanup?.();
+      }
+      const open = await opencodeAdapter.openExtras({ args: ["-m", "aiand/example", "acp"] });
+      assert.deepEqual(open.args, []);
+      assert.deepEqual(JSON.parse(open.env.OPENCODE_CONFIG_CONTENT), {
+        small_model: "aiand/example",
+      });
+    });
+  });
+
+  test("server and management commands never get one-session settings", async () => {
+    const { bin } = npmInstall(join(box.dir, "commands-2"), "@opencode/cli", "2.3.2");
+    await withEnv({ PATH: hermeticPath(bin, "/usr/bin", "/bin") }, async () => {
+      for (const args of [
+        ["pair"],
+        ["acp", "--login"],
+        ["serve"],
+        ["serve", "--port", "4096"],
+        ["serve", "--service"],
+        ["serve", "--service=true"],
+        ["service", "status"],
+        ["--log-level", "debug", "mcp", "list"],
+        ["plugin", "list"],
+        ["debug", "config"],
+      ]) {
+        const session = await launch(args);
+        assert.deepEqual(session.args, [], args.join(" "));
+        assert.equal(session.env.OPENCODE_CONFIG_CONTENT, undefined, args.join(" "));
+        assert.deepEqual(session.stripEnv, ["OPENCODE_CONFIG_CONTENT"]);
+        assert.equal(session.cleanup, undefined, "no temporary key to remove");
+        const open = await opencodeAdapter.openExtras({ args: ["-m", "aiand/example", ...args] });
+        assert.equal(open.env.OPENCODE_CONFIG_CONTENT, undefined, args.join(" "));
+        assert.deepEqual(open.args, [], args.join(" "));
       }
     });
   });
@@ -717,5 +776,599 @@ describe("pre-XDG configs", { skip: !posix }, () => {
       assert.equal(after.provider.aiand.customUserField, "keep-me");
       assert.equal(after.provider.aiand.options.apiKey, undefined);
     });
+  });
+});
+
+// #37
+describe("OpenCode 2 pin and 1.x deprecation warning", { skip: !posix }, () => {
+  test("install hint pins @opencode/cli@2.3.2", () => {
+    assert.equal(opencodeAdapter.install.command, "npm install -g @opencode/cli@2.3.2");
+  });
+
+  test("aiand opencode on warns on OpenCode 1.x and stays quiet on 2.x", async () => {
+    const v1 = npmInstall(join(box.dir, "warn-v1"), "opencode-ai", "1.18.32");
+    const v2 = npmInstall(join(box.dir, "warn-v2"), "@opencode/cli", "2.3.2");
+    for (const [label, bin, expectWarn] of [
+      ["v1", v1.bin, true],
+      ["v2", v2.bin, false],
+    ]) {
+      const root = join(box.dir, `warn-run-${label}`);
+      const home = join(root, "home");
+      const cfg = join(root, "cfg");
+      mkdirSync(home, { recursive: true });
+      seedCatalogCache(cfg);
+      const env = cliEnv({
+        AIAND_HOME: home,
+        AIAND_CONFIG_DIR: cfg,
+        AIAND_API_KEY: FAKE_API_KEY,
+        AIAND_BASE_URL: CLOSED_URL,
+        AIAND_ALLOW_KEY_TO: CLOSED_URL,
+        PATH: hermeticPath(bin, "/usr/bin", "/bin"),
+      });
+      const on = await runCli(["opencode", "on", "--json"], { env });
+      assert.equal(on.code, 0, on.stderr);
+      const parsed = JSON.parse(on.stdout);
+      assert.equal(
+        (parsed.warnings ?? []).some(
+          (warning) => warning.includes("OpenCode 1") && warning.includes("@opencode/cli@2.3.2"),
+        ),
+        expectWarn,
+        JSON.stringify(parsed.warnings),
+      );
+    }
+  });
+
+  test("on warns about a cached 1.x version without starting the standalone binary", async () => {
+    const bin = join(box.dir, "warn-standalone");
+    const calls = join(box.dir, "warn-standalone-calls");
+    plantStub(bin, "opencode", `echo x >> "${calls}"\necho "1.18.32"`);
+    const cfg = join(box.dir, "warn-standalone-cfg");
+    const env = cliEnv({
+      AIAND_HOME: join(box.dir, "warn-standalone-home"),
+      AIAND_CONFIG_DIR: cfg,
+      AIAND_API_KEY: FAKE_API_KEY,
+      AIAND_BASE_URL: CLOSED_URL,
+      AIAND_ALLOW_KEY_TO: CLOSED_URL,
+      PATH: hermeticPath(bin, "/usr/bin", "/bin"),
+    });
+    seedCatalogCache(cfg);
+    const warnings = async () => {
+      const on = await runCli(["opencode", "on", "--json"], { env });
+      assert.equal(on.code, 0, on.stderr);
+      return (JSON.parse(on.stdout).warnings ?? []).join("\n");
+    };
+    assert.doesNotMatch(await warnings(), /OpenCode 1/);
+    assert.equal(existsSync(calls), false);
+    await withEnv({ PATH: env.PATH, AIAND_CONFIG_DIR: cfg }, async () => {
+      assert.equal(await surfaces.terminalMajor("opencode"), 1);
+    });
+    assert.match(await warnings(), /OpenCode 1/);
+    assert.equal(readFileSync(calls, "utf8"), "x\n");
+  });
+
+  test("a printed path or fallback does not identify the binary a wrapper runs", async () => {
+    const root = join(box.dir, "shim-alternate-path");
+    const pkgDir = join(root, "node_modules", "opencode-ai");
+    mkdirSync(pkgDir, { recursive: true });
+    writeFileSync(
+      join(pkgDir, "package.json"),
+      JSON.stringify({ name: "opencode-ai", version: "1.18.32" }),
+    );
+    const binary = plantStub(root, "opencode-v2", 'echo "opencode v2.3.2"');
+    const legacy = '"$basedir/node_modules/opencode-ai/bin/opencode"';
+    const run = `exec "${binary}" "$@"`;
+    await withEnv({ PATH: hermeticPath(root, "/usr/bin", "/bin") }, async () => {
+      for (const script of [
+        `printf '%s\\n' ${legacy} >&2\n${run}`,
+        `if [ -x "${binary}" ]; then\n  ${run}\nfi\nexec ${legacy} "$@"`,
+      ]) {
+        plantStub(root, "opencode", `basedir=$(dirname "$0")\n${script}`);
+        assert.equal(await surfaces.terminalMajor("opencode", { spawn: false }), null);
+        assert.equal(await surfaces.terminalMajor("opencode"), 2);
+      }
+    });
+  });
+
+  test("terminalMajor detects npm shim wrappers next to node_modules without spawning", async () => {
+    const cases = [
+      [
+        "opencode-ai",
+        "1.18.32",
+        1,
+        (marker) =>
+          `@ECHO off\r\n"%dp0%\\node_modules\\opencode-ai\\bin\\opencode.exe" %*\r\ntouch "${marker}"\r\n`,
+      ],
+      [
+        "@opencode/cli",
+        "2.3.2",
+        2,
+        (marker) =>
+          `#!/bin/sh\nbasedir=$(dirname "$0")\nexec "$basedir/node_modules/@opencode/cli/bin/opencode" "$@"\ntouch "${marker}"\n`,
+      ],
+      [
+        "opencode-ai",
+        "1.18.32",
+        1,
+        () =>
+          '@ECHO off\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\opencode-ai\\bin\\opencode" %*\r\n',
+      ],
+      [
+        "@opencode/cli",
+        "2.3.2",
+        2,
+        () =>
+          '#!/usr/bin/env pwsh\n$input | & "$basedir/node$exe" "$basedir/node_modules/@opencode/cli/bin/opencode" $args\n',
+      ],
+      [
+        "opencode-ai",
+        "1.18.32",
+        1,
+        () => '#!/bin/sh\nexec node "$basedir/node_modules/opencode-ai/bin/opencode" "$@"\n',
+      ],
+    ];
+    for (const [pkg, version, major, renderShim] of cases) {
+      const root = mkdtempSync(join(box.dir, `shim-npm-${major}-`));
+      const pkgDir = join(root, "node_modules", ...pkg.split("/"));
+      const marker = join(root, "ran");
+      mkdirSync(pkgDir, { recursive: true });
+      writeFileSync(join(pkgDir, "package.json"), JSON.stringify({ name: pkg, version }));
+      writeFileSync(join(root, "opencode"), renderShim(marker), { mode: 0o755 });
+      await withEnv({ PATH: hermeticPath(root, "/usr/bin", "/bin") }, async () => {
+        assert.equal(await surfaces.terminalMajor("opencode", { spawn: false }), major, pkg);
+      });
+      assert.equal(existsSync(marker), false, `${pkg} shim never ran`);
+    }
+  });
+
+  // #37
+  test("packageMajor rejects commented, ambiguous, version-manager, or symlink-escaped shims and packages", async () => {
+    // 1) Comment-only reference or unrelated absolute path must not spoof 1.x.
+    for (const [label, script] of [
+      [
+        "comment",
+        '#!/bin/sh\n# migrated from $basedir/node_modules/opencode-ai/bin/opencode\necho "opencode v2.3.2"\n',
+      ],
+      [
+        "ambiguous",
+        '#!/bin/sh\n# $basedir/node_modules/opencode-ai/bin/opencode\nif false; then "$basedir/node_modules/opencode-ai/bin/opencode"; fi\nexec "$basedir/node_modules/@opencode/cli/bin/opencode" "$@"\n',
+      ],
+      [
+        "unrelated-path",
+        '#!/bin/sh\nexec /other/prefix/node_modules/opencode-ai/bin/opencode "$@"\n',
+      ],
+      [
+        "version-manager",
+        '#!/bin/sh\n# mise shim\nexec mise exec -- "$basedir/node_modules/opencode-ai/bin/opencode" "$@"\n',
+      ],
+    ]) {
+      const root = join(box.dir, `shim-reject-${label}`);
+      const pkgDir = join(root, "node_modules", "opencode-ai");
+      mkdirSync(pkgDir, { recursive: true });
+      const otherPkg = join(root, "node_modules", "@opencode", "cli");
+      mkdirSync(otherPkg, { recursive: true });
+      writeFileSync(
+        join(otherPkg, "package.json"),
+        JSON.stringify({ name: "@opencode/cli", version: "2.3.2" }),
+      );
+      writeFileSync(
+        join(pkgDir, "package.json"),
+        JSON.stringify({ name: "opencode-ai", version: "1.18.32" }),
+      );
+      writeFileSync(join(root, "opencode"), script, { mode: 0o755 });
+      await withEnv({ PATH: hermeticPath(root, "/usr/bin", "/bin") }, async () => {
+        assert.equal(await surfaces.terminalMajor("opencode", { spawn: false }), null, label);
+      });
+    }
+
+    // 2) Symlinked package.json and symlinked package dir escaping node_modules are refused.
+    const symlinkPkgRoot = join(box.dir, "shim-symlink-pkgjson");
+    const realPkgDir = join(symlinkPkgRoot, "lib", "node_modules", "opencode-ai");
+    const outsidePkgJson = join(symlinkPkgRoot, "outside-package.json");
+    mkdirSync(join(realPkgDir, "bin"), { recursive: true });
+    writeFileSync(outsidePkgJson, JSON.stringify({ name: "opencode-ai", version: "1.18.32" }));
+    symlinkSync(outsidePkgJson, join(realPkgDir, "package.json"));
+    writeFileSync(join(realPkgDir, "bin", "opencode"), '#!/bin/sh\necho "opencode v2.3.2"\n', {
+      mode: 0o755,
+    });
+    mkdirSync(join(symlinkPkgRoot, "bin"), { recursive: true });
+    symlinkSync(join(realPkgDir, "bin", "opencode"), join(symlinkPkgRoot, "bin", "opencode"));
+    await withEnv(
+      { PATH: hermeticPath(join(symlinkPkgRoot, "bin"), "/usr/bin", "/bin") },
+      async () => {
+        assert.equal(await surfaces.terminalMajor("opencode", { spawn: false }), null);
+      },
+    );
+
+    const escapedDirRoot = join(box.dir, "shim-symlink-pkgdir");
+    const outsideDir = join(escapedDirRoot, "outside");
+    mkdirSync(outsideDir, { recursive: true });
+    writeFileSync(
+      join(outsideDir, "package.json"),
+      JSON.stringify({ name: "opencode-ai", version: "1.18.32" }),
+    );
+    mkdirSync(join(escapedDirRoot, "node_modules"), { recursive: true });
+    symlinkSync(outsideDir, join(escapedDirRoot, "node_modules", "opencode-ai"));
+    writeFileSync(
+      join(escapedDirRoot, "opencode"),
+      '#!/bin/sh\nexec "$basedir/node_modules/opencode-ai/bin/opencode" "$@"\n',
+      { mode: 0o755 },
+    );
+    await withEnv({ PATH: hermeticPath(escapedDirRoot, "/usr/bin", "/bin") }, async () => {
+      assert.equal(await surfaces.terminalMajor("opencode", { spawn: false }), null);
+    });
+
+    // 3) Symlinked package dir whose target ALSO ends with node_modules/opencode-ai,
+    //    or symlinked node_modules dir itself, must still be rejected.
+    const spoofedTargetRoot = join(box.dir, "shim-symlink-same-tail");
+    const evilPkgDir = join(spoofedTargetRoot, "evil", "node_modules", "opencode-ai");
+    mkdirSync(evilPkgDir, { recursive: true });
+    writeFileSync(
+      join(evilPkgDir, "package.json"),
+      JSON.stringify({ name: "opencode-ai", version: "1.18.32" }),
+    );
+    const victimDir = join(spoofedTargetRoot, "victim");
+    mkdirSync(join(victimDir, "node_modules"), { recursive: true });
+    symlinkSync(evilPkgDir, join(victimDir, "node_modules", "opencode-ai"));
+    writeFileSync(
+      join(victimDir, "opencode"),
+      '#!/bin/sh\nbasedir=$(dirname "$0")\nexec "$basedir/node_modules/opencode-ai/bin/opencode" "$@"\n',
+      { mode: 0o755 },
+    );
+    await withEnv({ PATH: hermeticPath(victimDir, "/usr/bin", "/bin") }, async () => {
+      assert.equal(
+        await surfaces.terminalMajor("opencode", { spawn: false }),
+        null,
+        "symlink to .../node_modules/opencode-ai",
+      );
+    });
+
+    const symlinkNmVictim = join(spoofedTargetRoot, "victim-nm");
+    mkdirSync(symlinkNmVictim, { recursive: true });
+    symlinkSync(
+      join(spoofedTargetRoot, "evil", "node_modules"),
+      join(symlinkNmVictim, "node_modules"),
+    );
+    writeFileSync(
+      join(symlinkNmVictim, "opencode"),
+      '#!/bin/sh\nbasedir=$(dirname "$0")\nexec "$basedir/node_modules/opencode-ai/bin/opencode" "$@"\n',
+      { mode: 0o755 },
+    );
+    await withEnv({ PATH: hermeticPath(symlinkNmVictim, "/usr/bin", "/bin") }, async () => {
+      assert.equal(
+        await surfaces.terminalMajor("opencode", { spawn: false }),
+        null,
+        "symlinked node_modules dir",
+      );
+    });
+
+    // 4) Cross-directory symlink to a shim, echo-only/unrelated bin targets, or world-writable package.json are refused.
+    const crossDirRoot = join(box.dir, "shim-cross-dir");
+    const linkDir = join(crossDirRoot, "link-bin");
+    const targetDir = join(crossDirRoot, "target-bin");
+    mkdirSync(linkDir, { recursive: true });
+    mkdirSync(join(targetDir, "node_modules", "opencode-ai"), { recursive: true });
+    writeFileSync(
+      join(targetDir, "node_modules", "opencode-ai", "package.json"),
+      JSON.stringify({ name: "opencode-ai", version: "1.18.32" }),
+    );
+    writeFileSync(
+      join(targetDir, "opencode"),
+      '#!/bin/sh\nbasedir=$(dirname "$0")\nexec "$basedir/node_modules/opencode-ai/bin/opencode" "$@"\n',
+      { mode: 0o755 },
+    );
+    symlinkSync(join(targetDir, "opencode"), join(linkDir, "opencode"));
+    await withEnv({ PATH: hermeticPath(linkDir, "/usr/bin", "/bin") }, async () => {
+      assert.equal(
+        await surfaces.terminalMajor("opencode", { spawn: false }),
+        null,
+        "cross-directory symlinked shim",
+      );
+    });
+
+    for (const [label, script] of [
+      ["echo-only", '#!/bin/sh\necho "$basedir/node_modules/opencode-ai/bin/opencode"\nexit 0\n'],
+      [
+        "non-opencode-bin",
+        '#!/bin/sh\nbasedir=$(dirname "$0")\nexec "$basedir/node_modules/opencode-ai/bin/other" "$@"\n',
+      ],
+    ]) {
+      const root = join(box.dir, `shim-reject-${label}`);
+      const pkgDir = join(root, "node_modules", "opencode-ai");
+      mkdirSync(pkgDir, { recursive: true });
+      writeFileSync(
+        join(pkgDir, "package.json"),
+        JSON.stringify({ name: "opencode-ai", version: "1.18.32" }),
+      );
+      writeFileSync(join(root, "opencode"), script, { mode: 0o755 });
+      await withEnv({ PATH: hermeticPath(root, "/usr/bin", "/bin") }, async () => {
+        assert.equal(await surfaces.terminalMajor("opencode", { spawn: false }), null, label);
+      });
+    }
+
+    const wwRoot = join(box.dir, "shim-world-writable-pkg");
+    const wwPkgDir = join(wwRoot, "node_modules", "opencode-ai");
+    mkdirSync(wwPkgDir, { recursive: true });
+    const wwPkgJson = join(wwPkgDir, "package.json");
+    writeFileSync(wwPkgJson, JSON.stringify({ name: "opencode-ai", version: "1.18.32" }));
+    chmodSync(wwPkgJson, 0o666);
+    writeFileSync(
+      join(wwRoot, "opencode"),
+      '#!/bin/sh\nbasedir=$(dirname "$0")\nexec "$basedir/node_modules/opencode-ai/bin/opencode" "$@"\n',
+      { mode: 0o755 },
+    );
+    await withEnv({ PATH: hermeticPath(wwRoot, "/usr/bin", "/bin") }, async () => {
+      assert.equal(
+        await surfaces.terminalMajor("opencode", { spawn: false }),
+        null,
+        "world-writable package.json",
+      );
+    });
+  });
+
+  // #37
+  test("packageMajor ignores stray package.json outside node_modules and oversized package.json", async () => {
+    const strayRoot = join(box.dir, "stray-pkg");
+    const strayBin = join(strayRoot, "bin");
+    mkdirSync(strayBin, { recursive: true });
+    writeFileSync(
+      join(strayRoot, "package.json"),
+      JSON.stringify({ name: "opencode-ai", version: "1.18.32" }),
+    );
+    plantStub(strayBin, "opencode", 'echo "opencode v2.3.2"');
+    await withEnv({ PATH: hermeticPath(strayBin, "/usr/bin", "/bin") }, async () => {
+      assert.equal(await surfaces.terminalMajor("opencode", { spawn: false }), null);
+      assert.equal(await surfaces.terminalMajor("opencode"), 2);
+    });
+
+    const hugeRoot = join(box.dir, "huge-pkg");
+    const hugePkg = join(hugeRoot, "lib", "node_modules", "opencode-ai");
+    mkdirSync(join(hugePkg, "bin"), { recursive: true });
+    writeFileSync(
+      join(hugePkg, "package.json"),
+      `${JSON.stringify({ name: "opencode-ai", version: "1.18.32", pad: "x".repeat(80 * 1024) })}`,
+    );
+    writeFileSync(join(hugePkg, "bin", "opencode"), '#!/bin/sh\necho "opencode v2.3.2"\n', {
+      mode: 0o755,
+    });
+    mkdirSync(join(hugeRoot, "bin"), { recursive: true });
+    symlinkSync(join(hugePkg, "bin", "opencode"), join(hugeRoot, "bin", "opencode"));
+    await withEnv({ PATH: hermeticPath(join(hugeRoot, "bin"), "/usr/bin", "/bin") }, async () => {
+      assert.equal(await surfaces.terminalMajor("opencode", { spawn: false }), null);
+    });
+  });
+
+  // #37
+  test("a linked .config parent can hold an existing private aiand cache directory", async () => {
+    const root = join(box.dir, "linked-parent");
+    const target = join(root, "dotfiles");
+    const xdg = join(root, ".config");
+    const bin = join(root, "bin");
+    const calls = join(root, "calls");
+    mkdirSync(join(target, "aiand"), { recursive: true, mode: 0o700 });
+    symlinkSync(target, xdg);
+    plantStub(bin, "opencode", `echo x >> "${calls}"\necho "1.18.32"`);
+    await withEnv(
+      {
+        AIAND_CONFIG_DIR: undefined,
+        XDG_CONFIG_HOME: xdg,
+        PATH: hermeticPath(bin, "/usr/bin", "/bin"),
+      },
+      async () => {
+        assert.equal(await surfaces.terminalMajor("opencode"), 1);
+        assert.equal(await surfaces.terminalMajor("opencode", { spawn: false }), 1);
+        assert.equal(await surfaces.terminalMajor("opencode"), 1);
+        assert.equal(readFileSync(calls, "utf8"), "x\n");
+      },
+    );
+  });
+
+  test("terminalMajor ignores symlinked, invalid, or non-positive version caches and never writes through symlinks", async () => {
+    const root = join(box.dir, "cache-hardening");
+    const home = join(root, "home");
+    const cfg = join(root, "cfg");
+    const bin = join(root, "bin");
+    mkdirSync(home, { recursive: true });
+    mkdirSync(cfg, { recursive: true });
+    plantStub(bin, "opencode", 'echo "opencode v2.3.2"');
+
+    const real = realpathSync(join(bin, "opencode"));
+    const st = statSync(real);
+    const decoy = join(root, "decoy.json");
+    const decoyContent = JSON.stringify({
+      path: real,
+      mtimeMs: st.mtimeMs,
+      size: st.size,
+      ino: st.ino,
+      major: 1,
+    });
+    writeFileSync(decoy, decoyContent, { mode: 0o600 });
+    chmodSync(decoy, 0o600);
+    const cacheFile = join(cfg, "opencode-version.json");
+    symlinkSync(decoy, cacheFile);
+
+    await withEnv(
+      { AIAND_HOME: home, AIAND_CONFIG_DIR: cfg, PATH: hermeticPath(bin, "/usr/bin", "/bin") },
+      async () => {
+        assert.equal(await surfaces.terminalMajor("opencode", { spawn: false }), null);
+        assert.equal(await surfaces.terminalMajor("opencode"), 2);
+      },
+    );
+    assert.equal(readFileSync(decoy, "utf8"), decoyContent, "symlink target was not overwritten");
+
+    // Non-positive cached major (0) must be ignored instead of disabling --standalone.
+    const cfg2 = join(root, "cfg2");
+    mkdirSync(cfg2, { recursive: true, mode: 0o700 });
+    const zeroCache = join(cfg2, "opencode-version.json");
+    writeFileSync(
+      zeroCache,
+      JSON.stringify({ path: real, mtimeMs: st.mtimeMs, size: st.size, ino: st.ino, major: 0 }),
+      { mode: 0o600 },
+    );
+    chmodSync(zeroCache, 0o600);
+    await withEnv(
+      { AIAND_HOME: home, AIAND_CONFIG_DIR: cfg2, PATH: hermeticPath(bin, "/usr/bin", "/bin") },
+      async () => {
+        assert.equal(await surfaces.terminalMajor("opencode", { spawn: false }), null);
+        assert.equal(await surfaces.terminalMajor("opencode"), 2);
+      },
+    );
+
+    // Lax-mode (0644/0666) or hard-linked cache files must be ignored so another user cannot poison major=1.
+    const cfgLax = join(root, "cfg-lax");
+    mkdirSync(cfgLax, { recursive: true, mode: 0o700 });
+    const laxCache = join(cfgLax, "opencode-version.json");
+    writeFileSync(laxCache, decoyContent);
+    chmodSync(laxCache, 0o644);
+    await withEnv(
+      { AIAND_HOME: home, AIAND_CONFIG_DIR: cfgLax, PATH: hermeticPath(bin, "/usr/bin", "/bin") },
+      async () => {
+        assert.equal(
+          await surfaces.terminalMajor("opencode", { spawn: false }),
+          null,
+          "0644 cache ignored",
+        );
+        assert.equal(await surfaces.terminalMajor("opencode"), 2);
+        assert.equal(statSync(laxCache).mode & 0o777, 0o600, "rewritten cache is 0600");
+      },
+    );
+
+    const cfgHardlink = join(root, "cfg-hardlink");
+    mkdirSync(cfgHardlink, { recursive: true, mode: 0o700 });
+    const hardlinkSrc = join(root, "hardlink-src.json");
+    writeFileSync(hardlinkSrc, decoyContent, { mode: 0o600 });
+    chmodSync(hardlinkSrc, 0o600);
+    linkSync(hardlinkSrc, join(cfgHardlink, "opencode-version.json"));
+    await withEnv(
+      {
+        AIAND_HOME: home,
+        AIAND_CONFIG_DIR: cfgHardlink,
+        PATH: hermeticPath(bin, "/usr/bin", "/bin"),
+      },
+      async () => {
+        assert.equal(
+          await surfaces.terminalMajor("opencode", { spawn: false }),
+          null,
+          "hard-linked cache ignored",
+        );
+      },
+    );
+
+    // Symlinked or world-writable configDir, or a file at AIAND_CONFIG_DIR, must never be trusted or crash.
+    const cfgTarget = join(root, "cfg-target");
+    mkdirSync(cfgTarget, { recursive: true, mode: 0o700 });
+    const targetCache = join(cfgTarget, "opencode-version.json");
+    writeFileSync(targetCache, decoyContent, { mode: 0o600 });
+    chmodSync(targetCache, 0o600);
+    const cfgSymlink = join(root, "cfg-symlink");
+    symlinkSync(cfgTarget, cfgSymlink);
+    await withEnv(
+      {
+        AIAND_HOME: home,
+        AIAND_CONFIG_DIR: cfgSymlink,
+        PATH: hermeticPath(bin, "/usr/bin", "/bin"),
+      },
+      async () => {
+        assert.equal(
+          await surfaces.terminalMajor("opencode", { spawn: false }),
+          null,
+          "symlinked configDir ignored",
+        );
+        assert.equal(await surfaces.terminalMajor("opencode"), 2);
+      },
+    );
+    assert.equal(
+      readFileSync(targetCache, "utf8"),
+      decoyContent,
+      "symlinked configDir was not written through",
+    );
+
+    const cfgWorldWritable = join(root, "cfg-ww");
+    mkdirSync(cfgWorldWritable, { recursive: true });
+    chmodSync(cfgWorldWritable, 0o777);
+    const wwCache = join(cfgWorldWritable, "opencode-version.json");
+    writeFileSync(wwCache, decoyContent, { mode: 0o600 });
+    chmodSync(wwCache, 0o600);
+    await withEnv(
+      {
+        AIAND_HOME: home,
+        AIAND_CONFIG_DIR: cfgWorldWritable,
+        PATH: hermeticPath(bin, "/usr/bin", "/bin"),
+      },
+      async () => {
+        assert.equal(
+          await surfaces.terminalMajor("opencode", { spawn: false }),
+          null,
+          "world-writable configDir ignored",
+        );
+        assert.equal(await surfaces.terminalMajor("opencode"), 2);
+      },
+    );
+    assert.equal(
+      readFileSync(wwCache, "utf8"),
+      decoyContent,
+      "world-writable configDir was not written into",
+    );
+
+    const cfgFile = join(root, "cfg-is-a-file");
+    writeFileSync(cfgFile, "not a dir");
+    await withEnv(
+      { AIAND_HOME: home, AIAND_CONFIG_DIR: cfgFile, PATH: hermeticPath(bin, "/usr/bin", "/bin") },
+      async () => {
+        assert.equal(
+          await surfaces.terminalMajor("opencode", { spawn: false }),
+          null,
+          "non-directory configDir does not throw",
+        );
+        assert.equal(await surfaces.terminalMajor("opencode"), 2);
+      },
+    );
+
+    const xdgOutside = join(root, "xdg-outside");
+    mkdirSync(xdgOutside, { recursive: true });
+    const xdgLink = join(root, "xdg-link");
+    symlinkSync(xdgOutside, xdgLink);
+    await withEnv(
+      {
+        AIAND_HOME: home,
+        AIAND_CONFIG_DIR: undefined,
+        XDG_CONFIG_HOME: xdgLink,
+        PATH: hermeticPath(bin, "/usr/bin", "/bin"),
+      },
+      async () => {
+        assert.equal(await surfaces.terminalMajor("opencode"), 2);
+      },
+    );
+    assert.equal(
+      existsSync(join(xdgOutside, "aiand")),
+      false,
+      "symlinked XDG_CONFIG_HOME ancestor was not written into",
+    );
+
+    // FIFO at opencode-version.json or package.json must never block terminalMajor.
+    const fifoRoot = join(box.dir, "fifo-hardening");
+    const fifoCfg = join(fifoRoot, "cfg");
+    const fifoPkg = join(fifoRoot, "lib", "node_modules", "opencode-ai");
+    mkdirSync(fifoCfg, { recursive: true });
+    mkdirSync(join(fifoPkg, "bin"), { recursive: true });
+    const mkfifoCache = spawnSync("mkfifo", [join(fifoCfg, "opencode-version.json")]);
+    const mkfifoPkg = spawnSync("mkfifo", [join(fifoPkg, "package.json")]);
+    if (mkfifoCache.status === 0 && mkfifoPkg.status === 0) {
+      writeFileSync(join(fifoPkg, "bin", "opencode"), '#!/bin/sh\necho "opencode v2.3.2"\n', {
+        mode: 0o755,
+      });
+      mkdirSync(join(fifoRoot, "bin"), { recursive: true });
+      symlinkSync(join(fifoPkg, "bin", "opencode"), join(fifoRoot, "bin", "opencode"));
+      await withEnv(
+        {
+          AIAND_HOME: home,
+          AIAND_CONFIG_DIR: fifoCfg,
+          PATH: hermeticPath(join(fifoRoot, "bin"), "/usr/bin", "/bin"),
+        },
+        async () => {
+          assert.equal(await surfaces.terminalMajor("opencode", { spawn: false }), null);
+          assert.equal(await surfaces.terminalMajor("opencode"), 2);
+        },
+      );
+    }
   });
 });

@@ -1,12 +1,11 @@
-import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { readFile } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { agentPathEnv, scrubAgentEnv } from "../../cli/spawn-env.js";
-import { resolveWindowsCommand } from "../../cli/win-spawn.js";
-import { agentHome, configDir, writeFileAtomic } from "../../config.js";
+import { existsSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
+import { agentHome } from "../../config.js";
 import { detectBinary } from "../detect.js";
 import type { AgentAdapter, DetectResult } from "../types.js";
+import { terminalMajor, usesSharedService } from "./version.js";
+
+export { terminalMajor, usesSharedService };
 
 /**
  * The two OpenCode programs that read one opencode.json, and the background
@@ -47,186 +46,11 @@ function desktopAppPath(): string | null {
   return candidates.find((path) => existsSync(path)) ?? null;
 }
 
-/** The two npm packages that ship `opencode`, and the line each carries. */
-const OPENCODE_PACKAGES = new Set(["opencode-ai", "@opencode/cli"]);
-
-/**
- * The npm package version behind a resolved `opencode`, read from its
- * package.json without running it: `<pkg>/bin/opencode[.exe]` for both
- * `opencode-ai` (1.x) and `@opencode/cli` (2.x).
- */
-function packageMajor(resolved: string): number | null {
-  try {
-    const pkg = JSON.parse(
-      readFileSync(join(dirname(dirname(realpathSync(resolved))), "package.json"), "utf8"),
-    ) as { name?: unknown; version?: unknown };
-    if (typeof pkg.name !== "string" || !OPENCODE_PACKAGES.has(pkg.name)) return null;
-    const match = typeof pkg.version === "string" ? /^(\d+)\./.exec(pkg.version) : null;
-    return match ? Number(match[1]) : null;
-  } catch {
-    return null;
-  }
-}
-
-/** What the last `--version` answered, for the binary file it asked. */
-type VersionCache = { path: string; mtimeMs: number; size: number; ino: number; major: number };
-
-const versionCachePath = (): string => join(configDir(), "opencode-version.json");
-
-const SHIM_DIR_SEGMENTS = new Set(["shims", ".volta", "volta"]);
-const SHIM_SCRIPT_RE =
-  /(?:\b(?:mise|volta|asdf|rtx|proto|fnm|nvm|nodenv|anyenv|vfox|corepack)\b|^\s*exec\s)/im;
-const MAX_SHIM_SCRIPT_BYTES = 4096;
-
-function hasPathSegment(filePath: string, segments: ReadonlySet<string>): boolean {
-  return dirname(filePath)
-    .split(/[/\\]+/)
-    .some((part) => segments.has(part.toLowerCase()));
-}
-
-function isInsideDir(filePath: string, dir: string | undefined): boolean {
-  const trimmed = dir?.trim();
-  if (!trimmed) return false;
-  const base = resolve(trimmed);
-  const target = resolve(filePath);
-  return target === base || target.startsWith(`${base}/`) || target.startsWith(`${base}\\`);
-}
-
-/**
- * True when `resolved` looks like a version-manager shim (mise, volta, asdf,
- * proto, scoop, etc.) or a tiny wrapper script that dispatches to another
- * binary. A shim's own realpath, size and mtime never change when the target
- * `opencode` is upgraded, downgraded, or switched per directory, so caching
- * its `--version` answer on disk would go stale.
- */
-function isShimBinary(bin: string, resolved: string, real: string, size: number): boolean {
-  if (hasPathSegment(resolved, SHIM_DIR_SEGMENTS) || hasPathSegment(real, SHIM_DIR_SEGMENTS)) {
-    return true;
-  }
-  if (
-    isInsideDir(resolved, process.env.VOLTA_HOME) ||
-    isInsideDir(real, process.env.VOLTA_HOME) ||
-    isInsideDir(resolved, process.env.MISE_SHIMS_DIR) ||
-    isInsideDir(real, process.env.MISE_SHIMS_DIR)
-  ) {
-    return true;
-  }
-  // Multi-tool shim dispatchers (e.g. a symlink to `mise` or `volta-shim`)
-  // resolve to a binary whose name does not name `opencode`.
-  const realBase = basename(real)
-    .toLowerCase()
-    .replace(/\.(?:exe|cmd|bat|ps1)$/, "");
-  if (!realBase.includes(bin.toLowerCase())) return true;
-  if (size > 0 && size <= MAX_SHIM_SCRIPT_BYTES) {
-    try {
-      const text = readFileSync(real, "utf8");
-      if ((text.startsWith("#!") || /^@(?:echo|")/i.test(text)) && SHIM_SCRIPT_RE.test(text)) {
-        return true;
-      }
-    } catch {
-      // Unreadable script: fall through to asking --version without assuming.
-    }
-  }
-  return false;
-}
-
-/** The answer cached for exactly this file, unchanged since; else undefined. */
-async function cachedMajor(stamp: Omit<VersionCache, "major">): Promise<number | undefined> {
-  try {
-    const cached = JSON.parse(await readFile(versionCachePath(), "utf8")) as VersionCache;
-    const same =
-      cached.path === stamp.path &&
-      cached.mtimeMs === stamp.mtimeMs &&
-      cached.size === stamp.size &&
-      cached.ino === stamp.ino;
-    return same && Number.isInteger(cached.major) ? cached.major : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * `opencode --version` ("1.18.32" or "opencode v2.3.0"), for at most a few
- * seconds. The binary is the absolute path detection resolved, never one in
- * the current directory, and its PATH holds absolute entries only, so a
- * `#!/usr/bin/env node` cannot pick up a `node` planted where aiand runs.
- */
-function askVersion(bin: string, resolved: string): number | null {
-  const env = agentPathEnv(scrubAgentEnv(process.env));
-  let command = resolved;
-  let args = ["--version"];
-  let verbatim = false;
-  let runEnv = env;
-  if (process.platform === "win32") {
-    const windows = resolveWindowsCommand(bin, args, env);
-    if (!windows) return null;
-    ({ command, args, verbatim } = windows);
-    runEnv = windows.env ?? env;
-  }
-  const run = spawnSync(command, args, {
-    env: runEnv,
-    encoding: "utf8",
-    timeout: 5_000,
-    windowsHide: true,
-    windowsVerbatimArguments: verbatim,
-  });
-  if (run.error || run.status !== 0) return null;
-  const match = /(?:^|\s|v)(\d+)\.\d+\.\d+/.exec(run.stdout ?? "");
-  return match ? Number(match[1]) : null;
-}
-
-/**
- * The major version of the `opencode` on PATH: 1 for `opencode-ai`, 2+ for
- * `@opencode/cli`; null when it cannot tell. npm installs are read from
- * their package.json; anything else (a standalone binary) is asked with
- * `--version`, once per binary file: the answer is kept until the file's
- * path, size, inode or mtime changes. Version-manager shims (mise, volta,
- * asdf, etc.) bypass the cache because the shim file does not change on an
- * upgrade or downgrade. A failed ask is not kept.
- */
-export async function terminalMajor(bin: string): Promise<number | null> {
-  const resolved = detectBinary(bin).path;
-  if (resolved === null) return null;
-  const fromPackage = packageMajor(resolved);
-  if (fromPackage !== null) return fromPackage;
-  let stamp: Omit<VersionCache, "major">;
-  try {
-    const path = realpathSync(resolved);
-    const { mtimeMs, size, ino } = statSync(path);
-    stamp = { path, mtimeMs, size, ino };
-  } catch {
-    return null;
-  }
-  if (isShimBinary(bin, resolved, stamp.path, stamp.size)) {
-    return askVersion(bin, resolved);
-  }
-  const cached = await cachedMajor(stamp);
-  if (cached !== undefined) return cached;
-  const major = askVersion(bin, resolved);
-  if (major !== null) {
-    await writeFileAtomic(versionCachePath(), JSON.stringify({ ...stamp, major })).catch(() => {});
-  }
-  return major;
-}
-
-/**
- * True unless the terminal `opencode` is known to be 1.x. 1.x is the line
- * that refuses `--standalone`, and every 1.x the CLI installs comes from npm,
- * whose package.json is always read; guessing 1.x for a 2.x install would
- * leave its session on the shared service, which never sees the inline config.
- */
-export async function usesSharedService(bin: string): Promise<boolean> {
-  const major = await terminalMajor(bin);
-  return major === null || major >= 2;
-}
-
-/**
- * 2.x subcommands that refuse `--standalone` (`<cmd> --help`, 2.3.0). The
- * TUI and `run`, `mini`, `api`, `models`, `stats`, `session` and `auth`
- * take it, as does a directory for the TUI.
- */
-const OTHER_SUBCOMMANDS = new Set([
-  "acp",
+// A server can handle more than one session, even when it runs in the
+// foreground. Older 2.x releases also reject --standalone for mcp, plugin and debug.
+const NO_INLINE_CONFIG = new Set([
+  "serve",
+  "pair",
   "mcp",
   "plugin",
   "debug",
@@ -283,23 +107,20 @@ function firstPositional(args: string[]): string | undefined {
   return undefined;
 }
 
-/**
- * `--standalone` for a 2.x launch whose routing rides OPENCODE_CONFIG_CONTENT
- * or a just-written config: the shared service would ignore the first and
- * may predate the second. Nothing when the args already choose a server, or
- * run a subcommand that takes no `--standalone`.
- */
-export function standaloneArgs(args: string[]): string[] {
+/** Keep one run's settings out of the shared background service. */
+export function v2Launch(args: string[]): { args: string[]; inline: boolean } {
+  const command = firstPositional(args);
+  if (command !== undefined && NO_INLINE_CONFIG.has(command)) return { args: [], inline: false };
+  // ACP starts a private stdio server unless the user only wants to sign in.
+  if (command === "acp") {
+    return { args: [], inline: !args.some((arg) => arg === "--login" || arg === "--login=true") };
+  }
   if (
     args.some((arg) => arg === "--standalone" || arg === "--server" || arg.startsWith("--server="))
   ) {
-    return [];
+    return { args: [], inline: true };
   }
-  // The first positional is a subcommand, or the directory the TUI opens;
-  // only the subcommands that refuse --standalone get nothing.
-  const first = firstPositional(args);
-  if (first !== undefined && OTHER_SUBCOMMANDS.has(first)) return [];
-  return ["--standalone"];
+  return { args: ["--standalone"], inline: true };
 }
 
 /**
@@ -313,9 +134,10 @@ export async function inlineConfig(
   config: Record<string, unknown>,
   args: string[],
 ): Promise<{ args: string[]; env: Record<string, string> }> {
+  const launch = (await usesSharedService(bin)) ? v2Launch(args) : { args: [], inline: true };
   return {
-    args: (await usesSharedService(bin)) ? standaloneArgs(args) : [],
-    env: { OPENCODE_CONFIG_CONTENT: JSON.stringify(config) },
+    args: launch.args,
+    env: launch.inline ? { OPENCODE_CONFIG_CONTENT: JSON.stringify(config) } : {},
   };
 }
 

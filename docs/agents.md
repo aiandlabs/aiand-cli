@@ -36,9 +36,14 @@ turn them off).
 - If you are signed out, aiand offers to sign you in (on a terminal; it asks
   first).
 - If the agent is missing and its install command is an npm install, aiand
-  offers to run the install command shown by `aiand <agent> --help`. Other
-  install hints are printed with no offer. Without a terminal to ask on, aiand
-  never installs anything: it prints the install command and exits with `127`.
+  offers to run the command shown by `aiand <agent> --help`. It runs npm in a
+  private temporary directory. If you use a registry mirror, set it in your
+  user or global npm config. Use absolute paths inside `.npmrc`.
+  If your version manager picks Node by directory,
+  it may choose a different version there. To use the project's version,
+  decline the prompt and run the displayed command in the project.
+  For other installers, aiand prints the command. Without a terminal, aiand
+  prints the install command and exits with `127`.
 - If the agent is not wired yet, aiand runs `on`, so the plain `opencode`,
   `codex --profile aiand`, `pi`, `omp`, `copilot` and `hermes` use ai&
   afterwards too. A plain `jouzu` has ai& available afterwards, but starts on
@@ -167,13 +172,19 @@ read that one `opencode.json`. What each command affects:
 | `aiand opencode`, `aiand code` | Runs it | Never launches the app. With only the app installed, it wires the config and tells you to open the app. |
 | `aiand run-agent opencode` | One session | Not affected |
 
-OpenCode 2.x (`@opencode/cli`) and Desktop share one background service.
-`aiand run-agent opencode`, and `aiand opencode` when it passes a model for
-one run, hand their settings to that one run, which the shared service would
-not see, so aiand adds `--standalone` to give the run its own server. It
-leaves the flag out only for OpenCode 1.x (`opencode-ai`), which refuses it,
-and checks which one is installed once per `opencode` binary. An
-`AIAND_API_KEY` in OpenCode's environment, including your shell profile,
+OpenCode 2.x and Desktop share a background service. When aiand passes a
+model or key for one session, it adds `--standalone` so that session gets
+its own server. `acp` starts its own private server and gets the same session
+settings without the flag. Commands like `serve` and `pair` can affect other
+sessions. They use OpenCode's saved config, so `aiand run-agent` tells you
+when it skips the temporary key and rejects `--model` for those commands.
+
+`aiand opencode on` warns if it recognizes OpenCode 1.x from the npm package
+or a cached version. It never starts OpenCode to check. If you installed
+1.x with npm, remove `opencode-ai` before installing `@opencode/cli`.
+Both packages install a command named `opencode`.
+
+An `AIAND_API_KEY` in OpenCode's environment, including your shell profile,
 which Desktop loads, is used instead of the key `on` wrote.
 
 `aiand run-agent opencode` writes each model's published reasoning levels into

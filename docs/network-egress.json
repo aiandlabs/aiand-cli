@@ -52,7 +52,7 @@
         "ja": "OpenCode"
       },
       "agent": true,
-      "version": "1.18.32",
+      "version": "2.3.2",
       "note": {
         "en": "Language-server downloads happen only when `lsp` is configured (`OPENCODE_DISABLE_LSP_DOWNLOAD=1` stops them), and the Exa web search only with `OPENCODE_ENABLE_EXA`. OpenCode sends no telemetry of its own.",
         "ja": "言語サーバーのダウンロードは `lsp` を設定した場合だけ行われます(`OPENCODE_DISABLE_LSP_DOWNLOAD=1` で停止できます)。Exa による Web 検索は `OPENCODE_ENABLE_EXA` を設定した場合だけ使われます。OpenCode 自体はテレメトリーを送信しません。"
@@ -496,13 +496,28 @@
       "required": false,
       "contact": "agent",
       "purpose": {
-        "en": "The models.dev model catalog, at startup when not cached and then hourly. OpenCode falls back to its bundled copy.",
-        "ja": "models.dev のモデルカタログ。キャッシュがない場合は起動時に、その後は 1 時間ごとに取得します。取得できない場合は同梱のコピーを使います。"
+        "en": "OpenCode checks for a new model catalog at startup and every five minutes. It can also use a cached or bundled copy.",
+        "ja": "OpenCode は起動時と、その後 5 分ごとにモデルカタログの更新を確認します。キャッシュや同梱のカタログも使えます。"
       },
-      "source": "https://github.com/anomalyco/opencode/blob/v1.18.32/packages/core/src/models-dev.ts",
+      "source": "https://github.com/anomalyco/opencode/blob/v2.3.2/packages/core/src/models-dev.ts",
       "disable": {
         "en": "Already off when launched via `aiand opencode` or `aiand run-agent opencode` (`OPENCODE_DISABLE_MODELS_FETCH=1`). When running `opencode` directly, set `OPENCODE_DISABLE_MODELS_FETCH=1`, or `OPENCODE_MODELS_URL` for a mirror.",
         "ja": "`aiand opencode` や `aiand run-agent opencode` から起動すると自動で無効になります(`OPENCODE_DISABLE_MODELS_FETCH=1`)。`opencode` を直接起動する場合は `OPENCODE_DISABLE_MODELS_FETCH=1`、ミラーを使う場合は `OPENCODE_MODELS_URL` を設定します。"
+      }
+    },
+    {
+      "host": "opencode.ai",
+      "component": "opencode",
+      "required": false,
+      "contact": "agent",
+      "purpose": {
+        "en": "OpenCode checks for updates at `/update/api/` and sends its current version.",
+        "ja": "OpenCode は `/update/api/` に現在のバージョンを送信し、更新を確認します。"
+      },
+      "source": "https://github.com/anomalyco/opencode/blob/v2.3.2/packages/cli/src/services/updater.ts",
+      "disable": {
+        "en": "Set `\"autoupdate\": false` in `opencode.json` or set `OPENCODE_DISABLE_AUTOUPDATE=1`.",
+        "ja": "`opencode.json` で `\"autoupdate\": false` を設定するか、`OPENCODE_DISABLE_AUTOUPDATE=1` を設定します。"
       }
     },
     {
@@ -511,13 +526,13 @@
       "required": false,
       "contact": "agent",
       "purpose": {
-        "en": "OpenCode's update check and automatic upgrade, and a background install of its plugin package into the config directory.",
-        "ja": "OpenCode の更新確認と自動アップグレード、および設定ディレクトリへのプラグインパッケージのバックグラウンドインストール。"
+        "en": "OpenCode downloads upgrades and plugin packages from npm.",
+        "ja": "OpenCode は更新用のパッケージとプラグインを npm からダウンロードします。"
       },
-      "source": "https://github.com/anomalyco/opencode/blob/v1.18.32/packages/opencode/src/installation/index.ts",
+      "source": "https://github.com/anomalyco/opencode/blob/v2.3.2/packages/cli/src/services/updater.ts",
       "disable": {
-        "en": "`\"autoupdate\": false` in `opencode.json`, or `OPENCODE_DISABLE_AUTOUPDATE=1`. The plugin install has no switch; when it fails OpenCode only logs a warning.",
-        "ja": "`opencode.json` の `\"autoupdate\": false`、または `OPENCODE_DISABLE_AUTOUPDATE=1`。プラグインのインストールを止める方法はありませんが、失敗しても OpenCode は警告を記録するだけです。"
+        "en": "Turn off automatic updates and avoid npm plugins, or configure a registry mirror.",
+        "ja": "自動更新を無効にして npm のプラグインを使わないか、レジストリのミラーを設定します。"
       }
     },
     {
@@ -529,7 +544,7 @@
         "en": "Downloads ripgrep when `rg` is not on `PATH`.",
         "ja": "`PATH` に `rg` がない場合に ripgrep をダウンロードします。"
       },
-      "source": "https://github.com/anomalyco/opencode/blob/v1.18.32/packages/core/src/ripgrep/binary.ts",
+      "source": "https://github.com/anomalyco/opencode/blob/v2.3.2/packages/core/src/ripgrep/binary.ts",
       "disable": {
         "en": "Install ripgrep beforehand.",
         "ja": "事前に ripgrep をインストールしてください。"
@@ -559,25 +574,10 @@
         "en": "Syntax-highlighting grammars for the terminal UI, fetched on first use and cached.",
         "ja": "ターミナル UI の構文ハイライト用文法。初回使用時に取得し、キャッシュします。"
       },
-      "source": "https://github.com/anomalyco/opencode/blob/v1.18.32/packages/tui/src/parsers-config.ts",
+      "source": "https://github.com/anomalyco/opencode/blob/v2.3.2/packages/tui/src/parsers-config.ts",
       "disable": {
         "en": "No switch found; without it those languages are shown without highlighting.",
         "ja": "無効にする方法は見つかっていません。取得できない場合、その言語はハイライトなしで表示されます。"
-      }
-    },
-    {
-      "host": "opncd.ai",
-      "component": "opencode",
-      "required": false,
-      "contact": "agent",
-      "purpose": {
-        "en": "Session sharing, only when someone runs `/share`.",
-        "ja": "セッションの共有。`/share` を実行した場合だけ使われます。"
-      },
-      "source": "https://github.com/anomalyco/opencode/blob/v1.18.32/packages/opencode/src/share/share-next.ts",
-      "disable": {
-        "en": "`\"share\": \"disabled\"` in `opencode.json`, or `OPENCODE_DISABLE_SHARE=1`.",
-        "ja": "`opencode.json` の `\"share\": \"disabled\"`、または `OPENCODE_DISABLE_SHARE=1`。"
       }
     },
     {

@@ -13,7 +13,7 @@ const AGENTS = {
     nextTag: "next",
   },
   opencode: {
-    packageName: "opencode-ai",
+    packageName: "@opencode/cli",
     stableVersion: OPENCODE_VERSION,
     nextTag: "next",
   },

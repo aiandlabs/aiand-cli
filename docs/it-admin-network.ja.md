@@ -75,7 +75,7 @@ release-assets.githubusercontent.com
 
 ### OpenCode
 
-確認したバージョン(aiand がインストールするもの): `1.18.32`
+確認したバージョン(aiand がインストールするもの): `2.3.2`
 
 言語サーバーのダウンロードは `lsp` を設定した場合だけ行われます(`OPENCODE_DISABLE_LSP_DOWNLOAD=1` で停止できます)。Exa による Web 検索は `OPENCODE_ENABLE_EXA` を設定した場合だけ使われます。OpenCode 自体はテレメトリーを送信しません。
 
@@ -83,12 +83,12 @@ release-assets.githubusercontent.com
 | --- | --- | --- | --- |
 | `api.aiand.com` | ai& の gateway。`aiand opencode on` が OpenCode の設定に書き込みます。 | 必須 | 無効にできません |
 | `registry.npmjs.org` | npm による OpenCode のインストール(見つからない場合に `aiand opencode` が提案します)と、そのプラットフォーム用パッケージ。 | 任意 | インストール時にだけ必要です。npm にレジストリやミラーを設定している場合は、そちらが使われます。 |
-| `models.opencode.ai` | models.dev のモデルカタログ。キャッシュがない場合は起動時に、その後は 1 時間ごとに取得します。取得できない場合は同梱のコピーを使います。 ([出典](https://github.com/anomalyco/opencode/blob/v1.18.32/packages/core/src/models-dev.ts)) | 任意 | `aiand opencode` や `aiand run-agent opencode` から起動すると自動で無効になります(`OPENCODE_DISABLE_MODELS_FETCH=1`)。`opencode` を直接起動する場合は `OPENCODE_DISABLE_MODELS_FETCH=1`、ミラーを使う場合は `OPENCODE_MODELS_URL` を設定します。 |
-| `registry.npmjs.org` | OpenCode の更新確認と自動アップグレード、および設定ディレクトリへのプラグインパッケージのバックグラウンドインストール。 ([出典](https://github.com/anomalyco/opencode/blob/v1.18.32/packages/opencode/src/installation/index.ts)) | 任意 | `opencode.json` の `"autoupdate": false`、または `OPENCODE_DISABLE_AUTOUPDATE=1`。プラグインのインストールを止める方法はありませんが、失敗しても OpenCode は警告を記録するだけです。 |
-| `github.com` | `PATH` に `rg` がない場合に ripgrep をダウンロードします。 ([出典](https://github.com/anomalyco/opencode/blob/v1.18.32/packages/core/src/ripgrep/binary.ts)) | 任意 | 事前に ripgrep をインストールしてください。 |
+| `models.opencode.ai` | OpenCode は起動時と、その後 5 分ごとにモデルカタログの更新を確認します。キャッシュや同梱のカタログも使えます。 ([出典](https://github.com/anomalyco/opencode/blob/v2.3.2/packages/core/src/models-dev.ts)) | 任意 | `aiand opencode` や `aiand run-agent opencode` から起動すると自動で無効になります(`OPENCODE_DISABLE_MODELS_FETCH=1`)。`opencode` を直接起動する場合は `OPENCODE_DISABLE_MODELS_FETCH=1`、ミラーを使う場合は `OPENCODE_MODELS_URL` を設定します。 |
+| `opencode.ai` | OpenCode は `/update/api/` に現在のバージョンを送信し、更新を確認します。 ([出典](https://github.com/anomalyco/opencode/blob/v2.3.2/packages/cli/src/services/updater.ts)) | 任意 | `opencode.json` で `"autoupdate": false` を設定するか、`OPENCODE_DISABLE_AUTOUPDATE=1` を設定します。 |
+| `registry.npmjs.org` | OpenCode は更新用のパッケージとプラグインを npm からダウンロードします。 ([出典](https://github.com/anomalyco/opencode/blob/v2.3.2/packages/cli/src/services/updater.ts)) | 任意 | 自動更新を無効にして npm のプラグインを使わないか、レジストリのミラーを設定します。 |
+| `github.com` | `PATH` に `rg` がない場合に ripgrep をダウンロードします。 ([出典](https://github.com/anomalyco/opencode/blob/v2.3.2/packages/core/src/ripgrep/binary.ts)) | 任意 | 事前に ripgrep をインストールしてください。 |
 | `release-assets.githubusercontent.com` | GitHub が ripgrep のダウンロードを配信するホスト。 (`github.com` 経由) | 任意 | 事前に ripgrep をインストールしてください。 |
-| `raw.githubusercontent.com` | ターミナル UI の構文ハイライト用文法。初回使用時に取得し、キャッシュします。 ([出典](https://github.com/anomalyco/opencode/blob/v1.18.32/packages/tui/src/parsers-config.ts)) | 任意 | 無効にする方法は見つかっていません。取得できない場合、その言語はハイライトなしで表示されます。 |
-| `opncd.ai` | セッションの共有。`/share` を実行した場合だけ使われます。 ([出典](https://github.com/anomalyco/opencode/blob/v1.18.32/packages/opencode/src/share/share-next.ts)) | 任意 | `opencode.json` の `"share": "disabled"`、または `OPENCODE_DISABLE_SHARE=1`。 |
+| `raw.githubusercontent.com` | ターミナル UI の構文ハイライト用文法。初回使用時に取得し、キャッシュします。 ([出典](https://github.com/anomalyco/opencode/blob/v2.3.2/packages/tui/src/parsers-config.ts)) | 任意 | 無効にする方法は見つかっていません。取得できない場合、その言語はハイライトなしで表示されます。 |
 
 ### Claude Code
 
@@ -294,7 +294,6 @@ o33249.ingest.us.sentry.io
 omp.sh
 opencode.ai
 openrouter.ai
-opncd.ai
 origin-tracker.githubusercontent.com
 pi.dev
 pypi.org

@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { delimiter, dirname, join } from "node:path";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -23,13 +32,15 @@ const {
   agentBaseEnv,
   installIfMissing,
   npmInstallHelp,
+  resolveNpmInstallPaths,
   runAgentBinary,
   startRefusedError,
   WINDOWS_ADMIN_GUIDE,
 } = await import("../dist/agents/launch.js");
 const { readYamlMapping } = await import("../dist/agents/omp/yaml.js");
 
-const CAPTURE_STUB = `env > "$AIAND_CAPTURE.env"
+const CAPTURE_STUB = `[ -n "$AIAND_CAPTURE" ] || exit 42
+env > "$AIAND_CAPTURE.env"
 printf '%s\\n' "$@" > "$AIAND_CAPTURE.args"
 exit 42`;
 
@@ -56,6 +67,7 @@ const cli = (args, state, env = {}, cwd) =>
       AIAND_ALLOW_KEY_TO: CLOSED_URL,
       AIAND_BASE_URL: CLOSED_URL,
       AIAND_CAPTURE: state.capture,
+      OPENCODE_CONFIG_CONTENT: undefined,
       PATH: `${binDir}${delimiter}${process.env.PATH}`,
       ...env,
     }),
@@ -110,6 +122,7 @@ describe("aiand <agent> opens the agent", () => {
         "opencode.exe": `
 const fs = await import("node:fs");
 const capture = process.env.AIAND_CAPTURE;
+if (!capture) process.exit(42);
 fs.writeFileSync(capture + ".env", Object.entries(process.env).map(([key, value]) => key + "=" + value).join("\\n") + "\\n");
 fs.writeFileSync(capture + ".args", process.argv.slice(2).join("\\n") + "\\n");
 process.exit(42);
@@ -896,7 +909,7 @@ cp "$CLAUDE_CONFIG_DIR/settings.json" "$AIAND_CAPTURE.during"`,
     });
     assert.equal(code, 127);
     assert.match(stderr, /OpenCode is not installed/);
-    assert.match(stderr, /Install it with: npm install -g opencode-ai@/);
+    assert.match(stderr, /Install it with: npm install -g @opencode\/cli@/);
     assert.equal(existsSync(marker), false);
   });
 
@@ -1388,6 +1401,266 @@ describe("installIfMissing", () => {
       ),
     );
     assert.doesNotMatch(readFileSync(captured, "utf8"), /AIAND_SECRET_STORE_MASTER_KEY/);
+  });
+
+  test("npm resolves a relative CA bundle from the original working directory", async () => {
+    const paths = ["./corp.pem"];
+    if (process.platform === "win32") paths.push("\\certs\\corp.pem");
+    for (const path of paths) {
+      const { adapter, agent, dir } = installable();
+      const captured = join(dir, "ca-path");
+      const script = `printf '%s' "$NODE_EXTRA_CA_CERTS" > "${captured}"\ntouch "${agent}"`;
+      await withEnv({ NODE_EXTRA_CA_CERTS: path, AIAND_SYSTEM_CA: "0" }, () =>
+        withNpm(dir, script, () => onTty("", () => installIfMissing(adapter))),
+      );
+      assert.equal(readFileSync(captured, "utf8"), resolve(path));
+    }
+  });
+
+  test("npm receives install paths relative to the original working directory", async () => {
+    const cases = [
+      ["npm_config_cache", "./.npm", resolve(".npm")],
+      ["npm_config_logs_dir", "../npm-logs", resolve("../npm-logs")],
+      ["npm_config_cafile", "./corp.pem", resolve("corp.pem")],
+      ["npm_config_userconfig", "./user.npmrc", resolve("user.npmrc")],
+      ["npm_config_globalconfig", "../global.npmrc", resolve("../global.npmrc")],
+      ["npm_config_prefix", "tools/node", resolve("tools/node")],
+      ["PREFIX", "./tools", resolve("tools")],
+      ["NPM_CONFIG_CAFILE", " ../certs/corp.pem ", resolve("../certs/corp.pem")],
+      ["npm_config_cafile", "~/corp.pem", "~/corp.pem"],
+      ["npm_config_cafile", `\${CA_DIR}/../corp.pem`, resolve("certs/corp.pem")],
+    ];
+    for (const [key, value, expected] of cases) {
+      const { adapter, agent, dir } = installable();
+      const captured = join(dir, "setting");
+      const script = `printf '%s' "$${key}" > "${captured}"\ntouch "${agent}"`;
+      await withEnv({ [key]: value, CA_DIR: "certs/local" }, () =>
+        withNpm(dir, script, () => onTty("", () => installIfMissing(adapter))),
+      );
+      assert.equal(readFileSync(captured, "utf8"), expected, value);
+    }
+  });
+
+  test("npm log paths can reference the original cache with either spelling", () => {
+    for (const key of ["npm_config_logs_dir", "NPM_CONFIG_LOGS-DIR"]) {
+      const env = { NPM_CONFIG_CACHE: ".npm", [key]: `./\${NPM_CONFIG_CACHE}/logs` };
+      resolveNpmInstallPaths(env);
+      assert.equal(env.NPM_CONFIG_CACHE, resolve(".npm"));
+      assert.equal(env[key], resolve(".npm/logs"));
+    }
+  });
+
+  test("npm expands PREFIX and Node reads its CA path literally", () => {
+    const env = {
+      HOME: "/example",
+      PREFIX: `\${HOME}/.local`,
+      NODE_EXTRA_CA_CERTS: `\${HOME}/corp.pem`,
+    };
+    resolveNpmInstallPaths(env, "linux", "/work");
+    assert.equal(env.PREFIX, "/example/.local");
+    assert.equal(env.NODE_EXTRA_CA_CERTS, `/work/\${HOME}/corp.pem`);
+
+    // Leave a leading tilde for npm, which knows the user's home directory.
+    for (const [platform, prefix] of [
+      ["linux", "~/.local"],
+      ["win32", "~\\.local"],
+    ]) {
+      const env = { PREFIX: prefix };
+      resolveNpmInstallPaths(env, platform);
+      assert.equal(env.PREFIX, prefix);
+    }
+  });
+
+  test("npm can reference the Node CA file regardless of environment order", () => {
+    const ref = `\${NODE_EXTRA_CA_CERTS}`;
+    for (const env of [
+      { npm_config_cafile: ref, NODE_EXTRA_CA_CERTS: "./corp.pem" },
+      { NODE_EXTRA_CA_CERTS: "./corp.pem", npm_config_cafile: ref },
+    ]) {
+      resolveNpmInstallPaths(env);
+      assert.equal(env.NODE_EXTRA_CA_CERTS, resolve("corp.pem"));
+      assert.equal(env.npm_config_cafile, resolve("corp.pem"));
+    }
+  });
+
+  test("npm resolves a config under its prefix regardless of environment order", () => {
+    for (const base of ["", "./", "under/"]) {
+      const ref = `${base}\${npm_config_prefix}/company.npmrc`;
+      for (const env of [
+        { npm_config_userconfig: ref, npm_config_prefix: "tools" },
+        { npm_config_prefix: "tools", npm_config_userconfig: ref },
+      ]) {
+        resolveNpmInstallPaths(env);
+        assert.equal(env.npm_config_prefix, resolve("tools"));
+        assert.equal(env.npm_config_userconfig, resolve(base, "tools/company.npmrc"));
+      }
+    }
+  });
+
+  test("npm 10 keeps the question mark literal and newer npm expands optional variables", async () => {
+    for (const supported of [false, true]) {
+      const { adapter, agent, dir } = installable();
+      const captured = join(dir, "setting");
+      const script = [
+        'if [ "$1" = config ]; then',
+        `  printf '%s\\n' "$npm_config_prefix" "$npm_config_cache" "$npm_config_userconfig" ` +
+          `"$npm_config_logs_max" "$npm_config_update_notifier" > "${captured}.probe"`,
+        supported ? "  echo test-ok" : '  echo "$npm_config_heading"',
+        "  exit 0",
+        "fi",
+        `printf '%s' "$npm_config_userconfig" > "${captured}"`,
+        `touch "${agent}"`,
+      ].join("\n");
+      const variable = `\${TEAM?}`;
+      const ref = `${variable}/company.npmrc`;
+      await withEnv(
+        { npm_config_prefix: "tools", npm_config_userconfig: ref, TEAM: undefined },
+        () => withNpm(dir, script, () => onTty("", () => installIfMissing(adapter))),
+      );
+      const [prefix, cache, config, logs, notifier] = readFileSync(
+        `${captured}.probe`,
+        "utf8",
+      ).split(/\r?\n/);
+      assert.equal(prefix, resolve("tools"));
+      assert.equal(logs, "0");
+      assert.equal(notifier, "false");
+      assert.equal(cache, join(dirname(config), "cache"));
+      assert.equal(existsSync(dirname(cache)), false);
+      // On Windows npm also needs the preceding path separator escaped.
+      const backslashes = process.platform === "win32" ? "\\\\" : "\\";
+      const literal = resolve(ref).replace(variable, `${backslashes}${variable}`);
+      assert.equal(readFileSync(captured, "utf8"), supported ? resolve("/company.npmrc") : literal);
+    }
+  });
+
+  test("npm only checks active optional references in paths it reads", async () => {
+    const variable = `\${TEAM?}`;
+    const escaped = `\\${variable}`;
+    for (const [env, needsCheck] of [
+      [{ prefix: `${variable}/tools` }, process.platform === "win32"],
+      [{ PREFIX: `${variable}/tools` }, true],
+      [{ NPM_CONFIG_PREFIX: `${variable}/tools` }, true],
+      [{ npm_config_cache: `./${escaped}/.npm` }, false],
+      [{ npm_config_cache: `./\\${escaped}/.npm` }, true],
+      [{ npm_config_cache: `./${escaped}/${variable}/.npm` }, true],
+    ]) {
+      const { adapter, agent, dir } = installable();
+      const script = `if [ "$1" = config ]; then exit 1; fi\ntouch "${agent}"`;
+      const install = () => onTty("", () => installIfMissing(adapter));
+      await withEnv(env, () =>
+        withNpm(dir, script, async () => {
+          if (needsCheck) await assert.rejects(install(), /could not check how npm expands/);
+          else await install();
+        }),
+      );
+      assert.equal(existsSync(agent), !needsCheck);
+    }
+  });
+
+  test("a failed or inconclusive npm check stops the install and removes the temporary directory", async () => {
+    for (const check of ["echo test-ok; exit 1", "exit 0", "echo unexpected; exit 0"]) {
+      const { adapter, agent, dir } = installable();
+      const captured = join(dir, "probe-path");
+      const script = [
+        'if [ "$1" = config ]; then',
+        `  printf '%s' "$npm_config_cache" > "${captured}"`,
+        `  ${check}`,
+        "fi",
+        `touch "${agent}"`,
+      ].join("\n");
+      await withEnv({ TEAM: dir, npm_config_cache: `\${TEAM?}/.npm` }, () =>
+        withNpm(dir, script, () =>
+          onTty("", () =>
+            assert.rejects(installIfMissing(adapter), /could not check how npm expands/),
+          ),
+        ),
+      );
+      assert.equal(existsSync(agent), false);
+      assert.equal(existsSync(dirname(readFileSync(captured, "utf8"))), false);
+    }
+  });
+
+  test("npm preserves trailing spaces supplied by a variable", () => {
+    const env = { FILE: "company.npmrc ", npm_config_userconfig: `\${FILE}` };
+    resolveNpmInstallPaths(env, "linux", "/work");
+    assert.equal(env.npm_config_userconfig, "/work/company.npmrc /.");
+  });
+
+  test("npm gets literal references when a path is escaped or contains another variable", () => {
+    const target = `\${TARGET}`;
+    const literal = `\\${target}`;
+    const env = {
+      PREFIX: target,
+      TARGET: "tools",
+      npm_config_cafile: `${literal}/corp.pem`,
+      npm_config_userconfig: `\${PREFIX}/company.npmrc`,
+    };
+    resolveNpmInstallPaths(env, "linux", "/work");
+    assert.equal(env.PREFIX, "/work/tools");
+    assert.equal(env.npm_config_cafile, `/work/${literal}/corp.pem`);
+    assert.equal(env.npm_config_userconfig, `/work/${literal}/company.npmrc`);
+  });
+
+  test("Windows npm paths keep their drive and match variable names regardless of case", () => {
+    for (const [file, expected] of [
+      [`\${userprofile}/corp.pem`, "D:\\home\\corp.pem"],
+      [`D:certs/\${PEM}`, "D:\\project\\certs\\corp.pem"],
+      [`\${DIR}/\${PEM}`, "D:\\project\\certs\\corp.pem"],
+      [`/certs/\${PEM}`, "D:\\certs\\corp.pem"],
+    ]) {
+      const env = {
+        USERPROFILE: "D:\\home",
+        DIR: "D:certs",
+        PEM: "corp.pem",
+        NPM_CONFIG_CAFILE: file,
+      };
+      resolveNpmInstallPaths(env, "win32", "D:\\project");
+      assert.equal(env.NPM_CONFIG_CAFILE, expected);
+    }
+  });
+
+  test("npm install runs in a private isolated temp dir with a node_modules boundary and cleans it up", async () => {
+    const { adapter, agent, dir } = installable();
+    const capturedCwd = join(dir, "npm-cwd");
+    const capturedHasNm = join(dir, "npm-has-nm");
+    const capturedMode = join(dir, "npm-mode");
+    const repoDir = mkdtempSync(join(box.dir, "untrusted-install-cwd-"));
+    const prevCwd = process.cwd();
+    process.chdir(repoDir);
+    try {
+      await withNpm(
+        dir,
+        [
+          `pwd -P > "${capturedCwd}"`,
+          `[ -d node_modules ] && echo yes > "${capturedHasNm}"`,
+          `(stat -c '%a' . 2>/dev/null || stat -f '%Lp' . 2>/dev/null) > "${capturedMode}"`,
+          `touch "${agent}"`,
+        ].join("\n"),
+        () => onTty("", () => installIfMissing(adapter)),
+      );
+    } finally {
+      process.chdir(prevCwd);
+    }
+    const installCwd = readFileSync(capturedCwd, "utf8").trim();
+    assert.notEqual(installCwd, realpathSync(repoDir));
+    assert.notEqual(installCwd, realpathSync(tmpdir()));
+    const home = process.env.AIAND_HOME || homedir();
+    assert.notEqual(installCwd, existsSync(home) ? realpathSync(home) : home);
+    assert.equal(readFileSync(capturedHasNm, "utf8").trim(), "yes");
+    if (process.platform !== "win32") {
+      assert.equal(readFileSync(capturedMode, "utf8").trim(), "700");
+    }
+    assert.equal(existsSync(installCwd), false, "private install cwd was cleaned up");
+
+    // Failed install also cleans up the private temp dir.
+    const { adapter: failAdapter, dir: failDir } = installable();
+    const failedCwd = join(failDir, "failed-cwd");
+    await withNpm(failDir, `pwd -P > "${failedCwd}"\nexit 3`, () =>
+      onTty("y", () => assert.rejects(installIfMissing(failAdapter), /npm exited with 3/)),
+    );
+    const failedPath = readFileSync(failedCwd, "utf8").trim();
+    assert.ok(failedPath.length > 0);
+    assert.equal(existsSync(failedPath), false, "private install cwd cleaned up on failure");
   });
 });
 

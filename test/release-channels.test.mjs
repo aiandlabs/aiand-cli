@@ -27,11 +27,11 @@ const FIXTURES = [
   },
   {
     agent: "opencode",
-    packageName: "opencode-ai",
+    packageName: "@opencode/cli",
     stableVersion: OPENCODE_VERSION,
     latest: OPENCODE_VERSION,
     nextTag: "next",
-    next: "1.19.0-next.1",
+    next: "2.4.0-next.1",
   },
   {
     agent: "codex",
@@ -318,7 +318,7 @@ test("release-channels CLI emits the selected matrix and fails npm lookups", (t)
   assert.notEqual(failed.status, 0);
   assert.equal(failed.stdout, "");
   assert.match(failed.stderr, /npm/);
-  assertNpmArgs("opencode-ai");
+  assertNpmArgs("@opencode/cli");
 
   const malformed = run("codex", { NPM_FIXTURE: "malformed" });
   assert.equal(malformed.error, undefined);

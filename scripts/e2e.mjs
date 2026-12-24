@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
@@ -160,6 +160,8 @@ server.listen(0, "127.0.0.1", () => {
 const SCRUB = [
   "XDG_CONFIG_HOME",
   "AIAND_PROFILE",
+  "AIAND_CAPTURE",
+  "AIAND_STUB_CALLS",
   "AIAND_BASE_URL",
   "AIAND_AUTH_URL",
   "AIAND_CONFIG_DIR",
@@ -216,7 +218,15 @@ async function tmpEnv() {
     const stub = join(bin, name);
     writeFileSync(
       stub,
-      '#!/bin/sh\nenv > "$AIAND_CAPTURE.env"\nprintf \'%s\\n\' "$@" > "$AIAND_CAPTURE.args"\nexit 42\n',
+      [
+        "#!/bin/sh",
+        '[ -z "$AIAND_STUB_CALLS" ] || echo "$*" >> "$AIAND_STUB_CALLS"',
+        '[ -n "$AIAND_CAPTURE" ] || exit 42',
+        'env > "$AIAND_CAPTURE.env"',
+        'printf \'%s\\n\' "$@" > "$AIAND_CAPTURE.args"',
+        "exit 42",
+        "",
+      ].join("\n"),
     );
     chmodSync(stub, 0o755);
 
@@ -227,7 +237,10 @@ async function tmpEnv() {
         stubJs,
         [
           "const fs = require('fs');",
+          "const calls = process.env.AIAND_STUB_CALLS;",
+          "if (calls) fs.appendFileSync(calls, process.argv.slice(2).join(' ') + '\\n');",
           "const c = process.env.AIAND_CAPTURE;",
+          "if (!c) process.exit(42);",
           "fs.writeFileSync(c + '.env', Object.entries(process.env).map(([k, v]) => k + '=' + v).join('\\n'));",
           "fs.writeFileSync(c + '.args', process.argv.slice(2).join('\\n') + '\\n');",
           "process.exit(42);",
@@ -1005,6 +1018,24 @@ INSERT INTO model_providers (id, name, type, settings_json) VALUES ('user-1', 'm
   );
 
   // --- run-agent launcher path (offline: stub binary, cached catalog) ---------
+  // Record both calls outside the project, with no capture path for either.
+  const probeDir = mkdtempSync(join(S, "probe-"));
+  const calls = join(S, "opencode-calls");
+  const probe = spawnSync(process.execPath, [DIST, "run-agent", "opencode", "--", "run", "hi"], {
+    cwd: probeDir,
+    env: { ...env, AIAND_STUB_CALLS: calls },
+  });
+  const invocations = existsSync(calls) ? readFileSync(calls, "utf8").trim() : "";
+  check(
+    "OpenCode checks the version before launching the session",
+    invocations === "--version\n--standalone run hi",
+    invocations,
+  );
+  check(
+    "OpenCode probe leaves the working directory empty",
+    probe.status === 42 && readdirSync(probeDir).length === 0,
+  );
+
   const capture = join(S, "capture");
   const launchEnv = { ...env, AIAND_CAPTURE: capture };
   let launchCode = 42;

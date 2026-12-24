@@ -10,6 +10,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { usesSharedService, v2Launch } from "../dist/agents/opencode/surfaces.js";
+import { withEnv } from "../test/helpers.mjs";
 import { auditRequestLog, startSmokeDouble } from "./smoke-double.mjs";
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -108,9 +110,12 @@ try {
   }
 
   // 2. Exclude wiring traffic, then prove a real headless task round-trips.
+  // The version probe can cache its answer. Keep that write in the sandbox too.
+  const shared = await withEnv(env, () => usesSharedService("opencode"));
+  const standalonePrefix = shared ? v2Launch(["run"]).args : [];
   writeFileSync(requestLog, "");
   try {
-    const printed = execFileSync("opencode", ["run", "Say hi"], {
+    const printed = execFileSync("opencode", [...standalonePrefix, "run", "Say hi"], {
       env: { ...env, NO_COLOR: "1" },
       encoding: "utf8",
       timeout: 180_000,
@@ -166,12 +171,16 @@ try {
     redirectedDoubleChild.signalCode === null;
   let redirectedOutput = "";
   try {
-    redirectedOutput = execFileSync("opencode", ["run", "Say hi through the project route"], {
-      env: redirectedEnv,
-      encoding: "utf8",
-      timeout: 180_000,
-      cwd: projectCwd,
-    });
+    redirectedOutput = execFileSync(
+      "opencode",
+      [...standalonePrefix, "run", "Say hi through the project route"],
+      {
+        env: redirectedEnv,
+        encoding: "utf8",
+        timeout: 180_000,
+        cwd: projectCwd,
+      },
+    );
   } catch {
     fail(`${CONFIRMED_LABEL}: redirected opencode run failed`);
   }
