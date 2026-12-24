@@ -44,6 +44,12 @@
       <enabledValue><decimal value="1" /></enabledValue>
       <disabledValue><decimal value="0" /></disabledValue>
     </policy>
+    <policy name="requireSandbox" class="Both" displayName="$(string.requireSandbox)" explainText="$(string.requireSandbox_Explain)" key="Software\Policies\aiand\cli" valueName="requireSandbox">
+      <parentCategory ref="aiandCli" />
+      <supportedOn ref="SUPPORTED_aiandCli" />
+      <enabledValue><decimal value="1" /></enabledValue>
+      <disabledValue><decimal value="0" /></disabledValue>
+    </policy>
     <policy name="downloadMirror" class="Both" displayName="$(string.downloadMirror)" explainText="$(string.downloadMirror_Explain)" presentation="$(presentation.downloadMirror)" key="Software\Policies\aiand\cli">
       <parentCategory ref="aiandCli" />
       <supportedOn ref="SUPPORTED_aiandCli" />

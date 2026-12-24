@@ -15,6 +15,8 @@ import {
   assertAgentAllowedByPolicy,
   assertFastModelFlag,
   assertModelAllowedByPolicy,
+  assertNoSandboxFlag,
+  assertSandboxNotRequiredByPolicy,
   catalogAllowedByPolicy,
   requireSignedInCatalog,
 } from "../agents/setup.js";
@@ -23,8 +25,8 @@ import { requestRaw } from "../api/client.js";
 import type { Model } from "../api/models.js";
 import { applyManagedEndpoint, requireSessionKey } from "../auth/session.js";
 import { CliError, EXIT } from "../cli/errors.js";
-import { msg, parseStrictLocale, setLocale } from "../cli/i18n.js";
-import { out, style } from "../cli/output.js";
+import { isJa, msg, parseStrictLocale, setLocale } from "../cli/i18n.js";
+import { err, out, style } from "../cli/output.js";
 import { assertHttpsBaseUrl, assertNoV1Suffix } from "../config.js";
 import { type LoadedPolicy, readManagedPolicy } from "../policy.js";
 
@@ -34,7 +36,7 @@ const HELP_ID_WIDTH = 28;
 export const help = `${style.bold("aiand run-agent")} -- run a coding agent on ai& for one session
 
 Usage
-  aiand run-agent <agent> [--model <id>] [--fast-model <id>] [--] [args…]
+  aiand run-agent <agent> [--model <id>] [--fast-model <id>] [--no-sandbox] [--] [args…]
 
 Agents
 ${AGENTS.map((a) => `  ${a.id.padEnd(HELP_ID_WIDTH)} ${a.id === "opencode" ? "OpenCode (terminal only, not OpenCode Desktop)" : a.label}`).join("\n")}
@@ -43,6 +45,8 @@ Options
       --model <id>       model from the catalog for every model the agent uses
                          (default: the agent's own)
       --fast-model <id>  a separate model for background calls (Claude Code)
+      --no-sandbox       leave Claude Code's Bash sandbox off for this session
+                         (Claude Code; shell commands can read the ai& key)
       --profile <name>   use a stored profile
       --base-url <url>   point at a different API endpoint
   -h, --help             show this help
@@ -54,10 +58,39 @@ flag (--model) there counts as --model above.
 
 Try: aiand run-agent opencode -- --version`;
 
+export function runAgentHelp(): string {
+  if (!isJa()) return help;
+  return `${style.bold("aiand run-agent")} -- コーディングエージェントを ai& で 1 セッション実行
+
+使い方
+  aiand run-agent <agent> [--model <id>] [--fast-model <id>] [--no-sandbox] [--] [args…]
+
+エージェント
+${AGENTS.map((a) => `  ${a.id.padEnd(HELP_ID_WIDTH)} ${a.id === "opencode" ? "OpenCode（ターミナル版のみ、OpenCode Desktop は対象外）" : a.label}`).join("\n")}
+
+オプション
+      --model <id>       エージェントが使うすべてのモデルをカタログから指定
+                         （既定: エージェントの既定）
+      --fast-model <id>  バックグラウンド呼び出し用モデル（Claude Code）
+      --no-sandbox       このセッションの Bash サンドボックスを無効化
+                         （Claude Code。シェルコマンドから ai& キーを読み取れます）
+      --profile <name>   使用するプロファイルを指定
+      --base-url <url>   別の API エンドポイントを指定
+      --lang <en|ja>     表示言語を指定（en または ja）
+  -h, --help             ヘルプを表示
+
+\`--\` より後ろの引数（およびその前の未認識の引数）はそのままエージェントの
+バイナリに渡されます。ただしアダプターが管理するルーティング用フラグは
+除外されます。エージェント自身のモデルフラグ（--model）は上の --model と同じ扱いです。
+
+例: aiand run-agent opencode -- --version`;
+}
+
 type Invocation = {
   agent: string | undefined;
   model: string | undefined;
   fastModel: string | undefined;
+  noSandbox: boolean;
   profile: string | undefined;
   baseUrl: string | undefined;
   help: boolean;
@@ -79,6 +112,7 @@ function splitInvocation(argv: string[]): Invocation {
   let agent: string | undefined;
   let model: string | undefined;
   let fastModel: string | undefined;
+  let noSandbox = false;
   let profile: string | undefined;
   let baseUrl: string | undefined;
   let help = false;
@@ -95,6 +129,13 @@ function splitInvocation(argv: string[]): Invocation {
     if (token === "--help" || token === "-h") {
       help = true;
       i += 1;
+    } else if (token === "--no-sandbox") {
+      noSandbox = true;
+      i += 1;
+    } else if (token.startsWith("--no-sandbox=")) {
+      throw new CliError(
+        msg("--no-sandbox does not take a value.", "--no-sandbox に値は指定できません。"),
+      );
     } else if (token === "--model") {
       model = takeValue(head, i, "--model");
       i += 2;
@@ -139,7 +180,16 @@ function splitInvocation(argv: string[]): Invocation {
     }
   }
 
-  return { agent, model, fastModel, profile, baseUrl, help, passthrough: [...prepend, ...tail] };
+  return {
+    agent,
+    model,
+    fastModel,
+    noSandbox,
+    profile,
+    baseUrl,
+    help,
+    passthrough: [...prepend, ...tail],
+  };
 }
 
 /** The agent a run-agent argv names, or undefined if it does not parse. */
@@ -213,7 +263,7 @@ export async function run(
 ): Promise<void> {
   const split = splitInvocation(argv);
   if (split.help) {
-    out(help);
+    out(runAgentHelp());
     return;
   }
   if (split.baseUrl !== undefined) {
@@ -258,6 +308,10 @@ async function launchSession(
   assertAgentAllowedByPolicy(adapter, policy);
 
   if (split.fastModel !== undefined) assertFastModelFlag(adapter);
+  if (split.noSandbox) {
+    assertNoSandboxFlag(adapter);
+    assertSandboxNotRequiredByPolicy(policy);
+  }
 
   if (split.model !== undefined) assertModelAllowedByPolicy(policy, split.model);
   if (split.fastModel !== undefined) assertModelAllowedByPolicy(policy, split.fastModel);
@@ -345,6 +399,7 @@ async function launchSession(
     catalog,
     baseUrl,
     telemetry: policy.settings.telemetry,
+    ...(split.noSandbox ? { noSandbox: true } : {}),
     args: models.passthrough,
   });
 
@@ -373,6 +428,17 @@ async function launchSession(
     }
     if (ownedFlags.some((flag) => token.startsWith(`${flag}=`))) continue;
     passthrough.push(token);
+  }
+
+  if (split.noSandbox) {
+    err(
+      style.yellow(
+        msg(
+          "Warning: Claude Code sandbox is off for this session; shell commands can read the ai& key.",
+          "警告: このセッションでは Claude Code のサンドボックスが無効です。シェルコマンドから ai& キーを読み取れます。",
+        ),
+      ),
+    );
   }
 
   await runAgentBinary(adapter, [...(launch.args ?? []), ...passthrough], env, launch.cleanup);

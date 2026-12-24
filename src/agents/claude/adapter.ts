@@ -527,6 +527,7 @@ export const claudeAdapter: AgentAdapter = {
   inspectPicker: inspectClaudePicker,
   refreshModels: refreshClaudePicker,
   fastModelFlag: true,
+  noSandboxFlag: true,
   launchModelFlags: ["--model"],
   // Claude Code's own aliases (opus, sonnet, haiku…) resolve through the slots.
   passesLaunchModel: isAlias,
@@ -591,6 +592,7 @@ export const claudeAdapter: AgentAdapter = {
           catalog: input.catalog,
           settingsPath,
           keepTraffic: userEnv?.[NONESSENTIAL_TRAFFIC_KEY] === "",
+          ...(input.noSandbox ? { noSandbox: true } : {}),
         }),
       );
     const { file, leave } = await settingsOverlay(settingsText);

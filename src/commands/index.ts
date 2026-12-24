@@ -138,6 +138,7 @@ export const COMMANDS: Command[] = [
     summary: "Run a coding agent on ai& for one session",
     summaryJa: "コーディングエージェントを 1 セッション実行する",
     help: runAgent.help,
+    helpText: runAgent.runAgentHelp,
     run: runAgent.run,
   },
   {

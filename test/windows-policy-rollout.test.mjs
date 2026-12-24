@@ -72,7 +72,7 @@ function addPolicySetting(key, name, value) {
   } else if (name === "allowedModels" || name === "allowedAgents") {
     assert.ok(Array.isArray(value));
     registryAdd(key, name, "REG_MULTI_SZ", value.join("\\0"));
-  } else if (name === "telemetry" || name === "selfUpdate") {
+  } else if (name === "telemetry" || name === "selfUpdate" || name === "requireSandbox") {
     assert.equal(typeof value, "boolean");
     registryAdd(key, name, "REG_DWORD", value ? "0x1" : "0x0");
   } else {

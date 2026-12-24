@@ -16,6 +16,7 @@
   ],
   "telemetry": false,
   "selfUpdate": false,
+  "requireSandbox": true,
   "downloadMirror": "https://artifactory.example.com/artifactory/github-aiand-cli/releases",
   "proxyPac": "https://proxy.example.com/proxy.pac",
   "verbosity": "verbose",

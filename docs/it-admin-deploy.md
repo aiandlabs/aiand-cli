@@ -220,6 +220,7 @@ allowedAgents  HKLM\Software\Policies\aiand\cli
 | `allowedAgents` | `REG_MULTI_SZ` | array of strings | The coding agents that may be set up (`aiand <agent> on`, `aiand init`, opening an agent): `opencode`, `claude`, `codex`, `pi`, `omp`, `copilot`, `copilot-app`, `hermes`, `jouzu`, `sakana` (sessions only). An empty list blocks all setup and turns off every remaining wired agent during sync. Removing an id also makes the next `aiand sync` turn off that wired agent; explicit off and `aiand status` stay available. |
 | `telemetry` | `REG_DWORD` `0` or `1` | boolean | The direct CLI has no separate automatic telemetry reporter or telemetry destination. When managed telemetry is absent or `true`, `aiand run` and `aiand chat` send optional `X-Aiand-Metrics: true` inference request metadata. A managed `telemetry: false` omits that header, without blocking inference in `aiand run` or `aiand chat`, or explicit `aiand usage` reads. A managed `telemetry: false` also sets `OPENCODE_DISABLE_MODELS_FETCH=1` for OpenCode Launcher sessions (`aiand run-agent opencode`) and already-wired bare opens (`aiand opencode`), even when discovery opt-ins are inherited. For Oh My Pi, managed `telemetry: false` makes `aiand omp on` and already-wired bare opens persist `startup.checkUpdate: false` and a `disabledProviders` list containing exactly these six managed additions: `alibaba-coding-plan`, `charm-hyper`, `commandcode`, `kilo`, `venice`, `zenmux`. Oh My Pi Launcher overlays retain those controls for every policy value, and `aiand omp off` removes only aiand-owned additions. These targeted suppressions are not a blanket block on every agent-owned connection. The unconditional Codex Statsig/OTEL shutdown (`statsig_gates = false` and `metrics_exporter = "none"`) and the Copilot launcher's `COPILOT_OFFLINE=true` safeguard remain in force when managed `telemetry` is absent, `true`, or `false`. |
 | `selfUpdate` | `REG_DWORD` `0` or `1` | boolean | `0`/`false` turns update notices off; IT deploys new versions. |
+| `requireSandbox` | `REG_DWORD` `0` or `1` | boolean | `1`/`true` refuses `--no-sandbox` on Claude Code session launches (`aiand claude` and `aiand run-agent claude`) before launch, naming the policy source. `0`/`false` or absent allows `--no-sandbox`. Launches without `--no-sandbox` are not affected, including on hosts without sandbox support. |
 | `downloadMirror` | `REG_SZ` | string | The `https://` base URL that `install.sh` and `install.ps1` download release files from (for example `https://artifactory.example.com/artifactory/github-aiand-cli/releases`), with no credentials, query or fragment. |
 | `proxyPac` | `REG_SZ` | string | The PAC file URL every request is routed by (for example `https://proxy.example.com/proxy.pac`), or `auto` for WPAD. Ignored while `HTTPS_PROXY` or `HTTP_PROXY` is set. |
 | `verbosity` | `REG_SZ` | string | Default detail level for model-policy notices, `aiand status`, and `aiand sync`: `quiet`, `normal`, or `verbose`. Overridden by `--verbose`/`--quiet` flags and `AIAND_VERBOSITY`. |
@@ -229,7 +230,7 @@ A setting that is absent is not managed. Every string must be non-empty, with
 no spaces around it.
 
 `aiand status` reports every setting above as locked as soon as it is set: the
-CLI enforces all nine settings, and `install.sh` / `install.ps1` read
+CLI enforces all ten settings, and `install.sh` / `install.ps1` read
 `downloadMirror` directly from the same administrator-owned locations.
 
 ### Upgrade clients before adding a new agent
@@ -311,7 +312,7 @@ Invoke-MgGraphRequest -Method POST `
 Each policy's OMA-URI is
 `./Device/Vendor/MSFT/Policy/Config/aiand~Policy~aiand~aiandCli/<setting>`
 (`./User/...` for user scope). Its value is `<enabled/>` or `<disabled/>` for
-`telemetry` and `selfUpdate`, and `<enabled/><data id="<setting>" value="..."/>`
+`telemetry`, `selfUpdate` and `requireSandbox`, and `<enabled/><data id="<setting>" value="..."/>`
 for the others; separate list entries with `&#xF000;`.
 
 ### Configuration Manager and scripts

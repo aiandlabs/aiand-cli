@@ -87,6 +87,8 @@ export type SessionLaunchInput = {
   /** Only explicit false requests nonessential-telemetry/discovery suppression.
    * Absent or true must never relax protections the agent already applies. */
   telemetry?: boolean;
+  /** Omit the Claude Code `sandbox` block for this session only (`--no-sandbox`). */
+  noSandbox?: boolean;
   args?: string[]; // agent passthrough after launchModelFlags are lifted (an alias --model stays)
 };
 
@@ -135,6 +137,7 @@ export type AgentAdapter = {
   inspectPicker?(allowedCatalog: readonly Model[]): Promise<PickerInspection | undefined>;
   // ^ Check whether a baked picker or model map contains models not in allowedCatalog.
   fastModelFlag?: boolean; // accepts --fast-model (a separate model for background calls)
+  noSandboxFlag?: boolean; // accepts --no-sandbox on one-session launches (Claude Code)
   launchModelFlags?: readonly string[];
   // ^ The agent's own flags naming its model. A session launch takes their
   // value from the passthrough as its --model, so every slot follows it.

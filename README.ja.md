@@ -512,6 +512,8 @@ pwsh -ExecutionPolicy Bypass -File "$env:USERPROFILE\.aiand\cli\install.ps1" uni
 | agent:hermes | `--quiet` | `-q` | no | 通知を最小限に抑える |
 | agent:jouzu | `--verbose` | - | no | ポリシーとスロットの詳細を表示 |
 | agent:jouzu | `--quiet` | `-q` | no | 通知を最小限に抑える |
+| command:run-agent | `--no-sandbox` | - | no | このセッションの Claude Code Bash サンドボックスを無効化 |
+| agent:claude | `--no-sandbox` | - | no | このセッションの Claude Code Bash サンドボックスを無効化 |
 
 ### プロンプトの実行
 

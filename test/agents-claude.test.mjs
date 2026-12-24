@@ -1496,6 +1496,23 @@ describe("claude sessionLaunch", () => {
           "Bash(aiand key export*)",
         ]);
         assert.equal(settings.env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, "1");
+
+        const unsandboxed = buildClaudeSettings({
+          apiKey: "sk-sandbox",
+          baseUrl: "https://api.aiand.com",
+          main: MAIN,
+          fast: FAST,
+          catalog: CATALOG,
+          settingsPath: keyPath,
+          noSandbox: true,
+        });
+        assert.equal(
+          Object.hasOwn(unsandboxed, "sandbox"),
+          false,
+          "noSandbox omits sandbox entirely rather than writing enabled: false",
+        );
+        assert.deepEqual(unsandboxed.permissions.deny, settings.permissions.deny);
+        assert.equal(unsandboxed.env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, "1");
       });
     } finally {
       rmSync(supportedPath, { recursive: true, force: true });

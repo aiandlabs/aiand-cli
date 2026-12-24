@@ -280,16 +280,31 @@ What else `on` changes:
   model publishes: `meta/muse-spark-open` takes `low`, `medium`, `high` and `xhigh`, and any
   other level is rejected.
 
-One-session launches through `aiand claude` and `aiand run-agent claude` use
-Claude Code's OS-enforced Bash sandbox where supported. Bash cannot read the
-throwaway key-bearing settings file or aiand's credential config directory, and
-commands cannot opt out of the sandbox. Support is native on macOS; Linux and
-WSL2 need both `bwrap` (bubblewrap) and `socat` to resolve to executables on
-`PATH`. This sandbox is only for those one-session launches; persistent
-`aiand claude on` does not gain it. Native Windows and hosts without sandbox
-support retain only the previous best-effort `Read(...)` and
-`Bash(aiand key export*)` permission rules, which are not an OS-enforced
-credential boundary.
+One-session launches through `aiand claude` and `aiand run-agent claude` enable
+Claude Code's OS-enforced Bash sandbox by default where supported. While the
+sandbox is on, Bash cannot read the throwaway key-bearing settings file or
+aiand's credential config directory, and commands inside the session cannot opt
+out of it. Support is native on macOS; Linux and WSL2 need both `bwrap`
+(bubblewrap) and `socat` to resolve to executables on `PATH`. This sandbox is
+only for those one-session launches; persistent `aiand claude on` does not gain
+it. Native Windows and hosts without sandbox support retain only the previous
+best-effort `Read(...)` and `Bash(aiand key export*)` permission rules, which
+are not an OS-enforced credential boundary.
+
+Pass `--no-sandbox` to `aiand claude --no-sandbox` or
+`aiand run-agent claude --no-sandbox` (before `--`) to leave out aiand's
+`sandbox` block for that session only, so your own Claude Code sandbox settings
+apply instead. **What you give up:** without aiand's OS-enforced Bash sandbox,
+shell commands run in that session can read the throwaway key-bearing settings
+file and aiand's credential config directory, so they can read your ai& key.
+The best-effort `Read(...)` and `Bash(aiand key export*)` deny rules and
+subprocess environment scrubbing stay active, and aiand prints a warning on
+stderr on every launch with `--no-sandbox`. The CLI flag is the only way to opt
+out: no saved config, environment variable, or project file can turn the sandbox
+off. `aiand claude on` and every other agent reject `--no-sandbox`. On hosts
+without sandbox support, `--no-sandbox` is accepted and changes nothing.
+Administrators can forbid `--no-sandbox` with the `requireSandbox`
+[managed setting](it-admin-deploy.md#managed-settings).
 
 The key sits in that file while Claude Code is wired, so keep it out of a
 dotfiles repo. Claude Code passes it to every command and hook it runs, as it

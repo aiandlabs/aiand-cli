@@ -87,6 +87,7 @@ test("returns declared settings with their policy path as lock source", () => {
     allowedAgents: [],
     telemetry: false,
     selfUpdate: false,
+    requireSandbox: true,
     proxyPac: "http://pac.corp.example/proxy.pac",
   };
   const fake = fakeJson(settings);
@@ -99,6 +100,7 @@ test("returns declared settings with their policy path as lock source", () => {
       allowedAgents: policyPath,
       telemetry: policyPath,
       selfUpdate: policyPath,
+      requireSandbox: policyPath,
       proxyPac: policyPath,
     },
   });
@@ -207,6 +209,8 @@ test("fails closed on unknown settings and invalid setting values", () => {
     ["allowedAgents", {}],
     ["telemetry", "false"],
     ["selfUpdate", 0],
+    ["requireSandbox", "true"],
+    ["requireSandbox", 1],
     ["proxyPac", true],
     ["proxyPac", " auto"],
     ["baseUrl", ""],
@@ -401,6 +405,7 @@ test("macOS device policy overrides user policy setting by setting with accurate
     allowedAgents: ["opencode"],
     allowedModels: ["user-model"],
     telemetry: true,
+    requireSandbox: true,
     verbosity: "quiet",
   };
   const device = {
@@ -408,6 +413,7 @@ test("macOS device policy overrides user policy setting by setting with accurate
     allowedModels: [],
     selfUpdate: true,
     telemetry: false,
+    requireSandbox: false,
   };
   const fake = fakeMacOSPolicy({
     [macOSUserPolicyPath]: { result: macOSPolicyResult(user) },
@@ -422,6 +428,7 @@ test("macOS device policy overrides user policy setting by setting with accurate
       allowedModels: [],
       selfUpdate: true,
       telemetry: false,
+      requireSandbox: false,
       verbosity: user.verbosity,
     },
     sources: {
@@ -430,6 +437,7 @@ test("macOS device policy overrides user policy setting by setting with accurate
       allowedModels: macOSPolicyPath,
       selfUpdate: macOSPolicyPath,
       telemetry: macOSPolicyPath,
+      requireSandbox: macOSPolicyPath,
       verbosity: macOSUserPolicyPath,
     },
   });
@@ -582,6 +590,8 @@ test("fails closed on unknown and invalid macOS managed-preference settings", as
     ["allowedAgents", {}],
     ["telemetry", "false"],
     ["selfUpdate", 0],
+    ["requireSandbox", "true"],
+    ["requireSandbox", 1],
     ["baseUrl", ""],
     ["baseUrl", "   "],
     ["baseUrl", " https://managed.example"],
@@ -719,6 +729,7 @@ test("reads Windows registry settings with their hive as lock source", async () 
         registryValue("allowedAgents", "REG_MULTI_SZ", "\\0"),
         registryValue("telemetry", "REG_DWORD", "0x1"),
         registryValue("selfUpdate", "REG_DWORD", "0x0"),
+        registryValue("requireSandbox", "REG_DWORD", "0x1"),
         registryValue("proxyPac", "REG_SZ", "auto"),
       ],
       true,
@@ -733,6 +744,7 @@ test("reads Windows registry settings with their hive as lock source", async () 
       allowedAgents: [],
       telemetry: true,
       selfUpdate: false,
+      requireSandbox: true,
       proxyPac: "auto",
     },
     sources: {
@@ -741,6 +753,7 @@ test("reads Windows registry settings with their hive as lock source", async () 
       allowedAgents: WINDOWS_USER_POLICY_KEY,
       telemetry: WINDOWS_USER_POLICY_KEY,
       selfUpdate: WINDOWS_USER_POLICY_KEY,
+      requireSandbox: WINDOWS_USER_POLICY_KEY,
       proxyPac: WINDOWS_USER_POLICY_KEY,
     },
   });
@@ -754,11 +767,13 @@ test("Windows machine policy overrides user policy setting by setting", async ()
       registryValue("allowedAgents", "REG_MULTI_SZ", "user-agent"),
       registryValue("telemetry", "REG_DWORD", "0x1"),
       registryValue("selfUpdate", "REG_DWORD", "0x1"),
+      registryValue("requireSandbox", "REG_DWORD", "0x0"),
     ]),
     [WINDOWS_MACHINE_POLICY_KEY]: registrySuccess(WINDOWS_MACHINE_POLICY_KEY, [
       registryValue("baseUrl", "REG_SZ", "https://machine.example"),
       registryValue("allowedModels", "REG_MULTI_SZ"),
       registryValue("telemetry", "REG_DWORD", "0x0"),
+      registryValue("requireSandbox", "REG_DWORD", "0x1"),
     ]),
   });
 
@@ -769,6 +784,7 @@ test("Windows machine policy overrides user policy setting by setting", async ()
       allowedAgents: ["user-agent"],
       telemetry: false,
       selfUpdate: true,
+      requireSandbox: true,
     },
     sources: {
       baseUrl: WINDOWS_MACHINE_POLICY_KEY,
@@ -776,6 +792,7 @@ test("Windows machine policy overrides user policy setting by setting", async ()
       allowedAgents: WINDOWS_USER_POLICY_KEY,
       telemetry: WINDOWS_MACHINE_POLICY_KEY,
       selfUpdate: WINDOWS_USER_POLICY_KEY,
+      requireSandbox: WINDOWS_MACHINE_POLICY_KEY,
     },
   });
 });
@@ -838,11 +855,13 @@ test("fails closed on malformed Windows registry output and invalid policy setti
       registryValue("allowedAgents", "REG_DWORD", "0x0"),
       registryValue("telemetry", "REG_SZ", "true"),
       registryValue("selfUpdate", "REG_MULTI_SZ", "\\0"),
+      registryValue("requireSandbox", "REG_SZ", "true"),
+      registryValue("requireSandbox", "REG_MULTI_SZ", "\\0"),
     ].map((line) => ({ key: line.trim().split(/\s+/)[0], line: [line] })),
-    ...["0x2", "0x10", "1", "true", "0x"].map((data) => ({
-      key: "telemetry",
-      line: [registryValue("telemetry", "REG_DWORD", data)],
-    })),
+    ...["0x2", "0x10", "1", "true", "0x"].flatMap((data) => [
+      { key: "telemetry", line: [registryValue("telemetry", "REG_DWORD", data)] },
+      { key: "requireSandbox", line: [registryValue("requireSandbox", "REG_DWORD", data)] },
+    ]),
     ...["valid\\0\\0other", "\\0valid", "valid\\0 agent", "valid\\0agent "].map((data) => ({
       key: "allowedModels",
       line: [registryValue("allowedModels", "REG_MULTI_SZ", data)],

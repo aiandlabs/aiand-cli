@@ -184,6 +184,29 @@ export const POLICY_SETTINGS = [
     },
   },
   {
+    name: "requireSandbox",
+    kind: "boolean",
+    example: true,
+    en: {
+      title: "Require Claude Code sandbox",
+      explain: [
+        "Whether to forbid `--no-sandbox` on Claude Code session launches (`aiand claude` and `aiand run-agent claude`).",
+        "Enabled: `--no-sandbox` is refused before launch. Launches without `--no-sandbox` are not affected, including on hosts without sandbox support.",
+        "Disabled or Not configured: users may pass `--no-sandbox` to leave the sandbox off for one session.",
+        `Registry value: requireSandbox (REG_DWORD, 0 or 1) under ${REGISTRY_KEY}.`,
+      ],
+    },
+    ja: {
+      title: "Claude Code サンドボックスを必須にする",
+      explain: [
+        "Claude Code のセッション起動（`aiand claude` および `aiand run-agent claude`）で `--no-sandbox` を禁止するかどうかです。",
+        "有効: `--no-sandbox` は起動前に拒否されます。`--no-sandbox` を指定しない起動には影響しません（サンドボックス非対応のホストを含む）。",
+        "無効または未構成: ユーザーは 1 セッション限りで `--no-sandbox` を指定できます。",
+        `レジストリ値: ${REGISTRY_KEY} の requireSandbox（REG_DWORD、0 または 1）。`,
+      ],
+    },
+  },
+  {
     name: "downloadMirror",
     kind: "text",
     example: "https://artifactory.example.com/artifactory/github-aiand-cli/releases",

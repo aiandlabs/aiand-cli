@@ -158,6 +158,33 @@ export function assertFastModelFlag(adapter: AgentAdapter): void {
   });
 }
 
+/** `--no-sandbox` is only for Claude Code one-session launches. */
+export function assertNoSandboxFlag(adapter: AgentAdapter): void {
+  if (adapter.noSandboxFlag) return;
+  throw new CliError(
+    msg(
+      `--no-sandbox is only supported for Claude Code session launches, not ${adapter.label}.`,
+      `--no-sandbox は Claude Code のセッション起動でのみ使用でき、${adapter.label} では使用できません。`,
+    ),
+    {
+      hint: msg(
+        "Use `aiand claude --no-sandbox` or `aiand run-agent claude --no-sandbox`.",
+        "`aiand claude --no-sandbox` または `aiand run-agent claude --no-sandbox` を使用してください。",
+      ),
+    },
+  );
+}
+
+export function assertSandboxNotRequiredByPolicy(policy: LoadedPolicy): void {
+  if (policy.settings.requireSandbox !== true) return;
+  throw new CliError(
+    msg(
+      `Managed policy "${policy.sources.requireSandbox}" requires the Claude Code sandbox; --no-sandbox is not allowed.`,
+      `管理ポリシー "${policy.sources.requireSandbox}" により Claude Code のサンドボックスが必須のため、--no-sandbox は使用できません。`,
+    ),
+  );
+}
+
 export function assertAgentAllowedByPolicy(adapter: AgentAdapter, policy: LoadedPolicy): void {
   const allowedAgents = policy.settings.allowedAgents;
   if (allowedAgents === undefined) return;

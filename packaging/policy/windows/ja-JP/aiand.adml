@@ -54,6 +54,14 @@
 未構成: ユーザーが決めます。
 
 レジストリ値: Software\Policies\aiand\cli の selfUpdate（REG_DWORD、0 または 1）。</string>
+      <string id="requireSandbox">Claude Code サンドボックスを必須にする</string>
+      <string id="requireSandbox_Explain">Claude Code のセッション起動（「aiand claude」 および 「aiand run-agent claude」）で 「--no-sandbox」 を禁止するかどうかです。
+
+有効: 「--no-sandbox」 は起動前に拒否されます。「--no-sandbox」 を指定しない起動には影響しません（サンドボックス非対応のホストを含む）。
+
+無効または未構成: ユーザーは 1 セッション限りで 「--no-sandbox」 を指定できます。
+
+レジストリ値: Software\Policies\aiand\cli の requireSandbox（REG_DWORD、0 または 1）。</string>
       <string id="downloadMirror">インストーラーのダウンロードミラー URL</string>
       <string id="downloadMirror_Explain">install.sh と install.ps1 がリリースファイルをダウンロードする https のベース URL です（例: https://artifactory.example.com/artifactory/github-aiand-cli/releases）。認証情報・クエリ・フラグメントのない https URL を指定します。
 

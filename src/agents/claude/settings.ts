@@ -318,6 +318,7 @@ export function buildClaudeSettings({
   settingsPath,
   startup,
   keepTraffic = false,
+  noSandbox = false,
 }: {
   apiKey: string;
   baseUrl: string;
@@ -328,6 +329,8 @@ export function buildClaudeSettings({
   startup?: string;
   /** The user's settings hold an empty nonessential-traffic value: leave theirs to apply. */
   keepTraffic?: boolean;
+  /** Omit the `sandbox` block for this session so the user's own sandbox settings apply. */
+  noSandbox?: boolean;
 }): Record<string, unknown> {
   // ANTHROPIC_MODEL too: a shell export of it would beat the `model` below.
   const env: Env = {
@@ -344,7 +347,7 @@ export function buildClaudeSettings({
     model: main,
     env,
     permissions: { deny: deniedTools(settingsPath) },
-    ...(claudeSandboxSupported()
+    ...(!noSandbox && claudeSandboxSupported()
       ? {
           sandbox: {
             enabled: true,

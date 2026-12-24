@@ -54,6 +54,14 @@ Enabled: self-update is allowed.
 Not configured: users decide.
 
 Registry value: selfUpdate (REG_DWORD, 0 or 1) under Software\Policies\aiand\cli.</string>
+      <string id="requireSandbox">Require Claude Code sandbox</string>
+      <string id="requireSandbox_Explain">Whether to forbid &quot;--no-sandbox&quot; on Claude Code session launches (&quot;aiand claude&quot; and &quot;aiand run-agent claude&quot;).
+
+Enabled: &quot;--no-sandbox&quot; is refused before launch. Launches without &quot;--no-sandbox&quot; are not affected, including on hosts without sandbox support.
+
+Disabled or Not configured: users may pass &quot;--no-sandbox&quot; to leave the sandbox off for one session.
+
+Registry value: requireSandbox (REG_DWORD, 0 or 1) under Software\Policies\aiand\cli.</string>
       <string id="downloadMirror">Installer download mirror URL</string>
       <string id="downloadMirror_Explain">The https base URL that install.sh and install.ps1 download release files from (for example https://artifactory.example.com/artifactory/github-aiand-cli/releases). Use https with no credentials, query or fragment.
 

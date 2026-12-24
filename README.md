@@ -736,6 +736,8 @@ and are not yet covered by the 1.0 stability promise.
 | agent:hermes | `--quiet` | `-q` | no | Minimal notices |
 | agent:jouzu | `--verbose` | - | no | Show full compliance and slot details |
 | agent:jouzu | `--quiet` | `-q` | no | Minimal notices |
+| command:run-agent | `--no-sandbox` | - | no | Leave Claude Code's Bash sandbox off for this session |
+| agent:claude | `--no-sandbox` | - | no | Leave Claude Code's Bash sandbox off for this session |
 
 ### Running prompts
 
