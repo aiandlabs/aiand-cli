@@ -28,6 +28,10 @@ import {
 } from "../dist/agents/hermes/routing.js";
 import { joinYamlLines, splitYamlLines } from "../dist/agents/hermes/yaml.js";
 import { jsoncDelete, jsoncSet, parseJsonc } from "../dist/agents/managed-file.js";
+import { ompAdapter } from "../dist/agents/omp/adapter.js";
+import { OMP_KEY_EXPORT_DENY } from "../dist/agents/omp/approvals.js";
+import { parseScalar, readYamlMapping, yamlRender } from "../dist/agents/omp/yaml.js";
+import { quoteYaml } from "../dist/agents/omp/yaml-scalar.js";
 import { CliError } from "../dist/cli/errors.js";
 import {
   enableInput as baseEnableInput,
@@ -1858,6 +1862,320 @@ test("property: Hermes on/off restores random valid user YAML bytes", async () =
           "off changed config.yaml bytes",
         );
         assert.deepEqual(await hermesAdapter.probe(), { active: false, model: null });
+      });
+    },
+  );
+});
+
+const OMP_SCALAR_ATOMS = [
+  "",
+  "plain",
+  "null",
+  "NULL",
+  "true",
+  "False",
+  "yes",
+  "off",
+  "~",
+  "0x1F",
+  "- item",
+  "? key",
+  ": value",
+  "#comment",
+  "a # comment",
+  "!tag",
+  "&anchor",
+  "*alias",
+  "[flow, sequence]",
+  "{flow: mapping}",
+  "|block",
+  ">folded",
+  "%directive",
+  "@reserved",
+  "`reserved",
+  "'single'",
+  '"double"',
+  "back\\slash",
+  "\r",
+  "\n",
+  "\r\n",
+  "\0",
+  "\u0001",
+  "\t",
+  "\u001f",
+  "\u007f",
+  "\u0080",
+  "\u0085",
+  "\u009f",
+  "\u2028",
+  "\u2029",
+  "\ufeff",
+  "λ and モデル",
+  "😀",
+  "\ud800",
+  "\udfff",
+  "paired \ud83d\ude00 surrogate",
+];
+
+test("property: OMP quoteYaml round-trips arbitrary strings", async () => {
+  await forAll(
+    (random, iteration) => ({
+      value:
+        iteration < OMP_SCALAR_ATOMS.length
+          ? OMP_SCALAR_ATOMS[iteration]
+          : Array.from({ length: integer(random, 5) }, () => pick(random, OMP_SCALAR_ATOMS)).join(
+              "",
+            ),
+    }),
+    ({ value }) => {
+      assert.equal(parseScalar(quoteYaml(value)), value);
+      assert.deepEqual(readYamlMapping(yamlRender({ payload: value })), { payload: value });
+    },
+  );
+});
+
+const OMP_MODEL = "zai-org/glm-5.3";
+const OMP_PROPERTY_KEY = "sk-test-omp-yaml-properties";
+const ompPropertyEnv = withTestEnv("aiand-omp-yaml-properties-", () => undefined);
+
+function ompQuoted(random, value) {
+  return random() < 0.5 ? JSON.stringify(value) : `'${value.replaceAll("'", "''")}'`;
+}
+
+function ompDocument(lines, eol, trailingNewline) {
+  return `${lines.map((line) => line.text).join(eol)}${trailingNewline ? eol : ""}`;
+}
+
+// Every original line is recorded independently. Only modelRoles.default is
+// editable; comments on an aiand-created deny and any empty-map placeholders
+// belong to unrelated user mappings and therefore are not expendable either.
+function makeOmpOnOffCase(random, iteration) {
+  const modelsEol = (iteration + integer(random, 2)) % 2 === 0 ? "\n" : "\r\n";
+  const configEol = (iteration + integer(random, 2)) % 2 === 0 ? "\n" : "\r\n";
+  const modelsFinalNewline = (iteration + integer(random, 2)) % 3 !== 0;
+  const configFinalNewline = (iteration + integer(random, 2)) % 3 !== 0;
+  const tag = `user-${iteration}`;
+  const models = [];
+  const config = [];
+  const addModels = (...text) => {
+    for (const line of text) models.push({ text: line, owner: "user" });
+  };
+  const addConfig = (...text) => {
+    for (const line of text) config.push({ text: line, owner: "user" });
+  };
+  const providerKey = pick(random, [
+    `openrouter-${iteration}`,
+    `"open:router-${iteration}"`,
+    `'other provider ${iteration}'`,
+  ]);
+  const providersHeader = pick(random, [
+    "providers:",
+    '"providers":  # user providers',
+    "'providers': # user providers",
+  ]);
+
+  addModels(`# independent models.yml ${tag}`);
+  addModels(providersHeader);
+  addModels(`  # a comment beside ${providerKey}`);
+  addModels(`  ${providerKey}:`);
+  addModels(`    baseUrl: ${ompQuoted(random, `${CLOSED_URL}/user/v1#literal-${tag}`)}`);
+  addModels("    apiKey: 'sk-user-openrouter'");
+  addModels(`    name: ${ompQuoted(random, `on # not a boolean: ${tag}`)}`);
+  addModels("    settings:");
+  addModels('      "response:format": "text: useful # keep this"');
+  addModels(`      aiand: ${ompQuoted(random, `nested user scalar, not owned ${tag}`)}`);
+  addModels("  second:");
+  addModels("    modelSettings:");
+  addModels("      aliases: [\"alpha\", 'two words']");
+  addModels("      emptyMap:");
+  addModels("        {} # standalone empty-map placeholder");
+
+  const roleHeader = pick(random, [
+    "modelRoles:",
+    '"modelRoles":  # user roles',
+    "'modelRoles': # user roles",
+  ]);
+  const rolesAndSettings = [];
+  rolesAndSettings.push(roleHeader);
+  rolesAndSettings.push(`  default: user/model-${iteration}`);
+  rolesAndSettings.push(`  fallback: ${ompQuoted(random, `fallback/model # ${tag}`)}`);
+  rolesAndSettings.push("  \"approval:mode\": 'manual # literal'");
+  rolesAndSettings.push("settings:");
+  rolesAndSettings.push(`  "quoted:key-${iteration}": "yes # still a string"`);
+  rolesAndSettings.push("  model:");
+  rolesAndSettings.push("    temperature: 0.25");
+  rolesAndSettings.push("    emptyMapPlaceholder:");
+  rolesAndSettings.push("      {}");
+
+  const hasExactDeny = iteration % 3 === 0;
+  const bash = ["bash:  # user shell policy", "  patterns:  # ordered rules"];
+  if (hasExactDeny) {
+    bash.push(`    - match: ${ompQuoted(random, OMP_KEY_EXPORT_DENY)} # user-owned exact deny`);
+    bash.push("      approval: 'deny'");
+  } else if (iteration % 3 === 1) {
+    bash.push(`    - match: ${JSON.stringify(OMP_KEY_EXPORT_DENY)}`);
+    bash.push("      approval: deny");
+    bash.push("      note: 'three keys, so this is not the exact owned rule'");
+  } else {
+    bash.push(`    - match: ${JSON.stringify(OMP_KEY_EXPORT_DENY)}`);
+    bash.push("      approval: allow");
+  }
+  bash.push("    # keep this comment beside the user's broad rule");
+  bash.push('    - match: "*"');
+  bash.push("      approval: allow");
+  bash.push("    - match: 'echo *'");
+  bash.push("      approval: prompt  # preserve this approval");
+
+  const tools = ["tools:", "  approval: prompt", "  approvalMode: manual"];
+  const ordered = shuffled(random, [bash, rolesAndSettings, tools]);
+  addConfig(`# independent config.yml ${tag}`);
+  for (const block of ordered) {
+    for (const line of block) {
+      const owner = line === `  default: user/model-${iteration}` ? "default" : "user";
+      config.push({ text: line, owner });
+    }
+  }
+  addConfig(`# final config comment ${tag}`);
+
+  return {
+    modelsEol,
+    configEol,
+    modelsFinalNewline,
+    configFinalNewline,
+    modelsText: ompDocument(models, modelsEol, modelsFinalNewline),
+    configText: ompDocument(config, configEol, configFinalNewline),
+    modelsUserLines: models,
+    configUserLines: config.filter((line) => line.owner === "user"),
+    previousDefault: `user/model-${iteration}`,
+    hasExactDeny,
+  };
+}
+
+function assertOmpLinesInOrder(text, records, message) {
+  const lines = text.split(/\r\n|\n/);
+  let start = 0;
+  for (const record of records) {
+    const at = lines.indexOf(record.text, start);
+    assert.ok(at !== -1, `${message}: missing or reordered ${JSON.stringify(record.text)}`);
+    start = at + 1;
+  }
+}
+
+// Existing OMP edits use LF on records they insert or rewrite, including in a
+// CRLF document. The property allows only that line-ending difference while on.
+function assertOmpFinalNewline(text, finalNewline, message) {
+  assert.equal(text.endsWith("\n"), finalNewline, `${message}: final-newline presence`);
+}
+
+function expectedOmpConfigAfterOff(generated) {
+  // Restoring the one temporarily replaced default uses LF too. Every other
+  // original byte, including CRLF on all neighbouring records, must return.
+  const originalDefault = `  default: ${generated.previousDefault}${generated.configEol}`;
+  return generated.configText.replace(originalDefault, `  default: ${generated.previousDefault}\n`);
+}
+
+async function withOmpPropertyFiles(generated, check) {
+  const dir = mkdtempSync(join(ompPropertyEnv.dir, "case-"));
+  const home = join(dir, "host-home");
+  const aiandHome = join(dir, "aiand-home");
+  const config = join(dir, "config");
+  const agent = join(dir, "agent");
+  for (const path of [home, aiandHome, config, agent]) mkdirSync(path, { recursive: true });
+  const modelsPath = join(agent, "models.yml");
+  const configPath = join(agent, "config.yml");
+  writeFileSync(modelsPath, generated.modelsText);
+  writeFileSync(configPath, generated.configText);
+  return withEnv(
+    {
+      HOME: home,
+      USERPROFILE: home,
+      AIAND_HOME: aiandHome,
+      AIAND_CONFIG_DIR: config,
+      AIAND_API_KEY: OMP_PROPERTY_KEY,
+      AIAND_AUTH_URL: CLOSED_URL,
+      AIAND_BASE_URL: CLOSED_URL,
+      AIAND_ALLOW_KEY_TO: CLOSED_URL,
+      AIAND_KEY_STORAGE: "plaintext",
+      AIAND_PROFILE: undefined,
+      AIAND_SECRET_STORE_MASTER_KEY: undefined,
+      OMP_PROFILE: undefined,
+      PI_CODING_AGENT_DIR: agent,
+      PI_CODING_AGENT_SESSION_DIR: join(agent, "sessions"),
+      PI_CONFIG_DIR: undefined,
+      XDG_DATA_HOME: undefined,
+      PATH: hermeticPath(),
+    },
+    async () => {
+      try {
+        return await check({ modelsPath, configPath });
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+}
+
+function ompPropertyEnableInput() {
+  return baseEnableInput({
+    apiKey: OMP_PROPERTY_KEY,
+    model: OMP_MODEL,
+    catalog: [catalogModel(OMP_MODEL)],
+    baseUrl: CLOSED_URL,
+    profileName: "default",
+    pinModel: true,
+  });
+}
+
+function exactOmpDenies(text) {
+  const config = readYamlMapping(text);
+  return (config.bash?.patterns ?? []).filter(
+    (rule) =>
+      rule !== null &&
+      typeof rule === "object" &&
+      Object.keys(rule).length === 2 &&
+      rule.match === OMP_KEY_EXPORT_DENY &&
+      rule.approval === "deny",
+  );
+}
+
+test("property: OMP on/off preserves random valid user YAML", async () => {
+  await forAll(
+    (random, iteration) => makeOmpOnOffCase(random, iteration),
+    async (generated) => {
+      await withOmpPropertyFiles(generated, async ({ modelsPath, configPath }) => {
+        await ompAdapter.enable(ompPropertyEnableInput());
+        const onModelsText = readFileSync(modelsPath, "utf8");
+        const onConfigText = readFileSync(configPath, "utf8");
+        const onModels = readYamlMapping(onModelsText);
+        const onConfig = readYamlMapping(onConfigText);
+        assert.deepEqual(onModels.providers.aiand, {
+          baseUrl: `${CLOSED_URL}/v1`,
+          apiKey: OMP_PROPERTY_KEY,
+          managedBy: "aiand",
+        });
+        assert.equal(onConfig.modelRoles.default, `aiand/${OMP_MODEL}`);
+        assert.equal(exactOmpDenies(onConfigText).length, 1);
+        assert.equal(onConfig.bash.patterns[0].match, OMP_KEY_EXPORT_DENY);
+        assert.equal(onConfig.bash.patterns[0].approval, "deny");
+        assertOmpLinesInOrder(onModelsText, generated.modelsUserLines, "on changed models.yml");
+        assertOmpLinesInOrder(onConfigText, generated.configUserLines, "on changed config.yml");
+        assertOmpFinalNewline(onModelsText, generated.modelsFinalNewline, "on models.yml");
+        assertOmpFinalNewline(onConfigText, generated.configFinalNewline, "on config.yml");
+        if (generated.hasExactDeny) {
+          assert.equal(onConfigText.includes("# user-owned exact deny"), true);
+        }
+
+        const result = await ompAdapter.disable();
+        assert.equal(result.stripped, true);
+        assert.equal(readFileSync(modelsPath).equals(Buffer.from(generated.modelsText)), true);
+        assert.equal(
+          readFileSync(configPath).equals(Buffer.from(expectedOmpConfigAfterOff(generated))),
+          true,
+        );
+        assert.equal(
+          readYamlMapping(readFileSync(configPath, "utf8")).modelRoles.default,
+          generated.previousDefault,
+        );
       });
     },
   );
