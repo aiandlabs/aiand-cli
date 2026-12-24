@@ -3,8 +3,9 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import fsp from "node:fs/promises";
 import { createServer } from "node:http";
 import { syncBuiltinESMExports } from "node:module";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test, { describe } from "node:test";
+import { pathToFileURL } from "node:url";
 import {
   baseUrl,
   captureOutput,
@@ -15,7 +16,7 @@ import {
   state,
   stubBinding,
 } from "./auth-stub.mjs";
-import { cliEnv, runCli } from "./helpers.mjs";
+import { cliEnv, hermeticPath, runCli } from "./helpers.mjs";
 
 // `aiand login` replacing a profile's sign-in: the old minted key is revoked
 // where it was issued, after the new tokens arrive and before they are
@@ -187,7 +188,9 @@ describe("login replacing a sign-in (serial)", { concurrency: 1 }, () => {
       [MINTED_REFRESH_TOKEN],
       "the new key is revoked, not left orphaned",
     );
-    assert.match(captured.log.err.join(""), /HTTP 500/);
+    const stderr = captured.log.err.join("");
+    assert.match(stderr, /HTTP 500/);
+    assert.doesNotMatch(stderr, /incoming sign-in was not saved/i);
   });
 
   test("the old key is revoked before the new sign-in is stored", async () => {
@@ -736,6 +739,53 @@ describe("login replacing a sign-in (serial)", { concurrency: 1 }, () => {
       assert.deepEqual(state.revocations, ["rt-new"]);
     });
 
+    test("a save failure reports when the incoming key could not be revoked", async () => {
+      state.rejectRefresh.push(MINTED_REFRESH_TOKEN);
+      let revokeAttempts = 0;
+      state.onLogout = () => {
+        revokeAttempts++;
+      };
+      // Fail the real save passed by deviceLogin, in the real dist/index.js
+      // command process. The fault touches only this test's credentials file.
+      const preload = join(dir, "fail-credential-save.mjs");
+      writeFileSync(
+        preload,
+        `import fsp from "node:fs/promises";\nimport { syncBuiltinESMExports } from "node:module";\nconst original = fsp.rename;\nfsp.rename = async (from, to, ...rest) => {\n  if (String(to).endsWith("credentials.json")) throw Object.assign(new Error("disk full"), { code: "ENOSPC" });\n  return original(from, to, ...rest);\n};\nsyncBuiltinESMExports();\n`,
+      );
+      const home = join(dir, "home");
+      const result = await runCli(["login", "--force"], {
+        env: cliEnv({
+          HOME: home,
+          USERPROFILE: home,
+          AIAND_CONFIG_DIR: dir,
+          AIAND_HOME: home,
+          AIAND_BASE_URL: baseUrl,
+          AIAND_AUTH_URL: baseUrl,
+          AIAND_KEY_STORAGE: "plaintext",
+          AIAND_API_KEY: undefined,
+          AIAND_PROFILE: undefined,
+          NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${pathToFileURL(preload).href}`]
+            .filter(Boolean)
+            .join(" "),
+          PATH: hermeticPath(dirname(process.execPath)),
+          NO_UPDATE_CHECK: "1",
+          CI: "1",
+        }),
+      });
+
+      assert.equal(result.code, 1, result.stderr);
+      assert.match(result.stderr, /disk full/, "the original save error reaches the caller");
+      assert.match(result.stderr, /incoming sign-in was not saved/i);
+      assert.match(result.stderr, /new key could not be revoked/i);
+      assert.ok(result.stderr.includes(config.CONSOLE_KEYS_URL), result.stderr);
+      assert.match(result.stderr, /HTTP 500/);
+      const output = `${result.stdout}${result.stderr}`;
+      assert.equal(output.includes(MINTED_ACCESS_TOKEN), false, output);
+      assert.equal(output.includes(MINTED_REFRESH_TOKEN), false, output);
+      assert.equal(revokeAttempts, 1, "the incoming key revoke is attempted once");
+      assert.deepEqual(state.revocations, []);
+    });
+
     test("a save that fails after the old key was retired revokes the new key and says so", async () => {
       const error = await quiet(
         authLogin
@@ -811,26 +861,33 @@ describe("login replacing a sign-in (serial)", { concurrency: 1 }, () => {
       assert.deepEqual(state.revocations, []);
     });
 
-    test("a new key that cannot be revoked is named in the error", async () => {
+    test("a new key that cannot be revoked is reported without replacing the keep error", async () => {
       state.rejectRefresh.push("rt-new");
-      const error = await quiet(
-        authLogin
+      const kept = keep();
+      const captured = captureOutput();
+      let error;
+      try {
+        error = await authLogin
           .replaceAndSave(
             "default",
             incoming(),
-            async () => ({ kind: "keep", keep: keep() }),
+            async () => ({ kind: "keep", keep: kept }),
             async () => "x",
           )
           .then(
             () => assert.fail("keep must reject"),
             (e) => e,
-          ),
-      );
-      assert.match(error.message, /kept the old sign-in/);
-      const told = `${error.message} ${error.hint ?? ""}`;
-      assert.match(told, /new key .*was not revoked/);
-      assert.ok(told.includes(config.maskKey("sk-test-new-0123456789")), told);
-      assert.ok(told.includes(config.CONSOLE_KEYS_URL), told);
+          );
+      } finally {
+        captured.restore();
+      }
+      assert.equal(error, kept);
+      const stderr = captured.log.err.join("");
+      assert.match(stderr, /incoming sign-in was not saved/i);
+      assert.match(stderr, /new key could not be revoked/i);
+      assert.ok(stderr.includes(config.CONSOLE_KEYS_URL), stderr);
+      assert.equal(stderr.includes("sk-test-new-0123456789"), false, stderr);
+      assert.equal(stderr.includes("rt-new"), false, stderr);
       assert.deepEqual(state.revocations, []);
     });
 
