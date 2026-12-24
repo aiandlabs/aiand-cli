@@ -55,11 +55,11 @@ Not configured: users decide.
 
 Registry value: selfUpdate (REG_DWORD, 0 or 1) under Software\Policies\aiand\cli.</string>
       <string id="requireClaudeSandbox">Require Claude Code sandbox</string>
-      <string id="requireClaudeSandbox_Explain">Whether to forbid &quot;--no-sandbox&quot; on Claude Code session launches (&quot;aiand claude&quot; and &quot;aiand run-agent claude&quot;). This setting does not cover other agents, and does not apply to plain &quot;claude&quot; after &quot;aiand claude on&quot;, which has no aiand sandbox.
+      <string id="requireClaudeSandbox_Explain">Whether to enforce aiand's Claude Code sandbox and credential-scrubbing protections on Claude Code session launches (&quot;aiand claude&quot; and &quot;aiand run-agent claude&quot;). This setting does not cover other agents, and does not add an aiand sandbox to plain &quot;claude&quot; after &quot;aiand claude on&quot;.
 
-Enabled: &quot;--no-sandbox&quot; is refused before launch. Launches without &quot;--no-sandbox&quot; are not affected, including on hosts without sandbox support.
+Enabled: refuses &quot;--no-sandbox&quot; and &quot;--allow-project-hooks&quot; before launch (project hooks run outside the Bash sandbox), and keeps &quot;CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1&quot; on even if the user's Claude Code settings set it to &quot;0&quot;. Launches without those flags are not blocked, including on hosts without sandbox support.
 
-Disabled or Not configured: users may pass &quot;--no-sandbox&quot; to leave the sandbox off for one session.
+Disabled or Not configured: users may pass &quot;--no-sandbox&quot; or &quot;--allow-project-hooks&quot; for one session, or set &quot;CLAUDE_CODE_SUBPROCESS_ENV_SCRUB&quot; to &quot;0&quot; in their own user settings.
 
 Registry value: requireClaudeSandbox (REG_DWORD, 0 or 1) under Software\Policies\aiand\cli.</string>
       <string id="downloadMirror">Installer download mirror URL</string>

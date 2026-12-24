@@ -150,7 +150,9 @@ describe("claude --settings overlay on resume", () => {
           "sandboxed and unsandboxed sessions must not share an overlay path",
         );
         assert.equal(settingsOf(sandboxedPath).sandbox.enabled, true);
+        assert.equal(settingsOf(sandboxedPath).env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, "1");
         assert.equal(Object.hasOwn(settingsOf(unsandboxedPath), "sandbox"), false);
+        assert.equal(settingsOf(unsandboxedPath).env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, "0");
       } finally {
         await sandboxed.cleanup();
         assert.equal(

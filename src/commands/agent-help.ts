@@ -39,7 +39,7 @@ ${msg("Install", "インストール")}
   const openUsage = adapter.configOnly
     ? `  aiand [--profile <name>] ${adapter.id}`
     : adapter.noSandboxFlag
-      ? `  aiand [--profile <name>] ${adapter.id} [--no-sandbox] [args…]`
+      ? `  aiand [--profile <name>] ${adapter.id} [--no-sandbox] [--allow-project-hooks] [args…]`
       : `  aiand [--profile <name>] ${adapter.id} [args…]`;
 
   if (isJa()) {
@@ -50,7 +50,12 @@ ${msg("Install", "インストール")}
         : []),
       ...(adapter.noSandboxFlag
         ? [
-            "      --no-sandbox        このセッションの Bash サンドボックスを無効化（シェルコマンドから ai& キーを読み取れます）",
+            "      --no-sandbox        このセッションの Bash サンドボックスと認証情報の環境変数除外を無効化（シェルコマンドから ai& キーや環境内のほかの認証情報を読み取れます）",
+          ]
+        : []),
+      ...(adapter.allowProjectHooksFlag
+        ? [
+            "      --allow-project-hooks  このセッションでプロジェクトのフックを許可（端末上で実行され、ai& キーを読み取れます）",
           ]
         : []),
       "      --force             アプリ起動中の終了ガードを回避して強制更新",
@@ -88,7 +93,12 @@ ${files === "" ? "" : `設定ファイル\n${files}\n\n`}インストール
       : []),
     ...(adapter.noSandboxFlag
       ? [
-          "      --no-sandbox        leave Claude Code's Bash sandbox off for this session (shell commands can read the ai& key)",
+          "      --no-sandbox           leave Claude Code's Bash sandbox and env scrub off for this session (shell commands can read the ai& key and other credentials in the environment)",
+        ]
+      : []),
+    ...(adapter.allowProjectHooksFlag
+      ? [
+          "      --allow-project-hooks  allow project hooks for this session (hooks run on your machine and can read the ai& key)",
         ]
       : []),
     "      --force             escape quit-guards when the app holds config in memory",

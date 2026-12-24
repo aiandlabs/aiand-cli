@@ -52,7 +52,7 @@
     },
     "requireClaudeSandbox": {
       "title": "Require Claude Code sandbox",
-      "description": "Whether to forbid \"--no-sandbox\" on Claude Code session launches (\"aiand claude\" and \"aiand run-agent claude\"). This setting does not cover other agents, and does not apply to plain \"claude\" after \"aiand claude on\", which has no aiand sandbox. Enabled: \"--no-sandbox\" is refused before launch. Launches without \"--no-sandbox\" are not affected, including on hosts without sandbox support. Disabled or Not configured: users may pass \"--no-sandbox\" to leave the sandbox off for one session.",
+      "description": "Whether to enforce aiand's Claude Code sandbox and credential-scrubbing protections on Claude Code session launches (\"aiand claude\" and \"aiand run-agent claude\"). This setting does not cover other agents, and does not add an aiand sandbox to plain \"claude\" after \"aiand claude on\". Enabled: refuses \"--no-sandbox\" and \"--allow-project-hooks\" before launch (project hooks run outside the Bash sandbox), and keeps \"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1\" on even if the user's Claude Code settings set it to \"0\". Launches without those flags are not blocked, including on hosts without sandbox support. Disabled or Not configured: users may pass \"--no-sandbox\" or \"--allow-project-hooks\" for one session, or set \"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB\" to \"0\" in their own user settings.",
       "property_order": 30,
       "type": "boolean"
     },

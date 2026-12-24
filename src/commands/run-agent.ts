@@ -13,9 +13,11 @@ import { STALE_OVERLAY_MS, sweepOverlays } from "../agents/overlays.js";
 import { AGENTS, findAgent } from "../agents/registry.js";
 import {
   assertAgentAllowedByPolicy,
+  assertAllowProjectHooksFlag,
   assertFastModelFlag,
   assertModelAllowedByPolicy,
   assertNoSandboxFlag,
+  assertProjectHooksAllowedByPolicy,
   assertSandboxNotRequiredByPolicy,
   catalogAllowedByPolicy,
   requireSignedInCatalog,
@@ -36,20 +38,22 @@ const HELP_ID_WIDTH = 28;
 export const help = `${style.bold("aiand run-agent")} -- run a coding agent on ai& for one session
 
 Usage
-  aiand run-agent <agent> [--model <id>] [--fast-model <id>] [--no-sandbox] [--] [args…]
+  aiand run-agent <agent> [--model <id>] [--fast-model <id>] [--no-sandbox] [--allow-project-hooks] [--] [args…]
 
 Agents
 ${AGENTS.map((a) => `  ${a.id.padEnd(HELP_ID_WIDTH)} ${a.id === "opencode" ? "OpenCode (terminal only, not OpenCode Desktop)" : a.label}`).join("\n")}
 
 Options
-      --model <id>       model from the catalog for every model the agent uses
-                         (default: the agent's own)
-      --fast-model <id>  a separate model for background calls (Claude Code)
-      --no-sandbox       leave Claude Code's Bash sandbox off for this session
-                         (Claude Code; shell commands can read the ai& key)
-      --profile <name>   use a stored profile
-      --base-url <url>   point at a different API endpoint
-  -h, --help             show this help
+      --model <id>           model from the catalog for every model the agent uses
+                             (default: the agent's own)
+      --fast-model <id>      a separate model for background calls (Claude Code)
+      --no-sandbox           leave Claude Code's Bash sandbox and env scrub off for this session
+                             (Claude Code; shell commands can read the ai& key and other credentials in the environment)
+      --allow-project-hooks  allow project hooks for this session
+                             (Claude Code; hooks run on your machine and can read the ai& key)
+      --profile <name>       use a stored profile
+      --base-url <url>       point at a different API endpoint
+  -h, --help                 show this help
 
 Everything after \`--\` (and any bare positional before it) is passed to the
 agent's binary as-is, except the routing flags the adapter owns — those are
@@ -63,21 +67,23 @@ export function runAgentHelp(): string {
   return `${style.bold("aiand run-agent")} -- コーディングエージェントを ai& で 1 セッション実行
 
 使い方
-  aiand run-agent <agent> [--model <id>] [--fast-model <id>] [--no-sandbox] [--] [args…]
+  aiand run-agent <agent> [--model <id>] [--fast-model <id>] [--no-sandbox] [--allow-project-hooks] [--] [args…]
 
 エージェント
 ${AGENTS.map((a) => `  ${a.id.padEnd(HELP_ID_WIDTH)} ${a.id === "opencode" ? "OpenCode（ターミナル版のみ、OpenCode Desktop は対象外）" : a.label}`).join("\n")}
 
 オプション
-      --model <id>       エージェントが使うすべてのモデルをカタログから指定
-                         （既定: エージェントの既定）
-      --fast-model <id>  バックグラウンド呼び出し用モデル（Claude Code）
-      --no-sandbox       このセッションの Bash サンドボックスを無効化
-                         （Claude Code。シェルコマンドから ai& キーを読み取れます）
-      --profile <name>   使用するプロファイルを指定
-      --base-url <url>   別の API エンドポイントを指定
-      --lang <en|ja>     表示言語を指定（en または ja）
-  -h, --help             ヘルプを表示
+      --model <id>           エージェントが使うすべてのモデルをカタログから指定
+                             （既定: エージェントの既定）
+      --fast-model <id>      バックグラウンド呼び出し用モデル（Claude Code）
+      --no-sandbox           このセッションの Bash サンドボックスと認証情報の環境変数除外を無効化
+                             （Claude Code。シェルコマンドから ai& キーや環境内のほかの認証情報を読み取れます）
+      --allow-project-hooks  このセッションでプロジェクトのフックを許可
+                             （Claude Code。フックは端末上で実行され、ai& キーを読み取れます）
+      --profile <name>       使用するプロファイルを指定
+      --base-url <url>       別の API エンドポイントを指定
+      --lang <en|ja>         表示言語を指定（en または ja）
+  -h, --help                 ヘルプを表示
 
 \`--\` より後ろの引数（およびその前の未認識の引数）はそのままエージェントの
 バイナリに渡されます。ただしアダプターが管理するルーティング用フラグは
@@ -91,6 +97,7 @@ type Invocation = {
   model: string | undefined;
   fastModel: string | undefined;
   noSandbox: boolean;
+  allowProjectHooks: boolean;
   profile: string | undefined;
   baseUrl: string | undefined;
   help: boolean;
@@ -113,6 +120,7 @@ function splitInvocation(argv: string[]): Invocation {
   let model: string | undefined;
   let fastModel: string | undefined;
   let noSandbox = false;
+  let allowProjectHooks = false;
   let profile: string | undefined;
   let baseUrl: string | undefined;
   let help = false;
@@ -135,6 +143,16 @@ function splitInvocation(argv: string[]): Invocation {
     } else if (token.startsWith("--no-sandbox=")) {
       throw new CliError(
         msg("--no-sandbox does not take a value.", "--no-sandbox に値は指定できません。"),
+      );
+    } else if (token === "--allow-project-hooks") {
+      allowProjectHooks = true;
+      i += 1;
+    } else if (token.startsWith("--allow-project-hooks=")) {
+      throw new CliError(
+        msg(
+          "--allow-project-hooks does not take a value.",
+          "--allow-project-hooks に値は指定できません。",
+        ),
       );
     } else if (token === "--model") {
       model = takeValue(head, i, "--model");
@@ -185,6 +203,7 @@ function splitInvocation(argv: string[]): Invocation {
     model,
     fastModel,
     noSandbox,
+    allowProjectHooks,
     profile,
     baseUrl,
     help,
@@ -312,6 +331,10 @@ async function launchSession(
     assertNoSandboxFlag(adapter);
     assertSandboxNotRequiredByPolicy(policy);
   }
+  if (split.allowProjectHooks) {
+    assertAllowProjectHooksFlag(adapter);
+    assertProjectHooksAllowedByPolicy(policy);
+  }
 
   if (split.model !== undefined) assertModelAllowedByPolicy(policy, split.model);
   if (split.fastModel !== undefined) assertModelAllowedByPolicy(policy, split.fastModel);
@@ -400,6 +423,8 @@ async function launchSession(
     baseUrl,
     telemetry: policy.settings.telemetry,
     ...(split.noSandbox ? { noSandbox: true } : {}),
+    ...(split.allowProjectHooks ? { allowProjectHooks: true } : {}),
+    ...(policy.settings.requireClaudeSandbox ? { requireClaudeSandbox: true } : {}),
     args: models.passthrough,
   });
 
@@ -434,8 +459,18 @@ async function launchSession(
     err(
       style.yellow(
         msg(
-          "Warning: Claude Code sandbox is off for this session; shell commands can read the ai& key.",
-          "警告: このセッションでは Claude Code のサンドボックスが無効です。シェルコマンドから ai& キーを読み取れます。",
+          "Warning: Claude Code sandbox and credential scrubbing are off for this session; shell commands can read the ai& key and other credentials in the environment.",
+          "警告: このセッションでは Claude Code のサンドボックスと認証情報の環境変数除外が無効です。シェルコマンドから ai& キーや環境内のほかの認証情報を読み取れます。",
+        ),
+      ),
+    );
+  }
+  if (split.allowProjectHooks) {
+    err(
+      style.yellow(
+        msg(
+          "Warning: project hooks are allowed for this session; this project's hooks run on your machine and can read the ai& key.",
+          "警告: このセッションではプロジェクトのフックが許可されています。このプロジェクトのフックは端末上で実行され、ai& キーを読み取れます。",
         ),
       ),
     );

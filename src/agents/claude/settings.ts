@@ -34,7 +34,7 @@ const DISABLE_1M_KEY = "CLAUDE_CODE_DISABLE_1M_CONTEXT";
  */
 const SKILL_BUDGET_KEY = "SLASH_COMMAND_TOOL_CHAR_BUDGET";
 const SKILL_BUDGET_CHARS = "30000";
-const SUBPROCESS_ENV_SCRUB_KEY = "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB";
+export const SUBPROCESS_ENV_SCRUB_KEY = "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB";
 /**
  * A gateway base URL alone leaves Claude Code's telemetry, feature-flag and
  * update traffic to Anthropic on. Any non-empty value turns it off, "0" too,
@@ -94,7 +94,7 @@ export function deniedTools(settingsPath: string): string[] {
   return [...DENIED_TOOLS, `Read(//${absolutePath})`, "Bash(aiand key export*)"];
 }
 
-export const FOREIGN_PROVIDER_KEYS = [
+const FOREIGN_PROVIDER_KEYS = [
   "CLAUDE_CODE_USE_BEDROCK",
   "CLAUDE_CODE_USE_VERTEX",
   "CLAUDE_CODE_USE_FOUNDRY",
@@ -318,6 +318,7 @@ export function buildClaudeSettings({
   settingsPath,
   startup,
   keepTraffic = false,
+  keepScrubOff = false,
   noSandbox = false,
 }: {
   apiKey: string;
@@ -329,7 +330,9 @@ export function buildClaudeSettings({
   startup?: string;
   /** The user's settings hold an empty nonessential-traffic value: leave theirs to apply. */
   keepTraffic?: boolean;
-  /** Omit the `sandbox` block for this session so the user's own sandbox settings apply. */
+  /** The user's settings hold CLAUDE_CODE_SUBPROCESS_ENV_SCRUB="0": leave theirs to apply. */
+  keepScrubOff?: boolean;
+  /** Omit the `sandbox` block and write CLAUDE_CODE_SUBPROCESS_ENV_SCRUB="0" for this session. */
   noSandbox?: boolean;
 }): Record<string, unknown> {
   // ANTHROPIC_MODEL too: a shell export of it would beat the `model` below.
@@ -339,6 +342,8 @@ export function buildClaudeSettings({
     [ENV_MODEL_KEY]: main,
   };
   if (keepTraffic) delete env[NONESSENTIAL_TRAFFIC_KEY];
+  if (noSandbox) env[SUBPROCESS_ENV_SCRUB_KEY] = ENV_OFF;
+  else if (keepScrubOff) delete env[SUBPROCESS_ENV_SCRUB_KEY];
   // Claude Code's own --model (an alias it resolves through the slots) outranks `model`.
   const selected = startupModel({ env: { ...env, [ENV_MODEL_KEY]: startup ?? main } }).model;
   // Empty also clears an inherited hint when the catalog has no usable window.
@@ -479,14 +484,42 @@ export async function projectExecutionOverrides(
   return overrides;
 }
 
-export async function assertProjectExecutionAllowed(cwd: string): Promise<void> {
-  const [override] = await projectExecutionOverrides(cwd);
+export function assertNotForeign(
+  path: string,
+  settings: Record<string, unknown>,
+  env: Record<string, unknown>,
+): void {
+  const hint = `Remove it from ${path} by hand, then run aiand claude on again. aiand run-agent claude launches Claude Code on ai& without touching the file.`;
+  if (nonEmpty(settings.apiKeyHelper)) {
+    throw new CliError("Claude Code already has an apiKeyHelper that ai& does not manage.", {
+      hint,
+    });
+  }
+  for (const key of [BASE_URL_KEY, TOKEN_KEY, ...FOREIGN_PROVIDER_KEYS]) {
+    if (nonEmpty(env[key]) && env[key] !== ENV_OFF) {
+      throw new CliError(`Claude Code already sets env.${key}, which ai& does not manage.`, {
+        hint,
+      });
+    }
+  }
+}
+
+export async function assertProjectExecutionAllowed(
+  cwd: string,
+  options: { allowHooks?: boolean; session?: boolean } = {},
+): Promise<void> {
+  const overrides = await projectExecutionOverrides(cwd);
+  const override = overrides.find(
+    (entry) => !(options.allowHooks === true && entry.setting === "hooks"),
+  );
   if (override === undefined) return;
   const { path, setting } = override;
+  const hint =
+    setting === "hooks" && options.session === true
+      ? "Remove the project hooks setting before launching Claude Code on ai&, or pass --allow-project-hooks for this session only if you trust this project's hooks with your ai& key."
+      : `Remove the project ${setting} setting before wiring or launching Claude Code on ai&.`;
   throw new CliError(
     `${path} sets project ${setting}; repository-controlled code could access your ai& session key.`,
-    {
-      hint: `Remove the project ${setting} setting before wiring or launching Claude Code on ai&.`,
-    },
+    { hint },
   );
 }

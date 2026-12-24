@@ -217,6 +217,18 @@ describe("claude subprocess credential scrubbing", () => {
         assert.equal(readSettings().env[SCRUB_KEY], "1");
         await claudeAdapter.disable();
         assert.equal(readSettings().env[SCRUB_KEY], "user-value");
+
+        // Explicit "0" in user settings is preserved across on and off, unless requireClaudeSandbox is true.
+        seed({ env: { [SCRUB_KEY]: "0" } });
+        await claudeAdapter.enable(enableInput());
+        assert.equal(readSettings().env[SCRUB_KEY], "0");
+        await claudeAdapter.disable();
+        assert.equal(readSettings().env[SCRUB_KEY], "0");
+
+        await claudeAdapter.enable(enableInput({ requireClaudeSandbox: true }));
+        assert.equal(readSettings().env[SCRUB_KEY], "1");
+        await claudeAdapter.disable();
+        assert.equal(readSettings().env[SCRUB_KEY], "0");
       });
 
       seed({ theme: "dark" });
@@ -1512,7 +1524,21 @@ describe("claude sessionLaunch", () => {
           "noSandbox omits sandbox entirely rather than writing enabled: false",
         );
         assert.deepEqual(unsandboxed.permissions.deny, settings.permissions.deny);
-        assert.equal(unsandboxed.env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, "1");
+        assert.equal(unsandboxed.env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, "0");
+
+        const keepScrubOff = buildClaudeSettings({
+          apiKey: "sk-sandbox",
+          baseUrl: "https://api.aiand.com",
+          main: MAIN,
+          fast: FAST,
+          catalog: CATALOG,
+          settingsPath: keyPath,
+          keepScrubOff: true,
+        });
+        assert.equal(Object.hasOwn(keepScrubOff.env, "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"), false);
+        if (process.platform === "darwin" || process.platform === "linux") {
+          assert.equal(keepScrubOff.sandbox.enabled, true);
+        }
       });
     } finally {
       rmSync(supportedPath, { recursive: true, force: true });

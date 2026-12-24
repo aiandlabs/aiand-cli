@@ -18,8 +18,10 @@ import {
   agentOn,
   agentStatus,
   assertAgentAllowedByPolicy,
+  assertAllowProjectHooksFlag,
   assertModelAllowedByPolicy,
   assertNoSandboxFlag,
+  assertProjectHooksAllowedByPolicy,
   assertSandboxNotRequiredByPolicy,
   requireSignedInCatalog,
   resolveSignedInCatalog,
@@ -53,8 +55,13 @@ const OPEN_CATALOG_TIMEOUT_MS = 3_000;
 
 const VERBS: Verb[] = ["on", "off", "status"];
 
-function extractNoSandbox(argv: string[]): { noSandbox: boolean; passthrough: string[] } {
+function extractSessionFlags(argv: string[]): {
+  noSandbox: boolean;
+  allowProjectHooks: boolean;
+  passthrough: string[];
+} {
   let noSandbox = false;
+  let allowProjectHooks = false;
   const passthrough: string[] = [];
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i]!;
@@ -72,9 +79,21 @@ function extractNoSandbox(argv: string[]): { noSandbox: boolean; passthrough: st
         msg("--no-sandbox does not take a value.", "--no-sandbox に値は指定できません。"),
       );
     }
+    if (token === "--allow-project-hooks") {
+      allowProjectHooks = true;
+      continue;
+    }
+    if (token.startsWith("--allow-project-hooks=")) {
+      throw new CliError(
+        msg(
+          "--allow-project-hooks does not take a value.",
+          "--allow-project-hooks に値は指定できません。",
+        ),
+      );
+    }
     passthrough.push(token);
   }
-  return { noSandbox, passthrough };
+  return { noSandbox, allowProjectHooks, passthrough };
 }
 
 export async function runAgentCommand(
@@ -93,6 +112,7 @@ export async function runAgentCommand(
     model: { type: "string" },
     "fast-model": { type: "string" },
     "no-sandbox": { type: "boolean", default: false },
+    "allow-project-hooks": { type: "boolean", default: false },
     force: { type: "boolean", default: false },
     verbose: { type: "boolean", default: false },
     quiet: { type: "boolean", short: "q", default: false },
@@ -119,6 +139,30 @@ export async function runAgentCommand(
     assertNoSandboxFlag(adapter);
   }
 
+  if (bool(parsed, "allow-project-hooks")) {
+    if (adapter.allowProjectHooksFlag) {
+      throw new CliError(
+        msg(
+          `--allow-project-hooks is only for one-session launches, not \`aiand ${adapter.id} ${first}\`.`,
+          `--allow-project-hooks は 1 セッション起動専用のため、\`aiand ${adapter.id} ${first}\` では使用できません。`,
+        ),
+        {
+          hint:
+            first === "on"
+              ? msg(
+                  "Use `aiand claude --allow-project-hooks` or `aiand run-agent claude --allow-project-hooks`, or `aiand claude on --force` for permanent wiring.",
+                  "`aiand claude --allow-project-hooks` または `aiand run-agent claude --allow-project-hooks` を使用するか、恒久的な設定には `aiand claude on --force` を使用してください。",
+                )
+              : msg(
+                  "Use `aiand claude --allow-project-hooks` or `aiand run-agent claude --allow-project-hooks`.",
+                  "`aiand claude --allow-project-hooks` または `aiand run-agent claude --allow-project-hooks` を使用してください。",
+                ),
+        },
+      );
+    }
+    assertAllowProjectHooksFlag(adapter);
+  }
+
   if (parsed.positionals.length > 1) {
     throw new CliError("Agent command takes at most one verb.", {
       hint: `You passed: ${parsed.positionals.join(" ")}\nVerbs: on, off, status`,
@@ -141,8 +185,9 @@ async function runOpen(
   rawArgs: string[],
   globalArgs: string[],
 ): Promise<void> {
-  const { noSandbox, passthrough } = extractNoSandbox(rawArgs);
+  const { noSandbox, allowProjectHooks, passthrough } = extractSessionFlags(rawArgs);
   if (noSandbox) assertNoSandboxFlag(adapter);
+  if (allowProjectHooks) assertAllowProjectHooksFlag(adapter);
   const target = parse(globalArgs, {
     verbose: { type: "boolean", default: false },
     quiet: { type: "boolean", short: "q", default: false },
@@ -152,6 +197,7 @@ async function runOpen(
   const policy = await readManagedPolicy();
   assertAgentAllowedByPolicy(adapter, policy);
   if (noSandbox) assertSandboxNotRequiredByPolicy(policy);
+  if (allowProjectHooks) assertProjectHooksAllowedByPolicy(policy);
   const [namedModel] = takeFlagValues(
     passthrough,
     adapter.launchModelFlags ?? ["--model"],
@@ -219,6 +265,7 @@ async function runOpen(
       return value === undefined ? [] : [`--${flag}`, value];
     });
     if (noSandbox) flags.push("--no-sandbox");
+    if (allowProjectHooks) flags.push("--allow-project-hooks");
     return runSession([adapter.id, ...flags, "--", ...passthrough]);
   }
   applyManagedEndpoint(policy, profile);

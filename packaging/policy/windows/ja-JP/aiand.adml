@@ -55,11 +55,11 @@
 
 レジストリ値: Software\Policies\aiand\cli の selfUpdate（REG_DWORD、0 または 1）。</string>
       <string id="requireClaudeSandbox">Claude Code サンドボックスを必須にする</string>
-      <string id="requireClaudeSandbox_Explain">Claude Code のセッション起動（「aiand claude」 および 「aiand run-agent claude」）で 「--no-sandbox」 を禁止するかどうかです。ほかのエージェントには適用されず、aiand のサンドボックスを持たない 「aiand claude on」 後の通常の 「claude」 起動にも適用されません。
+      <string id="requireClaudeSandbox_Explain">Claude Code のセッション起動（「aiand claude」 および 「aiand run-agent claude」）で aiand のサンドボックスと認証情報の環境変数除外を強制するかどうかです。ほかのエージェントには適用されず、「aiand claude on」 後の通常の 「claude」 起動に aiand のサンドボックスを追加するものでもありません。
 
-有効: 「--no-sandbox」 は起動前に拒否されます。「--no-sandbox」 を指定しない起動には影響しません（サンドボックス非対応のホストを含む）。
+有効: 「--no-sandbox」 と 「--allow-project-hooks」（プロジェクトフックは Bash サンドボックス外で実行されます）を起動前に拒否し、ユーザーの Claude Code 設定で 「0」 が指定されていても 「CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1」 を有効のままにします。これらのフラグを使わない起動はブロックしません（サンドボックス非対応のホストを含む）。
 
-無効または未構成: ユーザーは 1 セッション限りで 「--no-sandbox」 を指定できます。
+無効または未構成: ユーザーは 1 セッション限りで 「--no-sandbox」 や 「--allow-project-hooks」 を指定でき、自身のユーザー設定で 「CLAUDE_CODE_SUBPROCESS_ENV_SCRUB」 を 「0」 にすることもできます。
 
 レジストリ値: Software\Policies\aiand\cli の requireClaudeSandbox（REG_DWORD、0 または 1）。</string>
       <string id="downloadMirror">インストーラーのダウンロードミラー URL</string>

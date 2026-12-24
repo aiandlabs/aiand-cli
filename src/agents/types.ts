@@ -33,6 +33,8 @@ export type EnableInput = {
   /** Only explicit false requests nonessential-telemetry/discovery suppression.
    * Absent or true must never relax protections the agent already applies. */
   telemetry?: boolean;
+  /** Managed policy `requireClaudeSandbox: true` locks Claude's subprocess credential scrub on. */
+  requireClaudeSandbox?: boolean;
 };
 
 export type ModelSlots = {
@@ -87,8 +89,12 @@ export type SessionLaunchInput = {
   /** Only explicit false requests nonessential-telemetry/discovery suppression.
    * Absent or true must never relax protections the agent already applies. */
   telemetry?: boolean;
-  /** Omit the Claude Code `sandbox` block for this session only (`--no-sandbox`). */
+  /** Omit the Claude Code `sandbox` block and disable env scrubbing for this session (`--no-sandbox`). */
   noSandbox?: boolean;
+  /** Allow project `.claude` hooks for this session only (`--allow-project-hooks`). */
+  allowProjectHooks?: boolean;
+  /** Managed policy `requireClaudeSandbox: true` keeps Claude's subprocess credential scrub on. */
+  requireClaudeSandbox?: boolean;
   args?: string[]; // agent passthrough after launchModelFlags are lifted (an alias --model stays)
 };
 
@@ -138,6 +144,7 @@ export type AgentAdapter = {
   // ^ Check whether a baked picker or model map contains models not in allowedCatalog.
   fastModelFlag?: boolean; // accepts --fast-model (a separate model for background calls)
   noSandboxFlag?: boolean; // accepts --no-sandbox on one-session launches (Claude Code)
+  allowProjectHooksFlag?: boolean; // accepts --allow-project-hooks on one-session launches (Claude Code)
   launchModelFlags?: readonly string[];
   // ^ The agent's own flags naming its model. A session launch takes their
   // value from the passthrough as its --model, so every slot follows it.

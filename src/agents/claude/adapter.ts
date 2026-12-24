@@ -49,6 +49,7 @@ import {
   wiredSettingsPath,
 } from "./record.js";
 import {
+  assertNotForeign,
   assertProjectExecutionAllowed,
   BASE_URL_KEY,
   buildClaudeSettings,
@@ -62,7 +63,6 @@ import {
   ENV_ON,
   type Env,
   FAST_SIDE,
-  FOREIGN_PROVIDER_KEYS,
   fastModel,
   gatewayEnv,
   INVALID_CONFIG_HINT,
@@ -78,6 +78,7 @@ import {
   parseSettings,
   projectBaseUrlOverrides,
   routedByUs,
+  SUBPROCESS_ENV_SCRUB_KEY,
   settingAt,
   slotEnv,
   slotReport,
@@ -112,26 +113,6 @@ async function markedFile(path: string): Promise<boolean> {
 /** Re-parse text this module just wrote, which is always an object. */
 const parseWritten = (text: string): Record<string, unknown> => asObject(parseJsonc(text)) ?? {};
 
-function assertNotForeign(
-  path: string,
-  settings: Record<string, unknown>,
-  env: Record<string, unknown>,
-): void {
-  const hint = `Remove it from ${path} by hand, then run aiand claude on again. aiand run-agent claude launches Claude Code on ai& without touching the file.`;
-  if (nonEmpty(settings.apiKeyHelper)) {
-    throw new CliError("Claude Code already has an apiKeyHelper that ai& does not manage.", {
-      hint,
-    });
-  }
-  for (const key of [BASE_URL_KEY, TOKEN_KEY, ...FOREIGN_PROVIDER_KEYS]) {
-    if (nonEmpty(env[key]) && env[key] !== ENV_OFF) {
-      throw new CliError(`Claude Code already sets env.${key}, which ai& does not manage.`, {
-        hint,
-      });
-    }
-  }
-}
-
 async function probeDetail(): Promise<ProbeDetail> {
   const path = await wiredSettingsPath();
   let settings: Record<string, unknown>;
@@ -161,10 +142,20 @@ async function probe(): Promise<ProbeResult> {
   return { active, model, ...(statusError ? { statusError } : {}) };
 }
 
-async function enableGuard({ force }: { force: boolean }): Promise<void> {
+async function enableGuard({
+  force,
+  allowHooks = false,
+  session = false,
+}: {
+  force: boolean;
+  allowHooks?: boolean;
+  session?: boolean;
+}): Promise<void> {
   if (force) return;
   const [override] = await projectBaseUrlOverrides(process.cwd());
-  if (override === undefined) return assertProjectExecutionAllowed(process.cwd());
+  if (override === undefined) {
+    return assertProjectExecutionAllowed(process.cwd(), { allowHooks, session });
+  }
   throw new CliError(
     `${override} sets project env.ANTHROPIC_BASE_URL, which can redirect your ai& session key.`,
     { hint: PROJECT_BASE_URL_HINT },
@@ -224,6 +215,11 @@ async function enable(input: EnableInput): Promise<EnableResult> {
   // An empty value is the documented way to keep Claude Code's updater and
   // error reports; ours is never empty, so an empty one is the user's.
   if (env[NONESSENTIAL_TRAFFIC_KEY] === "") delete desired[NONESSENTIAL_TRAFFIC_KEY];
+  // An explicit "0" in the user's own settings opts out of subprocess env
+  // scrubbing unless managed policy requireClaudeSandbox keeps it on.
+  if (env[SUBPROCESS_ENV_SCRUB_KEY] === ENV_OFF && !input.requireClaudeSandbox) {
+    delete desired[SUBPROCESS_ENV_SCRUB_KEY];
+  }
   const kept: Env = {};
   let chosen: string | undefined;
   let fastChosen: string | undefined;
@@ -528,6 +524,7 @@ export const claudeAdapter: AgentAdapter = {
   refreshModels: refreshClaudePicker,
   fastModelFlag: true,
   noSandboxFlag: true,
+  allowProjectHooksFlag: true,
   launchModelFlags: ["--model"],
   // Claude Code's own aliases (opus, sonnet, haiku…) resolve through the slots.
   passesLaunchModel: isAlias,
@@ -551,7 +548,11 @@ export const claudeAdapter: AgentAdapter = {
     return true;
   },
   async sessionLaunch(input: SessionLaunchInput) {
-    await enableGuard({ force: false });
+    await enableGuard({
+      force: false,
+      allowHooks: input.allowProjectHooks === true,
+      session: true,
+    });
     // Works with no prior `on`: `--settings` layers a throwaway 0600 file over
     // the user's settings, and Claude Code loads the token from it. Without
     // subprocess environment scrubbing Claude Code exports that env block, key
@@ -592,6 +593,8 @@ export const claudeAdapter: AgentAdapter = {
           catalog: input.catalog,
           settingsPath,
           keepTraffic: userEnv?.[NONESSENTIAL_TRAFFIC_KEY] === "",
+          keepScrubOff:
+            userEnv?.[SUBPROCESS_ENV_SCRUB_KEY] === ENV_OFF && !input.requireClaudeSandbox,
           ...(input.noSandbox ? { noSandbox: true } : {}),
         }),
       );

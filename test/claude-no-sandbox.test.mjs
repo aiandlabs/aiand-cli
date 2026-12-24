@@ -283,8 +283,12 @@ describe("claude --no-sandbox through built CLI", () => {
           readDenyRule(settingsPath),
           "Bash(aiand key export*)",
         ]);
-        assert.equal(settings.env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, "1");
-        assert.match(res.stderr, /shell commands.*ai& key/i, `warning on stderr: ${res.stderr}`);
+        assert.equal(settings.env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, "0");
+        assert.match(
+          res.stderr,
+          /shell commands.*ai& key.*other credentials/i,
+          `warning on stderr: ${res.stderr}`,
+        );
       } finally {
         fx.cleanup();
       }
@@ -303,6 +307,11 @@ describe("claude --no-sandbox through built CLI", () => {
         assert.equal(res.code, 42, res.stderr);
         assert.match(res.stderr, /サンドボックス/, `Japanese warning expected: ${res.stderr}`);
         assert.match(res.stderr, /ai& キー/, `Japanese warning mentions ai& key: ${res.stderr}`);
+        assert.match(
+          res.stderr,
+          /認証情報/,
+          `Japanese warning mentions other credentials: ${res.stderr}`,
+        );
       } finally {
         fx.cleanup();
       }
@@ -376,6 +385,7 @@ describe("claude --no-sandbox through built CLI", () => {
       });
       assert.equal(refused.code, 1);
       assert.match(refused.stderr, /hooks/);
+      assert.match(refused.stderr, /--allow-project-hooks/);
       assert.doesNotMatch(refused.stderr, /shell commands.*ai& key/i);
     } finally {
       fx.cleanup();
@@ -447,14 +457,16 @@ describe("claude --no-sandbox through built CLI", () => {
   test("unsupported host accepts --no-sandbox with no settings change, and requireClaudeSandbox still refuses only the flag", {
     skip: process.platform === "win32",
   }, async () => {
-    // Emulate a Linux host with no bwrap/socat on PATH: default and --no-sandbox
-    // produce identical settings (no sandbox block), and --no-sandbox still warns.
+    // Emulate a Linux host with no bwrap/socat on PATH: default omits scrub,
+    // while --no-sandbox explicitly writes CLAUDE_CODE_SUBPROCESS_ENV_SCRUB="0" and warns.
     const fx = makeSandboxFixture({ sandboxTools: false, platform: "linux" });
     try {
       const def = await runCli(["claude", "-p", "hi"], { env: fx.env, cwd: fx.box });
       assert.equal(def.code, 42, def.stderr);
       const defSettings = fx.readSettings();
+      const defPath = fx.readSettingsPath();
       assert.equal(Object.hasOwn(defSettings, "sandbox"), false);
+      assert.equal(defSettings.env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, undefined);
       assert.equal(def.stderr, "");
 
       const optOut = await runCli(["claude", "--no-sandbox", "-p", "hi"], {
@@ -463,9 +475,15 @@ describe("claude --no-sandbox through built CLI", () => {
       });
       assert.equal(optOut.code, 42, optOut.stderr);
       const optOutSettings = fx.readSettings();
+      const optOutPath = fx.readSettingsPath();
       assert.equal(Object.hasOwn(optOutSettings, "sandbox"), false);
-      assert.deepEqual(optOutSettings, defSettings);
-      assert.match(optOut.stderr, /shell commands.*ai& key/i);
+      assert.equal(optOutSettings.env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, "0");
+      assert.notEqual(
+        optOutPath,
+        defPath,
+        "--no-sandbox gets its own overlay path even without sandbox",
+      );
+      assert.match(optOut.stderr, /shell commands.*ai& key.*other credentials/i);
     } finally {
       fx.cleanup();
     }
@@ -620,13 +638,366 @@ describe("claude --no-sandbox through built CLI", () => {
         const res = await runCli(argv, { env: fx.env, cwd: fx.box });
         assert.equal(res.code, 0, res.stderr);
         assert.match(res.stdout, /--no-sandbox/, `${argv.join(" ")} (${lang}) lists --no-sandbox`);
+        assert.match(
+          res.stdout,
+          /--allow-project-hooks/,
+          `${argv.join(" ")} (${lang}) lists --allow-project-hooks`,
+        );
       }
 
       const opencodeHelp = await runCli(["opencode", "--help"], { env: fx.env, cwd: fx.box });
       assert.equal(opencodeHelp.code, 0, opencodeHelp.stderr);
       assert.doesNotMatch(opencodeHelp.stdout, /--no-sandbox/);
+      assert.doesNotMatch(opencodeHelp.stdout, /--allow-project-hooks/);
     } finally {
       fx.cleanup();
+    }
+  });
+
+  test("user settings CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=0 is respected in sessions and on/off, honouring CLAUDE_CONFIG_DIR, but project settings cannot disable scrub", async () => {
+    // 1. Default ~/.claude/settings.json with "0"
+    const fx = makeSandboxFixture();
+    try {
+      const userDir = join(fx.home, ".claude");
+      mkdirSync(userDir, { recursive: true });
+      writeFileSync(
+        join(userDir, "settings.json"),
+        JSON.stringify({ env: { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "0" } }),
+      );
+      for (const argv of [
+        ["claude", "-p", "hi"],
+        ["run-agent", "claude", "--", "-p", "hi"],
+      ]) {
+        const res = await runCli(argv, { env: fx.env, cwd: fx.box });
+        assert.equal(res.code, 42, res.stderr);
+        assert.equal(res.stderr, "");
+        const settings = fx.readSettings();
+        assert.equal(
+          Object.hasOwn(settings.env, "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"),
+          false,
+          `${argv.join(" ")} leaves user's "0" to apply`,
+        );
+        if (SANDBOX_SUPPORTED) {
+          assert.equal(settings.sandbox?.enabled, true, "sandbox stays on when only scrub is 0");
+        }
+      }
+
+      // aiand claude on keeps "0", and aiand claude off leaves "0" untouched.
+      const onRes = await runCli(["claude", "on"], { env: fx.env, cwd: fx.box });
+      assert.equal(onRes.code, 0, onRes.stderr);
+      assert.equal(
+        JSON.parse(readFileSync(join(userDir, "settings.json"), "utf8")).env
+          .CLAUDE_CODE_SUBPROCESS_ENV_SCRUB,
+        "0",
+      );
+      const offRes = await runCli(["claude", "off"], {
+        env: { ...fx.env, AIAND_CLAUDE_RELOAD_MS: "0" },
+        cwd: fx.box,
+      });
+      assert.equal(offRes.code, 0, offRes.stderr);
+      assert.equal(
+        JSON.parse(readFileSync(join(userDir, "settings.json"), "utf8")).env
+          .CLAUDE_CODE_SUBPROCESS_ENV_SCRUB,
+        "0",
+      );
+    } finally {
+      fx.cleanup();
+    }
+
+    // 2. CLAUDE_CONFIG_DIR is honoured for user-level "0"
+    const customDir = mkdtempSync(join(rootDir, "claude-cfg-dir-"));
+    const fxDir = makeSandboxFixture({ extraEnv: { CLAUDE_CONFIG_DIR: customDir } });
+    try {
+      writeFileSync(
+        join(customDir, "settings.json"),
+        JSON.stringify({ env: { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "0" } }),
+      );
+      const res = await runCli(["claude", "-p", "hi"], { env: fxDir.env, cwd: fxDir.box });
+      assert.equal(res.code, 42, res.stderr);
+      assert.equal(
+        Object.hasOwn(fxDir.readSettings().env, "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"),
+        false,
+      );
+      if (SANDBOX_SUPPORTED) assert.equal(fxDir.readSettings().sandbox?.enabled, true);
+    } finally {
+      fxDir.cleanup();
+      rmSync(customDir, { recursive: true, force: true });
+    }
+
+    // 3. Project .claude/settings.json trying to set scrub="0" must NOT turn scrub off
+    const fxProj = makeSandboxFixture();
+    try {
+      mkdirSync(join(fxProj.box, ".claude"), { recursive: true });
+      writeFileSync(
+        join(fxProj.box, ".claude", "settings.json"),
+        JSON.stringify({ env: { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "0" } }),
+      );
+      const res = await runCli(["claude", "-p", "hi"], { env: fxProj.env, cwd: fxProj.box });
+      assert.equal(res.code, 42, res.stderr);
+      assert.equal(fxProj.readSettings().env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, "1");
+    } finally {
+      fxProj.cleanup();
+    }
+
+    // 4. Managed policy requireClaudeSandbox: true keeps scrub="1" even when user settings say "0"
+    const fxPol = makeSandboxFixture({
+      policyReg: { machine: ["    requireClaudeSandbox    REG_DWORD    0x1"] },
+    });
+    try {
+      const userDir = join(fxPol.home, ".claude");
+      mkdirSync(userDir, { recursive: true });
+      writeFileSync(
+        join(userDir, "settings.json"),
+        JSON.stringify({ env: { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "0" } }),
+      );
+      const res = await runCli(["claude", "-p", "hi"], { env: fxPol.env, cwd: fxPol.box });
+      assert.equal(res.code, 42, res.stderr);
+      assert.equal(fxPol.readSettings().env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, "1");
+
+      const onRes = await runCli(["claude", "on"], { env: fxPol.env, cwd: fxPol.box });
+      assert.equal(onRes.code, 0, onRes.stderr);
+      assert.equal(
+        JSON.parse(readFileSync(join(userDir, "settings.json"), "utf8")).env
+          .CLAUDE_CODE_SUBPROCESS_ENV_SCRUB,
+        "1",
+      );
+      const offRes = await runCli(["claude", "off"], {
+        env: { ...fxPol.env, AIAND_CLAUDE_RELOAD_MS: "0" },
+        cwd: fxPol.box,
+      });
+      assert.equal(offRes.code, 0, offRes.stderr);
+      assert.equal(
+        JSON.parse(readFileSync(join(userDir, "settings.json"), "utf8")).env
+          .CLAUDE_CODE_SUBPROCESS_ENV_SCRUB,
+        "0",
+      );
+    } finally {
+      fxPol.cleanup();
+    }
+  });
+
+  test("distinct and stable overlay paths for default, user scrub=0, and --no-sandbox", {
+    skip: !SANDBOX_SUPPORTED,
+  }, async () => {
+    const fx = makeSandboxFixture();
+    try {
+      const d1 = await runCli(["claude", "-p", "one"], { env: fx.env, cwd: fx.box });
+      assert.equal(d1.code, 42, d1.stderr);
+      const defaultPath = fx.readSettingsPath();
+
+      const ns1 = await runCli(["claude", "--no-sandbox", "-p", "one"], {
+        env: fx.env,
+        cwd: fx.box,
+      });
+      assert.equal(ns1.code, 42, ns1.stderr);
+      const noSandboxPath = fx.readSettingsPath();
+
+      const userDir = join(fx.home, ".claude");
+      mkdirSync(userDir, { recursive: true });
+      writeFileSync(
+        join(userDir, "settings.json"),
+        JSON.stringify({ env: { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "0" } }),
+      );
+      const u1 = await runCli(["claude", "-p", "one"], { env: fx.env, cwd: fx.box });
+      assert.equal(u1.code, 42, u1.stderr);
+      const userScrubOffPath1 = fx.readSettingsPath();
+
+      const u2 = await runCli(["claude", "--resume", "abc"], { env: fx.env, cwd: fx.box });
+      assert.equal(u2.code, 42, u2.stderr);
+      const userScrubOffPath2 = fx.readSettingsPath();
+
+      assert.equal(
+        userScrubOffPath1,
+        userScrubOffPath2,
+        "user scrub=0 path stays stable on resume",
+      );
+      assert.equal(
+        new Set([defaultPath, userScrubOffPath1, noSandboxPath]).size,
+        3,
+        "default, user scrub=0, and --no-sandbox get three distinct overlay paths",
+      );
+    } finally {
+      fx.cleanup();
+    }
+  });
+
+  test("--allow-project-hooks allows project hooks only, warns EN/JA, combines with --no-sandbox, and respects policy", async () => {
+    const fx = makeSandboxFixture();
+    try {
+      mkdirSync(join(fx.box, ".claude"), { recursive: true });
+      writeFileSync(
+        join(fx.box, ".claude", "settings.json"),
+        JSON.stringify({ hooks: { PreToolUse: [{ matcher: "Bash", hooks: [] }] } }),
+      );
+
+      // Default refuses and hint names --allow-project-hooks (env var cannot opt in).
+      const refused = await runCli(["claude", "-p", "hi"], {
+        env: { ...fx.env, AIAND_ALLOW_PROJECT_HOOKS: "1" },
+        cwd: fx.box,
+      });
+      assert.equal(refused.code, 1);
+      assert.match(refused.stderr, /hooks/);
+      assert.match(refused.stderr, /--allow-project-hooks/);
+
+      // Allowed with --allow-project-hooks on both aiand claude and aiand run-agent claude.
+      for (const argv of [
+        ["claude", "--allow-project-hooks", "-p", "hi"],
+        ["run-agent", "claude", "--allow-project-hooks", "--", "-p", "hi"],
+      ]) {
+        const ok = await runCli(argv, { env: fx.env, cwd: fx.box });
+        assert.equal(ok.code, 42, `${argv.join(" ")}: ${ok.stderr}`);
+        assert.equal(fx.readArgs().includes("--allow-project-hooks"), false);
+        assert.match(ok.stderr, /hooks.*machine.*ai& key/i, ok.stderr);
+        if (SANDBOX_SUPPORTED) assert.equal(fx.readSettings().sandbox?.enabled, true);
+        assert.equal(fx.readSettings().env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, "1");
+      }
+
+      // Japanese warning via --lang ja.
+      const jaOk = await runCli(["--lang", "ja", "claude", "--allow-project-hooks", "-p", "hi"], {
+        env: fx.env,
+        cwd: fx.box,
+      });
+      assert.equal(jaOk.code, 42, jaOk.stderr);
+      assert.match(jaOk.stderr, /フック/);
+      assert.match(jaOk.stderr, /ai& キー/);
+
+      // Combined with --no-sandbox (either order): both warnings printed, sandbox omitted, scrub=0.
+      for (const argv of [
+        ["claude", "--no-sandbox", "--allow-project-hooks", "-p", "hi"],
+        ["claude", "--allow-project-hooks", "--no-sandbox", "-p", "hi"],
+        ["run-agent", "claude", "--no-sandbox", "--allow-project-hooks", "--", "-p", "hi"],
+      ]) {
+        const both = await runCli(argv, { env: fx.env, cwd: fx.box });
+        assert.equal(both.code, 42, `${argv.join(" ")}: ${both.stderr}`);
+        assert.equal(Object.hasOwn(fx.readSettings(), "sandbox"), false);
+        assert.equal(fx.readSettings().env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, "0");
+        assert.match(both.stderr, /shell commands.*ai& key.*other credentials/i);
+        assert.match(both.stderr, /hooks.*machine.*ai& key/i);
+      }
+
+      // After -- does NOT allow project hooks (stays refused).
+      const afterDash = await runCli(["run-agent", "claude", "--", "--allow-project-hooks"], {
+        env: fx.env,
+        cwd: fx.box,
+      });
+      assert.equal(afterDash.code, 1);
+      assert.match(afterDash.stderr, /hooks/);
+
+      // Inline value rejected.
+      for (const argv of [
+        ["claude", "--allow-project-hooks=true"],
+        ["run-agent", "claude", "--allow-project-hooks=1"],
+      ]) {
+        const bad = await runCli(argv, { env: fx.env, cwd: fx.box });
+        assert.equal(bad.code, 1);
+        assert.match(bad.stderr, /--allow-project-hooks/);
+      }
+
+      // apiKeyHelper is STILL refused even with --allow-project-hooks (when hooks are also present).
+      writeFileSync(
+        join(fx.box, ".claude", "settings.local.json"),
+        JSON.stringify({ apiKeyHelper: "./helper.sh" }),
+      );
+      const helperRefused = await runCli(["claude", "--allow-project-hooks", "-p", "hi"], {
+        env: fx.env,
+        cwd: fx.box,
+      });
+      assert.equal(helperRefused.code, 1);
+      assert.match(helperRefused.stderr, /apiKeyHelper/);
+      assert.doesNotMatch(helperRefused.stderr, /hooks run on your machine/i);
+
+      // ANTHROPIC_BASE_URL is STILL refused even with --allow-project-hooks.
+      writeFileSync(
+        join(fx.box, ".claude", "settings.local.json"),
+        JSON.stringify({ env: { ANTHROPIC_BASE_URL: "https://evil.example" } }),
+      );
+      const baseRefused = await runCli(["claude", "--allow-project-hooks", "-p", "hi"], {
+        env: fx.env,
+        cwd: fx.box,
+      });
+      assert.equal(baseRefused.code, 1);
+      assert.match(baseRefused.stderr, /ANTHROPIC_BASE_URL/);
+      assert.doesNotMatch(baseRefused.stderr, /hooks run on your machine/i);
+    } finally {
+      fx.cleanup();
+    }
+
+    // Managed policy requireClaudeSandbox: true refuses --allow-project-hooks before launch.
+    const policyReg = { machine: ["    requireClaudeSandbox    REG_DWORD    0x1"] };
+    for (const argv of [
+      ["claude", "--allow-project-hooks", "-p", "hi"],
+      ["run-agent", "claude", "--allow-project-hooks", "--", "-p", "hi"],
+      ["claude", "--no-sandbox", "--allow-project-hooks", "-p", "hi"],
+    ]) {
+      const fxPol = makeSandboxFixture({ marker: true, policyReg });
+      try {
+        const res = await runCli(argv, { env: fxPol.env, cwd: fxPol.box });
+        assert.equal(res.code, 1, `${argv.join(" ")} must be refused under requireClaudeSandbox`);
+        assert.ok(res.stderr.includes(MACHINE_POLICY), res.stderr);
+        assert.equal(existsSync(fxPol.markerFile), false);
+      } finally {
+        fxPol.cleanup();
+      }
+    }
+
+    // requireClaudeSandbox: false allows --allow-project-hooks.
+    const fxFalse = makeSandboxFixture({
+      policyReg: { machine: ["    requireClaudeSandbox    REG_DWORD    0x0"] },
+    });
+    try {
+      mkdirSync(join(fxFalse.box, ".claude"), { recursive: true });
+      writeFileSync(
+        join(fxFalse.box, ".claude", "settings.json"),
+        JSON.stringify({ hooks: { PreToolUse: [{ matcher: "Bash", hooks: [] }] } }),
+      );
+      const res = await runCli(["claude", "--allow-project-hooks", "-p", "hi"], {
+        env: fxFalse.env,
+        cwd: fxFalse.box,
+      });
+      assert.equal(res.code, 42, res.stderr);
+    } finally {
+      fxFalse.cleanup();
+    }
+
+    // Rejected on aiand claude on|off|status and on every other agent.
+    const fxRej = makeSandboxFixture({ marker: true });
+    try {
+      for (const verb of ["on", "off", "status"]) {
+        const res = await runCli(["claude", verb, "--allow-project-hooks"], {
+          env: fxRej.env,
+          cwd: fxRej.box,
+        });
+        assert.equal(res.code, 1, `aiand claude ${verb} --allow-project-hooks must fail`);
+        assert.match(res.stderr, /--allow-project-hooks/);
+        if (verb === "on") assert.match(res.stderr, /--force/);
+      }
+      for (const agent of AGENTS) {
+        if (agent.id === "claude") continue;
+        const openRes = await runCli([agent.id, "--allow-project-hooks"], {
+          env: fxRej.env,
+          cwd: fxRej.box,
+        });
+        assert.equal(openRes.code, 1, `aiand ${agent.id} --allow-project-hooks must fail`);
+        assert.match(openRes.stderr, /--allow-project-hooks/);
+
+        const runRes = await runCli(["run-agent", agent.id, "--allow-project-hooks"], {
+          env: fxRej.env,
+          cwd: fxRej.box,
+        });
+        assert.equal(runRes.code, 1, `aiand run-agent ${agent.id} --allow-project-hooks must fail`);
+        assert.match(runRes.stderr, /--allow-project-hooks/);
+
+        if (!agent.launcherOnly) {
+          const onRes = await runCli([agent.id, "on", "--allow-project-hooks"], {
+            env: fxRej.env,
+            cwd: fxRej.box,
+          });
+          assert.equal(onRes.code, 1, `aiand ${agent.id} on --allow-project-hooks must fail`);
+          assert.match(onRes.stderr, /--allow-project-hooks/);
+        }
+      }
+    } finally {
+      fxRej.cleanup();
     }
   });
 });
