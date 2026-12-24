@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import fsp from "node:fs/promises";
 import { createServer } from "node:http";
@@ -15,7 +16,7 @@ import {
   state,
   stubBinding,
 } from "./auth-stub.mjs";
-import { cliEnv, runCli } from "./helpers.mjs";
+import { BIN, cliEnv, runCli, waitFor } from "./helpers.mjs";
 
 // `aiand login` replacing a profile's sign-in: the old minted key is revoked
 // where it was issued, after the new tokens arrive and before they are
@@ -399,6 +400,84 @@ describe("login replacing a sign-in (serial)", { concurrency: 1 }, () => {
     );
   });
 
+  test("the login command rechecks a rotation made at its replacement prompt", async () => {
+    await seed({
+      access_token: "sk-old",
+      refresh_token: "rt-old",
+      origin: "device",
+      bound_to: stubBinding(),
+    });
+    state.rejectRefresh.push("rt-old");
+
+    // The real CLI entry point uses pipes in this test, so mark only this child
+    // as interactive. SSH selects the device flow without opening a browser.
+    const home = join(dir, "home");
+    const fakeTty = new URL("./fake-tty.mjs", import.meta.url).href;
+    const child = spawn(process.execPath, [BIN, "login", "--force"], {
+      env: cliEnv({
+        NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import=${fakeTty}`,
+        AIAND_TEST_FAKE_TTY_STDIN: "1",
+        AIAND_CONFIG_DIR: dir,
+        AIAND_HOME: home,
+        AIAND_BASE_URL: baseUrl,
+        AIAND_AUTH_URL: baseUrl,
+        AIAND_KEY_STORAGE: "plaintext",
+        AIAND_API_KEY: undefined,
+        AIAND_PROFILE: undefined,
+        HOME: home,
+        USERPROFILE: home,
+        SSH_CONNECTION: "1",
+        NO_UPDATE_CHECK: "1",
+      }),
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => (stdout += chunk));
+    child.stderr.on("data", (chunk) => (stderr += chunk));
+    const closed = new Promise((resolve, reject) => {
+      child.once("error", reject);
+      child.once("close", (code) => resolve(code));
+    });
+    const timeout = setTimeout(() => child.kill(), 30_000);
+    timeout.unref();
+    try {
+      await waitFor(
+        () => stderr.includes("Replace the sign-in anyway?"),
+        10_000,
+        "the replacement prompt",
+      );
+      const lockFreeAtPrompt = await Promise.race([
+        client.withRefreshLock("default", async () => true),
+        new Promise((resolve) => setTimeout(() => resolve(false), 2000)),
+      ]);
+      assert.equal(lockFreeAtPrompt, true, "the real command does not prompt under the lock");
+
+      // Another process rotates the stored sign-in while the question is open.
+      await seed({
+        access_token: "sk-rotated",
+        refresh_token: "rt-rotated",
+        origin: "device",
+        bound_to: stubBinding(),
+      });
+      child.stdin.end("y\n");
+      const code = await closed;
+      assert.equal(code, 0, `exit ${code}: ${stderr}\n${stdout}`);
+    } finally {
+      clearTimeout(timeout);
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill();
+        await closed;
+      }
+    }
+
+    assert.deepEqual(state.revocations, ["rt-rotated"]);
+    assert.equal((await config.loadCredential("default")).access_token, MINTED_ACCESS_TOKEN);
+    // This message comes from the re-run retirement decision, not the former
+    // best-effort side revoke performed only after the user answered yes.
+    assert.match(stderr, /Revoked the key this profile signed in with before\./);
+  });
+
   test("a failed revoke names the profile without its control characters", async () => {
     const profile = "evil\x1b[2J";
     await config.saveCredential(profile, {
@@ -676,32 +755,112 @@ describe("login replacing a sign-in (serial)", { concurrency: 1 }, () => {
       }
     };
     const keep = () => new Error("kept the old sign-in");
+    const retirementDecision = (replaced, confirm) => async (current) => {
+      const result = await replace.retireBeforeSave(replaced, current);
+      if (!result.failed) return { kind: "save", retired: result.outcome === "revoked" };
+      return { kind: "ask", keep: result.failed.keep, confirm };
+    };
 
     test("asks with the refresh lock released, and saves on yes", async () => {
-      let lockFreeWhileAsking = false;
+      const lockFreeWhileAsking = [];
+      let decisions = 0;
       const saved = await authLogin.replaceAndSave(
         "default",
         incoming(),
-        async () => ({
-          kind: "ask",
-          keep: keep(),
-          confirm: async () => {
-            lockFreeWhileAsking = await Promise.race([
-              client.withRefreshLock("default", async () => true),
-              new Promise((resolve) => setTimeout(() => resolve(false), 2000)),
-            ]);
-            return true;
-          },
-        }),
+        async () => {
+          decisions++;
+          if (decisions > 2) return { kind: "save", retired: false };
+          return {
+            kind: "ask",
+            keep: keep(),
+            confirm: async () => {
+              lockFreeWhileAsking.push(
+                await Promise.race([
+                  client.withRefreshLock("default", async () => true),
+                  new Promise((resolve) => setTimeout(() => resolve(false), 2000)),
+                ]),
+              );
+              return true;
+            },
+          };
+        },
         async () => "saved",
       );
       assert.equal(saved, "saved");
-      assert.equal(
+      assert.equal(decisions, 3, "another yes revalidates the save decision");
+      assert.deepEqual(
         lockFreeWhileAsking,
-        true,
-        "another process could take the lock during the question",
+        [true, true],
+        "another process could take the lock during each question",
       );
       assert.deepEqual(state.revocations, []);
+    });
+
+    test("a rotation while asking to replace the sign-in is retired before saving", async () => {
+      await seed({
+        access_token: "sk-old",
+        refresh_token: "rt-old",
+        origin: "device",
+        bound_to: stubBinding(),
+      });
+      state.rejectRefresh.push("rt-old");
+      const replaced = await replace.noteReplacedSignIn(
+        "default",
+        await config.loadCredential("default"),
+      );
+      let decisions = 0;
+      let storedAtRevoke;
+      const lockFreeAtPrompts = [];
+      const decide = retirementDecision(replaced, async () => {
+        lockFreeAtPrompts.push(
+          await Promise.race([
+            client.withRefreshLock("default", async () => true),
+            new Promise((resolve) => setTimeout(() => resolve(false), 2000)),
+          ]),
+        );
+        await seed({
+          access_token: "sk-rotated",
+          refresh_token: "rt-rotated",
+          origin: "device",
+          bound_to: stubBinding(),
+        });
+        return true;
+      });
+      state.beforeRequest = async (path) => {
+        if (path === "/auth/device/logout") {
+          storedAtRevoke = await config.loadCredential("default");
+        }
+      };
+      try {
+        await quiet(
+          authLogin.replaceAndSave(
+            "default",
+            incoming(),
+            async (current) => {
+              decisions++;
+              return decide(current);
+            },
+            async () => {
+              assert.equal((await config.loadCredential("default")).refresh_token, "rt-rotated");
+              assert.deepEqual(state.revocations, ["rt-rotated"]);
+              return config.saveCredential("default", {
+                storage: "plaintext",
+                access_token: "sk-test-new-0123456789",
+                refresh_token: "rt-new",
+                origin: "device",
+                bound_to: stubBinding(),
+              });
+            },
+          ),
+        );
+      } finally {
+        state.beforeRequest = null;
+      }
+      assert.equal(decisions, 2, "the save decision is revalidated after a yes");
+      assert.deepEqual(lockFreeAtPrompts, [true], "no prompt runs under the refresh lock");
+      assert.equal(storedAtRevoke.refresh_token, "rt-rotated");
+      assert.deepEqual(state.revocations, ["rt-rotated"]);
+      assert.equal((await config.loadCredential("default")).access_token, "sk-test-new-0123456789");
     });
 
     test("no to the question keeps the old sign-in and revokes the new key", async () => {
@@ -864,23 +1023,24 @@ describe("login replacing a sign-in (serial)", { concurrency: 1 }, () => {
         origin: "device",
         bound_to: stubBinding(),
       });
+      state.rejectRefresh.push("rt-old");
+      const replaced = await replace.noteReplacedSignIn(
+        "default",
+        await config.loadCredential("default"),
+      );
       const saved = await quiet(
         authLogin.replaceAndSave(
           "default",
           incoming(),
-          async () => ({
-            kind: "ask",
-            keep: keep(),
-            confirm: async () => {
-              // Codex's key export rotates the old sign-in while the user decides.
-              await seed({
-                access_token: "sk-rotated",
-                refresh_token: "rt-rotated",
-                origin: "device",
-                bound_to: stubBinding(),
-              });
-              return true;
-            },
+          retirementDecision(replaced, async () => {
+            // Codex's key export rotates the old sign-in while the user decides.
+            await seed({
+              access_token: "sk-rotated",
+              refresh_token: "rt-rotated",
+              origin: "device",
+              bound_to: stubBinding(),
+            });
+            return true;
           }),
           async () => "saved",
         ),
@@ -896,23 +1056,24 @@ describe("login replacing a sign-in (serial)", { concurrency: 1 }, () => {
         origin: "device",
         bound_to: stubBinding(),
       });
+      state.rejectRefresh.push("rt-old");
+      const replaced = await replace.noteReplacedSignIn(
+        "default",
+        await config.loadCredential("default"),
+      );
       const error = await quiet(
         authLogin
           .replaceAndSave(
             "default",
             incoming(),
-            async () => ({
-              kind: "ask",
-              keep: keep(),
-              confirm: async () => {
-                await seed({
-                  access_token: "sk-rotated",
-                  refresh_token: "rt-rotated",
-                  origin: "device",
-                  bound_to: stubBinding(),
-                });
-                return true;
-              },
+            retirementDecision(replaced, async () => {
+              await seed({
+                access_token: "sk-rotated",
+                refresh_token: "rt-rotated",
+                origin: "device",
+                bound_to: stubBinding(),
+              });
+              return true;
             }),
             async () => {
               throw new Error("disk full with sk-test-secret-0123456789");
