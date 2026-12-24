@@ -567,7 +567,12 @@ describe("claude --no-sandbox through built CLI", () => {
           cwd: fx.box,
         });
         assert.equal(runAgentRes.code, 1, `aiand run-agent ${agent.id} --no-sandbox must fail`);
-        assert.match(runAgentRes.stderr, /--no-sandbox/);
+        assert.match(
+          runAgentRes.stderr,
+          process.platform === "win32" && agent.id === "sakana"
+            ? /Sakana Code requires macOS or Linux\. Native Windows is unsupported\./
+            : /--no-sandbox/,
+        );
 
         if (!agent.launcherOnly) {
           const onRes = await runCli([agent.id, "on", "--no-sandbox"], {
@@ -985,7 +990,12 @@ describe("claude --no-sandbox through built CLI", () => {
           cwd: fxRej.box,
         });
         assert.equal(runRes.code, 1, `aiand run-agent ${agent.id} --allow-project-hooks must fail`);
-        assert.match(runRes.stderr, /--allow-project-hooks/);
+        assert.match(
+          runRes.stderr,
+          process.platform === "win32" && agent.id === "sakana"
+            ? /Sakana Code requires macOS or Linux\. Native Windows is unsupported\./
+            : /--allow-project-hooks/,
+        );
 
         if (!agent.launcherOnly) {
           const onRes = await runCli([agent.id, "on", "--allow-project-hooks"], {
