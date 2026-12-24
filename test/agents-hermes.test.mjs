@@ -1686,6 +1686,234 @@ describe("hermes adapter: persistent on/off", () => {
     );
   });
 
+  test("Hermes picker refresh preserves the selected model", async () => {
+    const selectedLine = '  default: "other/model"  # selected by the user';
+    const seed = [
+      "# user preamble",
+      "providers:  # keep providers",
+      "  foreign:",
+      "    name: foreign",
+      `    base_url: "${CLOSED_URL}/foreign"`,
+      '    models: ["foreign/model"]  # foreign picker',
+      "model:",
+      '  provider: "auto"  # provider comment',
+      selectedLine,
+      "other:",
+      "  key: 1",
+      "# unterminated final comment",
+    ].join("\r\n");
+    plantPersistentHome({ env: "USER_KEY=keep\r\n# env comment\r\n", config: seed });
+    chmodSync(configPath(), 0o640);
+    await hermes.hermesAdapter.enable(enableInput());
+    chmodSync(initPyPath(), 0o640);
+
+    const allowedIds = CATALOG.map((model) => model.id);
+    const modelsLine = `    models: ${JSON.stringify(allowedIds)}  # owned picker comment`;
+    const fallbackLine = `    fallback_models=(${allowedIds.map((id) => JSON.stringify(id)).join(", ")}),  # fallback comment`;
+    const cleanConfig = readFileSync(configPath(), "utf8").replace(
+      '    models: ["other/model"]',
+      modelsLine,
+    );
+    const cleanPlugin = readFileSync(initPyPath(), "utf8").replace(
+      '    fallback_models=("other/model",),',
+      fallbackLine,
+    );
+    writeFileSync(configPath(), cleanConfig);
+    writeFileSync(initPyPath(), cleanPlugin);
+    chmodSync(configPath(), 0o640);
+    chmodSync(initPyPath(), 0o640);
+
+    const envBefore = readFileSync(envPath());
+    const pluginYamlBefore = readFileSync(pluginYamlPath());
+    const foreignBefore = readFileSync(
+      join(realHome(), "plugins", "model-providers", "other", "p.py"),
+    );
+    const addedBefore = readFileSync(join(cfg, "snapshots", "hermes", "added.json"));
+    const reasoningBefore = cleanPlugin.match(/^AIAND_REASONING_LEVELS = .*$/m)?.[0];
+    assert.ok(reasoningBefore, "the generated plugin has reasoning metadata");
+    assert.ok(cleanConfig.includes('    default_model: "other/model"'));
+    assert.notEqual(allowedIds[0], "other/model", "the selected model is not the first catalog id");
+
+    assert.deepEqual(await hermes.hermesAdapter.inspectPicker(CATALOG), {
+      disallowedModels: [],
+      stale: false,
+    });
+
+    const staleModelsLine = `    models: ${JSON.stringify(["retired/model", ...allowedIds])}  # owned picker comment`;
+    const staleConfig = cleanConfig.replace(modelsLine, staleModelsLine);
+    writeFileSync(configPath(), staleConfig);
+    assert.deepEqual(await hermes.hermesAdapter.inspectPicker(CATALOG), {
+      disallowedModels: ["retired/model"],
+      stale: true,
+    });
+
+    assert.deepEqual(await hermes.hermesAdapter.refreshModels({ catalog: CATALOG }), []);
+    const refreshedConfig = readFileSync(configPath(), "utf8");
+    const refreshedPlugin = readFileSync(initPyPath(), "utf8");
+    assert.equal(refreshedConfig, cleanConfig, "only the models flow list changed");
+    assert.equal(refreshedPlugin, cleanPlugin, "the already-clean plugin is byte-identical");
+    assert.ok(refreshedConfig.includes(modelsLine));
+    assert.ok(refreshedPlugin.includes(fallbackLine));
+    assert.ok(refreshedConfig.includes(`${selectedLine}\r\n`), "model.default survived");
+    assert.ok(
+      refreshedConfig.includes('    default_model: "other/model"'),
+      "providers.aiand.default_model survived",
+    );
+    for (const setting of [
+      '    base_url: "https://api.aiand.com/v1"',
+      "    key_env: AIAND_HERMES_API_KEY",
+      "    transport: chat_completions",
+      "    discover_models: false",
+      '    managed_by: "aiand"',
+    ]) {
+      assert.ok(refreshedConfig.includes(setting), setting);
+    }
+    assert.ok(refreshedPlugin.includes(reasoningBefore), "reasoning metadata survived");
+    assert.ok(refreshedConfig.includes('    models: ["foreign/model"]  # foreign picker'));
+    assert.ok(refreshedConfig.includes("# unterminated final comment"), "unrelated final bytes");
+    assert.equal(
+      refreshedConfig.endsWith("\n"),
+      cleanConfig.endsWith("\n"),
+      "trailing-newline state",
+    );
+    assertMode(configPath(), 0o640);
+    assertMode(initPyPath(), 0o640);
+    assert.equal(readFileSync(envPath()).equals(envBefore), true, ".env survived");
+    assert.equal(
+      readFileSync(pluginYamlPath()).equals(pluginYamlBefore),
+      true,
+      "plugin.yaml survived",
+    );
+    assert.equal(
+      readFileSync(join(realHome(), "plugins", "model-providers", "other", "p.py")).equals(
+        foreignBefore,
+      ),
+      true,
+      "foreign plugin survived",
+    );
+    assert.equal(
+      readFileSync(join(cfg, "snapshots", "hermes", "added.json")).equals(addedBefore),
+      true,
+      "AddedState survived",
+    );
+    assert.deepEqual(await hermes.hermesAdapter.inspectPicker(CATALOG), {
+      disallowedModels: [],
+      stale: false,
+    });
+    assert.deepEqual(await hermes.hermesAdapter.probe(), { active: true, model: "other/model" });
+
+    const stable = [configPath(), initPyPath()].map((path) => ({
+      path,
+      bytes: readFileSync(path),
+      mtimeNs: statSync(path, { bigint: true }).mtimeNs,
+    }));
+    assert.deepEqual(await hermes.hermesAdapter.refreshModels({ catalog: CATALOG }), []);
+    assert.deepEqual(await hermes.hermesAdapter.refreshModels(), []);
+    assert.deepEqual(await hermes.hermesAdapter.refreshModels({}), []);
+    for (const row of stable) {
+      assert.equal(readFileSync(row.path).equals(row.bytes), true, `${row.path} bytes unchanged`);
+      assert.equal(
+        statSync(row.path, { bigint: true }).mtimeNs,
+        row.mtimeNs,
+        `${row.path} not rewritten`,
+      );
+    }
+  });
+
+  test("Hermes picker refresh leaves unowned or malformed state untouched", async () => {
+    const addedPath = join(cfg, "snapshots", "hermes", "added.json");
+    const stateBytes = () => ({
+      home: snapshotTree(realHome()),
+      added: existsSync(addedPath) ? readFileSync(addedPath).toString("base64") : null,
+    });
+    const assertUntouched = async (before) => {
+      assert.equal(snapshotTree(realHome()), before.home, "Hermes home bytes unchanged");
+      assert.equal(
+        existsSync(addedPath) ? readFileSync(addedPath).toString("base64") : null,
+        before.added,
+        "AddedState unchanged",
+      );
+    };
+    const inspectUndefined = async () => {
+      assert.equal(await hermes.hermesAdapter.inspectPicker(CATALOG), undefined);
+    };
+
+    // A same-named foreign provider and unstamped plugin are silent no-ops.
+    plantPersistentHome({
+      env: "AIAND_HERMES_API_KEY=sk-foreign\n",
+      config: 'providers:\n  aiand:\n    base_url: "https://foreign.example"\n',
+    });
+    mkdirSync(providerDir(), { recursive: true });
+    writeFileSync(initPyPath(), "# foreign plugin\n");
+    let before = stateBytes();
+    await inspectUndefined();
+    assert.deepEqual(await hermes.hermesAdapter.refreshModels({ catalog: CATALOG }), []);
+    await assertUntouched(before);
+
+    // Active owned config plus an edited generated plugin: neither file may move.
+    plantPersistentHome();
+    await hermes.hermesAdapter.enable(enableInput());
+    writeFileSync(
+      configPath(),
+      readFileSync(configPath(), "utf8").replace(
+        'models: ["zai-org/glm-5.3"]',
+        'models: ["retired/model"]',
+      ),
+    );
+    writeFileSync(initPyPath(), "# hand-tuned provider\nfallback_models=(broken\n");
+    before = stateBytes();
+    await inspectUndefined();
+    const editedNotes = await hermes.hermesAdapter.refreshModels({ catalog: CATALOG });
+    assert.ok(editedNotes.length > 0 && editedNotes.every((note) => note.length > 0));
+    await assertUntouched(before);
+
+    // Malformed owned models: and fallback_models values fail closed.
+    for (const malformed of ["models", "fallback_models"]) {
+      plantPersistentHome();
+      await hermes.hermesAdapter.enable(enableInput());
+      if (malformed === "models") {
+        writeFileSync(
+          configPath(),
+          readFileSync(configPath(), "utf8").replace(
+            'models: ["zai-org/glm-5.3"]',
+            "models: [unclosed",
+          ),
+        );
+      } else {
+        writeFileSync(
+          initPyPath(),
+          readFileSync(initPyPath(), "utf8").replace(
+            'fallback_models=("zai-org/glm-5.3",),',
+            "fallback_models=(unclosed,",
+          ),
+        );
+      }
+      before = stateBytes();
+      await inspectUndefined();
+      const notes = await hermes.hermesAdapter.refreshModels({ catalog: CATALOG });
+      assert.ok(notes.length > 0 && notes.every((note) => note.length > 0), malformed);
+      await assertUntouched(before);
+    }
+
+    // A directory in place of the generated plugin is an owned read failure.
+    plantPersistentHome();
+    await hermes.hermesAdapter.enable(enableInput());
+    writeFileSync(
+      configPath(),
+      readFileSync(configPath(), "utf8").replace(
+        'models: ["zai-org/glm-5.3"]',
+        'models: ["retired/model"]',
+      ),
+    );
+    rmSync(initPyPath());
+    mkdirSync(initPyPath());
+    before = stateBytes();
+    await inspectUndefined();
+    const unreadableNotes = await hermes.hermesAdapter.refreshModels({ catalog: CATALOG });
+    assert.ok(unreadableNotes.length > 0 && unreadableNotes.every((note) => note.length > 0));
+    await assertUntouched(before);
+  });
+
   test("off keeps legacy record field restoration semantics", async () => {
     const seed =
       "model:\n" +

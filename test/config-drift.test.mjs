@@ -815,6 +815,194 @@ describe("aiand sync and status compliance CLI", () => {
     assert.equal(readFileSync(providersPath).equals(stableBytes), true);
   });
 
+  test("Hermes sync prunes picker drift through the real CLI", async () => {
+    const root = join(box.dir, "hermes-picker-sync");
+    const hostHome = join(root, "home");
+    const aiandHome = join(root, "aiand-home");
+    const cfg = join(root, "cfg");
+    const hermesHome = join(root, "hermes-home");
+    const bin = join(root, "bin");
+    rmSync(root, { recursive: true, force: true });
+    for (const directory of [hostHome, aiandHome, cfg, hermesHome, bin]) {
+      mkdirSync(directory, { recursive: true });
+    }
+    plantStub(bin, "hermes");
+    const env = cliEnv({
+      ...harnessEnv(),
+      HOME: hostHome,
+      USERPROFILE: hostHome,
+      AIAND_HOME: aiandHome,
+      AIAND_CONFIG_DIR: cfg,
+      HERMES_HOME: hermesHome,
+      AIAND_API_KEY: FAKE_API_KEY,
+      AIAND_AUTH_URL: CLOSED_URL,
+      AIAND_BASE_URL: CLOSED_URL,
+      AIAND_ALLOW_KEY_TO: CLOSED_URL,
+      AIAND_KEY_STORAGE: "plaintext",
+      AIAND_PROFILE: undefined,
+      NO_COLOR: "1",
+      PATH: hermeticPath(bin, dirname(process.execPath), "/usr/bin", "/bin"),
+    });
+    const configPath = join(hermesHome, "config.yaml");
+    const envPath = join(hermesHome, ".env");
+    const providerDir = join(hermesHome, "plugins", "model-providers", "aiand");
+    const initPyPath = join(providerDir, "__init__.py");
+    const pluginYamlPath = join(providerDir, "plugin.yaml");
+    const foreignPluginPath = join(
+      hermesHome,
+      "plugins",
+      "model-providers",
+      "foreign",
+      "provider.py",
+    );
+    const addedPath = join(cfg, "snapshots", "hermes", "added.json");
+    const manifestPath = join(cfg, "snapshots", "hermes", "latest.json");
+    const hermesCatalog = NON_CHINESE.map((model) => ({
+      ...model,
+      reasoning_efforts: model.id === ERGO ? ["low", "high"] : ["medium"],
+    }));
+    const allowedIds = hermesCatalog.map((model) => model.id);
+    const hermesEntry = (result) => {
+      const entry = JSON.parse(result.stdout).agents.find((row) => row.agent === "hermes");
+      assert.ok(entry, result.stdout);
+      return entry;
+    };
+
+    mkdirSync(dirname(foreignPluginPath), { recursive: true });
+    writeFileSync(foreignPluginPath, "# foreign plugin bytes\n");
+    writeFileSync(envPath, "USER_KEY=keep\r\n# isolated env comment\r\n");
+    writeFileSync(
+      configPath,
+      [
+        "# Hermes CLI preamble",
+        "providers:  # preserve provider mapping",
+        "  foreign:",
+        "    name: foreign",
+        `    base_url: "${CLOSED_URL}/foreign"`,
+        '    models: ["foreign/model"]  # preserve foreign picker',
+        "model:",
+        '  provider: "auto"  # preserve provider comment',
+        '  default: "user-model"  # preserve selected-model comment',
+        "preferences:",
+        "  theme: dark",
+        "# unterminated final comment",
+      ].join("\r\n"),
+    );
+    seedCatalogCache(cfg, { baseUrl: CLOSED_URL, models: hermesCatalog, apiKey: FAKE_API_KEY });
+
+    const on = await runCli(["hermes", "on", "--model", ERGO], { env, stdin: "ignore" });
+    assert.equal(on.code, 0, `${on.stderr}\n${on.stdout}`);
+    const modelsLine = `    models: ${JSON.stringify(allowedIds)}  # owned picker comment`;
+    const fallbackLine = `    fallback_models=(${allowedIds.map((id) => JSON.stringify(id)).join(", ")}),  # fallback comment`;
+    const cleanConfig = readFileSync(configPath, "utf8").replace(
+      `    models: ["${ERGO}"]`,
+      modelsLine,
+    );
+    const cleanPlugin = readFileSync(initPyPath, "utf8").replace(
+      `    fallback_models=("${ERGO}",),`,
+      fallbackLine,
+    );
+    writeFileSync(configPath, cleanConfig);
+    writeFileSync(initPyPath, cleanPlugin);
+    const reasoningBefore = cleanPlugin.match(/^AIAND_REASONING_LEVELS = .*$/m)?.[0];
+    assert.ok(reasoningBefore?.includes('"low","high"'));
+
+    const cleanCheck = await runCli(["sync", "--check", "--json"], { env, stdin: "ignore" });
+    assert.equal(cleanCheck.code, 0, cleanCheck.stderr);
+    assert.equal(JSON.parse(cleanCheck.stdout).compliant, true);
+    assert.equal(hermesEntry(cleanCheck).action, "verified");
+    assert.equal(hermesEntry(cleanCheck).compliance.state, "verified");
+    const cleanStatus = await runCli(["hermes", "status", "--json"], { env, stdin: "ignore" });
+    assert.equal(cleanStatus.code, 0, cleanStatus.stderr);
+    assert.equal(JSON.parse(cleanStatus.stdout).state, "on");
+    assert.equal(JSON.parse(cleanStatus.stdout).compliance.state, "verified");
+
+    const disallowed = "retired/hermes-picker-model";
+    const staleModelsLine = `    models: ${JSON.stringify([allowedIds[0], disallowed, allowedIds[1]])}  # owned picker comment`;
+    const staleFallbackLine = `    fallback_models=(${[allowedIds[0], disallowed, allowedIds[1]].map((id) => JSON.stringify(id)).join(", ")}),  # fallback comment`;
+    const staleConfig = cleanConfig.replace(modelsLine, staleModelsLine);
+    const stalePlugin = cleanPlugin.replace(fallbackLine, staleFallbackLine);
+    writeFileSync(configPath, staleConfig);
+    writeFileSync(initPyPath, stalePlugin);
+    const beforeCheck = [configPath, initPyPath].map((path) => ({
+      path,
+      bytes: readFileSync(path),
+      stat: statSync(path, { bigint: true }),
+    }));
+
+    const driftedCheck = await runCli(["sync", "--check", "--json"], { env, stdin: "ignore" });
+    assert.equal(driftedCheck.code, 1, driftedCheck.stderr);
+    assert.equal(JSON.parse(driftedCheck.stdout).compliant, false);
+    const driftedEntry = hermesEntry(driftedCheck);
+    assert.equal(driftedEntry.action, "drifted");
+    assert.equal(driftedEntry.model, ERGO);
+    assert.equal(driftedEntry.compliance.stalePicker, true);
+    assert.deepEqual(driftedEntry.compliance.prunedPickerModels, [disallowed]);
+    assert.equal(driftedEntry.compliance.primaryModel, ERGO);
+    assert.equal(driftedEntry.compliance.primaryAllowed, true);
+    assert.deepEqual(driftedEntry.compliance.blockedSlots, []);
+    for (const row of beforeCheck) {
+      assert.equal(readFileSync(row.path).equals(row.bytes), true, "sync --check wrote bytes");
+      const after = statSync(row.path, { bigint: true });
+      assert.equal(after.ino, row.stat.ino, "sync --check replaced a managed file");
+      assert.equal(after.mtimeNs, row.stat.mtimeNs, "sync --check rewrote a managed file");
+    }
+
+    const envBefore = readFileSync(envPath);
+    const pluginYamlBefore = readFileSync(pluginYamlPath);
+    const foreignPluginBefore = readFileSync(foreignPluginPath);
+    const addedBefore = readFileSync(addedPath);
+    const manifestBefore = readFileSync(manifestPath);
+    const synced = await runCli(["sync", "--yes", "--json"], { env, stdin: "ignore" });
+    assert.equal(synced.code, 0, synced.stderr);
+    assert.equal(hermesEntry(synced).action, "picker-pruned");
+    const refreshedConfig = readFileSync(configPath, "utf8");
+    const refreshedPlugin = readFileSync(initPyPath, "utf8");
+    assert.equal(refreshedConfig, cleanConfig, "only providers.aiand.models changed");
+    assert.equal(refreshedPlugin, cleanPlugin, "only fallback_models changed");
+    assert.ok(refreshedConfig.includes(modelsLine));
+    assert.ok(refreshedPlugin.includes(fallbackLine));
+    assert.ok(refreshedConfig.includes(`  default: "${ERGO}"  # preserve selected-model comment`));
+    assert.ok(refreshedConfig.includes(`    default_model: "${ERGO}"`));
+    assert.ok(refreshedPlugin.includes(reasoningBefore));
+    assert.ok(refreshedConfig.includes('    models: ["foreign/model"]  # preserve foreign picker'));
+    assert.ok(refreshedConfig.includes("# unterminated final comment"));
+    assert.equal(refreshedConfig.endsWith("\n"), cleanConfig.endsWith("\n"));
+    assert.equal(readFileSync(envPath).equals(envBefore), true, ".env changed");
+    assert.equal(
+      readFileSync(pluginYamlPath).equals(pluginYamlBefore),
+      true,
+      "plugin.yaml changed",
+    );
+    assert.equal(readFileSync(foreignPluginPath).equals(foreignPluginBefore), true);
+    assert.equal(readFileSync(addedPath).equals(addedBefore), true, "AddedState changed");
+    assert.equal(readFileSync(manifestPath).equals(manifestBefore), true, "snapshot changed");
+
+    const verifiedCheck = await runCli(["sync", "--check", "--json"], { env, stdin: "ignore" });
+    assert.equal(verifiedCheck.code, 0, verifiedCheck.stderr);
+    assert.equal(JSON.parse(verifiedCheck.stdout).compliant, true);
+    assert.equal(hermesEntry(verifiedCheck).action, "verified");
+    assert.equal(hermesEntry(verifiedCheck).compliance.state, "verified");
+    const verifiedStatus = await runCli(["hermes", "status", "--json"], { env, stdin: "ignore" });
+    assert.equal(verifiedStatus.code, 0, verifiedStatus.stderr);
+    assert.equal(JSON.parse(verifiedStatus.stdout).compliance.state, "verified");
+
+    const stable = [configPath, initPyPath].map((path) => ({
+      path,
+      bytes: readFileSync(path),
+      stat: statSync(path, { bigint: true }),
+    }));
+    const secondApply = await runCli(["sync", "--yes", "--json"], { env, stdin: "ignore" });
+    assert.equal(secondApply.code, 0, secondApply.stderr);
+    assert.equal(hermesEntry(secondApply).action, "verified");
+    for (const row of stable) {
+      const after = statSync(row.path, { bigint: true });
+      assert.equal(readFileSync(row.path).equals(row.bytes), true);
+      assert.equal(after.ino, row.stat.ino);
+      assert.equal(after.mtimeNs, row.stat.mtimeNs);
+    }
+  });
+
   test("Copilot app sync prunes owned picker drift through the real CLI", async () => {
     const root = join(box.dir, "copilot-app-picker-sync");
     const home = join(root, "home");
