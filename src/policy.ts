@@ -39,6 +39,13 @@ export type ManagedPolicy = {
   /** Explicitly false disables self-update behaviour. */
   selfUpdate?: boolean;
   /**
+   * Explicitly true refuses `--no-sandbox` on Claude Code session launches.
+   * Absent or false allows `--no-sandbox`; never blocks launches without the
+   * flag, including on hosts without sandbox support. Does not cover other
+   * agents or plain `claude` after `aiand claude on`.
+   */
+  requireClaudeSandbox?: boolean;
+  /**
    * An https mirror of the GitHub releases page that install.sh and
    * install.ps1 download release files from when no --mirror is given. The
    * installers read it from these same admin-owned locations themselves.
@@ -71,6 +78,7 @@ export const MANAGED_POLICY_SETTINGS = {
   allowedAgents: "list",
   telemetry: "boolean",
   selfUpdate: "boolean",
+  requireClaudeSandbox: "boolean",
   downloadMirror: "text",
   proxyPac: "text",
   verbosity: "text",
@@ -157,6 +165,10 @@ function validatePolicySettings(source: string, entries: [string, unknown][]): L
       case "selfUpdate":
         if (typeof value !== "boolean") throw invalidSetting(source, key);
         settings.selfUpdate = value;
+        break;
+      case "requireClaudeSandbox":
+        if (typeof value !== "boolean") throw invalidSetting(source, key);
+        settings.requireClaudeSandbox = value;
         break;
       case "downloadMirror":
         if (!isAllowedDownloadMirror(value)) {
@@ -340,6 +352,7 @@ function registrySetting(key: string, name: string, type: string, data: string):
       return registryMultiString(data);
     case "telemetry":
     case "selfUpdate":
+    case "requireClaudeSandbox":
       if (type !== "REG_DWORD") throw invalidSetting(key, name);
       return registryDword(key, name, data);
     default:

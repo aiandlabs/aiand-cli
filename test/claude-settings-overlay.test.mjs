@@ -135,6 +135,54 @@ describe("claude --settings overlay on resume", () => {
     }
   });
 
+  test("sandboxed and unsandboxed sessions get different overlay paths, each stable across resumes", {
+    skip: !SANDBOXED,
+  }, async () => {
+    await withSandboxTools(async () => {
+      const sandboxed = await launch();
+      const unsandboxed = await launch({ noSandbox: true });
+      const unsandboxedPath = unsandboxed.args[1];
+      const sandboxedPath = sandboxed.args[1];
+      try {
+        assert.notEqual(
+          unsandboxedPath,
+          sandboxedPath,
+          "sandboxed and unsandboxed sessions must not share an overlay path",
+        );
+        assert.equal(settingsOf(sandboxedPath).sandbox.enabled, true);
+        assert.equal(settingsOf(sandboxedPath).env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, "1");
+        assert.equal(Object.hasOwn(settingsOf(unsandboxedPath), "sandbox"), false);
+        assert.equal(settingsOf(unsandboxedPath).env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, "0");
+      } finally {
+        await sandboxed.cleanup();
+        assert.equal(
+          existsSync(unsandboxedPath),
+          true,
+          "unsandboxed overlay survives sandboxed cleanup",
+        );
+        await unsandboxed.cleanup();
+      }
+
+      const sandboxedAgain = await launch();
+      const unsandboxedAgain = await launch({ noSandbox: true });
+      try {
+        assert.equal(
+          sandboxedAgain.args[1],
+          sandboxedPath,
+          "sandboxed path stays stable on resume",
+        );
+        assert.equal(
+          unsandboxedAgain.args[1],
+          unsandboxedPath,
+          "unsandboxed path stays stable on resume",
+        );
+      } finally {
+        await sandboxedAgain.cleanup();
+        await unsandboxedAgain.cleanup();
+      }
+    });
+  });
+
   // #280
   test("different config dirs do not collide on a shared overlay even without sandbox tools", async () => {
     const emptyBin = mkdtempSync(join(process.env.AIAND_HOME, "no-sandbox-"));

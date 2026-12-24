@@ -736,6 +736,10 @@ and are not yet covered by the 1.0 stability promise.
 | agent:hermes | `--quiet` | `-q` | no | Minimal notices |
 | agent:jouzu | `--verbose` | - | no | Show full compliance and slot details |
 | agent:jouzu | `--quiet` | `-q` | no | Minimal notices |
+| command:run-agent | `--no-sandbox` | - | no | Leave Claude Code's Bash sandbox and env scrub off for this session |
+| agent:claude | `--no-sandbox` | - | no | Leave Claude Code's Bash sandbox and env scrub off for this session |
+| command:run-agent | `--allow-project-hooks` | - | no | Allow project hooks for this Claude Code session |
+| agent:claude | `--allow-project-hooks` | - | no | Allow project hooks for this Claude Code session |
 
 ### Running prompts
 

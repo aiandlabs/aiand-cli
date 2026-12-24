@@ -100,7 +100,16 @@ Claude Code の `settings.json` を読み取れない場合、または JSON と
 - **Anthropic への通信。** Claude Code を ai& に向けても、Anthropic へのテレメトリー、機能フラグ、更新の確認は止まりません。そのため `on` は `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` を設定します。この設定は、Claude Code の自動更新、エラーレポート、`/bug`(`/feedback`)も無効にします(aiand は、いずれにせよ固定のリリースの Claude Code をインストールします)。これらを使い続けるには、`settings.json` の `env` に `"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": ""` を設定してください(`0` では元に戻りません。空でない値はすべて通信を無効にします)。`on` と `aiand claude` は、この空の値をそのまま残します。WebFetch は、各ドメインを Anthropic のブロック対象サイトの一覧と引き続き照合します。Claude Code がなお接続しうるホストは、[IT 管理者向けネットワークガイド](it-admin-network.ja.md#claude-code)に記載しています。
 - **`/effort`** は、モデルの推論レベルとして ai& に送られます。そのため、モデルが公開しているレベルを選んでください。`meta/muse-spark-open` では `low`、`medium`、`high`、`xhigh` が使え、それ以外のレベルは拒否されます。
 
-`aiand claude` と `aiand run-agent claude` による 1 回のセッションの起動では、対応するホストで Claude Code の OS レベルで強制される Bash サンドボックスを使用します。Bash から、キーを含む一時設定ファイルと aiand の認証情報設定ディレクトリを読み取れず、コマンドがサンドボックスを解除することもできません。macOS ではネイティブに対応しています。Linux と WSL2 では、`bwrap`(bubblewrap)と `socat` の両方が `PATH` 上で実行可能なコマンドとして解決される必要があります。このサンドボックスは、これらの 1 回のセッションの起動だけに適用され、永続的な `aiand claude on` には追加されません。ネイティブ Windows やサンドボックスに対応していないホストでは、従来の `Read(...)` と `Bash(aiand key export*)` による最善努力の権限ルールだけが残り、OS レベルで強制される認証情報の境界にはなりません。
+`aiand claude` と `aiand run-agent claude` による 1 回のセッションの起動では、対応するホストで既定として Claude Code の OS レベルで強制される Bash サンドボックスを有効にします。サンドボックスが有効な間、Bash からキーを含む一時設定ファイルと aiand の認証情報設定ディレクトリを読み取れず、セッション内のコマンドからサンドボックスを解除することもできません。macOS ではネイティブに対応しています。Linux と WSL2 では、`bwrap`(bubblewrap)と `socat` の両方が `PATH` 上で実行可能なコマンドとして解決される必要があります。このサンドボックスは、これらの 1 回のセッションの起動だけに適用され、永続的な `aiand claude on` には追加されません。ネイティブ Windows やサンドボックスに対応していないホストでは、従来の `Read(...)` と `Bash(aiand key export*)` による最善努力の権限ルールだけが残り、OS レベルで強制される認証情報の境界にはなりません。
+
+`aiand claude --no-sandbox` または `aiand run-agent claude --no-sandbox`(`--` の前)を指定すると、そのセッションに限り aiand の `sandbox` ブロックを省略し、サブプロセス環境変数の除外も明示的に無効化(`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=0`)します。ご自身の Claude Code のサンドボックス設定、`--permission-mode` フラグ、環境内の認証情報がそのまま使われます。**失われる保護:** aiand の OS レベルの Bash サンドボックスと環境変数除外を使わない場合、そのセッションで実行されるシェルコマンドから、キーを含む一時設定ファイル、aiand の認証情報設定ディレクトリ、ai& キー、および環境内のほかの認証情報(AWS、npm、データベースの変数など)を読み取られる可能性があります。最善努力の `Read(...)` および `Bash(aiand key export*)` の拒否ルールは引き続き有効で、`--no-sandbox` を付けた起動のたびに stderr へ警告が表示されます。サンドボックス非対応のホストでも `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=0` が書き込まれます。サンドボックスを無効化できるのはこの CLI フラグだけで、保存済み設定・環境変数・プロジェクトファイルからは無効化できません。`aiand claude on` およびほかのすべてのエージェントでは `--no-sandbox` は拒否されます。
+
+既定では、aiand は対応ホストで `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` も設定します。これにより Bash サブプロセスから AWS・npm・データベースなどの認証情報が除外され、Claude Code は権限モードを `default` に強制します(`--permission-mode acceptEdits` や `bypassPermissions` は無視されます)。この環境変数除外を無効化する方法は 2 つあります。
+
+- `aiand claude` または `aiand run-agent claude` に `--no-sandbox` を付けて 1 セッションだけ起動する(Bash サンドボックスと環境変数除外の両方を無効化)。
+- ユーザーレベルの `~/.claude/settings.json`(または `$CLAUDE_CONFIG_DIR/settings.json`)の `env` に `"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "0"` を設定する。`aiand claude`、`aiand run-agent claude`、`aiand claude on` はこの `"0"` を尊重し(`aiand claude off` でもそのまま残ります)、環境変数除外だけが無効化されて Bash サンドボックスは有効のまま維持されます。プロジェクト設定からは無効化できません。
+
+管理者は[管理設定](it-admin-deploy.ja.md#管理設定)の `requireClaudeSandbox` でこれらの保護を強制できます。有効時は `--no-sandbox` と `--allow-project-hooks` の両方を拒否し、ユーザー設定が `"0"` でも `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` を維持します。
 
 Claude Code をつないでいる間、API キーはこのファイルに保存されます。dotfiles のリポジトリに含めないでください。Claude Code は、`env` の値すべてと同様に、実行するすべてのコマンドとフックにこのキーを渡します。
 
@@ -108,7 +117,9 @@ Claude Code をつないでいる間、API キーはこのファイルに保存�
 
 同じ 3 つのコマンドは、プロジェクトの `apiKeyHelper` が空でない文字列の場合、またはプロジェクトの `hooks` オブジェクトに 1 つ以上のプロパティがある場合も拒否します。どちらも、リポジトリが制御するコードに ai& セッションキーを渡して実行できるためです。`apiKeyHelper` が未設定または空文字列の場合と、`hooks: {}` は許可されます。接続または起動の前に、該当するプロジェクト設定を削除してください。
 
-`aiand claude on --force` は、そのプロジェクトのエンドポイントと、リポジトリが制御するヘルパーやフックの両方に ai& セッションキーを渡してもよいと信頼できる場合に、意図的に恒久的な接続設定を行うときだけ使用してください。この回避策は恒久的な接続設定にだけ適用され、セッションを起動する 2 つのコマンドに force による回避策はありません。
+1 回のセッション起動でリポジトリのフックを信頼する場合は、`aiand claude --allow-project-hooks` または `aiand run-agent claude --allow-project-hooks`(`--` の前)を指定できます。**失われる保護:** このプロジェクトのフックは Bash サンドボックスの外で端末上に実行され、ai& キーを読み取れます。このフラグを使った起動のたびに stderr へ警告が表示されます。`--allow-project-hooks` が許可するのはフックだけで、プロジェクトの `apiKeyHelper` や `env.ANTHROPIC_BASE_URL` はフックが同時に設定されている場合を含め引き続き拒否されます。保存済み設定・環境変数・プロジェクトファイルからは有効化できず、`aiand claude on` およびほかのエージェントでは拒否され、`requireClaudeSandbox: true` でも起動前に拒否されます。
+
+`aiand claude on --force` は、そのプロジェクトのエンドポイントと、リポジトリが制御するヘルパーやフックの両方に ai& セッションキーを渡してもよいと信頼できる場合に、意図的に恒久的な接続設定を行うときだけ使用してください。この `--force` による回避策は恒久的な接続設定にだけ適用され、セッション起動コマンドには `env.ANTHROPIC_BASE_URL` や `apiKeyHelper` を回避する `--force` はありません。
 
 `off` は、aiand が書き込んだ内容を削除し、退避していた `model` を元に戻します。これにより、Claude Code は再びご自身のサインインと Anthropic のモデルを使います。
 

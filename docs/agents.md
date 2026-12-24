@@ -280,16 +280,52 @@ What else `on` changes:
   model publishes: `meta/muse-spark-open` takes `low`, `medium`, `high` and `xhigh`, and any
   other level is rejected.
 
-One-session launches through `aiand claude` and `aiand run-agent claude` use
-Claude Code's OS-enforced Bash sandbox where supported. Bash cannot read the
-throwaway key-bearing settings file or aiand's credential config directory, and
-commands cannot opt out of the sandbox. Support is native on macOS; Linux and
-WSL2 need both `bwrap` (bubblewrap) and `socat` to resolve to executables on
-`PATH`. This sandbox is only for those one-session launches; persistent
-`aiand claude on` does not gain it. Native Windows and hosts without sandbox
-support retain only the previous best-effort `Read(...)` and
-`Bash(aiand key export*)` permission rules, which are not an OS-enforced
-credential boundary.
+One-session launches through `aiand claude` and `aiand run-agent claude` enable
+Claude Code's OS-enforced Bash sandbox by default where supported. While the
+sandbox is on, Bash cannot read the throwaway key-bearing settings file or
+aiand's credential config directory, and commands inside the session cannot opt
+out of it. Support is native on macOS; Linux and WSL2 need both `bwrap`
+(bubblewrap) and `socat` to resolve to executables on `PATH`. This sandbox is
+only for those one-session launches; persistent `aiand claude on` does not gain
+it. Native Windows and hosts without sandbox support retain only the previous
+best-effort `Read(...)` and `Bash(aiand key export*)` permission rules, which
+are not an OS-enforced credential boundary.
+
+Pass `--no-sandbox` to `aiand claude --no-sandbox` or
+`aiand run-agent claude --no-sandbox` (before `--`) to leave out aiand's
+`sandbox` block and turn off subprocess credential scrubbing
+(`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=0`) for that session only, so your own
+Claude Code sandbox settings, `--permission-mode` flags, and environment
+credentials apply instead. **What you give up:** without aiand's OS-enforced
+Bash sandbox and credential scrubbing, shell commands run in that session can
+read the throwaway key-bearing settings file, aiand's credential config
+directory, your ai& key, and other credentials in the environment (such as AWS,
+npm, or database variables). The best-effort `Read(...)` and
+`Bash(aiand key export*)` deny rules stay active, and aiand prints a warning on
+stderr on every launch with `--no-sandbox`. This also writes
+`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=0` on hosts without sandbox support. The CLI
+flag is the only way to turn the sandbox off: no saved config, environment
+variable, or project file can disable it. `aiand claude on` and every other
+agent reject `--no-sandbox`.
+
+By default, aiand also sets `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` (where Claude
+Code supports it), which strips credentials such as AWS, npm, and database
+variables from Bash subprocesses and makes Claude Code force its permission
+mode to `default` (ignoring `--permission-mode acceptEdits` and
+`bypassPermissions`). There are two ways to turn the scrub off:
+
+- Pass `--no-sandbox` on `aiand claude` or `aiand run-agent claude` for one
+  session (turns off both the Bash sandbox and the scrub).
+- Set `"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "0"` under `env` in your user-level
+  `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`). `aiand
+  claude`, `aiand run-agent claude`, and `aiand claude on` respect that `"0"`
+  (and `aiand claude off` leaves it in place). This turns off only the scrub;
+  the Bash sandbox stays on. Project settings cannot turn the scrub off.
+
+Administrators can enforce these protections with the `requireClaudeSandbox`
+[managed setting](it-admin-deploy.md#managed-settings), which refuses both
+`--no-sandbox` and `--allow-project-hooks` and keeps
+`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` on even if your user settings set `"0"`.
 
 The key sits in that file while Claude Code is wired, so keep it out of a
 dotfiles repo. Claude Code passes it to every command and hook it runs, as it
@@ -312,10 +348,22 @@ repository-controlled code with your ai& session key. An absent or empty-string
 `apiKeyHelper`, and `hooks: {}`, remain allowed. Remove the offending project
 setting before wiring or launching.
 
+For one-session launches, pass `--allow-project-hooks` to
+`aiand claude --allow-project-hooks` or
+`aiand run-agent claude --allow-project-hooks` (before `--`) if you trust the
+repository's hooks. **What you give up:** this project's hooks run on your
+machine outside the Bash sandbox and can read your ai& key; aiand prints a
+warning on stderr on every launch using the flag. `--allow-project-hooks`
+allows hooks only—project `apiKeyHelper` and `env.ANTHROPIC_BASE_URL` are still
+refused, including when hooks are also present. No saved config, environment
+variable, or project file can turn it on, `aiand claude on` and other agents
+reject it, and `requireClaudeSandbox: true` refuses it before launch.
+
 Use `aiand claude on --force` only for deliberate permanent wiring when you
 trust both the project endpoint and any repository-controlled helpers or hooks
-with your ai& session key. This bypass applies only to permanent wiring; neither
-session-launch command has a force bypass.
+with your ai& session key. This force bypass applies only to permanent wiring;
+session-launch commands have no `--force` bypass for `env.ANTHROPIC_BASE_URL`
+or `apiKeyHelper`.
 
 `off` removes what aiand wrote and hands back a `model` it set aside, so Claude
 Code uses your own sign-in and Anthropic's models again.

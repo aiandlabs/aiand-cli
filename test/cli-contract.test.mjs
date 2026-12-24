@@ -670,6 +670,10 @@ const stableFlagManifest = [
   { owner: "agent:hermes", long: "--quiet", short: "-q", takesValue: false },
   { owner: "agent:jouzu", long: "--verbose", short: null, takesValue: false },
   { owner: "agent:jouzu", long: "--quiet", short: "-q", takesValue: false },
+  { owner: "command:run-agent", long: "--no-sandbox", short: null, takesValue: false },
+  { owner: "agent:claude", long: "--no-sandbox", short: null, takesValue: false },
+  { owner: "command:run-agent", long: "--allow-project-hooks", short: null, takesValue: false },
+  { owner: "agent:claude", long: "--allow-project-hooks", short: null, takesValue: false },
 ];
 
 test("stable flag manifest matches runtime and both READMEs", async () => {

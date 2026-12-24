@@ -158,6 +158,60 @@ export function assertFastModelFlag(adapter: AgentAdapter): void {
   });
 }
 
+/** `--no-sandbox` is only for Claude Code one-session launches. */
+export function assertNoSandboxFlag(adapter: AgentAdapter): void {
+  if (adapter.noSandboxFlag) return;
+  throw new CliError(
+    msg(
+      `--no-sandbox is only supported for Claude Code session launches, not ${adapter.label}.`,
+      `--no-sandbox は Claude Code のセッション起動でのみ使用でき、${adapter.label} では使用できません。`,
+    ),
+    {
+      hint: msg(
+        "Use `aiand claude --no-sandbox` or `aiand run-agent claude --no-sandbox`.",
+        "`aiand claude --no-sandbox` または `aiand run-agent claude --no-sandbox` を使用してください。",
+      ),
+    },
+  );
+}
+
+/** `--allow-project-hooks` is only for Claude Code one-session launches. */
+export function assertAllowProjectHooksFlag(adapter: AgentAdapter): void {
+  if (adapter.allowProjectHooksFlag) return;
+  throw new CliError(
+    msg(
+      `--allow-project-hooks is only supported for Claude Code session launches, not ${adapter.label}.`,
+      `--allow-project-hooks は Claude Code のセッション起動でのみ使用でき、${adapter.label} では使用できません。`,
+    ),
+    {
+      hint: msg(
+        "Use `aiand claude --allow-project-hooks` or `aiand run-agent claude --allow-project-hooks`.",
+        "`aiand claude --allow-project-hooks` または `aiand run-agent claude --allow-project-hooks` を使用してください。",
+      ),
+    },
+  );
+}
+
+export function assertSandboxNotRequiredByPolicy(policy: LoadedPolicy): void {
+  if (policy.settings.requireClaudeSandbox !== true) return;
+  throw new CliError(
+    msg(
+      `Managed policy "${policy.sources.requireClaudeSandbox}" requires the Claude Code sandbox; --no-sandbox is not allowed.`,
+      `管理ポリシー "${policy.sources.requireClaudeSandbox}" により Claude Code のサンドボックスが必須のため、--no-sandbox は使用できません。`,
+    ),
+  );
+}
+
+export function assertProjectHooksAllowedByPolicy(policy: LoadedPolicy): void {
+  if (policy.settings.requireClaudeSandbox !== true) return;
+  throw new CliError(
+    msg(
+      `Managed policy "${policy.sources.requireClaudeSandbox}" requires the Claude Code sandbox; --allow-project-hooks is not allowed.`,
+      `管理ポリシー "${policy.sources.requireClaudeSandbox}" により Claude Code のサンドボックスが必須のため、--allow-project-hooks は使用できません。`,
+    ),
+  );
+}
+
 export function assertAgentAllowedByPolicy(adapter: AgentAdapter, policy: LoadedPolicy): void {
   const allowedAgents = policy.settings.allowedAgents;
   if (allowedAgents === undefined) return;
@@ -300,6 +354,7 @@ export async function agentOn(
       catalog,
       baseUrl: profile.apiUrl,
       telemetry: policy.settings.telemetry,
+      ...(policy.settings.requireClaudeSandbox ? { requireClaudeSandbox: true } : {}),
     });
     await recordWired(adapter.id, profile.name, normalizeBaseUrl(profile.apiUrl));
     // The wired model warns when it is text-only and can't take images. A

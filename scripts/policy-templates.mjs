@@ -184,6 +184,29 @@ export const POLICY_SETTINGS = [
     },
   },
   {
+    name: "requireClaudeSandbox",
+    kind: "boolean",
+    example: true,
+    en: {
+      title: "Require Claude Code sandbox",
+      explain: [
+        "Whether to enforce aiand's Claude Code sandbox and credential-scrubbing protections on Claude Code session launches (`aiand claude` and `aiand run-agent claude`). This setting does not cover other agents, and does not add an aiand sandbox to plain `claude` after `aiand claude on`.",
+        "Enabled: refuses `--no-sandbox` and `--allow-project-hooks` before launch (project hooks run outside the Bash sandbox), and keeps `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` on even if the user's Claude Code settings set it to `0`. Launches without those flags are not blocked, including on hosts without sandbox support.",
+        "Disabled or Not configured: users may pass `--no-sandbox` or `--allow-project-hooks` for one session, or set `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` to `0` in their own user settings.",
+        `Registry value: requireClaudeSandbox (REG_DWORD, 0 or 1) under ${REGISTRY_KEY}.`,
+      ],
+    },
+    ja: {
+      title: "Claude Code サンドボックスを必須にする",
+      explain: [
+        "Claude Code のセッション起動（`aiand claude` および `aiand run-agent claude`）で aiand のサンドボックスと認証情報の環境変数除外を強制するかどうかです。ほかのエージェントには適用されず、`aiand claude on` 後の通常の `claude` 起動に aiand のサンドボックスを追加するものでもありません。",
+        "有効: `--no-sandbox` と `--allow-project-hooks`（プロジェクトフックは Bash サンドボックス外で実行されます）を起動前に拒否し、ユーザーの Claude Code 設定で `0` が指定されていても `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` を有効のままにします。これらのフラグを使わない起動はブロックしません（サンドボックス非対応のホストを含む）。",
+        "無効または未構成: ユーザーは 1 セッション限りで `--no-sandbox` や `--allow-project-hooks` を指定でき、自身のユーザー設定で `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` を `0` にすることもできます。",
+        `レジストリ値: ${REGISTRY_KEY} の requireClaudeSandbox（REG_DWORD、0 または 1）。`,
+      ],
+    },
+  },
+  {
     name: "downloadMirror",
     kind: "text",
     example: "https://artifactory.example.com/artifactory/github-aiand-cli/releases",
