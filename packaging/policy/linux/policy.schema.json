@@ -38,8 +38,8 @@
       "description": "Whether the CLI may update itself and offer updates. Disabled: the CLI neither updates itself nor offers updates; IT deploys new versions. Enabled: self-update is allowed. Not configured: users decide.",
       "type": "boolean"
     },
-    "requireSandbox": {
-      "description": "Whether to forbid \"--no-sandbox\" on Claude Code session launches (\"aiand claude\" and \"aiand run-agent claude\"). Enabled: \"--no-sandbox\" is refused before launch. Launches without \"--no-sandbox\" are not affected, including on hosts without sandbox support. Disabled or Not configured: users may pass \"--no-sandbox\" to leave the sandbox off for one session.",
+    "requireClaudeSandbox": {
+      "description": "Whether to forbid \"--no-sandbox\" on Claude Code session launches (\"aiand claude\" and \"aiand run-agent claude\"). This setting does not cover other agents, and does not apply to plain \"claude\" after \"aiand claude on\", which has no aiand sandbox. Enabled: \"--no-sandbox\" is refused before launch. Launches without \"--no-sandbox\" are not affected, including on hosts without sandbox support. Disabled or Not configured: users may pass \"--no-sandbox\" to leave the sandbox off for one session.",
       "type": "boolean"
     },
     "downloadMirror": {

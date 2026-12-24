@@ -303,7 +303,7 @@ stderr on every launch with `--no-sandbox`. The CLI flag is the only way to opt
 out: no saved config, environment variable, or project file can turn the sandbox
 off. `aiand claude on` and every other agent reject `--no-sandbox`. On hosts
 without sandbox support, `--no-sandbox` is accepted and changes nothing.
-Administrators can forbid `--no-sandbox` with the `requireSandbox`
+Administrators can forbid `--no-sandbox` with the `requireClaudeSandbox`
 [managed setting](it-admin-deploy.md#managed-settings).
 
 The key sits in that file while Claude Code is wired, so keep it out of a

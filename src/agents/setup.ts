@@ -176,11 +176,11 @@ export function assertNoSandboxFlag(adapter: AgentAdapter): void {
 }
 
 export function assertSandboxNotRequiredByPolicy(policy: LoadedPolicy): void {
-  if (policy.settings.requireSandbox !== true) return;
+  if (policy.settings.requireClaudeSandbox !== true) return;
   throw new CliError(
     msg(
-      `Managed policy "${policy.sources.requireSandbox}" requires the Claude Code sandbox; --no-sandbox is not allowed.`,
-      `管理ポリシー "${policy.sources.requireSandbox}" により Claude Code のサンドボックスが必須のため、--no-sandbox は使用できません。`,
+      `Managed policy "${policy.sources.requireClaudeSandbox}" requires the Claude Code sandbox; --no-sandbox is not allowed.`,
+      `管理ポリシー "${policy.sources.requireClaudeSandbox}" により Claude Code のサンドボックスが必須のため、--no-sandbox は使用できません。`,
     ),
   );
 }

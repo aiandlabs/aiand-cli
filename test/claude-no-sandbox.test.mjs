@@ -382,9 +382,9 @@ describe("claude --no-sandbox through built CLI", () => {
     }
   });
 
-  test("managed policy requireSandbox refuses --no-sandbox before launch and names the policy source", async () => {
+  test("managed policy requireClaudeSandbox refuses --no-sandbox before launch and names the policy source", async () => {
     const policyReg = {
-      machine: ["    requireSandbox    REG_DWORD    0x1"],
+      machine: ["    requireClaudeSandbox    REG_DWORD    0x1"],
     };
     for (const argv of [
       ["claude", "--no-sandbox", "-p", "hi"],
@@ -406,7 +406,7 @@ describe("claude --no-sandbox through built CLI", () => {
       }
     }
 
-    // Without --no-sandbox, requireSandbox: true does not block launches.
+    // Without --no-sandbox, requireClaudeSandbox: true does not block launches.
     const allowedFx = makeSandboxFixture({ policyReg });
     try {
       const res = await runCli(["claude", "-p", "hi"], { env: allowedFx.env, cwd: allowedFx.box });
@@ -428,9 +428,9 @@ describe("claude --no-sandbox through built CLI", () => {
       passthroughFx.cleanup();
     }
 
-    // requireSandbox: false allows --no-sandbox.
+    // requireClaudeSandbox: false allows --no-sandbox.
     const falseFx = makeSandboxFixture({
-      policyReg: { machine: ["    requireSandbox    REG_DWORD    0x0"] },
+      policyReg: { machine: ["    requireClaudeSandbox    REG_DWORD    0x0"] },
     });
     try {
       const res = await runCli(["claude", "--no-sandbox", "-p", "hi"], {
@@ -444,7 +444,7 @@ describe("claude --no-sandbox through built CLI", () => {
     }
   });
 
-  test("unsupported host accepts --no-sandbox with no settings change, and requireSandbox still refuses only the flag", {
+  test("unsupported host accepts --no-sandbox with no settings change, and requireClaudeSandbox still refuses only the flag", {
     skip: process.platform === "win32",
   }, async () => {
     // Emulate a Linux host with no bwrap/socat on PATH: default and --no-sandbox
@@ -470,12 +470,12 @@ describe("claude --no-sandbox through built CLI", () => {
       fx.cleanup();
     }
 
-    // requireSandbox: true on an unsupported host refuses --no-sandbox,
+    // requireClaudeSandbox: true on an unsupported host refuses --no-sandbox,
     // while still allowing launches without --no-sandbox.
     const { run } = await import("../dist/commands/run-agent.js");
     const policy = async () => ({
-      settings: { requireSandbox: true },
-      sources: { requireSandbox: "/etc/aiand/policy.json" },
+      settings: { requireClaudeSandbox: true },
+      sources: { requireClaudeSandbox: "/etc/aiand/policy.json" },
     });
     const fxRefuse = makeSandboxFixture({ sandboxTools: false, marker: false });
     try {
@@ -507,7 +507,7 @@ describe("claude --no-sandbox through built CLI", () => {
         );
         assert.equal(existsSync(`${fxRefuse.capture}.args`), false);
 
-        // Launching without --no-sandbox under requireSandbox: true still succeeds.
+        // Launching without --no-sandbox under requireClaudeSandbox: true still succeeds.
         process.exitCode = undefined;
         await run(["claude", "--", "-p", "hi"], policy);
         assert.equal(process.exitCode, 42);
