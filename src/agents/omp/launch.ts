@@ -33,6 +33,97 @@ export const OMP_UNAUTH_DISCOVERY_PROVIDERS = [
   "zenmux",
 ] as const;
 
+/**
+ * Every non-aiand built-in provider in pinned Oh My Pi v18.4.4, plus its
+ * implicit llama.cpp provider. Kept here so Launcher startup never discovers
+ * this list at runtime. The six-provider export above remains the persistent
+ * `on`/open telemetry contract; this is only the throwaway session overlay.
+ */
+export const OMP_MANAGED_STARTUP_DISABLED_PROVIDERS: readonly string[] = [
+  "abliteration",
+  "aimlapi",
+  "alibaba-coding-plan",
+  "alibaba-token-plan",
+  "amazon-bedrock",
+  "anthropic",
+  "apple",
+  "azure",
+  "baseten",
+  "bedrock-mantle",
+  "cerebras",
+  "charm-hyper",
+  "cline-pass",
+  "cloudflare-ai-gateway",
+  "commandcode",
+  "coreweave",
+  "cursor",
+  "deepinfra",
+  "deepseek",
+  "devin",
+  "firepass",
+  "fireworks",
+  "github-copilot",
+  "gitlab-duo",
+  "gitlab-duo-agent",
+  "gmi-cloud",
+  "google",
+  "google-antigravity",
+  "google-gemini-cli",
+  "google-vertex",
+  "groq",
+  "huggingface",
+  "kilo",
+  "kimi-code",
+  "litellm",
+  "llama.cpp",
+  "lm-studio",
+  "local",
+  "meta",
+  "minimax",
+  "minimax-code",
+  "minimax-code-cn",
+  "mistral",
+  "moonshot",
+  "muse-code",
+  "nanogpt",
+  "novita",
+  "nvidia",
+  "ollama",
+  "ollama-cloud",
+  "openai",
+  "openai-codex",
+  "opencode-go",
+  "opencode-zen",
+  "openrouter",
+  "qianfan",
+  "qwen-portal",
+  "sakana",
+  "siliconflow",
+  "siliconflow-cn",
+  "singularityapi-dev",
+  "singularityapi-tech",
+  "stepfun",
+  "synthetic",
+  "together",
+  "typesafe",
+  "umans",
+  "venice",
+  "vercel-ai-gateway",
+  "vllm",
+  "wafer-serverless",
+  "web",
+  "xai",
+  "xai-oauth",
+  "xiaomi",
+  "xiaomi-token-plan-ams",
+  "xiaomi-token-plan-cn",
+  "xiaomi-token-plan-sgp",
+  "yolo-auto",
+  "zai",
+  "zenmux",
+  "zhipu-coding-plan",
+];
+
 /** The stamp as a models.yml line, bare or quoted. */
 const OMP_MARKER_RE = new RegExp(
   `^[ \\t]*["']?${OMP_MARKER_KEY}["']?[ \\t]*:[ \\t]*["']?${OMP_MARKER}["']?[ \\t]*$`,
@@ -182,11 +273,30 @@ export function stripOmpTelemetry(
     : yamlSet(text, ["disabledProviders"], remaining);
 }
 
+/** Render model mappings one at a time: yamlRender escapes every scalar but
+ * intentionally handles only scalar items in its general-purpose sequences. */
+function renderSessionModels(provider: { [key: string]: YamlValue }): string {
+  const entries = provider.models;
+  if (entries === undefined) return yamlRender({ providers: { [OMP_PROVIDER_ID]: provider } });
+  if (!Array.isArray(entries)) throw new Error("Oh My Pi models must be a sequence");
+  const override = Object.fromEntries(Object.entries(provider).filter(([key]) => key !== "models"));
+  const prefix = yamlRender({ providers: { [OMP_PROVIDER_ID]: override } }).trimEnd();
+  const rows: string[] = [];
+  for (const entry of entries) {
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+      throw new Error("Oh My Pi model entries must be mappings");
+    }
+    const [first, ...rest] = yamlRender(entry).trimEnd().split("\n");
+    rows.push(`      - ${first}`, ...rest.map((line) => `        ${line}`));
+  }
+  return `${prefix}\n    models:\n${rows.join("\n")}\n`;
+}
+
 /**
  * Works with no prior `on`: a throwaway overlay becomes
- * PI_CODING_AGENT_DIR holding only a generated models.yml (the same
- * override block `on` writes) and config.yml with the key-export deny and
- * optional modelRoles.default pin at 0600. The key never rides the child env —
+ * PI_CODING_AGENT_DIR holding only a generated models.yml (the persistent
+ * override plus this session's local catalog) and config.yml with the key-export
+ * deny and optional modelRoles.default pin at 0600. The key never rides the child env —
  * the overlay file is how omp reads it — and cleanup removes the overlay after
  * the child exits.
  * Real session history survives in the user's own session dir — omp's
@@ -197,20 +307,19 @@ export async function ompSessionLaunch(input: SessionLaunchInput) {
   let model = input.model;
   if (model === "native") model = undefined;
   else if (model === undefined) model = resolveDefault(input.catalog, input.profileModel);
+  const provider = buildOmpProviderBlock({
+    baseUrl: input.baseUrl,
+    apiKey: input.apiKey,
+    catalog: input.catalog,
+  });
   const files: Record<string, string> = {
-    "models.yml": yamlRender({
-      providers: {
-        [OMP_PROVIDER_ID]: buildOmpProviderBlock({
-          baseUrl: input.baseUrl,
-          apiKey: input.apiKey,
-        }),
-      },
-    }),
+    "models.yml": renderSessionModels(provider),
   };
   const overlayConfig: Record<string, YamlValue> = {
     ...(model === undefined ? {} : { modelRoles: { default: `${OMP_PROVIDER_ID}/${model}` } }),
     startup: { checkUpdate: false },
-    disabledProviders: [...OMP_UNAUTH_DISCOVERY_PROVIDERS],
+    disabledProviders: [...OMP_MANAGED_STARTUP_DISABLED_PROVIDERS],
+    ...(input.telemetry === false ? { telemetry: { otlpExportEnabled: false } } : {}),
   };
   files["config.yml"] = withOmpKeyExportDeny(yamlRender(overlayConfig)).text;
   const overlay = await createSessionOverlay("aiand-omp-", files);

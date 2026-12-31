@@ -146,7 +146,7 @@ Checked at the version aiand installs: `0.87.1`
 
 Checked at the version aiand installs: `18.4.4`
 
-Local tiny-model weights (`huggingface.co`) are downloaded only when you choose a local model role. Title generation uses the ai& model. `aiand omp` and `aiand run-agent omp` session overlays also disable `startup.checkUpdate` and six unauthenticated third-party startup discovery providers so launched sessions do not dial external endpoints outside ai&.
+Local tiny-model weights (`huggingface.co`) are downloaded only when you choose a local model role. Title generation uses the ai& model. The throwaway `aiand run-agent omp` Launcher overlay supplies the signed-in, policy-filtered ai& model catalog, keeps `startup.checkUpdate: false`, and disables every non-aiand built-in provider before Oh My Pi starts. Managed `telemetry: false` also writes `telemetry.otlpExportEnabled: false` into that overlay before startup; absent or `true` leaves the OTLP preference unset. These Launcher controls do not cover separately launched `omp` processes or persistent `aiand omp on` and already-wired `aiand omp` configurations.
 
 | Host | What it is for | Needed | How to turn it off |
 | --- | --- | --- | --- |
@@ -154,7 +154,7 @@ Local tiny-model weights (`huggingface.co`) are downloaded only when you choose 
 | `github.com` | The Oh My Pi executable that `aiand omp --help` gives the install command for, from its GitHub release. | Optional | Needed only to install it. |
 | `release-assets.githubusercontent.com` | Where GitHub serves that release download from. (via `github.com`) | Optional | Needed only to install it. |
 | `registry.npmjs.org` | Oh My Pi's update check at startup. ([source](https://github.com/can1357/oh-my-pi/blob/v18.4.4/packages/coding-agent/src/main.ts)) | Optional | `startup.checkUpdate: false` in `~/.omp/agent/config.yml`. |
-| `catalog.stencil.so` | A shared model catalog, refreshed in the background. Oh My Pi falls back to its cached or bundled copy. ([source](https://github.com/can1357/oh-my-pi/blob/v18.4.4/packages/catalog/src/provider-models/openai-compat.ts)) | Optional | No switch found; blocking it is safe. |
+| `catalog.stencil.so` | A shared model catalog, refreshed in the background for other Oh My Pi flows. Oh My Pi falls back to its cached or bundled copy. `aiand run-agent omp` instead supplies the signed-in, policy-filtered catalog in its local Launcher overlay and does not need this host to resolve the selected model. ([source](https://github.com/can1357/oh-my-pi/blob/v18.4.4/packages/catalog/src/provider-models/openai-compat.ts)) | Optional | `aiand run-agent omp` supplies the local overlay catalog and disables the other built-in providers before startup. This does not change separately launched or persistently wired `omp`. |
 | `qa.omp.sh` | Automatic tool-issue reports, sent only after a one-time consent prompt. ([source](https://github.com/can1357/oh-my-pi/blob/v18.4.4/packages/coding-agent/src/tools/report-tool-issue.ts)) | Optional | `PI_AUTO_QA=0`, or `dev.autoqa: false` in `config.yml`. |
 | `api.github.com` | `omp update`, and tools Oh My Pi downloads on demand. ([source](https://github.com/can1357/oh-my-pi/blob/v18.4.4/packages/coding-agent/src/cli/update-cli.ts)) | Optional | Used only when you run `omp update` or a tool that needs a download. |
 

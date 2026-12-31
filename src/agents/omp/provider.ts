@@ -1,3 +1,4 @@
+import type { Model } from "../../api/models.js";
 import { DEFAULT_BASE_URL, trimSlash } from "../../config.js";
 import { asObject } from "../managed-file.js";
 import type { YamlValue } from "./yaml.js";
@@ -18,20 +19,65 @@ export const OMP_MARKER = "aiand";
 export const ompBaseUrl = (baseUrl?: string): string =>
   `${trimSlash(baseUrl ?? "") || DEFAULT_BASE_URL}/v1`;
 
-/**
- * The one builder for the override-only aiand provider block omp reads:
- * baseUrl + apiKey + marker. omp reads effort levels from the catalog
- * bundled in its binary. Those aiand rows are low, medium, and high,
- * with default medium, and they lag the live catalog. The override
- * only redirects route and key.
- */
-export function buildOmpProviderBlock({ baseUrl, apiKey }: { baseUrl?: string; apiKey: string }): {
-  [key: string]: YamlValue;
-} {
+/** One local model definition for Oh My Pi's aiand provider. */
+export function ompModelEntry(model: Model): Record<string, YamlValue> {
+  const input: string[] = ["text"];
+  if (model.capabilities.includes("vision")) input.push("image");
+  const efforts = model.reasoning_efforts ?? [];
+  const defaultLevel = model.reasoning_effort_default;
+  const usd = model.currency === "usd";
+  const price = (value: string | null): number => (usd ? Number.parseFloat(value ?? "0") : 0);
   return {
+    id: model.id,
+    name: model.name,
+    reasoning: efforts.length > 0,
+    ...(efforts.length > 0
+      ? {
+          thinking: {
+            mode: "effort",
+            efforts: [...efforts],
+            ...(defaultLevel !== null && efforts.includes(defaultLevel) ? { defaultLevel } : {}),
+          },
+        }
+      : {}),
+    input,
+    contextWindow: model.context_window,
+    maxTokens: model.max_output_tokens ?? model.context_window,
+    supportsTools: true,
+    cost: {
+      input: price(model.input_per_1m),
+      output: price(model.output_per_1m),
+      cacheRead: 0,
+      cacheWrite: 0,
+    },
+  };
+}
+
+/**
+ * The provider block used by persistent wiring and Launcher overlays. With
+ * no local catalog this is the legacy override: route, key, and marker only.
+ * Launcher entries keep model resolution on the authenticated catalog rather
+ * than Oh My Pi's bundled rows. Descriptions never cross this boundary.
+ */
+export function buildOmpProviderBlock({
+  baseUrl,
+  apiKey,
+  catalog = [],
+}: {
+  baseUrl?: string;
+  apiKey: string;
+  catalog?: readonly Model[];
+}): { [key: string]: YamlValue } {
+  const override = {
     baseUrl: ompBaseUrl(baseUrl),
     apiKey,
     [OMP_MARKER_KEY]: OMP_MARKER,
+  };
+  if (catalog.length === 0) return override;
+  return {
+    ...override,
+    api: "openai-completions",
+    models: catalog.map(ompModelEntry),
   };
 }
 

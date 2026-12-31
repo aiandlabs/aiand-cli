@@ -38,7 +38,9 @@ import {
 
 const { run } = await import("../dist/commands/run-agent.js");
 const { registerAgent } = await import("../dist/agents/registry.js");
-const { OMP_UNAUTH_DISCOVERY_PROVIDERS } = await import("../dist/agents/omp/launch.js");
+const { OMP_MANAGED_STARTUP_DISABLED_PROVIDERS, OMP_UNAUTH_DISCOVERY_PROVIDERS } = await import(
+  "../dist/agents/omp/launch.js"
+);
 const { readYamlMapping } = await import("../dist/agents/omp/yaml.js");
 
 // --- Stub-agent scaffolding ------------------------------------------------
@@ -936,12 +938,177 @@ if (args.length === 0) {
         ]);
         const overlay = readYamlMapping(readFileSync(`${capture}.config.yml`, "utf8"));
         assert.equal(overlay.startup.checkUpdate, false);
-        assert.deepEqual(overlay.disabledProviders, [...OMP_UNAUTH_DISCOVERY_PROVIDERS]);
+        assert.deepEqual(overlay.disabledProviders, [...OMP_MANAGED_STARTUP_DISABLED_PROVIDERS]);
+        for (const provider of OMP_UNAUTH_DISCOVERY_PROVIDERS) {
+          assert.ok(overlay.disabledProviders.includes(provider), `${provider} remains suppressed`);
+        }
+        if (telemetry === false) {
+          assert.deepEqual(overlay.telemetry, { otlpExportEnabled: false });
+        } else {
+          assert.equal(Object.hasOwn(overlay, "telemetry"), false);
+        }
         assert.equal(existsSync(agentDir), false, "the live overlay is removed after the command");
         assert.equal(existsSync(networkLog), false, "no non-loopback connection was attempted");
       } finally {
         rmSync(root, { recursive: true, force: true });
       }
+    }
+  });
+
+  test("run-agent omp: cold-cache recording fixture retains explicit model selection without an external catalog fetch", async () => {
+    const preload = `--import=${pathToFileURL(join(import.meta.dirname, "fake-platform.mjs")).href}`;
+    const root = mkdtempSync(join(env.dir, "omp-cold-catalog-"));
+    const localHome = join(root, "home");
+    const localCfg = join(root, "config");
+    const localBin = join(root, "bin");
+    const sysroot = join(root, "sysroot");
+    const capture = join(root, "capture");
+    const networkLog = join(root, "external-network.log");
+    const sharedCatalogUrl = "https://catalog.stencil.so/models.json.zstd";
+    const userPolicy = "HKCU\\Software\\Policies\\aiand\\cli";
+    const machinePolicy = "HKLM\\Software\\Policies\\aiand\\cli";
+    const machineOutput = `\r\n${machinePolicy}\r\n    telemetry    REG_DWORD    0x0\r\n`;
+    mkdirSync(localHome, { recursive: true });
+    assert.equal(
+      existsSync(join(localHome, ".omp", "agent", "models.db")),
+      false,
+      "the fixture starts without an Oh My Pi catalog database",
+    );
+    if (process.platform === "win32") {
+      plantWindowsTools(localBin, {
+        "omp.exe": `
+const fs = await import("node:fs");
+const path = await import("node:path");
+const capture = process.env.AIAND_CAPTURE;
+const agentDir = process.env.PI_CODING_AGENT_DIR;
+fs.writeFileSync(capture + ".env", Object.entries(process.env).map(([key, value]) => key + "=" + value).join("\\n") + "\\n");
+fs.writeFileSync(capture + ".args", process.argv.slice(2).join("\\n") + "\\n");
+fs.copyFileSync(path.join(agentDir, "models.yml"), capture + ".models.yml");
+const config = fs.readFileSync(path.join(agentDir, "config.yml"), "utf8");
+fs.writeFileSync(capture + ".config.yml", config);
+if (!/^  - openrouter\\r?$/m.test(config)) {
+  fs.appendFileSync(capture + ".catalog-attempts", ${JSON.stringify(`${sharedCatalogUrl}\n`)});
+  await fetch(${JSON.stringify(sharedCatalogUrl)}).catch(() => {});
+}
+process.exit(42);
+`,
+      });
+    } else {
+      plantStub(
+        localBin,
+        "omp",
+        `env > "$AIAND_CAPTURE.env"
+printf '%s\\n' "$@" > "$AIAND_CAPTURE.args"
+cp "$PI_CODING_AGENT_DIR/models.yml" "$AIAND_CAPTURE.models.yml"
+cp "$PI_CODING_AGENT_DIR/config.yml" "$AIAND_CAPTURE.config.yml"
+if ! grep -q '^  - openrouter$' "$PI_CODING_AGENT_DIR/config.yml"; then
+  printf '%s\\n' ${JSON.stringify(sharedCatalogUrl)} >> "$AIAND_CAPTURE.catalog-attempts"
+  node --input-type=module -e 'await fetch(${JSON.stringify(sharedCatalogUrl)}).catch(() => {})'
+fi
+exit 42`,
+      );
+    }
+    seedCatalogCache(localCfg, {
+      baseUrl: CLOSED_URL,
+      models: CATALOG,
+      apiKey: "sk-test-aiand",
+    });
+    plantWindowsTools(sysroot, {
+      "System32/reg.exe": `
+const hive = process.argv[3];
+if (hive === ${JSON.stringify(userPolicy)}) process.exit(1);
+if (hive === ${JSON.stringify(machinePolicy)}) {
+  process.stdout.write(${JSON.stringify(machineOutput)});
+  process.exit(0);
+}
+process.exit(2);
+`,
+      ...(process.platform === "win32"
+        ? {
+            "System32/whoami.exe": `
+process.stdout.write('"host\\\\me","S-1-5-21-111-222-333-1001"\\r\\n');
+`,
+            "System32/icacls.exe": `
+const [target, ...args] = process.argv.slice(2);
+if (args.length === 0) {
+  process.stdout.write(target + " S-1-5-21-111-222-333-1001:(OI)(CI)(F)\\r\\n\\r\\n");
+}
+`,
+          }
+        : {}),
+    });
+    try {
+      const { code, stderr } = await runCli(
+        ["run-agent", "omp", "--model", "aiand/other", "--", "run", "--flag", "hi"],
+        {
+          env: launcherEnv(root, {
+            AIAND_HOME: localHome,
+            AIAND_CONFIG_DIR: localCfg,
+            AIAND_ALLOW_KEY_TO: CLOSED_URL,
+            AIAND_AUTH_URL: CLOSED_URL,
+            AIAND_BASE_URL: CLOSED_URL,
+            AIAND_KEY_STORAGE: "plaintext",
+            AIAND_PROFILE: undefined,
+            AIAND_TEST_ALLOW_NETWORK: undefined,
+            AIAND_TEST_NET_LOG: networkLog,
+            AIAND_TEST_PLATFORM: undefined,
+            AIAND_TEST_POLICY_PLATFORM: "win32",
+            HOME: localHome,
+            NODE_OPTIONS: [process.env.NODE_OPTIONS, preload].filter(Boolean).join(" "),
+            NO_COLOR: "1",
+            ...(process.platform === "win32" ? { PATHEXT: ".EXE" } : {}),
+            PATH: hermeticPath(localBin, dirname(process.execPath), "/usr/bin", "/bin"),
+            USERPROFILE: localHome,
+            SystemRoot: process.env.SystemRoot,
+            ...systemRootEnv(sysroot),
+          }),
+          cwd: root,
+        },
+      );
+      assert.equal(code, 42, stderr);
+      assert.deepEqual(readFileSync(`${capture}.args`, "utf8").trim().split("\n"), [
+        "--model",
+        "aiand/aiand/other",
+        "--print",
+        "run",
+        "--flag",
+        "hi",
+      ]);
+
+      const envText = readFileSync(`${capture}.env`, "utf8");
+      const agentDir = envText.match(/^PI_CODING_AGENT_DIR=(.*)$/m)?.[1];
+      assert.ok(agentDir?.includes("aiand-omp-"), "PI_CODING_AGENT_DIR is the live overlay");
+      assert.equal(
+        envText.match(/^PI_CODING_AGENT_SESSION_DIR=(.*)$/m)?.[1],
+        join(localHome, ".omp", "agent", "sessions"),
+      );
+      assert.doesNotMatch(envText, /sk-test-aiand/, "the session key is not in the child env");
+      const config = readYamlMapping(readFileSync(`${capture}.config.yml`, "utf8"));
+      assert.equal(
+        existsSync(`${capture}.catalog-attempts`),
+        false,
+        "openrouter must be disabled before the recording fixture starts",
+      );
+      assert.equal(existsSync(networkLog), false, "no non-loopback connection was attempted");
+      assert.deepEqual(config.disabledProviders, [...OMP_MANAGED_STARTUP_DISABLED_PROVIDERS]);
+      assert.ok(config.disabledProviders.includes("openrouter"));
+      assert.equal(config.disabledProviders.includes("aiand"), false);
+      assert.equal(config.startup.checkUpdate, false);
+      assert.equal(config.modelRoles.default, "aiand/aiand/other");
+      assert.deepEqual(config.telemetry, { otlpExportEnabled: false });
+      assert.deepEqual(config.bash.patterns[0], { match: "aiand key export*", approval: "deny" });
+
+      const models = readYamlMapping(readFileSync(`${capture}.models.yml`, "utf8"));
+      assert.equal(models.providers.aiand.api, "openai-completions");
+      assert.equal(
+        models.providers.aiand.models.some((model) => model.id === "aiand/other"),
+        true,
+        "the explicit model is resolved from the local catalog overlay",
+      );
+      assert.equal(existsSync(agentDir), false, "the live overlay is removed after the command");
+      assert.equal(existsSync(join(localHome, ".omp", "agent", "models.db")), false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 
