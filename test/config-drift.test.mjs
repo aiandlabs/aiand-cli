@@ -835,6 +835,8 @@ describe("aiand sync and status compliance CLI", () => {
     );
     plantStub(bin, "tasklist", "exit 0");
     plantWindowsTools(sysroot, {
+      // Simulate an absent managed policy in the isolated Windows system root.
+      "System32/reg.exe": "process.exit(1);",
       "System32/tasklist.exe": `
 const { existsSync } = await import("node:fs");
 if (existsSync(${JSON.stringify(runningMarker)})) process.stdout.write("github.exe\\r\\n");
