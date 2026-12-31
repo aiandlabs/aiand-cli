@@ -360,6 +360,28 @@ test("the proxy bridge permits only its configured destination for CONNECT and p
     assert.equal(corporateRoutes.length, 2);
     assert.equal(corporate.requests.length, 1);
     assert.equal(corporate.tunnels.length, 1);
+
+    // CONNECT compares canonical hosts and numeric ports, not the allowed
+    // origin's scheme or the spelling of an IP literal.
+    const numericRoutes = [];
+    const numeric = await startBridge({
+      allowedOrigin: "https://127.0.0.1",
+      routes: async (url) => {
+        numericRoutes.push(url.href);
+        return [{ kind: "proxy", host: "127.0.0.1", port: corporate.port }];
+      },
+      auth: noCurl,
+    });
+    try {
+      assert.deepEqual(await getThrough(numeric.url, 443, "127.1"), {
+        status: 200,
+        body: '{"data":[]}',
+      });
+      assert.deepEqual(numericRoutes, ["https://127.0.0.1/"]);
+      assert.equal(corporate.tunnels.at(-1), "127.1:443");
+    } finally {
+      await numeric.close();
+    }
   } finally {
     await Promise.all([canonical.close(), corporate.close()]);
   }

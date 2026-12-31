@@ -2,7 +2,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { isIP, type Socket } from "node:net";
 import type { Duplex } from "node:stream";
-import { isUnspecified, type Route } from "./pac.js";
+import { isUnspecified, normalizeEndpointHost, type Route } from "./pac.js";
 import type { AuthOptions } from "./proxy-auth.js";
 import { isLoopback } from "./proxy-config.js";
 import { connectSocket, ProxySessions, TunnelError } from "./proxy-session.js";
@@ -418,7 +418,7 @@ export async function startBridge(options: BridgeOptions): Promise<Bridge> {
     }
     if (
       allowed &&
-      (target.host.toLowerCase() !== allowed.hostname || target.port !== allowed.port)
+      (normalizeEndpointHost(target.host) !== allowed.hostname || target.port !== allowed.port)
     ) {
       client.end(plainResponse(403, "Forbidden"));
       return;
