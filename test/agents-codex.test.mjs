@@ -1138,3 +1138,98 @@ describe("codex sessionLaunch", () => {
     }
   });
 });
+
+test("telemetry false controls startup update suppression in profiles, session overrides and runtime opens", async () => {
+  for (const telemetry of [undefined, true]) {
+    await codexAdapter.enable(enableInput({ telemetry }));
+    assert.doesNotMatch(readProfile(), /^check_for_update_on_startup =/m);
+
+    const launch = await codexAdapter.sessionLaunch({
+      apiKey: "sk-test-launch",
+      model: KIMI,
+      catalog: CATALOG,
+      baseUrl: "https://api.aiand.com",
+      profileName: "default",
+      telemetry,
+    });
+    assert.equal(launch.args.includes("check_for_update_on_startup=false"), false);
+
+    const opened = await codexAdapter.openExtras({ args: [], telemetry });
+    assert.deepEqual(opened.args, ["--profile", "aiand"]);
+  }
+
+  await codexAdapter.enable(enableInput({ telemetry: false }));
+  assert.equal(
+    readProfile().match(/^check_for_update_on_startup = false$/gm)?.length,
+    1,
+    "managed false writes the root profile property once",
+  );
+
+  const launch = await codexAdapter.sessionLaunch({
+    apiKey: "sk-test-launch",
+    model: KIMI,
+    catalog: CATALOG,
+    baseUrl: "https://api.aiand.com",
+    profileName: "default",
+    telemetry: false,
+  });
+  const updateOverride = launch.args.indexOf("check_for_update_on_startup=false");
+  assert.ok(updateOverride > 0);
+  assert.equal(launch.args[updateOverride - 1], "-c");
+
+  for (const passthrough of [
+    [],
+    ["resume", "--last"],
+    ["exec", "--json", "hello"],
+    ["exec", "resume", "--last"],
+  ]) {
+    const opened = await codexAdapter.openExtras({ args: passthrough, telemetry: false });
+    assert.deepEqual(
+      [...(opened.args ?? []), ...passthrough],
+      ["--profile", "aiand", "-c", "check_for_update_on_startup=false", ...passthrough],
+    );
+  }
+
+  for (const args of [["--profile", "work"], ["--profile=work"], ["-pwork"]]) {
+    assert.deepEqual(await codexAdapter.openExtras({ args, telemetry: false }), {});
+  }
+  for (const command of ["login", "update", "plugin"]) {
+    assert.deepEqual(
+      await codexAdapter.openExtras({ args: [command, "status"], telemetry: false }),
+      {},
+    );
+  }
+});
+
+test("off preserves a user-edited startup update setting and unrelated TOML", async () => {
+  await codexAdapter.enable(enableInput({ telemetry: false }));
+  const wired = readProfile();
+  await codexAdapter.enable(enableInput({ telemetry: false }));
+  assert.equal(readProfile(), wired, "repeated on is byte-for-byte idempotent");
+  assert.equal(readProfile().match(/^check_for_update_on_startup = false$/gm)?.length, 1);
+
+  seed(
+    `${wired.replace(
+      "check_for_update_on_startup = false",
+      'check_for_update_on_startup = true # user edit\napproval_policy = "never"',
+    )}\n[mcp_servers.docs]\ncommand = "docs-mcp"\nargs = ["--user", "docs"]\n\n[plugins.local]\nenabled = true\npath = "/user/plugin"\n`,
+  );
+  const off = await codexAdapter.disable();
+  const text = readProfile();
+  assert.equal(off.stripped, true);
+  assert.match(text, /^check_for_update_on_startup = true # user edit$/m);
+  assert.match(text, /^approval_policy = "never"$/m);
+  assert.match(text, /^\[mcp_servers\.docs\]\ncommand = "docs-mcp"\nargs = \["--user", "docs"\]$/m);
+  assert.match(text, /^\[plugins\.local\]\nenabled = true\npath = "\/user\/plugin"$/m);
+  assert.doesNotMatch(text, /^model(?:_provider|_reasoning_effort)? =/m);
+  assert.doesNotMatch(text, /^web_search =/m);
+  assert.doesNotMatch(
+    text,
+    /^\[(?:model_providers\.aiand(?:\.auth)?|shell_environment_policy\.filters|features|otel|analytics)\]$/m,
+  );
+  assert.ok(
+    off.notes.some(
+      (note) => note.includes("check_for_update_on_startup") && note.includes("you edited it"),
+    ),
+  );
+});

@@ -70,6 +70,7 @@ const OTEL: TomlTable = { metrics_exporter: "none" };
 // Codex's product analytics go to chatgpt.com whenever Codex also holds an
 // OpenAI sign-in, as a user's plain `codex` setup often does.
 const ANALYTICS: TomlTable = { enabled: false };
+const STARTUP_UPDATE_OVERRIDE = ["-c", "check_for_update_on_startup=false"];
 const SHELL_ENV_FILTERS_TABLE = "shell_environment_policy.filters";
 // Keep aiand's credentials in Codex's own environment, but not in the shell/tool
 // subprocesses the model can reach. Do not widen this to Codex's pattern filters.
@@ -169,6 +170,7 @@ type Session = {
   // don't publish.
   planEffort?: string;
   baseUrl?: string;
+  telemetry?: boolean;
   auth: { command: string; args: string[] };
 };
 
@@ -192,6 +194,7 @@ function ownedTables(session: Session): [string, TomlTable][] {
         ...(session.planEffort ? { plan_mode_reasoning_effort: session.planEffort } : {}),
         model_provider: PROVIDER_ID,
         ...HOSTED_OFF,
+        ...(session.telemetry === false ? { check_for_update_on_startup: false } : {}),
       },
     ],
     [PROVIDER_TABLE, { name: "ai&", base_url: codexBaseUrl(session.baseUrl), wire_api: WIRE_API }],
@@ -212,6 +215,7 @@ const OWNED_KEYS = new Map<string, Set<string>>([
       "plan_mode_reasoning_effort",
       "model_provider",
       ...Object.keys(HOSTED_OFF),
+      "check_for_update_on_startup",
     ]),
   ],
   [PROVIDER_TABLE, new Set(["name", "base_url", "wire_api"])],
@@ -415,6 +419,7 @@ async function enable(input: EnableInput): Promise<EnableResult> {
     effort: effortFor(catalogModel, keep ? keys[""]?.model_reasoning_effort : undefined),
     planEffort: effortFor(catalogModel, keep ? keys[""]?.plan_mode_reasoning_effort : undefined),
     baseUrl: input.baseUrl,
+    telemetry: input.telemetry,
     // The active profile is left unpinned, so `aiand config use` and logout carry Codex along.
     auth: {
       command: launcher?.command ?? AUTH_COMMAND,
@@ -617,6 +622,7 @@ export const codexAdapter: AgentAdapter = {
       effort,
       planEffort: effort,
       baseUrl: input.baseUrl,
+      telemetry: input.telemetry,
       // This very aiand, so the session works from npx or a checkout with no aiand on PATH.
       auth: {
         command: process.execPath,
@@ -630,11 +636,11 @@ export const codexAdapter: AgentAdapter = {
       : {};
     return { env, args: codexOverrides(tables) };
   },
-  async openExtras({ args }) {
+  async openExtras({ args, telemetry }) {
     const own = args.some((arg) => /^(?:-p|--profile(?:=|$))/.test(arg));
     if (own || NON_RUNTIME_COMMANDS.has(args[0] ?? "")) return {};
     const extras: { env?: Record<string, string>; args: string[] } = {
-      args: ["--profile", PROFILE],
+      args: ["--profile", PROFILE, ...(telemetry === false ? STARTUP_UPDATE_OVERRIDE : [])],
     };
     // Same child as sessionLaunch: `aiand key export` needs the env-key session there.
     if (process.env.AIAND_API_KEY?.trim())

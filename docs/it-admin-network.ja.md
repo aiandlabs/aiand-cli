@@ -112,7 +112,7 @@ release-assets.githubusercontent.com
 
 確認したバージョン(aiand がインストールするもの): `0.165.0`
 
-`aiand` プロファイルは `[otel] metrics_exporter = "none"` と `[analytics] enabled = false` を設定するため、Codex はメトリクスや分析データを OpenAI に送信しません。Codex `0.174` 以降（`0.177+` を含む）では Statsig の機能フラグ確認を抑止するため `[features] statsig_gates = false` も設定し、このキーを拒否する `0.174` 未満では自動的に省略します。ai& の利用に OpenAI へのサインインは不要です。
+`aiand` プロファイルは `[otel] metrics_exporter = "none"` と `[analytics] enabled = false` を設定するため、Codex はメトリクスや分析データを OpenAI に送信しません。Codex `0.174` 以降（`0.177+` を含む）では Statsig の機能フラグ確認を抑止するため `[features] statsig_gates = false` も設定し、このキーを拒否する `0.174` 未満では自動的に省略します。起動時の更新確認に限り、明示的な管理ポリシーの `telemetry: false` により `check_for_update_on_startup = false` を設定します。対象は `aiand codex on`、実行時の `aiand codex` による起動、`aiand run-agent codex` です。未設定または `true` の場合はこの設定を追加しません。アカウント、プラグイン、その他の独立した通信は抑止しません。ai& の利用に OpenAI へのサインインは不要です。
 
 | ホスト | 用途 | 要否 | 無効にする方法 |
 | --- | --- | --- | --- |
@@ -120,8 +120,8 @@ release-assets.githubusercontent.com
 | `registry.npmjs.org` | npm による Codex のインストール(見つからない場合に `aiand codex` が提案します)と、そのプラットフォーム用パッケージ。 | 任意 | インストール時にだけ必要です。npm にレジストリやミラーを設定している場合は、そちらが使われます。 |
 | `ab.chatgpt.com` | Codex に組み込まれたメトリクスのエクスポーター。 ([出典](https://github.com/openai/codex/blob/rust-v0.165.0/codex-rs/otel/src/config.rs)) | 任意 | aiand が書き込む設定で無効になっています(`[otel] metrics_exporter = "none"`)。 |
 | `chatgpt.com` | 製品の分析データ(Codex が OpenAI へのサインインも保持している場合に送信)と、厳選プラグイン一覧の代替ダウンロード。 ([出典](https://github.com/openai/codex/blob/rust-v0.165.0/codex-rs/analytics/src/client.rs)) | 任意 | 分析データは aiand が書き込む設定で無効になっています(`[analytics] enabled = false`)。プラグイン一覧は `config.toml` の `[features] plugins = false` で止められますが、プラグイン自体も無効になります。 |
-| `api.github.com` | Codex の更新確認と、厳選プラグイン一覧。 ([出典](https://github.com/openai/codex/blob/rust-v0.165.0/codex-rs/tui/src/updates.rs)) | 任意 | `config.toml` の `check_for_update_on_startup = false`。プラグインは上記のとおりです。 |
-| `registry.npmjs.org` | npm でインストールした Codex の更新確認。 ([出典](https://github.com/openai/codex/blob/rust-v0.165.0/codex-rs/tui/src/updates.rs)) | 任意 | `config.toml` の `check_for_update_on_startup = false`。 |
+| `api.github.com` | Codex の更新確認と、厳選プラグイン一覧。 ([出典](https://github.com/openai/codex/blob/rust-v0.165.0/codex-rs/tui/src/updates.rs)) | 任意 | 更新確認に限り、明示的な管理ポリシーの `telemetry: false` により `check_for_update_on_startup = false` を設定します。対象は `aiand codex on`、実行時の `aiand codex` による起動、`aiand run-agent codex` です。未設定または `true` の場合はこの設定を追加しません。厳選プラグインの手順は変更されません。`config.toml` の `[features] plugins = false` はプラグイン自体も無効にします。 |
+| `registry.npmjs.org` | npm でインストールした Codex の更新確認。 ([出典](https://github.com/openai/codex/blob/rust-v0.165.0/codex-rs/tui/src/updates.rs)) | 任意 | 更新確認に限り、明示的な管理ポリシーの `telemetry: false` により `check_for_update_on_startup = false` を設定します。対象は `aiand codex on`、実行時の `aiand codex` による起動、`aiand run-agent codex` です。未設定または `true` の場合はこの設定を追加しません。その他の独立した通信は変更されません。 |
 | `github.com` | 起動時の OpenAI の厳選プラグインリポジトリの同期。 ([出典](https://github.com/openai/codex/blob/rust-v0.165.0/codex-rs/core-plugins/src/startup_sync.rs)) | 任意 | `config.toml` の `[features] plugins = false`。プラグイン自体も無効になります。 |
 | `codeload.github.com` | 同じプラグイン同期のためのアーカイブのダウンロード。 ([出典](https://github.com/openai/codex/blob/rust-v0.165.0/codex-rs/core-plugins/src/startup_sync.rs)) | 任意 | `config.toml` の `[features] plugins = false`。プラグイン自体も無効になります。 |
 | `o33249.ingest.us.sentry.io` | `/feedback` からのアップロード。フィードバックを送信した場合だけ使われます。 ([出典](https://github.com/openai/codex/blob/rust-v0.165.0/codex-rs/feedback/src/lib.rs)) | 任意 | `config.toml` の `[feedback] enabled = false`。 |
