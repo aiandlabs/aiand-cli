@@ -194,6 +194,13 @@ async function tmpEnv() {
   const { child: apiDouble, baseUrl } = await startApiDouble(S);
   const home = join(S, "home");
   mkdirSync(join(home, ".config", "opencode"), { recursive: true });
+  if (process.platform === "win32") {
+    // Existing launch checks model a provisioned machine even when a case
+    // narrows PATH; the preflight accepts this cache without executing it.
+    const cache = join(home, ".cache", "opencode", "bin");
+    mkdirSync(cache, { recursive: true });
+    writeFileSync(join(cache, "rg.exe"), "provisioned e2e fixture; never executed\r\n");
+  }
   const cfg = join(S, "cfg");
   mkdirSync(cfg, { recursive: true });
   const bin = join(S, "bin");
