@@ -957,6 +957,17 @@ if (args.length === 0) {
 
   test("run-agent omp: cold-cache recording fixture retains explicit model selection without an external catalog fetch", async () => {
     const preload = `--import=${pathToFileURL(join(import.meta.dirname, "fake-platform.mjs")).href}`;
+    const catalog = [
+      CATALOG[0],
+      catalogModel("aiand/other", {
+        name: 'Other: "cold" #1\nSecond line',
+        capabilities: ["tools", "vision", "reasoning"],
+        max_output_tokens: null,
+        reasoning_efforts: ["low", "high"],
+        reasoning_effort_default: "high",
+        description: "Do not copy {env:AIAND_API_KEY}",
+      }),
+    ];
     const root = mkdtempSync(join(env.dir, "omp-cold-catalog-"));
     const localHome = join(root, "home");
     const localCfg = join(root, "config");
@@ -1010,7 +1021,7 @@ exit 42`,
     }
     seedCatalogCache(localCfg, {
       baseUrl: CLOSED_URL,
-      models: CATALOG,
+      models: catalog,
       apiKey: "sk-test-aiand",
     });
     plantWindowsTools(sysroot, {
@@ -1098,13 +1109,27 @@ if (args.length === 0) {
       assert.deepEqual(config.telemetry, { otlpExportEnabled: false });
       assert.deepEqual(config.bash.patterns[0], { match: "aiand key export*", approval: "deny" });
 
-      const models = readYamlMapping(readFileSync(`${capture}.models.yml`, "utf8"));
+      const modelsText = readFileSync(`${capture}.models.yml`, "utf8");
+      const models = readYamlMapping(modelsText);
+      assert.deepEqual(Object.keys(models.providers), ["aiand"]);
       assert.equal(models.providers.aiand.api, "openai-completions");
-      assert.equal(
-        models.providers.aiand.models.some((model) => model.id === "aiand/other"),
-        true,
-        "the explicit model is resolved from the local catalog overlay",
+      assert.deepEqual(
+        models.providers.aiand.models.map((model) => model.id),
+        catalog.map((model) => model.id),
       );
+      assert.deepEqual(models.providers.aiand.models[1], {
+        id: "aiand/other",
+        name: 'Other: "cold" #1\nSecond line',
+        reasoning: true,
+        thinking: { mode: "effort", efforts: ["low", "high"], defaultLevel: "high" },
+        input: ["text", "image"],
+        contextWindow: 128000,
+        maxTokens: 128000,
+        supportsTools: true,
+        cost: { input: 0.6, output: 2.2, cacheRead: 0, cacheWrite: 0 },
+      });
+      assert.equal(modelsText.includes("description"), false);
+      assert.equal(modelsText.includes("{env:AIAND_API_KEY}"), false);
       assert.equal(existsSync(agentDir), false, "the live overlay is removed after the command");
       assert.equal(existsSync(join(localHome, ".omp", "agent", "models.db")), false);
     } finally {
