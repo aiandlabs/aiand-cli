@@ -1143,7 +1143,7 @@ describe("claude traffic controls through built CLI", () => {
       ["", false],
       ["user-conflict", true],
     ]) {
-      const fx = makeSandboxFixture();
+      const fx = makeSandboxFixture({ policyReg: {} });
       try {
         const original = {
           theme: "dark",
@@ -1209,6 +1209,7 @@ describe("claude traffic controls through built CLI", () => {
     const fx = makeSandboxFixture({
       baseUrl,
       claudeScript: CLAUDE_TRAFFIC_STUB,
+      policyReg: {},
       extraEnv: { AIAND_TEST_TRAFFIC_URL: baseUrl },
     });
     const paths = {
