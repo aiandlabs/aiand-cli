@@ -7,6 +7,7 @@ import {
   FAKE_API_KEY,
   hermeticPath,
   plantStub,
+  plantWindowsTools,
   runCli,
   startMockGateway,
   withTestEnv,
@@ -110,8 +111,14 @@ async function prepareCase(name, inheritedOffline) {
   mkdirSync(home, { recursive: true });
   mkdirSync(userHome, { recursive: true });
   mkdirSync(cfg, { recursive: true });
-  writeFileSync(fixture, COPILOT_FIXTURE);
-  plantStub(bin, "copilot", `exec "${process.execPath}" "${fixture}" "$@"`);
+  if (process.platform === "win32") {
+    // Keep Windows argv out of a .cmd/POSIX-sh double: the deny argument has
+    // shell metacharacters, and the native launcher passes it straight to Node.
+    plantWindowsTools(bin, { "copilot.exe": COPILOT_FIXTURE });
+  } else {
+    writeFileSync(fixture, COPILOT_FIXTURE);
+    plantStub(bin, "copilot", `exec "${process.execPath}" "${fixture}" "$@"`);
+  }
 
   const state = {
     root,
