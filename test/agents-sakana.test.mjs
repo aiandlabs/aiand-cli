@@ -40,7 +40,12 @@ import {
 } from "./helpers.mjs";
 import { sakanaRequest } from "./sakana-request.mjs";
 
-const sakanaStub = 'exec node "$STUB_PATH" "$@"';
+const sakanaStub = `
+if [ -n "$AIAND_TEST_INVOCATION_MARKER" ]; then
+  : > "$AIAND_TEST_INVOCATION_MARKER"
+fi
+exec node "$STUB_PATH" "$@"
+`;
 const box = withTestEnv("aiand-sakana-test-", (dir) => {
   process.env.AIAND_HOME = join(dir, "home");
   process.env.AIAND_CONFIG_DIR = join(dir, "config");
@@ -115,10 +120,18 @@ process.exitCode = Number(env.STUB_EXIT || 0);`,
   writeFileSync(
     join(dir, "listener-preload.mjs"),
     `
+import {ChildProcess} from "node:child_process";
 import {existsSync} from "node:fs";
 import {Server} from "node:http";
 const mode = process.env.AIAND_TEST_SAKANA_LISTENER;
 if (mode && !process.env.AIAND_AGENT_SESSION) {
+  if (mode === "before-spawn") {
+    const kill = ChildProcess.prototype.kill;
+    ChildProcess.prototype.kill = function (...args) {
+      setTimeout(() => kill.apply(this, args), 25);
+      return true;
+    };
+  }
   const listen = Server.prototype.listen;
   Server.prototype.listen = function (...args) {
     if (mode === "startup") {
@@ -128,6 +141,14 @@ if (mode && !process.env.AIAND_AGENT_SESSION) {
       return this;
     }
     const result = listen.apply(this, args);
+    if (mode === "before-spawn") {
+      this.once("listening", () => {
+        setImmediate(() => {
+          this.close();
+          this.closeAllConnections();
+        });
+      });
+    }
     if (mode === "close") {
       let closing = false;
       this.on("request", req => {
@@ -2055,6 +2076,39 @@ sessionTest(
     assert.deepEqual(vendor.requests(), []);
   },
 );
+
+sessionTest("Sakana never starts after its listener dies during session setup", async (t) => {
+  const gateway = await recordingEndpoint(t);
+  const vendor = await recordingEndpoint(t);
+  const { env, capture } = fixture(gateway.url);
+  writeVendorProviders(env, vendor.url);
+  const prompt = "early-listener-death-synthetic-prompt";
+  const result = await runCli(["sakana", "--model", "managed/model"], {
+    env: cliEnv(
+      listenerFailureEnv(
+        {
+          ...env,
+          SAKANA_BASE_URL: `${vendor.url}/v1`,
+          TEST_PROMPTS: prompt,
+          TEST_VENDOR_URL: vendor.url,
+          AIAND_TEST_INVOCATION_MARKER: `${capture}.exec`,
+        },
+        "before-spawn",
+      ),
+    ),
+    timeoutMs: 10_000,
+  });
+  assert.notEqual(result.code, 0);
+  assert.match(result.stderr, /127\.0\.0\.1/);
+  assert.match(result.stderr, /restart with `aiand sakana`/i);
+  assert.ok(!result.stderr.includes(FAKE_API_KEY));
+  assert.ok(!result.stderr.includes(prompt));
+  assert.equal(existsSync(capture), false);
+  assert.equal(existsSync(`${capture}.started`), false);
+  assert.equal(existsSync(`${capture}.exec`), false);
+  assert.deepEqual(inferenceRequests(gateway), []);
+  assert.deepEqual(vendor.requests(), []);
+});
 
 sessionTest("Sakana rejects bad provider configuration without provider fallback", async (t) => {
   const gateway = await recordingEndpoint(t);

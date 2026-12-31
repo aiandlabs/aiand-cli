@@ -168,6 +168,12 @@ export async function runAgentBinary(
   process.stdin.pause();
 
   try {
+    // Session setup can outlive its listener. Never create the native process
+    // after that failure has already been reported.
+    const earlyFailure = failure
+      ? await Promise.race([failure, Promise.resolve(undefined)])
+      : undefined;
+    if (earlyFailure) throw earlyFailure;
     const running = spawnChild(adapter.bin, args, { env: childEnv, stdio: "inherit" }, (c) => {
       child = c;
     });
