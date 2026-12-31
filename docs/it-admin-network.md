@@ -162,7 +162,7 @@ Local tiny-model weights (`huggingface.co`) are downloaded only when you choose 
 
 Checked at the version aiand installs: `1.0.89`
 
-With a BYOK provider such as ai&, the Copilot CLI still sends telemetry to GitHub unless `COPILOT_OFFLINE=true` is set. `aiand run-agent copilot` sets it for its session; for a plain `copilot` after `aiand copilot on`, set it in the environment. It has no settings file switch.
+With a BYOK provider such as ai&, the Copilot CLI still sends telemetry to GitHub unless `COPILOT_OFFLINE=true` is set. Both `aiand copilot` and `aiand run-agent copilot` force it to `true` for their launch environment, overriding inherited conflicting values, including an empty value. For a plain `copilot` after `aiand copilot on`, set it in the environment yourself; there is no settings file switch. This is only Copilot's launch environment default, not an ai& OS or network sandbox, and it does not guarantee that arbitrary child processes cannot attempt other connections.
 
 | Host | What it is for | Needed | How to turn it off |
 | --- | --- | --- | --- |

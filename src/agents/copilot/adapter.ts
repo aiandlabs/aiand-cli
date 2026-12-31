@@ -534,8 +534,8 @@ export const copilotAdapter: AgentAdapter = {
   enable,
   refreshModels,
   disable,
-  async openExtras(): Promise<{ args: string[] }> {
-    return { args: [KEY_EXPORT_DENY_ARG] };
+  async openExtras(): Promise<{ args: string[]; env: { COPILOT_OFFLINE: string } }> {
+    return { args: [KEY_EXPORT_DENY_ARG], env: { COPILOT_OFFLINE: "true" } };
   },
   // Inherited env names that would repoint a launcher session off
   // ai&: the 1.0.89 payload's single-provider BYOK
