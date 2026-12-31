@@ -189,7 +189,19 @@ function makeFixture(t, label) {
   }
   writeFileSync(join(root.codexHome, "config.toml"), USER_CONFIG);
   plantCodex(root);
-  t.after(() => rmSync(root.dir, { recursive: true, force: true }));
+  t.after(async () => {
+    // Windows cannot reliably remove a live child's fixture tree.
+    try {
+      const child = root.double;
+      if (child?.exitCode === null && child.signalCode === null) {
+        const closed = once(child, "close");
+        child.kill();
+        await closed;
+      }
+    } finally {
+      rmSync(root.dir, { recursive: true, force: true });
+    }
+  });
   return root;
 }
 
@@ -228,15 +240,9 @@ function fixtureEnv(root, baseUrl, telemetry, logs = {}) {
   return Object.fromEntries(Object.entries(raw).filter(([, value]) => value !== undefined));
 }
 
-async function startDouble(t, root) {
+async function startDouble(root) {
   const { child, baseUrl } = await startSmokeDouble(root.dir, { logPath: root.requestsLog });
-  t.after(async () => {
-    if (child.exitCode === null && child.signalCode === null) {
-      const closed = once(child, "close");
-      child.kill();
-      await closed;
-    }
-  });
+  root.double = child;
   seedCatalogCache(root.config, {
     baseUrl,
     apiKey: FAKE_API_KEY,
@@ -267,7 +273,7 @@ function assertLauncherArgs(args, passthrough, updatesSuppressed) {
 
 test("managed telemetry false suppresses Codex open startup updates through dist/index.js", async (t) => {
   const root = makeFixture(t, "open");
-  const baseUrl = await startDouble(t, root);
+  const baseUrl = await startDouble(root);
   const env = fixtureEnv(root, baseUrl, false);
   const profile = join(root.codexHome, "aiand.config.toml");
   writeFileSync(profile, USER_CONFIG);
@@ -306,7 +312,7 @@ test("managed telemetry false suppresses Codex open startup updates through dist
 
 test("managed telemetry false suppresses Codex Launcher startup and resume updates without blocking Responses inference through dist/index.js", async (t) => {
   const root = makeFixture(t, "launcher");
-  const baseUrl = await startDouble(t, root);
+  const baseUrl = await startDouble(root);
   const env = fixtureEnv(root, baseUrl, false);
   const baseConfig = readFileSync(join(root.codexHome, "config.toml"));
   const journeys = [[], ["resume", "--last"], ["exec", "fixture prompt"]];
