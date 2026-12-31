@@ -119,8 +119,8 @@
       "agent": true,
       "version": "1.0.89",
       "note": {
-        "en": "With a BYOK provider such as ai&, the Copilot CLI still sends telemetry to GitHub unless `COPILOT_OFFLINE=true` is set. `aiand run-agent copilot` sets it for its session; for a plain `copilot` after `aiand copilot on`, set it in the environment. It has no settings file switch.",
-        "ja": "ai& のような BYOK プロバイダーを使っていても、`COPILOT_OFFLINE=true` を設定しない限り Copilot CLI は GitHub にテレメトリーを送信します。`aiand run-agent copilot` はそのセッションで設定します。`aiand copilot on` の後に通常の `copilot` を使う場合は、環境変数で設定してください。設定ファイルで切り替える方法はありません。"
+        "en": "With a BYOK provider such as ai&, the Copilot CLI still sends telemetry to GitHub unless `COPILOT_OFFLINE=true` is set. Both `aiand copilot` and `aiand run-agent copilot` force it to `true` for their launch environment, overriding inherited conflicting values, including an empty value. For a plain `copilot` after `aiand copilot on`, set it in the environment yourself; there is no settings file switch. This is only Copilot's launch environment default, not an ai& OS or network sandbox, and it does not guarantee that arbitrary child processes cannot attempt other connections.",
+        "ja": "ai& のような BYOK プロバイダーを使っていても、`COPILOT_OFFLINE=true` を設定しない限り Copilot CLI は GitHub にテレメトリーを送信します。`aiand copilot` と `aiand run-agent copilot` は、起動環境でこの値を `true` に強制し、空の値を含む競合する継承値を上書きします。`aiand copilot on` の後に通常の `copilot` を使う場合は、利用者自身が環境変数で設定してください。設定ファイルで切り替える方法はありません。これは Copilot の起動環境の既定値を設定するだけで、ai& による OS やネットワークのサンドボックスではなく、任意の子プロセスが他の接続を試みないことを保証するものでもありません。"
       }
     },
     {

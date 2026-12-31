@@ -162,7 +162,7 @@ release-assets.githubusercontent.com
 
 確認したバージョン(aiand がインストールするもの): `1.0.89`
 
-ai& のような BYOK プロバイダーを使っていても、`COPILOT_OFFLINE=true` を設定しない限り Copilot CLI は GitHub にテレメトリーを送信します。`aiand run-agent copilot` はそのセッションで設定します。`aiand copilot on` の後に通常の `copilot` を使う場合は、環境変数で設定してください。設定ファイルで切り替える方法はありません。
+ai& のような BYOK プロバイダーを使っていても、`COPILOT_OFFLINE=true` を設定しない限り Copilot CLI は GitHub にテレメトリーを送信します。`aiand copilot` と `aiand run-agent copilot` は、起動環境でこの値を `true` に強制し、空の値を含む競合する継承値を上書きします。`aiand copilot on` の後に通常の `copilot` を使う場合は、利用者自身が環境変数で設定してください。設定ファイルで切り替える方法はありません。これは Copilot の起動環境の既定値を設定するだけで、ai& による OS やネットワークのサンドボックスではなく、任意の子プロセスが他の接続を試みないことを保証するものでもありません。
 
 | ホスト | 用途 | 要否 | 無効にする方法 |
 | --- | --- | --- | --- |

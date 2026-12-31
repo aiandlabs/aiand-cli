@@ -960,9 +960,10 @@ describe("copilot adapter", () => {
     baseUrl: "https://api.aiand.com",
   });
 
-  test("openExtras denies direct aiand key export shell commands", async () => {
+  test("openExtras forces COPILOT_OFFLINE=true and denies direct aiand key export shell commands", async () => {
     assert.deepEqual(await copilotAdapter.openExtras({ args: [] }), {
       args: ["--deny-tool=shell(aiand key export)"],
+      env: { COPILOT_OFFLINE: "true" },
     });
   });
 
