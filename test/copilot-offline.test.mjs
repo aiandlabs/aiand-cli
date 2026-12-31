@@ -143,6 +143,8 @@ async function prepareCase(name, inheritedOffline) {
         HOME: userHome,
         NODE_TLS_REJECT_UNAUTHORIZED: undefined,
         PATH: hermeticPath(bin, dirname(process.execPath), "/usr/bin", "/bin"),
+        // Windows inherits this as Path; do not leave two aliases disagreeing.
+        Path: undefined,
         USERPROFILE: userHome,
       }),
       cwd: root,
