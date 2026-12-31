@@ -69,7 +69,7 @@ fs.writeFileSync(${JSON.stringify(markerFile)}, "ran");
 process.exit(42);
 `;
 
-const claudeProcessTreeStub = ({ capture, script, projectFile, projectText }) => `
+const claudeProcessTreeStub = ({ capture, script, projectFile, projectText, realSystemRoot }) => `
 const fs = await import("node:fs");
 const { spawnSync } = await import("node:child_process");
 const grandchild = process.argv[2] === "--capture-grandchild";
@@ -96,10 +96,16 @@ if (observation.projectText !== ${JSON.stringify(projectText)}) {
 }
 fs.writeFileSync(capture + "." + level + ".json", JSON.stringify(observation));
 if (!grandchild) {
+  const env = { ...process.env };
+  // Native Node must start with the real SystemRoot; the stub prelude restores the fixture's.
+  if (process.platform === "win32") {
+    env.AIAND_TEST_SEEN_SYSTEMROOT = env.SystemRoot;
+    env.SystemRoot = ${JSON.stringify(realSystemRoot)};
+  }
   const result = spawnSync(
     process.execPath,
     [${JSON.stringify(script)}, "--capture-grandchild", ...args],
-    { cwd: process.cwd(), env: process.env, stdio: "inherit" },
+    { cwd: process.cwd(), env, stdio: "inherit" },
   );
   if (result.error) throw result.error;
   if (result.status !== 42) throw new Error("grandchild did not exit 42");
@@ -146,6 +152,7 @@ function makeSandboxFixture({
       script: captureScript,
       projectFile,
       projectText,
+      realSystemRoot: process.env.SystemRoot,
     });
     plantWindowsTools(bin, {
       [process.platform === "win32" ? "claude.exe" : "claude"]: treeStub,
@@ -308,7 +315,8 @@ function readProcessTree(fx) {
     assert.equal(observation.projectText, fx.projectText);
     assert.deepEqual(observation.settings, settings);
     assert.equal(observation.env.HOME, fx.home);
-    assert.equal(observation.env.PATH, fx.env.PATH);
+    // agentPathEnv normalizes inherited PATH entries before either process starts.
+    assert.ok(observation.env.PATH.split(delimiter).includes(join(fx.box, "bin")));
     assert.equal(observation.env.NO_COLOR, "1");
     for (const [name, value] of Object.entries(OPERATIONAL_ENV)) {
       assert.equal(observation.env[name], value, `${name} reaches the ${level}`);
