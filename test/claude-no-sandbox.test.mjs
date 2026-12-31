@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { delimiter, dirname, join } from "node:path";
 import { describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
+import { parseJsonc } from "../dist/agents/managed-file.js";
 import { AGENTS } from "../dist/agents/registry.js";
 import {
   CLOSED_URL,
@@ -1158,20 +1159,27 @@ describe("claude traffic controls through built CLI", () => {
           },
         };
         mkdirSync(dirname(userSettingsPath(fx)), { recursive: true });
-        writeFileSync(userSettingsPath(fx), `${JSON.stringify(original, null, 2)}\n`);
+        writeFileSync(
+          userSettingsPath(fx),
+          `{// keep this JSONC comment\n${JSON.stringify(original, null, 2).slice(1)}`,
+        );
         for (let run = 0; run < 2; run++) {
           const on = await runCli(["claude", "on"], { env: fx.env, cwd: fx.box });
           assert.equal(on.code, 0, on.stderr);
-          const wired = JSON.parse(readFileSync(userSettingsPath(fx), "utf8"));
+          const wiredText = readFileSync(userSettingsPath(fx), "utf8");
+          const wired = parseJsonc(wiredText);
           assert.equal(wired.env[TRAFFIC_KEY], "1");
           assert.equal(wired.skipWebFetchPreflight, true);
+          assert.match(wiredText, /keep this JSONC comment/);
         }
         const off = await runCli(["claude", "off"], {
           env: { ...fx.env, AIAND_CLAUDE_RELOAD_MS: "0" },
           cwd: fx.box,
         });
         assert.equal(off.code, 0, off.stderr);
-        assert.deepEqual(JSON.parse(readFileSync(userSettingsPath(fx), "utf8")), original);
+        const restoredText = readFileSync(userSettingsPath(fx), "utf8");
+        assert.deepEqual(parseJsonc(restoredText), original);
+        assert.match(restoredText, /keep this JSONC comment/);
       } finally {
         fx.cleanup();
       }
