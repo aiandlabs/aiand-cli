@@ -2143,16 +2143,26 @@ sessionTest("Sakana rejects bad provider configuration without provider fallback
 sessionTest(
   "Sakana aborts instead of using provider defaults when the managed listener dies",
   async (t) => {
-    const prompt = "listener-death-synthetic-prompt";
     const dir = mkdtempSync(join(box.dir, "listener-death-"));
     const marker = join(dir, "gateway-received-prompt");
     const gateway = await recordingEndpoint(t, { hold: true, notify: marker });
     const vendor = await recordingEndpoint(t);
     const { env, capture } = fixture(gateway.url);
     const native = writeVendorProviders(env, vendor.url);
-    const result = await runCli(
-      ["run-agent", "sakana", "--model", "managed/model", "--", "exec", "listener death"],
+    const launches = [
       {
+        args: ["run-agent", "sakana", "--model", "managed/model", "--", "exec", "listener death"],
+        forwardedArgs: ["--no-web-search", "exec", "listener death"],
+        prompt: "listener-death-start-synthetic-prompt",
+      },
+      {
+        args: ["sakana", "--model", "managed/model", "resume", "--last"],
+        forwardedArgs: ["--no-web-search", "resume", "--last"],
+        prompt: "listener-death-resume-synthetic-prompt",
+      },
+    ];
+    for (const { args, forwardedArgs, prompt } of launches) {
+      const result = await runCli(args, {
         env: cliEnv(
           listenerFailureEnv(
             {
@@ -2167,24 +2177,28 @@ sessionTest(
           ),
         ),
         timeoutMs: 10_000,
-      },
-    );
-    assert.notEqual(result.code, 0);
-    assert.match(result.stderr, /127\.0\.0\.1/);
-    assert.match(result.stderr, /restart with `aiand sakana`/i);
-    assert.match(result.stderr, /aiand sakana resume --last/);
-    assert.ok(!result.stderr.includes(FAKE_API_KEY));
-    assert.ok(!result.stderr.includes(prompt));
-    const started = JSON.parse(readFileSync(`${capture}.started`, "utf8"));
-    assert.deepEqual(started.args, ["--no-web-search", "exec", "listener death"]);
-    assert.equal(readFileSync(`${capture}.terminated`, "utf8"), "SIGTERM");
-    assert.equal(existsSync(started.home), false);
-    assert.equal(existsSync(capture), false);
-    await assert.rejects(fetch(`${started.base}/models`));
+      });
+      assert.notEqual(result.code, 0);
+      assert.match(result.stderr, /127\.0\.0\.1/);
+      assert.match(result.stderr, /restart with `aiand sakana`/i);
+      assert.match(result.stderr, /aiand sakana resume --last/);
+      assert.ok(!result.stderr.includes(FAKE_API_KEY));
+      assert.ok(!result.stderr.includes(prompt));
+      const started = JSON.parse(readFileSync(`${capture}.started`, "utf8"));
+      assert.deepEqual(started.args, forwardedArgs);
+      assert.equal(readFileSync(`${capture}.terminated`, "utf8"), "SIGTERM");
+      assert.equal(existsSync(started.home), false);
+      assert.equal(existsSync(capture), false);
+      await assert.rejects(fetch(`${started.base}/models`));
+    }
     const forwarded = inferenceRequests(gateway);
-    assert.equal(forwarded.length, 1);
-    assert.equal(JSON.parse(forwarded[0].body).input, prompt);
-    assert.equal(forwarded[0].headers.authorization, `Bearer ${FAKE_API_KEY}`);
+    assert.deepEqual(
+      forwarded.map(({ body }) => JSON.parse(body).input),
+      launches.map(({ prompt }) => prompt),
+    );
+    for (const request of forwarded) {
+      assert.equal(request.headers.authorization, `Bearer ${FAKE_API_KEY}`);
+    }
     assert.deepEqual(vendor.requests(), []);
     assert.equal(readFileSync(native.file, "utf8"), native.text);
   },
