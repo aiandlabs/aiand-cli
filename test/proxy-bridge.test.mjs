@@ -68,7 +68,7 @@ after(async () => {
 });
 
 /** GET the stub API's /v1/models through a proxy URL (with its userinfo), via CONNECT. */
-async function getThrough(proxyUrl, targetPort = apiPort) {
+async function getThrough(proxyUrl, targetPort = apiPort, targetHost = "127.0.0.1") {
   const proxy = new URL(proxyUrl);
   const headers = {};
   if (proxy.username) {
@@ -79,14 +79,14 @@ async function getThrough(proxyUrl, targetPort = apiPort) {
     host: proxy.hostname,
     port: proxy.port,
     method: "CONNECT",
-    path: `127.0.0.1:${targetPort}`,
+    path: `${targetHost.includes(":") ? `[${targetHost}]` : targetHost}:${targetPort}`,
     headers,
   });
   connectReq.end();
   const [response, socket] = await once(connectReq, "connect");
   if (response.statusCode !== 200) {
     socket.destroy();
-    return { status: response.statusCode };
+    return { status: response.statusCode, headers: response.headers };
   }
   const get = request({
     path: "/v1/models",
@@ -99,6 +99,70 @@ async function getThrough(proxyUrl, targetPort = apiPort) {
   for await (const chunk of res) body += chunk;
   socket.destroy();
   return { status: res.statusCode, body };
+}
+
+/** GET an absolute-form URL through the bridge without following redirects. */
+async function getPlainThrough(proxyUrl, target) {
+  const proxy = new URL(proxyUrl);
+  const headers = {};
+  if (proxy.username) {
+    const pair = `${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`;
+    headers["proxy-authorization"] = `Basic ${Buffer.from(pair).toString("base64")}`;
+  }
+  const req = request({
+    host: proxy.hostname,
+    port: proxy.port,
+    path: target,
+    headers,
+  });
+  req.end();
+  const [res] = await once(req, "response");
+  let body = "";
+  for await (const chunk of res) body += chunk;
+  return { status: res.statusCode, body, headers: res.headers };
+}
+
+/** A loopback corporate proxy that serves the gateway fixture without an upstream connection. */
+async function startGatewayFixtureProxy() {
+  const requests = [];
+  const tunnels = [];
+  const sockets = new Set();
+  const body = '{"data":[]}';
+  const server = createServer((req, res) => {
+    requests.push(req.url);
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(body);
+    req.resume();
+  });
+  server.on("connect", (req, socket, head) => {
+    tunnels.push(req.url);
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+    socket.on("error", () => socket.destroy());
+    socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+    let requestHead = head.toString("latin1");
+    const onData = (chunk) => {
+      requestHead += chunk.toString("latin1");
+      if (!requestHead.includes("\r\n\r\n")) return;
+      socket.off("data", onData);
+      socket.end(
+        `HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`,
+      );
+    };
+    socket.on("data", onData);
+    onData(Buffer.alloc(0));
+  });
+  const port = await listen(server);
+  return {
+    port,
+    requests,
+    tunnels,
+    async close() {
+      for (const socket of sockets) socket.destroy();
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    },
+  };
 }
 
 const noCurl = { platform: process.platform, curl: null, credentials: null };
@@ -203,23 +267,180 @@ test("routes are tried in order: a dead proxy falls through to the next, then DI
 test("plain http requests in absolute form go through the bridge too", async () => {
   const bridge = await startBridge({ routes: async () => [{ kind: "direct" }], auth: noCurl });
   try {
-    const proxy = new URL(bridge.url);
-    const req = request({
-      host: "127.0.0.1",
-      port: proxy.port,
-      path: `http://127.0.0.1:${apiPort}/v1/models`,
-      headers: {
-        "proxy-authorization": `Basic ${Buffer.from(`aiand:${proxy.password}`).toString("base64")}`,
-      },
-    });
-    req.end();
-    const [res] = await once(req, "response");
-    let body = "";
-    for await (const chunk of res) body += chunk;
-    assert.equal(res.statusCode, 200);
-    assert.equal(body, '{"data":[]}');
+    const result = await getPlainThrough(bridge.url, `http://127.0.0.1:${apiPort}/v1/models`);
+    assert.equal(result.status, 200);
+    assert.equal(result.body, '{"data":[]}');
   } finally {
     await bridge.close();
+  }
+});
+
+// #385
+test("the proxy bridge permits only its configured destination for CONNECT and plain HTTP", async () => {
+  let alternateHits = 0;
+  const alternate = createServer((_req, res) => {
+    alternateHits += 1;
+    res.end("alternate");
+  });
+  const alternatePort = await listen(alternate);
+  const routeCalls = [];
+  const lines = [];
+  const bridge = await startBridge({
+    allowedOrigin: `http://127.0.0.1:${apiPort}`,
+    routes: async (url) => {
+      routeCalls.push(url.href);
+      return [{ kind: "direct" }];
+    },
+    auth: noCurl,
+    log: (line) => lines.push(line),
+  });
+  try {
+    assert.deepEqual(await getThrough(bridge.url), { status: 200, body: '{"data":[]}' });
+    const plain = await getPlainThrough(bridge.url, `http://127.0.0.1:${apiPort}/v1/models`);
+    assert.equal(plain.status, 200);
+    assert.equal(plain.body, '{"data":[]}');
+    assert.equal(routeCalls.length, 2);
+    assert.equal(lines.filter((line) => line.endsWith(": DIRECT")).length, 2);
+
+    const rejected = [
+      { host: "localhost", port: apiPort },
+      { host: "localhost.", port: apiPort },
+      { host: "127.0.0.1", port: alternatePort },
+      { host: "127.0.0.2", port: apiPort },
+      { host: "::1", port: apiPort },
+    ];
+    for (const { host, port } of rejected) {
+      const authority = `${host.includes(":") ? `[${host}]` : host}:${port}`;
+      const connect = await getThrough(bridge.url, port, host);
+      assert.equal(connect.status, 403, `CONNECT ${authority}`);
+      assert.equal(connect.headers.connection, "close");
+      const http = await getPlainThrough(bridge.url, `http://${authority}/v1/models`);
+      assert.equal(http.status, 403, `plain HTTP ${authority}`);
+      assert.equal(http.headers.connection, "close");
+    }
+    assert.equal((await getThrough(bridge.url, apiPort, "127.0.0.1@localhost")).status, 400);
+    assert.equal(
+      (await getPlainThrough(bridge.url, `http://127.0.0.1@localhost:${apiPort}/v1/models`)).status,
+      400,
+    );
+    assert.equal(routeCalls.length, 2, "rejected requests must not look up a route");
+    assert.equal(alternateHits, 0, "rejected requests must not reach an upstream server");
+  } finally {
+    alternate.closeAllConnections();
+    await Promise.all([bridge.close(), new Promise((resolve) => alternate.close(resolve))]);
+  }
+
+  const corporate = await startGatewayFixtureProxy();
+  const corporateRoutes = [];
+  const canonical = await startBridge({
+    allowedOrigin: "HTTP://LOCALHOST:80",
+    routes: async (url) => {
+      corporateRoutes.push(url.href);
+      return [{ kind: "proxy", host: "127.0.0.1", port: corporate.port }];
+    },
+    auth: noCurl,
+  });
+  try {
+    const plain = await getPlainThrough(canonical.url, "http://LOCALHOST:80/v1/models");
+    assert.equal(plain.status, 200, canonical.failures().join("\n"));
+    assert.equal(plain.body, '{"data":[]}');
+    assert.deepEqual(await getThrough(canonical.url, 80, "LOCALHOST"), {
+      status: 200,
+      body: '{"data":[]}',
+    });
+    assert.deepEqual(corporate.requests, ["http://localhost/v1/models"]);
+    assert.deepEqual(corporate.tunnels, ["LOCALHOST:80"]);
+    assert.deepEqual(corporateRoutes, ["http://localhost/v1/models", "http://localhost/"]);
+
+    assert.equal((await getThrough(canonical.url, 81, "localhost")).status, 403);
+    assert.equal(
+      (await getPlainThrough(canonical.url, "http://localhost:81/v1/models")).status,
+      403,
+    );
+    assert.equal(corporateRoutes.length, 2);
+    assert.equal(corporate.requests.length, 1);
+    assert.equal(corporate.tunnels.length, 1);
+  } finally {
+    await Promise.all([canonical.close(), corporate.close()]);
+  }
+});
+
+// #385
+test("the restricted proxy bridge refuses a client redirect to another origin", async () => {
+  let targetHits = 0;
+  const target = createServer((_req, res) => {
+    targetHits += 1;
+    res.end("redirect target");
+  });
+  const targetPort = await listen(target);
+  const location = `http://127.0.0.1:${targetPort}/v1/models`;
+  const gateway = createServer((_req, res) => {
+    res.writeHead(302, { Location: location, "X-Redirect-Fixture": "unchanged" });
+    res.end("redirect body");
+  });
+  const gatewayPort = await listen(gateway);
+  const routeCalls = [];
+  const bridge = await startBridge({
+    allowedOrigin: `http://127.0.0.1:${gatewayPort}`,
+    routes: async (url) => {
+      routeCalls.push(url.href);
+      return [{ kind: "direct" }];
+    },
+    auth: noCurl,
+  });
+  try {
+    const redirect = await getPlainThrough(bridge.url, `http://127.0.0.1:${gatewayPort}/redirect`);
+    assert.equal(redirect.status, 302);
+    assert.equal(redirect.headers.location, location);
+    assert.equal(redirect.headers["x-redirect-fixture"], "unchanged");
+    assert.equal(redirect.body, "redirect body");
+    assert.equal(routeCalls.length, 1);
+
+    const follow = await getPlainThrough(bridge.url, location);
+    assert.equal(follow.status, 403);
+    assert.equal(follow.headers.connection, "close");
+    assert.equal(targetHits, 0);
+    assert.equal(routeCalls.length, 1, "the rejected redirect must not look up a route");
+  } finally {
+    gateway.closeAllConnections();
+    target.closeAllConnections();
+    await Promise.all([
+      bridge.close(),
+      new Promise((resolve) => gateway.close(resolve)),
+      new Promise((resolve) => target.close(resolve)),
+    ]);
+  }
+});
+
+// #385
+test("startBridge rejects an invalid allowedOrigin without listening", async () => {
+  const invalid = [
+    "",
+    "not a URL",
+    "file:///gateway",
+    "data:text/plain,gateway",
+    "ftp://127.0.0.1/gateway",
+    "http://user@127.0.0.1/",
+    "http://user:password@127.0.0.1/",
+    "http://127.0.0.1/gateway",
+    "http://127.0.0.1//",
+    "http://127.0.0.1/?next=/",
+    "http://127.0.0.1/?",
+    "http://127.0.0.1/#fragment",
+    "http://127.0.0.1/#",
+  ];
+  for (const allowedOrigin of invalid) {
+    await assert.rejects(
+      startBridge({
+        allowedOrigin,
+        routes: async () => {
+          throw new Error("an invalid destination must not look up a route");
+        },
+        auth: noCurl,
+      }).then(async (bridge) => bridge.close()),
+      /allowedOrigin/,
+      JSON.stringify(allowedOrigin),
+    );
   }
 });
 
