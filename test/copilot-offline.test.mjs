@@ -149,6 +149,7 @@ async function prepareCase(name, inheritedOffline) {
         COPILOT_OFFLINE: inheritedOffline,
         HOME: userHome,
         NODE_TLS_REJECT_UNAUTHORIZED: undefined,
+        ...(process.platform === "win32" ? { PATHEXT: ".EXE" } : {}),
         PATH: hermeticPath(bin, dirname(process.execPath), "/usr/bin", "/bin"),
         // Windows inherits this as Path; do not leave two aliases disagreeing.
         Path: undefined,
