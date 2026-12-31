@@ -28,6 +28,7 @@ import {
   catalogModel,
   cliEnv,
   FAKE_API_KEY,
+  harnessEnv,
   hermeticPath,
   plantKeychainStub,
   plantStub,
@@ -239,7 +240,10 @@ async function recordingEndpoint(t, { hold = false, notify } = {}) {
   const log = join(dir, "requests.jsonl");
   const child = spawn(process.execPath, [join(box.dir, "recording-endpoint.mjs")], {
     env: {
-      ...process.env,
+      ...harnessEnv(),
+      HOME: dir,
+      AIAND_HOME: join(dir, "home"),
+      AIAND_CONFIG_DIR: join(dir, "config"),
       RECORD_LOG: log,
       RECORD_HOLD: hold ? "1" : "",
       RECORD_NOTIFY: notify ?? "",
