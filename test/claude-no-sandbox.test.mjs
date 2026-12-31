@@ -69,7 +69,7 @@ fs.writeFileSync(${JSON.stringify(markerFile)}, "ran");
 process.exit(42);
 `;
 
-const claudeProcessTreeStub = ({ capture, script, projectFile, projectText, realSystemRoot }) => `
+const claudeProcessTreeStub = ({ capture, executable, projectFile, projectText }) => `
 const fs = await import("node:fs");
 const { spawnSync } = await import("node:child_process");
 const grandchild = process.argv[2] === "--capture-grandchild";
@@ -96,16 +96,10 @@ if (observation.projectText !== ${JSON.stringify(projectText)}) {
 }
 fs.writeFileSync(capture + "." + level + ".json", JSON.stringify(observation));
 if (!grandchild) {
-  const env = { ...process.env };
-  // Native Node must start with the real SystemRoot; the stub prelude restores the fixture's.
-  if (process.platform === "win32") {
-    env.AIAND_TEST_SEEN_SYSTEMROOT = env.SystemRoot;
-    env.SystemRoot = ${JSON.stringify(realSystemRoot)};
-  }
   const result = spawnSync(
-    process.execPath,
-    [${JSON.stringify(script)}, "--capture-grandchild", ...args],
-    { cwd: process.cwd(), env, stdio: "inherit" },
+    ${JSON.stringify(executable)},
+    ["--capture-grandchild", ...args],
+    { cwd: process.cwd(), env: process.env, stdio: "inherit" },
   );
   if (result.error) throw result.error;
   if (result.status !== 42) throw new Error("grandchild did not exit 42");
@@ -145,14 +139,13 @@ function makeSandboxFixture({
     apiKey: "sk-test-nosandbox",
   });
 
-  const captureScript = join(bin, process.platform === "win32" ? "claude.exe.mjs" : "claude.mjs");
+  const executable = join(bin, process.platform === "win32" ? "claude.exe" : "claude");
   if (processTree && !marker) {
     const treeStub = claudeProcessTreeStub({
       capture,
-      script: captureScript,
+      executable,
       projectFile,
       projectText,
-      realSystemRoot: process.env.SystemRoot,
     });
     plantWindowsTools(bin, {
       [process.platform === "win32" ? "claude.exe" : "claude"]: treeStub,
