@@ -67,8 +67,8 @@
       "agent": true,
       "version": "2.1.312",
       "note": {
-        "en": "`aiand claude on` and `aiand claude` set `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, so Claude Code sends no telemetry, error reports, feature-flag or update checks to Anthropic. The same switch also turns off Claude Code's auto-updater, error reporting and `/bug` (`/feedback`). To keep them, set `\"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC\": \"\"` in the `env` of `~/.claude/settings.json`; `aiand claude on` and `aiand claude` leave that empty value in place. WebFetch still asks Anthropic about each domain before fetching it. Anthropic's sign-in hosts (`claude.ai`, `platform.claude.com`) are needed only to sign in to Anthropic, which ai& does not use.",
-        "ja": "`aiand claude on` と `aiand claude` は `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` を設定します。これにより Claude Code は、テレメトリー、エラーレポート、機能フラグと更新の確認を Anthropic に送信しません。この設定は、Claude Code の自動更新、エラーレポート、`/bug`(`/feedback`)も無効にします。これらを使い続けるには、`~/.claude/settings.json` の `env` に `\"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC\": \"\"` を設定してください。`aiand claude on` と `aiand claude` は、この空の値をそのまま残します。WebFetch は、取得の前に各ドメインを引き続き Anthropic に確認します。Anthropic のサインイン用ホスト(`claude.ai`、`platform.claude.com`)は Anthropic へのサインインにだけ必要で、ai& では使いません。"
+        "en": "`aiand claude on`, `aiand claude`, and `aiand run-agent claude` write `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` and `skipWebFetchPreflight: true`, overriding empty or conflicting inherited and user values. The first switch stops Claude Code's telemetry, error reports, feature-flag and update checks to Anthropic, and also turns off its auto-updater, error reporting and `/bug` (`/feedback`). Update an npm-installed Claude Code explicitly with `npm install -g @anthropic-ai/claude-code@<version>` (aiand's install command pins the version), or run `aiand claude off` before updating. Skipping WebFetch's preflight also skips Anthropic's blocklist; WebFetch's target request and local URL permission checks still run. Anthropic's sign-in hosts (`claude.ai`, `platform.claude.com`) are needed only to sign in to Anthropic, which ai& does not use.",
+        "ja": "`aiand claude on`、`aiand claude`、`aiand run-agent claude` は、継承またはユーザー設定の空・競合する値を上書きして、`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` と `skipWebFetchPreflight: true` を設定します。最初の設定により Claude Code は、テレメトリー、エラーレポート、機能フラグと更新の確認を Anthropic に送信せず、自動更新、エラーレポート、`/bug`(`/feedback`)も無効になります。npm でインストールした Claude Code を更新するには、`npm install -g @anthropic-ai/claude-code@<version>` を明示的に実行するか(aiand のインストールコマンドはバージョンを固定)、更新前に `aiand claude off` を実行してください。WebFetch のプリフライトを省略すると Anthropic のブロックリストも適用されませんが、対象 URL へのリクエストとローカルの URL 権限チェックは引き続き実行されます。Anthropic のサインイン用ホスト(`claude.ai`、`platform.claude.com`)は Anthropic へのサインインにだけ必要で、ai& では使いません。"
       }
     },
     {
@@ -615,8 +615,8 @@
       },
       "source": "https://code.claude.com/docs/en/network-config",
       "disable": {
-        "en": "Already off in what aiand writes (`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`).",
-        "ja": "aiand が書き込む設定で無効になっています(`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`)。"
+        "en": "`aiand claude on` and both one-session launch commands force `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, regardless of inherited or user values.",
+        "ja": "`aiand claude on` と 2 つの 1 セッション起動コマンドは、継承またはユーザー設定の値に関係なく `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` を強制します。"
       }
     },
     {
@@ -630,8 +630,8 @@
       },
       "source": "https://code.claude.com/docs/en/network-config",
       "disable": {
-        "en": "Needed only when WebFetch is used. `skipWebFetchPreflight: true` in `settings.json` turns the check off, and with it the blocklist; aiand leaves it on.",
-        "ja": "WebFetch を使う場合にだけ必要です。`settings.json` の `skipWebFetchPreflight: true` でこの確認を無効にできますが、ブロック対象の一覧も使われなくなります。aiand は有効のままにします。"
+        "en": "`aiand claude on` and both one-session launch commands set `skipWebFetchPreflight: true`, disabling this check and the blocklist. WebFetch's target request and local URL permission checks still run.",
+        "ja": "`aiand claude on` と 2 つの 1 セッション起動コマンドは `skipWebFetchPreflight: true` を設定し、この確認とブロックリストを無効にします。WebFetch の対象 URL へのリクエストとローカルの URL 権限チェックは引き続き実行されます。"
       }
     },
     {

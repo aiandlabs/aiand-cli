@@ -30,6 +30,7 @@ export type ClaudeRecord = {
   choice?: Choice;
   env?: Env;
   previousEnv?: Env;
+  previousWebFetchPreflight?: unknown;
   removedModel?: string;
   removedEnvModel?: string;
   addedDeny?: string[];

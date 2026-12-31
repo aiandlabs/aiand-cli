@@ -31,6 +31,7 @@ withTestEnv("aiand-claude-test-", (dir) => {
 
 const { claudeAdapter } = await import("../dist/agents/claude/adapter.js");
 const snapshot = await import("../dist/agents/snapshot.js");
+const { parseJsonc } = await import("../dist/agents/managed-file.js");
 const {
   DENIED_TOOLS,
   buildClaudeSettings,
@@ -1158,36 +1159,80 @@ describe("claude off", () => {
     assertMode(settingsPath(), 0o644);
   });
 
-  test("on turns off Claude Code's nonessential traffic, leaves WebFetch's check on, and off removes it", async () => {
-    seed({ theme: "dark" });
-    await claudeAdapter.enable(enableInput());
-    const wired = readSettings();
-    assert.equal(wired.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, "1");
-    // Skipping the preflight would also skip Anthropic's list of blocked sites.
-    assert.equal(wired.skipWebFetchPreflight, undefined);
-    await claudeAdapter.disable();
-    const after = readSettings();
-    assert.equal(after.env?.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, undefined);
-    assert.equal(after.theme, "dark");
+  // #383
+  test("on enforces nonessential traffic and WebFetch preflight and off restores missing, empty and conflicting JSONC values", async () => {
+    const trafficKey = "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC";
+    const urlRule = "WebFetch(domain:docs.example.com)";
+    for (const traffic of [undefined, "", "user-conflict"]) {
+      for (const preflight of [undefined, false, true]) {
+        const original = {
+          theme: "dark",
+          env: {
+            KEEP: "user-value",
+            ...(traffic === undefined ? {} : { [trafficKey]: traffic }),
+          },
+          ...(preflight === undefined ? {} : { skipWebFetchPreflight: preflight }),
+          permissions: { allow: [urlRule], deny: ["Bash(git status:*)"] },
+        };
+        seed(`{// keep this JSONC comment\n${JSON.stringify(original, null, 2).slice(1)}`);
+        const readJsonc = () => parseJsonc(readFileSync(settingsPath(), "utf8"));
+        const assertUnrelated = (settings) => {
+          assert.match(readFileSync(settingsPath(), "utf8"), /keep this JSONC comment/);
+          assert.equal(settings.theme, "dark");
+          assert.equal(settings.env.KEEP, "user-value");
+          assert.deepEqual(settings.permissions.allow, [urlRule]);
+          assert.ok(settings.permissions.deny.includes("Bash(git status:*)"));
+        };
+
+        for (let run = 0; run < 2; run++) {
+          await claudeAdapter.enable(enableInput());
+          const wired = readJsonc();
+          assert.equal(wired.env[trafficKey], "1", `traffic=${String(traffic)}, run=${run}`);
+          assert.equal(wired.skipWebFetchPreflight, true, `preflight=${String(preflight)}`);
+          assertUnrelated(wired);
+        }
+        const record = await snapshot.getAddedState("claude");
+        if (preflight === undefined) {
+          assert.ok(record.createdKeys.includes("skipWebFetchPreflight"));
+          assert.equal(Object.hasOwn(record, "previousWebFetchPreflight"), false);
+        } else {
+          assert.equal(
+            record.previousWebFetchPreflight,
+            preflight,
+            "first on's value survives re-on",
+          );
+        }
+
+        await claudeAdapter.disable();
+        const restored = readJsonc();
+        if (traffic === undefined) assert.equal(Object.hasOwn(restored.env, trafficKey), false);
+        else assert.equal(restored.env[trafficKey], traffic);
+        if (preflight === undefined) {
+          assert.equal(Object.hasOwn(restored, "skipWebFetchPreflight"), false);
+        } else {
+          assert.equal(restored.skipWebFetchPreflight, preflight);
+        }
+        assertUnrelated(restored);
+      }
+    }
   });
 
-  test("an empty nonessential-traffic value keeps Claude Code's updater, on and off", async () => {
-    seed({ env: { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "" } });
-    await claudeAdapter.enable(enableInput());
-    assert.equal(readSettings().env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, "");
-    await claudeAdapter.enable(enableInput());
-    assert.equal(readSettings().env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, "");
-    await claudeAdapter.disable();
-    assert.equal(readSettings().env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, "");
-  });
-
-  test("emptied after on, the nonessential-traffic value stays the user's", async () => {
+  test("off preserves user edits to nonessential traffic and WebFetch preflight made after on", async () => {
+    seed({
+      env: { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "before-on" },
+      skipWebFetchPreflight: true,
+    });
     await claudeAdapter.enable(enableInput());
     const settings = readSettings();
-    settings.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "";
-    writeFileSync(settingsPath(), JSON.stringify(settings));
-    await claudeAdapter.enable(enableInput());
-    assert.equal(readSettings().env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, "");
+    settings.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "after-on";
+    settings.skipWebFetchPreflight = false;
+    seed(settings);
+
+    const result = await claudeAdapter.disable();
+    assert.equal(readSettings().env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, "after-on");
+    assert.equal(readSettings().skipWebFetchPreflight, false);
+    assert.match(result.notes.join(" "), /left env\.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC/);
+    assert.match(result.notes.join(" "), /left skipWebFetchPreflight because you edited it/);
   });
 
   test("off removes a skipWebFetchPreflight an earlier build of on wrote", async () => {
@@ -1582,14 +1627,29 @@ describe("claude sessionLaunch", () => {
     }
   });
 
-  test("a session leaves an empty nonessential-traffic value of the user's to apply", async () => {
-    seed({ env: { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "" } });
-    const launch = await claudeAdapter.sessionLaunch({ apiKey: "sk-x", catalog: CATALOG });
-    try {
-      const settings = JSON.parse(readFileSync(launch.args[1], "utf8"));
-      assert.equal(settings.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, undefined);
-    } finally {
-      await launch.cleanup?.();
+  test("sessionLaunch enforces traffic settings for missing, empty and conflicting user values without modifying user settings", async () => {
+    for (const traffic of [undefined, "", "user-conflict"]) {
+      const original = `{
+  // launch must not rewrite this file
+  "theme": "dark",
+  "env": ${JSON.stringify({
+    KEEP: "user-value",
+    ...(traffic === undefined ? {} : { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: traffic }),
+  })},
+  "skipWebFetchPreflight": false
+}
+`;
+      seed(original);
+      const launch = await claudeAdapter.sessionLaunch({ apiKey: "sk-x", catalog: CATALOG });
+      try {
+        assert.deepEqual(launch.env, { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" });
+        const settings = JSON.parse(readFileSync(launch.args[1], "utf8"));
+        assert.equal(settings.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, "1");
+        assert.equal(settings.skipWebFetchPreflight, true);
+      } finally {
+        await launch.cleanup?.();
+      }
+      assert.equal(readFileSync(settingsPath(), "utf8"), original, `traffic=${String(traffic)}`);
     }
   });
 
@@ -1599,7 +1659,9 @@ describe("claude sessionLaunch", () => {
       model: undefined,
       catalog: CATALOG,
     });
-    assert.deepEqual(launch.env, {});
+    assert.deepEqual(launch.env, { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" });
+    assert.equal(Object.hasOwn(launch.env, "AIAND_API_KEY"), false);
+    assert.equal(Object.hasOwn(launch.env, "ANTHROPIC_AUTH_TOKEN"), false);
     assert.equal(launch.args[0], "--settings");
     const file = launch.args[1];
     assertMode(file, 0o600);
@@ -1611,9 +1673,9 @@ describe("claude sessionLaunch", () => {
     assert.equal(settings.env.CLAUDE_CODE_ATTRIBUTION_HEADER, "0");
     assert.equal(settings.env.CLAUDE_CODE_DISABLE_1M_CONTEXT, "1");
     assert.equal(settings.env.SLASH_COMMAND_TOOL_CHAR_BUDGET, "30000");
-    // No telemetry, feature-flag or update traffic to Anthropic; WebFetch's check stays.
+    // Both controls apply even when a lower settings file or the shell conflicts.
     assert.equal(settings.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, "1");
-    assert.equal(settings.skipWebFetchPreflight, undefined);
+    assert.equal(settings.skipWebFetchPreflight, true);
     // Beat a switch or ANTHROPIC_MODEL set in the shell or a lower settings file.
     assert.equal(settings.env.CLAUDE_CODE_USE_BEDROCK, "0");
     assert.equal(settings.env.ANTHROPIC_MODEL, MAIN);
