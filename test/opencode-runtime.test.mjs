@@ -5,8 +5,8 @@ import { delimiter, join } from "node:path";
 import test from "node:test";
 import {
   CLOSED_URL,
-  cliEnv,
   FAKE_API_KEY,
+  harnessEnv,
   plantWindowsTools,
   runCli,
   seedCatalogCache,
@@ -46,7 +46,8 @@ process.exit(42);
 
       // Only the local agent fixture is on PATH. In particular, the shared
       // setup.mjs stub directory (and its provisioned rg.exe) is absent.
-      const env = cliEnv({
+      const env = {
+        ...harnessEnv(),
         AIAND_HOME: home,
         AIAND_CONFIG_DIR: cfg,
         AIAND_API_KEY: FAKE_API_KEY,
@@ -54,18 +55,14 @@ process.exit(42);
         AIAND_ALLOW_KEY_TO: CLOSED_URL,
         AIAND_AUTH_URL: CLOSED_URL,
         AIAND_BASE_URL: CLOSED_URL,
-        AIAND_PROFILE: undefined,
         AIAND_CAPTURE: capture,
-        AIAND_TEST_ALLOW_NETWORK: undefined,
         AIAND_TEST_NET_LOG: networkLog,
         HOME: home,
         USERPROFILE: home,
         NO_COLOR: "1",
-        OPENCODE_CONFIG_CONTENT: undefined,
         PATH: bin,
         PATHEXT: ".EXE",
-        XDG_CACHE_HOME: undefined,
-      });
+      };
       assert.ok(!env.PATH.split(delimiter).includes(process.env.AIAND_TEST_STUB_BIN));
       assert.equal(existsSync(cachedRipgrep), false);
 
