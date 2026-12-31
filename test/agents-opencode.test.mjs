@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import test, { beforeEach, describe } from "node:test";
 import {
   assertMode,
+  asWin32,
   enableInput as baseEnableInput,
   catalogModel,
   cliEnv,
@@ -13,6 +14,7 @@ import {
   plantStub,
   runCli,
   symlinkOrSkip,
+  withEnv,
   withFetch,
   withMockGateway,
   withTestEnv,
@@ -27,6 +29,7 @@ withTestEnv("aiand-opencode-test-", (dir) => {
 });
 
 const { opencodeAdapter, buildOpencodeConfig } = await import("../dist/agents/opencode/adapter.js");
+const { assertOpencodeWindowsRipgrep } = await import("../dist/agents/opencode/surfaces.js");
 const { CliError } = await import("../dist/cli/errors.js");
 const { snapshotFiles, restoreSnapshot, hasSnapshot } = await import("../dist/agents/snapshot.js");
 const { agentOff, agentOn } = await import("../dist/agents/setup.js");
@@ -117,6 +120,58 @@ describe("opencode adapter", () => {
     assert.equal(typeof opencodeAdapter.install.command, "string");
     assert.ok(opencodeAdapter.install.url.length > 0);
     assert.deepEqual(opencodeAdapter.managedFiles(), [configPath()]);
+  });
+
+  // #375
+  test("Windows ripgrep preflight refuses a cold cache and accepts OpenCode's cached rg.exe", async () => {
+    const cached = join(home(), ".cache", "opencode", "bin", "rg.exe");
+    const actionable = (error) => {
+      assert.ok(error instanceof CliError);
+      assert.equal(error.exitCode, 1);
+      const text = `${error.message}\n${error.hint ?? ""}`;
+      assert.match(text, /install ripgrep/i);
+      assert.match(text, /administrator/i);
+      assert.match(text, /rg\.exe/);
+      assert.match(text, /PATH/);
+      assert.match(text, /rerun/i);
+      return true;
+    };
+
+    try {
+      assert.equal(existsSync(cached), false);
+      await asWin32(() =>
+        withEnv({ PATH: "", XDG_CACHE_HOME: undefined, AIAND_LANG: "en" }, async () => {
+          assert.throws(() => assertOpencodeWindowsRipgrep(), actionable);
+          await withEnv({ AIAND_LANG: "ja" }, async () => {
+            assert.throws(
+              () => assertOpencodeWindowsRipgrep(),
+              (error) => {
+                assert.ok(error instanceof CliError);
+                const text = `${error.message}\n${error.hint ?? ""}`;
+                assert.match(text, /管理者/);
+                assert.match(text, /インストール/);
+                assert.match(text, /rg\.exe/);
+                assert.match(text, /PATH/);
+                assert.match(text, /再実行/);
+                return true;
+              },
+            );
+          });
+          mkdirSync(dirname(cached), { recursive: true });
+          writeFileSync(cached, "OpenCode cache fixture; never executed\n");
+          assert.doesNotThrow(() => assertOpencodeWindowsRipgrep());
+        }),
+      );
+
+      rmSync(join(home(), ".cache"), { recursive: true, force: true });
+      if (process.platform !== "win32") {
+        await withEnv({ PATH: "", XDG_CACHE_HOME: undefined }, async () => {
+          assert.doesNotThrow(() => assertOpencodeWindowsRipgrep());
+        });
+      }
+    } finally {
+      rmSync(join(home(), ".cache"), { recursive: true, force: true });
+    }
   });
 
   test("on(): a project baseURL inherited from the repo root refuses before writing or snapshotting", async (t) => {

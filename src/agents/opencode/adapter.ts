@@ -48,6 +48,7 @@ import {
 } from "./ownership.js";
 import { inspectOpencodePicker, opencodeModelSlots, refreshModels } from "./refresh.js";
 import {
+  assertOpencodeWindowsRipgrep,
   inlineConfig,
   opencodeNoModelsFetchEnv,
   opencodeSurfaces,
@@ -59,7 +60,6 @@ import {
 const OPENCODE_BASE_URL = "https://api.aiand.com/v1"; // Where OpenCode dials every ai& model.
 const OPENCODE_BIN = "opencode";
 const OPENCODE_ZEN_PROVIDER_ID = "opencode"; // Built-in Zen provider, hidden in the launcher.
-
 const PROJECT_CONFIG_PATHS = [
   "opencode.json",
   "opencode.jsonc",
@@ -575,6 +575,7 @@ export const opencodeAdapter: AgentAdapter = {
   },
   async sessionLaunch(input: SessionLaunchInput) {
     await enableGuard({ force: false });
+    assertOpencodeWindowsRipgrep();
     // Works without on: inline OPENCODE_CONFIG_CONTENT uses a throwaway 0600 {file:} key instead of child env, cleaned after exit; inline config needs a concrete model.
     const models = modelsFromCatalog(input.catalog);
     const servable = input.catalog.filter((entry) => Object.hasOwn(models, entry.id));
@@ -625,6 +626,7 @@ export const opencodeAdapter: AgentAdapter = {
   },
   async openExtras(input) {
     await enableGuard({ force: false });
+    assertOpencodeWindowsRipgrep();
     const fetchEnv = opencodeNoModelsFetchEnv(input.telemetry);
     const bare = Object.keys(fetchEnv).length > 0 ? { env: fetchEnv } : {};
     // A user-named model stands; an ai& one takes titles and summaries too.

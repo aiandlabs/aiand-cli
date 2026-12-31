@@ -2,10 +2,12 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { CliError } from "../../cli/errors.js";
+import { msg } from "../../cli/i18n.js";
 import { agentPathEnv, scrubAgentEnv } from "../../cli/spawn-env.js";
 import { resolveWindowsCommand } from "../../cli/win-spawn.js";
 import { agentHome, configDir, writeFileAtomic } from "../../config.js";
-import { detectBinary } from "../detect.js";
+import { detectBinary, findOnPath } from "../detect.js";
 import type { AgentAdapter, DetectResult } from "../types.js";
 
 /**
@@ -36,6 +38,39 @@ const scoped = (): boolean => Boolean(process.env.AIAND_HOME);
 export function opencodeConfigDir(): string {
   const xdg = !scoped() && process.env.XDG_CONFIG_HOME?.trim();
   return join(xdg && isAbsolute(xdg) ? xdg : join(agentHome(), ".config"), "opencode");
+}
+
+/**
+ * Refuse a Windows launch that would make OpenCode fetch ripgrep itself. This
+ * only reads PATH and the existing cache; in particular, it never runs rg.exe.
+ */
+export function assertOpencodeWindowsRipgrep(): void {
+  if (process.platform !== "win32") return;
+  if (findOnPath("rg.exe") !== null) return;
+  const xdg = !scoped() && process.env.XDG_CACHE_HOME?.trim();
+  const cached = join(
+    xdg && isAbsolute(xdg) ? xdg : join(agentHome(), ".cache"),
+    "opencode",
+    "bin",
+    "rg.exe",
+  );
+  try {
+    if (statSync(cached).isFile()) return;
+  } catch {
+    // A missing or unreadable cache entry is handled by the setup error below.
+  }
+  throw new CliError(
+    msg(
+      "OpenCode requires ripgrep on Windows, but rg.exe was not found on PATH or in OpenCode's cache.",
+      "Windows で OpenCode を起動するには ripgrep が必要ですが、PATH 上にも OpenCode のキャッシュ内にも rg.exe が見つかりませんでした。",
+    ),
+    {
+      hint: msg(
+        "Install ripgrep yourself, or ask your administrator to install it, so rg.exe is on PATH; then rerun the command.",
+        "ripgrep をインストールするか、管理者にインストールを依頼して rg.exe を PATH から実行できるようにし、その後コマンドを再実行してください。",
+      ),
+    },
+  );
 }
 
 /** OpenCode Desktop's app bundle, when installed. Verified on macOS only. */
