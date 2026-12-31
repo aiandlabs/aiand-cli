@@ -130,6 +130,72 @@ export async function installIfMissing(adapter: AgentAdapter): Promise<void> {
   }
 }
 
+const RESTRICTED_AGENT_ENV_NAMES = [
+  "PATH",
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "SHELL",
+  "LANG",
+  "LC_ALL",
+  "LC_MESSAGES",
+  "TERM",
+  "COLORTERM",
+  "NO_COLOR",
+  "TMPDIR",
+  "TEMP",
+  "TMP",
+  "TZ",
+  "CLAUDE_CONFIG_DIR",
+  "HTTPS_PROXY",
+  "https_proxy",
+  "HTTP_PROXY",
+  "http_proxy",
+  "ALL_PROXY",
+  "all_proxy",
+  "NO_PROXY",
+  "no_proxy",
+  "NODE_USE_ENV_PROXY",
+  "NODE_USE_SYSTEM_CA",
+  "NODE_EXTRA_CA_CERTS",
+  "AIAND_SYSTEM_CA",
+] as const;
+
+const RESTRICTED_AGENT_ENV_POSIX = new Set<string>(RESTRICTED_AGENT_ENV_NAMES);
+const RESTRICTED_AGENT_ENV_WINDOWS = new Set(
+  [
+    ...RESTRICTED_AGENT_ENV_NAMES,
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "COMSPEC",
+    "PATHEXT",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PROGRAMDATA",
+    "SystemRoot",
+    "SystemDrive",
+    "WINDIR",
+    "OS",
+    "PROCESSOR_ARCHITECTURE",
+    "NoDefaultCurrentDirectoryInExePath",
+  ].map((name) => name.toUpperCase()),
+);
+
+/** Only the operational environment a policy-restricted agent session inherits. */
+export function restrictedAgentEnv(
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+): NodeJS.ProcessEnv {
+  const allowed = platform === "win32" ? RESTRICTED_AGENT_ENV_WINDOWS : RESTRICTED_AGENT_ENV_POSIX;
+  const next: NodeJS.ProcessEnv = {};
+  for (const [name, value] of Object.entries(env)) {
+    const key = platform === "win32" ? name.toUpperCase() : name;
+    if (typeof value === "string" && allowed.has(key)) next[name] = value;
+  }
+  return next;
+}
+
 /**
  * What an agent's child environment starts from: ours without the secrets the
  * adapter's own injection replaces. Codex alone keeps the store master key,

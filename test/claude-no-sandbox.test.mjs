@@ -33,13 +33,13 @@ const readDenyRule = (path) => {
 
 // Stub claude binary that captures argv and copies the live --settings JSON
 // before exiting, so tests can inspect the exact file handed to Claude Code.
-const CLAUDE_CAPTURE_STUB = `
-printf '%s\\n' "$@" > "$AIAND_CAPTURE.args"
+const claudeCaptureStub = (capture) => `
+printf '%s\\n' "$@" > ${JSON.stringify(`${capture}.args`)}
 prev=""
 for arg in "$@"; do
   if [ "$prev" = "--settings" ]; then
-    printf '%s' "$arg" > "$AIAND_CAPTURE.settings_path"
-    cp "$arg" "$AIAND_CAPTURE.settings.json"
+    printf '%s' "$arg" > ${JSON.stringify(`${capture}.settings_path`)}
+    cp "$arg" ${JSON.stringify(`${capture}.settings.json`)}
     break
   fi
   prev="$arg"
@@ -47,9 +47,9 @@ done
 exit 42
 `;
 
-const WIN_CLAUDE_CAPTURE_STUB = `
+const winClaudeCaptureStub = (capture) => `
 const fs = await import("node:fs");
-const capture = process.env.AIAND_CAPTURE;
+const capture = ${JSON.stringify(capture)};
 const args = process.argv.slice(2);
 fs.writeFileSync(capture + ".args", args.join("\\n") + "\\n");
 const idx = args.indexOf("--settings");
@@ -60,12 +60,50 @@ if (idx !== -1 && args[idx + 1]) {
 process.exit(42);
 `;
 
-const MARKER_STUB = `touch "$AIAND_MARKER"
+const markerStub = (markerFile) => `touch ${JSON.stringify(markerFile)}
 exit 42`;
 
-const WIN_MARKER_STUB = `
+const winMarkerStub = (markerFile) => `
 const fs = await import("node:fs");
-fs.writeFileSync(process.env.AIAND_MARKER, "ran");
+fs.writeFileSync(${JSON.stringify(markerFile)}, "ran");
+process.exit(42);
+`;
+
+const claudeProcessTreeStub = ({ capture, script, projectFile, projectText }) => `
+const fs = await import("node:fs");
+const { spawnSync } = await import("node:child_process");
+const grandchild = process.argv[2] === "--capture-grandchild";
+const level = grandchild ? "grandchild" : "child";
+const args = process.argv.slice(grandchild ? 3 : 2);
+const capture = ${JSON.stringify(capture)};
+const idx = args.indexOf("--settings");
+let settings;
+if (idx !== -1 && args[idx + 1]) {
+  fs.writeFileSync(capture + ".settings_path", args[idx + 1]);
+  fs.copyFileSync(args[idx + 1], capture + ".settings.json");
+  settings = JSON.parse(fs.readFileSync(capture + ".settings.json", "utf8"));
+}
+fs.writeFileSync(capture + ".args", args.join("\\n") + "\\n");
+const observation = {
+  argv: args,
+  cwd: process.cwd(),
+  env: process.env,
+  settings,
+  projectText: fs.readFileSync(${JSON.stringify(projectFile)}, "utf8"),
+};
+if (observation.projectText !== ${JSON.stringify(projectText)}) {
+  throw new Error("project fixture content changed");
+}
+fs.writeFileSync(capture + "." + level + ".json", JSON.stringify(observation));
+if (!grandchild) {
+  const result = spawnSync(
+    process.execPath,
+    [${JSON.stringify(script)}, "--capture-grandchild", ...args],
+    { cwd: process.cwd(), env: process.env, stdio: "inherit" },
+  );
+  if (result.error) throw result.error;
+  if (result.status !== 42) throw new Error("grandchild did not exit 42");
+}
 process.exit(42);
 `;
 
@@ -77,6 +115,7 @@ withTestEnv("aiand-claude-no-sandbox-", (dir) => {
 function makeSandboxFixture({
   sandboxTools = true,
   marker = false,
+  processTree = false,
   policyReg,
   platform,
   extraEnv = {},
@@ -87,24 +126,40 @@ function makeSandboxFixture({
   const bin = join(box, "bin");
   const capture = join(box, "capture");
   const markerFile = join(box, "marker");
+  const project = join(box, "project");
+  const projectFile = join(project, "fixture.txt");
+  const projectText = "readable fixture project data\n";
   mkdirSync(home, { recursive: true });
   mkdirSync(bin, { recursive: true });
+  mkdirSync(project, { recursive: true });
+  writeFileSync(projectFile, projectText);
   seedCatalogCache(cfg, {
     baseUrl: CLOSED_URL,
     models: CATALOG,
     apiKey: "sk-test-nosandbox",
   });
 
-  if (process.platform === "win32") {
+  const captureScript = join(bin, process.platform === "win32" ? "claude.exe.mjs" : "claude.mjs");
+  if (processTree && !marker) {
+    const treeStub = claudeProcessTreeStub({
+      capture,
+      script: captureScript,
+      projectFile,
+      projectText,
+    });
     plantWindowsTools(bin, {
-      "claude.exe": marker ? WIN_MARKER_STUB : WIN_CLAUDE_CAPTURE_STUB,
+      [process.platform === "win32" ? "claude.exe" : "claude"]: treeStub,
+    });
+  } else if (process.platform === "win32") {
+    plantWindowsTools(bin, {
+      "claude.exe": marker ? winMarkerStub(markerFile) : winClaudeCaptureStub(capture),
     });
   } else {
-    plantStub(bin, "claude", marker ? MARKER_STUB : CLAUDE_CAPTURE_STUB);
-    if (sandboxTools) {
-      for (const tool of ["bwrap", "socat"]) {
-        writeFileSync(join(bin, tool), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-      }
+    plantStub(bin, "claude", marker ? markerStub(markerFile) : claudeCaptureStub(capture));
+  }
+  if (sandboxTools && process.platform !== "win32") {
+    for (const tool of ["bwrap", "socat"]) {
+      writeFileSync(join(bin, tool), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     }
   }
 
@@ -184,8 +239,6 @@ if (args.length === 0) process.stdout.write(target + " S-1-5-21-111-222-333-1001
     AIAND_BASE_URL: CLOSED_URL,
     AIAND_AUTH_URL: CLOSED_URL,
     AIAND_ALLOW_KEY_TO: CLOSED_URL,
-    AIAND_CAPTURE: capture,
-    AIAND_MARKER: markerFile,
     NO_COLOR: "1",
     PATH: pathValue,
     ...(process.platform === "win32" ? { PATHEXT: ".EXE" } : {}),
@@ -204,6 +257,9 @@ if (args.length === 0) process.stdout.write(target + " S-1-5-21-111-222-333-1001
     cfg,
     capture,
     markerFile,
+    project,
+    projectFile,
+    projectText,
     env,
     readArgs: () =>
       readFileSync(`${capture}.args`, "utf8")
@@ -211,13 +267,249 @@ if (args.length === 0) process.stdout.write(target + " S-1-5-21-111-222-333-1001
         .filter((line) => line.length > 0),
     readSettingsPath: () => readFileSync(`${capture}.settings_path`, "utf8").trim(),
     readSettings: () => JSON.parse(readFileSync(`${capture}.settings.json`, "utf8")),
+    readObservation: (level) => JSON.parse(readFileSync(`${capture}.${level}.json`, "utf8")),
     cleanup: () => rmSync(box, { recursive: true, force: true }),
   };
 }
 
 const SANDBOX_SUPPORTED = process.platform === "darwin" || process.platform === "linux";
+const POLICY_REQUIRED = { machine: ["    requireClaudeSandbox    REG_DWORD    0x1"] };
+const POLICY_NOT_REQUIRED = { machine: ["    requireClaudeSandbox    REG_DWORD    0x0"] };
+const SESSION_ARGV = [
+  ["claude", "-p", "hi"],
+  ["run-agent", "claude", "--", "-p", "hi"],
+];
+const INHERITED_CANARIES = {
+  AWS_SECRET_ACCESS_KEY: "synthetic-aws-secret",
+  SSH_AUTH_SOCK: "/tmp/synthetic-ssh-agent.sock",
+  GOOGLE_APPLICATION_CREDENTIALS: "/tmp/synthetic-google-credentials.json",
+  AZURE_CLIENT_SECRET: "synthetic-azure-secret",
+  OPENAI_API_KEY: "synthetic-openai-key",
+  HOST_CANARY: "synthetic-host-canary-value",
+};
+const OPERATIONAL_ENV = {
+  USER: "synthetic-claude-user",
+  LOGNAME: "synthetic-claude-user",
+  LANG: "C",
+  LC_ALL: "C",
+  TERM: "xterm-synthetic",
+  TZ: "UTC",
+  NO_PROXY: "127.0.0.1,localhost",
+};
+
+function readProcessTree(fx) {
+  const settings = fx.readSettings();
+  const settingsPath = fx.readSettingsPath();
+  const observations = ["child", "grandchild"].map((level) => fx.readObservation(level));
+  for (const [index, observation] of observations.entries()) {
+    const level = index === 0 ? "child" : "grandchild";
+    assert.deepEqual(observation.argv, ["--settings", settingsPath, "-p", "hi"]);
+    assert.equal(observation.cwd, fx.project);
+    assert.equal(observation.projectText, fx.projectText);
+    assert.deepEqual(observation.settings, settings);
+    assert.equal(observation.env.HOME, fx.home);
+    assert.equal(observation.env.PATH, fx.env.PATH);
+    assert.equal(observation.env.NO_COLOR, "1");
+    for (const [name, value] of Object.entries(OPERATIONAL_ENV)) {
+      assert.equal(observation.env[name], value, `${name} reaches the ${level}`);
+    }
+  }
+  assert.equal(settings.env.ANTHROPIC_BASE_URL, CLOSED_URL);
+  assert.equal(settings.env.ANTHROPIC_AUTH_TOKEN, "sk-test-nosandbox");
+  return observations;
+}
+
+function assertSupportedSandbox(settings, settingsPath, cfg) {
+  assert.equal(settings.env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, "1");
+  if (!SANDBOX_SUPPORTED) return;
+  assert.deepEqual(settings.sandbox, {
+    enabled: true,
+    allowUnsandboxedCommands: false,
+    failIfUnavailable: true,
+    filesystem: { denyRead: [settingsPath, cfg] },
+  });
+}
 
 describe("claude --no-sandbox through built CLI", () => {
+  test("restrictedAgentEnv retains operational variables and drops unrelated values without mutating its input", async () => {
+    const { restrictedAgentEnv } = await import("../dist/agents/launch.js");
+    const posixInput = {
+      PATH: "/fixture/bin",
+      HOME: "/fixture/home",
+      USER: "fixture-user",
+      SHELL: "/bin/sh",
+      TMPDIR: "/fixture/tmp",
+      TZ: "UTC",
+      HTTPS_PROXY: "http://127.0.0.1:65534",
+      https_proxy: "http://127.0.0.1:65535",
+      NO_PROXY: "127.0.0.1,localhost",
+      NODE_USE_ENV_PROXY: "1",
+      NODE_USE_SYSTEM_CA: "1",
+      NODE_EXTRA_CA_CERTS: "/fixture/ca.pem",
+      AIAND_SYSTEM_CA: "1",
+      CLAUDE_CONFIG_DIR: "/fixture/claude",
+      ...INHERITED_CANARIES,
+      NODE_OPTIONS: "--inspect",
+      Path: "POSIX matching is case-sensitive",
+      UNDEFINED_VALUE: undefined,
+    };
+    const posixSnapshot = { ...posixInput };
+    const posix = restrictedAgentEnv(posixInput, "linux");
+    assert.notEqual(posix, posixInput);
+    assert.deepEqual(posix, {
+      PATH: "/fixture/bin",
+      HOME: "/fixture/home",
+      USER: "fixture-user",
+      SHELL: "/bin/sh",
+      TMPDIR: "/fixture/tmp",
+      TZ: "UTC",
+      HTTPS_PROXY: "http://127.0.0.1:65534",
+      https_proxy: "http://127.0.0.1:65535",
+      NO_PROXY: "127.0.0.1,localhost",
+      NODE_USE_ENV_PROXY: "1",
+      NODE_USE_SYSTEM_CA: "1",
+      NODE_EXTRA_CA_CERTS: "/fixture/ca.pem",
+      AIAND_SYSTEM_CA: "1",
+      CLAUDE_CONFIG_DIR: "/fixture/claude",
+    });
+    assert.deepEqual(posixInput, posixSnapshot);
+
+    const windowsInput = {
+      path: "C:\\fixture\\bin",
+      userprofile: "C:\\fixture\\home",
+      homeDrive: "C:",
+      HOMEPATH: "\\fixture\\home",
+      systemroot: "C:\\Windows",
+      nodefaultcurrentdirectoryinexepath: "1",
+      http_proxy: "http://127.0.0.1:65534",
+      node_extra_ca_certs: "C:\\fixture\\ca.pem",
+      claude_config_dir: "C:\\fixture\\claude",
+      ...Object.fromEntries(
+        Object.entries(INHERITED_CANARIES).map(([name, value]) => [name.toLowerCase(), value]),
+      ),
+      node_options: "--inspect",
+    };
+    const windowsSnapshot = { ...windowsInput };
+    const windows = restrictedAgentEnv(windowsInput, "win32");
+    assert.notEqual(windows, windowsInput);
+    assert.deepEqual(windows, {
+      path: "C:\\fixture\\bin",
+      userprofile: "C:\\fixture\\home",
+      homeDrive: "C:",
+      HOMEPATH: "\\fixture\\home",
+      systemroot: "C:\\Windows",
+      nodefaultcurrentdirectoryinexepath: "1",
+      http_proxy: "http://127.0.0.1:65534",
+      node_extra_ca_certs: "C:\\fixture\\ca.pem",
+      claude_config_dir: "C:\\fixture\\claude",
+    });
+    assert.deepEqual(windowsInput, windowsSnapshot);
+  });
+
+  test("requireClaudeSandbox filters inherited secrets for Claude and grandchildren through dist/index.js", async () => {
+    for (const [index, argv] of SESSION_ARGV.entries()) {
+      const fx = makeSandboxFixture({
+        processTree: true,
+        policyReg: POLICY_REQUIRED,
+        extraEnv: { ...INHERITED_CANARIES, ...OPERATIONAL_ENV },
+      });
+      let customClaudeDir;
+      try {
+        if (index === 1) {
+          customClaudeDir = join(fx.box, "custom-claude-config");
+          mkdirSync(customClaudeDir, { recursive: true });
+          writeFileSync(
+            join(customClaudeDir, "settings.json"),
+            JSON.stringify({ env: { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "" } }),
+          );
+          fx.env.CLAUDE_CONFIG_DIR = customClaudeDir;
+        }
+        const res = await runCli(argv, { env: fx.env, cwd: fx.project });
+        assert.equal(res.code, 42, `${argv.join(" ")}: ${res.stderr}`);
+        const observations = readProcessTree(fx);
+        const denied = {
+          ...INHERITED_CANARIES,
+          NODE_OPTIONS: fx.env.NODE_OPTIONS,
+          AIAND_CONFIG_DIR: fx.cfg,
+          AIAND_HOME: fx.home,
+          AIAND_API_KEY: "sk-test-nosandbox",
+          AIAND_BASE_URL: CLOSED_URL,
+          AIAND_AUTH_URL: CLOSED_URL,
+          AIAND_ALLOW_KEY_TO: CLOSED_URL,
+        };
+        for (const [index, observation] of observations.entries()) {
+          const level = index === 0 ? "child" : "grandchild";
+          for (const name of Object.keys(denied)) {
+            assert.equal(
+              observation.env[name],
+              undefined,
+              `${argv.join(" ")}: ${name} reaches the ${level}`,
+            );
+          }
+          const text = JSON.stringify(observation.env);
+          for (const [name, value] of Object.entries({
+            ...INHERITED_CANARIES,
+            NODE_OPTIONS: fx.env.NODE_OPTIONS,
+          })) {
+            assert.equal(
+              text.includes(value),
+              false,
+              `${argv.join(" ")}: value for ${name} reaches the ${level}`,
+            );
+          }
+          assert.equal(observation.env.AIAND_CAPTURE, undefined);
+          assert.equal(observation.env.AIAND_MARKER, undefined);
+          if (customClaudeDir !== undefined) {
+            assert.equal(observation.env.CLAUDE_CONFIG_DIR, customClaudeDir);
+          }
+        }
+        const settings = fx.readSettings();
+        assertSupportedSandbox(settings, fx.readSettingsPath(), fx.cfg);
+        if (customClaudeDir !== undefined) {
+          assert.equal(
+            Object.hasOwn(settings.env, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"),
+            false,
+            "custom CLAUDE_CONFIG_DIR settings are resolved before environment filtering",
+          );
+        }
+      } finally {
+        fx.cleanup();
+      }
+    }
+  });
+
+  test("Claude environment filtering is absent when requireClaudeSandbox is absent or false", async () => {
+    for (const [state, policyReg] of [
+      ["absent", undefined],
+      ["false", POLICY_NOT_REQUIRED],
+    ]) {
+      for (const argv of SESSION_ARGV) {
+        const fx = makeSandboxFixture({
+          processTree: true,
+          ...(policyReg === undefined ? {} : { policyReg }),
+          extraEnv: { ...INHERITED_CANARIES, ...OPERATIONAL_ENV },
+        });
+        try {
+          const res = await runCli(argv, { env: fx.env, cwd: fx.project });
+          assert.equal(res.code, 42, `${state} ${argv.join(" ")}: ${res.stderr}`);
+          const observations = readProcessTree(fx);
+          for (const observation of observations) {
+            for (const [name, value] of Object.entries(INHERITED_CANARIES)) {
+              assert.equal(observation.env[name], value, `${state}: ${name} is inherited`);
+            }
+            assert.equal(observation.env.NODE_OPTIONS, fx.env.NODE_OPTIONS);
+            assert.equal(observation.env.AIAND_CONFIG_DIR, fx.cfg);
+            assert.equal(observation.env.AIAND_HOME, fx.home);
+            assert.equal(observation.env.AIAND_BASE_URL, CLOSED_URL);
+          }
+          assertSupportedSandbox(fx.readSettings(), fx.readSettingsPath(), fx.cfg);
+        } finally {
+          fx.cleanup();
+        }
+      }
+    }
+  });
+
   test("default launch keeps the sandbox block and prints no sandbox warning", async () => {
     for (const argv of [
       ["claude", "-p", "hi"],
@@ -504,7 +796,6 @@ describe("claude --no-sandbox through built CLI", () => {
         AIAND_API_KEY: process.env.AIAND_API_KEY,
         AIAND_BASE_URL: process.env.AIAND_BASE_URL,
         AIAND_ALLOW_KEY_TO: process.env.AIAND_ALLOW_KEY_TO,
-        AIAND_CAPTURE: process.env.AIAND_CAPTURE,
       };
       const savedExitCode = process.exitCode;
       Object.assign(process.env, {
@@ -514,7 +805,6 @@ describe("claude --no-sandbox through built CLI", () => {
         AIAND_API_KEY: "sk-test-nosandbox",
         AIAND_BASE_URL: CLOSED_URL,
         AIAND_ALLOW_KEY_TO: CLOSED_URL,
-        AIAND_CAPTURE: fxRefuse.capture,
       });
       try {
         await assert.rejects(
