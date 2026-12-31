@@ -20,6 +20,33 @@ const UPLOADS = 2;
 // upload slot if it stalls.
 const READ_TIMEOUT_MS = 30_000;
 
+function listenerRetryGuidance(): string {
+  return msg(
+    "Restart with `aiand sakana`. Resume the last session with `aiand sakana resume --last`.",
+    "`aiand sakana` で再起動してください。最後のセッションを再開するには `aiand sakana resume --last` を使用してください。",
+  );
+}
+
+function listenerStartupError(): CliError {
+  return new CliError(
+    msg(
+      "Could not open a local connection for Sakana Code: the managed listener on 127.0.0.1 could not start.",
+      "Sakana Code 用のローカル接続を開けませんでした。127.0.0.1 の管理リスナーを開始できません。",
+    ),
+    { hint: listenerRetryGuidance() },
+  );
+}
+
+function listenerStoppedError(): CliError {
+  return new CliError(
+    msg(
+      "Sakana Code's managed listener on 127.0.0.1 stopped unexpectedly.",
+      "Sakana Code の 127.0.0.1 の管理リスナーが予期せず停止しました。",
+    ),
+    { hint: listenerRetryGuidance() },
+  );
+}
+
 function fail(res: ServerResponse, status: number, message: string): void {
   res.writeHead(status, { "Content-Type": "application/json" });
   res.end(JSON.stringify({ error: { message } }));
@@ -43,6 +70,7 @@ export async function startSakanaServer({
   catalog,
 }: Pick<SessionLaunchInput, "gatewayRequest" | "catalog">) {
   const session = new AbortController();
+  const failure = Promise.withResolvers<CliError>();
   const token = randomBytes(32).toString("hex");
   const expected = Buffer.from(`Bearer ${token}`);
   const allowed = new Set(catalog.map(({ id }) => id));
@@ -166,26 +194,40 @@ export async function startSakanaServer({
       }
     });
   });
+  let active = false;
+  let cleanedUp = false;
+  let failed = false;
+  function shutdown(): void {
+    session.abort();
+    if (server.listening) server.close();
+    server.closeAllConnections();
+  }
+  function unexpectedStop(): void {
+    if (!active || cleanedUp || failed) return;
+    failed = true;
+    failure.resolve(listenerStoppedError());
+    shutdown();
+  }
+  server.on("error", unexpectedStop);
+  server.on("close", unexpectedStop);
   try {
     server.listen(0, HOST);
     await once(server, "listening");
+    active = true;
   } catch {
-    throw new CliError(
-      msg(
-        "Could not open a local connection for Sakana Code.",
-        "Sakana Code 用のローカル接続を開けませんでした。",
-      ),
-    );
+    cleanedUp = true;
+    shutdown();
+    throw listenerStartupError();
   }
   server.unref();
   const { port } = server.address() as AddressInfo;
   return {
     baseUrl: `http://${HOST}:${port}/v1`,
     token,
+    failure: failure.promise,
     close() {
-      session.abort();
-      server.close();
-      server.closeAllConnections();
+      cleanedUp = true;
+      shutdown();
     },
   };
 }

@@ -476,5 +476,11 @@ async function launchSession(
     );
   }
 
-  await runAgentBinary(adapter, [...(launch.args ?? []), ...passthrough], env, launch.cleanup);
+  await runAgentBinary(
+    adapter,
+    [...(launch.args ?? []), ...passthrough],
+    env,
+    launch.cleanup,
+    launch.failure,
+  );
 }

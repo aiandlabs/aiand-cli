@@ -295,6 +295,7 @@ export const sakanaAdapter: AgentAdapter = {
         ]);
       }
       return {
+        failure: server.failure,
         stripEnv,
         env: {
           TMPDIR: temp.root,

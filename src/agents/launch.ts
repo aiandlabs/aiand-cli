@@ -149,6 +149,7 @@ export async function runAgentBinary(
   args: string[],
   env: NodeJS.ProcessEnv,
   cleanup?: () => Promise<void>,
+  failure?: Promise<CliError>,
 ): Promise<void> {
   // Ready before the signal handlers go in, so a termination during the
   // bundle write cannot be recorded as late and then start the agent anyway.
@@ -167,14 +168,21 @@ export async function runAgentBinary(
   process.stdin.pause();
 
   try {
-    const { status, signal } = await spawnChild(
-      adapter.bin,
-      args,
-      { env: childEnv, stdio: "inherit" },
-      (c) => {
-        child = c;
-      },
-    );
+    const running = spawnChild(adapter.bin, args, { env: childEnv, stdio: "inherit" }, (c) => {
+      child = c;
+    });
+    const outcome = failure
+      ? await Promise.race([
+          running.then((exit) => ({ kind: "exit" as const, exit })),
+          failure.then((error) => ({ kind: "failure" as const, error })),
+        ])
+      : { kind: "exit" as const, exit: await running };
+    if (outcome.kind === "failure") {
+      if (child && child.exitCode === null && child.signalCode === null) child.kill();
+      await running.catch(() => undefined);
+      throw outcome.error;
+    }
+    const { status, signal } = outcome.exit;
     process.exitCode =
       typeof status === "number" ? status : signal ? 128 + (constants.signals[signal] ?? 0) : 0;
   } catch (error) {
