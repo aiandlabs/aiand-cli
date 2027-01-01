@@ -8,7 +8,18 @@ const terminalSafe = (value: string): string =>
     .replace(/\p{Default_Ignorable_Code_Point}/gu, "")
     .replaceAll(String.fromCodePoint(0xa0), "");
 const PREFIX_SEPARATOR = String.raw`(?:\d|[^A-Za-z0-9]|\x1b[^\x1b]*)*?[A-Za-z]?(?:\d|[^A-Za-z0-9]|\x1b[^\x1b]*)*?`;
-const HOMOGLYPHS: Record<string, string> = { Ѕ: "S", ѕ: "s", К: "K", к: "k" };
+const HOMOGLYPHS: Record<string, string> = {
+  Ѕ: "S",
+  ѕ: "s",
+  К: "K",
+  к: "k",
+  Σ: "S",
+  σ: "s",
+  ς: "s",
+  Κ: "K",
+  κ: "k",
+  ʂ: "s",
+};
 const obfuscatedPrefix = (prefix: string): string =>
   [...prefix]
     .map((char) =>
@@ -40,7 +51,7 @@ export function displayBinaryPath(path: string): string {
   const detection = path
     .normalize("NFKD")
     .replace(/\p{M}/gu, "")
-    .replace(/[ЅѕКк]/gu, (char) => HOMOGLYPHS[char]!);
+    .replace(/[ЅѕКкΣσςΚκʂ]/gu, (char) => HOMOGLYPHS[char]!);
   const pathSplit = /(?:^|[/\\])(?:sk-|refresh[-_]token[-_])[/\\]/i.test(detection);
   const sanitized = redactSecrets(detection);
   const folded = redactObfuscated(sanitized, pathSplit);
