@@ -2,7 +2,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { isIP, type Socket } from "node:net";
 import type { Duplex } from "node:stream";
-import { isUnspecified, type Route } from "./pac.js";
+import { isUnspecified, normalizeEndpointHost, type Route } from "./pac.js";
 import type { AuthOptions } from "./proxy-auth.js";
 import { isLoopback } from "./proxy-config.js";
 import { connectSocket, ProxySessions, TunnelError } from "./proxy-session.js";
@@ -23,6 +23,7 @@ export type BridgeOptions = {
   routes(url: URL): Promise<Route[]>;
   auth: AuthOptions;
   log?: (line: string) => void;
+  allowedOrigin?: string;
 };
 
 export type Bridge = {
@@ -267,18 +268,57 @@ async function forwardPlain(
 }
 
 /** host and port from a CONNECT target (`host:port` or `[v6]:port`). */
-function parseTarget(text: string): { host: string; port: number } | null {
+function parseTarget(
+  text: string,
+  originRestricted = false,
+): { host: string; port: number } | null {
   // Host name characters only: no userinfo (`a@b`), path or percent-escape
   // can make the name routed differ from the name connected to.
-  const match = /^(?:\[([0-9a-f:.]+)\]|([a-z0-9_](?:[a-z0-9_.-]*[a-z0-9_])?)):(\d{1,5})$/i.exec(
+  const match = /^(?:\[([0-9a-f:.]+)\]|([a-z0-9_](?:[a-z0-9_.-]*[a-z0-9_])?\.?)):(\d{1,5})$/i.exec(
     text,
   );
   if (!match) return null;
   const port = Number(match[3]);
   const host = (match[1] ?? match[2])!;
+  // A final dot can qualify a DNS name, but is malformed on a numeric
+  // address. URL normalization would silently drop it on IPv4 spellings.
+  if (host.endsWith(".")) {
+    const canonical = originRestricted ? normalizeEndpointHost(host) : null;
+    if (!canonical || isIP(canonical)) return null;
+  }
   if (match[1] !== undefined && isIP(host) !== 6) return null;
   if (isUnspecified(host)) return null;
   return port > 0 && port < 65_536 ? { host, port } : null;
+}
+
+function parseAllowedOrigin(text: string): { origin: string; hostname: string; port: number } {
+  const invalid = () =>
+    new TypeError(
+      "allowedOrigin must be an HTTP(S) origin without credentials, a path, query or fragment",
+    );
+  let url: URL;
+  try {
+    url = new URL(text);
+  } catch {
+    throw invalid();
+  }
+  if (
+    (url.protocol !== "http:" && url.protocol !== "https:") ||
+    url.origin === "null" ||
+    url.username !== "" ||
+    url.password !== "" ||
+    url.pathname !== "/" ||
+    url.search !== "" ||
+    url.hash !== "" ||
+    url.href !== `${url.origin}/`
+  ) {
+    throw invalid();
+  }
+  return {
+    origin: url.origin,
+    hostname: url.hostname.replace(/^\[|\]$/g, ""),
+    port: Number(url.port || (url.protocol === "http:" ? 80 : 443)),
+  };
 }
 
 function plainResponse(status: number, reason: string, extra: string[] = []): string {
@@ -293,6 +333,8 @@ function plainResponse(status: number, reason: string, extra: string[] = []): st
 }
 
 export async function startBridge(options: BridgeOptions): Promise<Bridge> {
+  const allowed =
+    options.allowedOrigin === undefined ? undefined : parseAllowedOrigin(options.allowedOrigin);
   const password = randomBytes(24).toString("base64url");
   const expected = Buffer.from(`Basic ${Buffer.from(`aiand:${password}`).toString("base64")}`);
   const failures = new Set<string>();
@@ -335,6 +377,10 @@ export async function startBridge(options: BridgeOptions): Promise<Bridge> {
       res.writeHead(400, { Connection: "close" }).end();
       return;
     }
+    if (allowed && target.origin !== allowed.origin) {
+      res.writeHead(403, { Connection: "close" }).end();
+      return;
+    }
     void (async () => {
       const body = await readBody(req).catch(() => null);
       if (body === null) {
@@ -368,9 +414,16 @@ export async function startBridge(options: BridgeOptions): Promise<Bridge> {
       );
       return;
     }
-    const target = parseTarget(req.url ?? "");
+    const target = parseTarget(req.url ?? "", allowed !== undefined);
     if (!target) {
       client.end(plainResponse(400, "Bad Request"));
+      return;
+    }
+    if (
+      allowed &&
+      (normalizeEndpointHost(target.host) !== allowed.hostname || target.port !== allowed.port)
+    ) {
+      client.end(plainResponse(403, "Forbidden"));
       return;
     }
     const scheme = target.port === 80 ? "http" : "https";
