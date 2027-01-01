@@ -1160,7 +1160,7 @@ describe("claude off", () => {
   });
 
   // #383
-  test("on enforces nonessential traffic and WebFetch preflight and off restores missing, empty and conflicting JSONC values", async () => {
+  test("on defaults nonessential traffic and WebFetch preflight controls while honoring explicit user choices", async () => {
     const trafficKey = "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC";
     const urlRule = "WebFetch(domain:docs.example.com)";
     for (const traffic of [undefined, "", "user-conflict"]) {
@@ -1187,13 +1187,24 @@ describe("claude off", () => {
         for (let run = 0; run < 2; run++) {
           await claudeAdapter.enable(enableInput());
           const wired = readJsonc();
-          assert.equal(wired.env[trafficKey], "1", `traffic=${String(traffic)}, run=${run}`);
-          assert.equal(wired.skipWebFetchPreflight, true, `preflight=${String(preflight)}`);
+          assert.equal(
+            wired.env[trafficKey],
+            traffic === "" ? "" : "1",
+            `traffic=${String(traffic)}, run=${run}`,
+          );
+          assert.equal(
+            wired.skipWebFetchPreflight,
+            preflight !== false,
+            `preflight=${String(preflight)}`,
+          );
           assertUnrelated(wired);
         }
         const record = await snapshot.getAddedState("claude");
         if (preflight === undefined) {
           assert.ok(record.createdKeys.includes("skipWebFetchPreflight"));
+          assert.equal(Object.hasOwn(record, "previousWebFetchPreflight"), false);
+        } else if (preflight === false) {
+          assert.equal(record.createdKeys.includes("skipWebFetchPreflight"), false);
           assert.equal(Object.hasOwn(record, "previousWebFetchPreflight"), false);
         } else {
           assert.equal(
@@ -1645,7 +1656,7 @@ describe("claude sessionLaunch", () => {
     }
   });
 
-  test("sessionLaunch enforces traffic settings for missing, empty and conflicting user values without modifying user settings", async () => {
+  test("sessionLaunch defaults traffic controls and honors explicit user choices without modifying user settings", async () => {
     for (const traffic of [undefined, "", "user-conflict"]) {
       const original = `{
   // launch must not rewrite this file
@@ -1660,10 +1671,13 @@ describe("claude sessionLaunch", () => {
       seed(original);
       const launch = await claudeAdapter.sessionLaunch({ apiKey: "sk-x", catalog: CATALOG });
       try {
-        assert.deepEqual(launch.env, { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" });
+        assert.deepEqual(launch.env, {});
         const settings = JSON.parse(readFileSync(launch.args[1], "utf8"));
-        assert.equal(settings.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, "1");
-        assert.equal(settings.skipWebFetchPreflight, true);
+        assert.equal(
+          settings.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC,
+          traffic === "" ? undefined : "1",
+        );
+        assert.equal(settings.skipWebFetchPreflight, undefined);
       } finally {
         await launch.cleanup?.();
       }
@@ -1677,7 +1691,7 @@ describe("claude sessionLaunch", () => {
       model: undefined,
       catalog: CATALOG,
     });
-    assert.deepEqual(launch.env, { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" });
+    assert.deepEqual(launch.env, {});
     assert.equal(Object.hasOwn(launch.env, "AIAND_API_KEY"), false);
     assert.equal(Object.hasOwn(launch.env, "ANTHROPIC_AUTH_TOKEN"), false);
     assert.equal(launch.args[0], "--settings");
@@ -1691,7 +1705,7 @@ describe("claude sessionLaunch", () => {
     assert.equal(settings.env.CLAUDE_CODE_ATTRIBUTION_HEADER, "0");
     assert.equal(settings.env.CLAUDE_CODE_DISABLE_1M_CONTEXT, "1");
     assert.equal(settings.env.SLASH_COMMAND_TOOL_CHAR_BUDGET, "30000");
-    // Both controls apply even when a lower settings file or the shell conflicts.
+    // Unset controls use aiand's defaults.
     assert.equal(settings.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, "1");
     assert.equal(settings.skipWebFetchPreflight, true);
     // Beat a switch or ANTHROPIC_MODEL set in the shell or a lower settings file.

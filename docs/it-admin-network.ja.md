@@ -94,14 +94,14 @@ release-assets.githubusercontent.com
 
 確認したバージョン(aiand がインストールするもの): `2.1.312`
 
-`aiand claude on`、`aiand claude`、`aiand run-agent claude` は、継承またはユーザー設定の空・競合する値を上書きして、`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` と `skipWebFetchPreflight: true` を設定します。最初の設定により Claude Code は、テレメトリー、エラーレポート、機能フラグと更新の確認を Anthropic に送信せず、自動更新、エラーレポート、`/bug`(`/feedback`)も無効になります。npm でインストールした Claude Code を更新するには、`npm install -g @anthropic-ai/claude-code@<version>` を明示的に実行するか(aiand のインストールコマンドはバージョンを固定)、更新前に `aiand claude off` を実行してください。WebFetch のプリフライトを省略すると Anthropic のブロックリストも適用されませんが、対象 URL へのリクエストとローカルの URL 権限チェックは引き続き実行されます。Anthropic のサインイン用ホスト(`claude.ai`、`platform.claude.com`)は Anthropic へのサインインにだけ必要で、ai& では使いません。
+`aiand claude on`、`aiand claude`、`aiand run-agent claude` は既定で `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` と `skipWebFetchPreflight: true` を設定します。ユーザー設定で明示した空の traffic 値はそのまま残し、Claude Code の自動更新、エラーレポート、`/bug`(`/feedback`)を利用できます。明示した `skipWebFetchPreflight: false` もそのまま残し、Anthropic のプリフライトとブロックリストを維持します。traffic 制御を有効にした場合、npm でインストールした Claude Code を更新するには、`npm install -g @anthropic-ai/claude-code@<version>` を明示的に実行するか(aiand のインストールコマンドはバージョンを固定)、更新前に `aiand claude off` を実行してください。WebFetch のプリフライトを省略すると Anthropic のブロックリストも適用されませんが、対象 URL へのリクエストとローカルの URL 権限チェックは引き続き実行されます。Anthropic のサインイン用ホスト(`claude.ai`、`platform.claude.com`)は Anthropic へのサインインにだけ必要で、ai& では使いません。
 
 | ホスト | 用途 | 要否 | 無効にする方法 |
 | --- | --- | --- | --- |
 | `api.aiand.com` | ai& の gateway。`aiand claude on` が Claude Code の設定に書き込みます。 | 必須 | 無効にできません |
 | `registry.npmjs.org` | npm による Claude Code のインストール(見つからない場合に `aiand claude` が提案します)と、そのプラットフォーム用パッケージ。 | 任意 | インストール時にだけ必要です。npm にレジストリやミラーを設定している場合は、そちらが使われます。 |
-| `api.anthropic.com` | テレメトリー、機能フラグ、利用可否の確認。 ([出典](https://code.claude.com/docs/en/network-config)) | 任意 | `aiand claude on` と 2 つの 1 セッション起動コマンドは、継承またはユーザー設定の値に関係なく `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` を強制します。 |
-| `api.anthropic.com` | WebFetch がページを取得する前に、各ドメインを Anthropic のブロック対象サイトの一覧と照合する確認。 ([出典](https://code.claude.com/docs/en/network-config)) | 任意 | `aiand claude on` と 2 つの 1 セッション起動コマンドは `skipWebFetchPreflight: true` を設定し、この確認とブロックリストを無効にします。WebFetch の対象 URL へのリクエストとローカルの URL 権限チェックは引き続き実行されます。 |
+| `api.anthropic.com` | テレメトリー、機能フラグ、利用可否の確認。 ([出典](https://code.claude.com/docs/en/network-config)) | 任意 | `aiand claude on` と 2 つの 1 セッション起動コマンドは既定で `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` を設定します。`~/.claude/settings.json` の `env` でこの値を空文字列にすると、バックグラウンド通信と Claude Code の自動更新を維持できます。 |
+| `api.anthropic.com` | WebFetch がページを取得する前に、各ドメインを Anthropic のブロック対象サイトの一覧と照合する確認。 ([出典](https://code.claude.com/docs/en/network-config)) | 任意 | `aiand claude on` と 2 つの 1 セッション起動コマンドは既定で `skipWebFetchPreflight: true` を設定し、この確認とブロックリストを無効にします。`~/.claude/settings.json` で `skipWebFetchPreflight: false` を設定すると、これらを維持できます。WebFetch の対象 URL へのリクエストとローカルの URL 権限チェックは引き続き実行されます。 |
 | `downloads.claude.ai` | 更新の確認とネイティブの自動更新、およびプラグインのダウンロード。 ([出典](https://code.claude.com/docs/en/network-config)) | 任意 | 更新の確認は aiand が書き込む設定で無効になっています(`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`)。プラグインはインストールした場合だけダウンロードされます。 |
 | `raw.githubusercontent.com` | 更新後の起動時に取得するリリースノートの変更履歴。 ([出典](https://code.claude.com/docs/en/network-config)) | 任意 | aiand が書き込む設定で無効になっています(`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`)。 |
 | `github.com` | プラグインマーケットプレイスの clone。Claude Code が自動で追加する Anthropic 公式のマーケットプレイスを含みます。 ([出典](https://code.claude.com/docs/en/network-config)) | 任意 | `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1` で自動追加を止められます。その他は追加した場合だけ clone されます。 |

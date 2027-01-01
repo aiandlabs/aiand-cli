@@ -187,7 +187,7 @@ describe("claude traffic controls through built CLI", () => {
   const TRAFFIC_KEY = "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC";
   const userSettingsPath = (fx) => join(fx.home, ".claude", "settings.json");
 
-  test("claude launch commands enforce traffic settings through dist/index.js under every managed telemetry value", async () => {
+  test("claude launch commands default traffic controls and honor explicit user settings under every managed telemetry value", async () => {
     for (const telemetry of [undefined, true, false]) {
       const policyReg =
         telemetry === undefined
@@ -220,12 +220,16 @@ describe("claude traffic controls through built CLI", () => {
             const label = `telemetry=${String(telemetry)}, traffic=${String(traffic)}, ${argv.join(" ")}`;
             const res = await runCli(argv, { env: fx.env, cwd: fx.box });
             assert.equal(res.code, 42, `${label}: ${res.stderr}`);
-            assert.equal(fx.readEnv()[TRAFFIC_KEY], "1", `${label}: spawned child env`);
+            assert.equal(fx.readEnv()[TRAFFIC_KEY], traffic, `${label}: spawned child env`);
             assert.equal(Object.hasOwn(fx.readEnv(), "AIAND_API_KEY"), false);
             assert.equal(Object.hasOwn(fx.readEnv(), "ANTHROPIC_AUTH_TOKEN"), false);
             const settings = fx.readSettings();
-            assert.equal(settings.env[TRAFFIC_KEY], "1", `${label}: overlay env`);
-            assert.equal(settings.skipWebFetchPreflight, true, `${label}: overlay preflight`);
+            assert.equal(
+              settings.env[TRAFFIC_KEY],
+              traffic === "" ? undefined : "1",
+              `${label}: overlay env`,
+            );
+            assert.equal(settings.skipWebFetchPreflight, undefined, `${label}: overlay preflight`);
             assert.equal(existsSync(fx.readSettingsPath()), false, `${label}: overlay cleanup`);
             assert.equal(readFileSync(userSettingsPath(fx), "utf8"), before, label);
           }
@@ -236,7 +240,7 @@ describe("claude traffic controls through built CLI", () => {
     }
   });
 
-  test("claude on and off enforce and restore traffic settings through dist/index.js", async () => {
+  test("claude on and off default and restore traffic settings through dist/index.js", async () => {
     for (const [traffic, preflight] of [
       [undefined, undefined],
       ["", false],
@@ -266,8 +270,8 @@ describe("claude traffic controls through built CLI", () => {
           assert.equal(on.code, 0, on.stderr);
           const wiredText = readFileSync(userSettingsPath(fx), "utf8");
           const wired = parseJsonc(wiredText);
-          assert.equal(wired.env[TRAFFIC_KEY], "1");
-          assert.equal(wired.skipWebFetchPreflight, true);
+          assert.equal(wired.env[TRAFFIC_KEY], traffic === "" ? "" : "1");
+          assert.equal(wired.skipWebFetchPreflight, preflight !== false);
           assert.match(wiredText, /keep this JSONC comment/);
         }
         const off = await runCli(["claude", "off"], {
@@ -284,7 +288,7 @@ describe("claude traffic controls through built CLI", () => {
     }
   });
 
-  test("claude launch separates event, log and WebFetch-preflight traffic from URL fetches and inference", async () => {
+  test("claude launch separates user-enabled background and preflight traffic from URL fetches and inference", async () => {
     const seen = [];
     const server = createServer((request, response) => {
       seen.push(request.url);
@@ -357,13 +361,26 @@ describe("claude traffic controls through built CLI", () => {
           cwd: fx.box,
         });
         assert.equal(res.code, 0, `${argv.join(" ")}: ${res.stderr}`);
-        assert.equal(count(paths.event), 0, `${argv.join(" ")}: event request`);
-        assert.equal(count(paths.eventLog), 0, `${argv.join(" ")}: event-log request`);
-        assert.equal(count(paths.preflight), 0, `${argv.join(" ")}: Anthropic preflight request`);
+        assert.equal(
+          count(paths.event),
+          1,
+          `${argv.join(" ")}: explicit user choice permits event request`,
+        );
+        assert.equal(
+          count(paths.eventLog),
+          1,
+          `${argv.join(" ")}: explicit user choice permits event-log request`,
+        );
+        assert.equal(
+          count(paths.preflight),
+          1,
+          `${argv.join(" ")}: explicit user choice permits Anthropic preflight`,
+        );
         assert.equal(count(paths.target), 1, `${argv.join(" ")}: permitted target-URL fetch`);
         assert.equal(count(paths.inference), 1, `${argv.join(" ")}: inference request`);
-        assert.equal(fx.readEnv()[TRAFFIC_KEY], "1");
-        assert.equal(fx.readSettings().skipWebFetchPreflight, true);
+        assert.equal(fx.readEnv()[TRAFFIC_KEY], undefined);
+        assert.equal(fx.readSettings().env[TRAFFIC_KEY], undefined);
+        assert.equal(fx.readSettings().skipWebFetchPreflight, undefined);
         assert.equal(existsSync(fx.readSettingsPath()), false, "overlay cleanup");
         assert.equal(readFileSync(userSettingsPath(fx), "utf8"), before);
       }

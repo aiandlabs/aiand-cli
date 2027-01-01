@@ -37,16 +37,16 @@ const SKILL_BUDGET_CHARS = "30000";
 export const SUBPROCESS_ENV_SCRUB_KEY = "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB";
 /**
  * A gateway base URL alone leaves Claude Code's telemetry, feature-flag and
- * update traffic to Anthropic on. Any non-empty value turns it off, "0" too.
- * Every ai& launch and `on` writes ENV_ON, overriding even an empty inherited
- * value; `off` restores the user's previous value. It also turns off the
- * auto-updater, error reporting and /bug.
+ * update traffic to Anthropic on. Any non-empty value turns it off, "0" too,
+ * which is why `off` deletes it rather than writing ENV_OFF. It also turns
+ * off the auto-updater, error reporting and /bug; an empty value the user
+ * wrote keeps those, and is left in place.
  */
 export const NONESSENTIAL_TRAFFIC_KEY = "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC";
 /**
- * Every ai& launch and `on` writes this, skipping WebFetch's Anthropic
- * preflight and blocklist while leaving its target request and local URL
- * permissions. `off` removes our key or restores the recorded prior value.
+ * Written by default to skip WebFetch's Anthropic preflight and blocklist.
+ * An explicit false stays in place, keeping that preflight and blocklist.
+ * `off` removes only a key `on` wrote or restores its recorded prior value.
  */
 export const WEBFETCH_PREFLIGHT_KEY = "skipWebFetchPreflight";
 const OPUS_SLOT = "ANTHROPIC_DEFAULT_OPUS_MODEL";
@@ -317,6 +317,8 @@ export function buildClaudeSettings({
   catalog,
   settingsPath,
   startup,
+  keepTraffic = false,
+  keepPreflight = false,
   keepScrubOff = false,
   noSandbox = false,
 }: {
@@ -327,6 +329,10 @@ export function buildClaudeSettings({
   catalog: Model[];
   settingsPath: string;
   startup?: string;
+  /** The user's settings hold an empty nonessential-traffic value: leave theirs to apply. */
+  keepTraffic?: boolean;
+  /** The user's settings hold skipWebFetchPreflight=false: leave theirs to apply. */
+  keepPreflight?: boolean;
   /** The user's settings hold CLAUDE_CODE_SUBPROCESS_ENV_SCRUB="0": leave theirs to apply. */
   keepScrubOff?: boolean;
   /** Omit the `sandbox` block and write CLAUDE_CODE_SUBPROCESS_ENV_SCRUB="0" for this session. */
@@ -338,6 +344,7 @@ export function buildClaudeSettings({
     ...slotEnv(main, fast),
     [ENV_MODEL_KEY]: main,
   };
+  if (keepTraffic) delete env[NONESSENTIAL_TRAFFIC_KEY];
   if (noSandbox) env[SUBPROCESS_ENV_SCRUB_KEY] = ENV_OFF;
   else if (keepScrubOff) delete env[SUBPROCESS_ENV_SCRUB_KEY];
   // Claude Code's own --model (an alias it resolves through the slots) outranks `model`.
@@ -359,7 +366,7 @@ export function buildClaudeSettings({
         }
       : {}),
     modelPicker: buildModelPicker(catalog),
-    [WEBFETCH_PREFLIGHT_KEY]: true,
+    ...(!keepPreflight ? { [WEBFETCH_PREFLIGHT_KEY]: true } : {}),
   };
 }
 

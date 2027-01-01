@@ -39,7 +39,7 @@ import {
   refreshClaudePicker,
   stripModelPicker,
 } from "./picker.js";
-import { launchDefault, putBackUserDefault, type UserDefault } from "./put-back.js";
+import { launchDefault, putBackUserDefault } from "./put-back.js";
 import {
   CLAUDE_ID,
   type ClaudeRecord,
@@ -209,8 +209,11 @@ async function enable(input: EnableInput): Promise<EnableResult> {
   if (marked && !prior && settings[WEBFETCH_PREFLIGHT_KEY] === true) {
     createdKeys.add(WEBFETCH_PREFLIGHT_KEY);
   }
-  const previousWebFetchPreflight =
-    prior?.previousWebFetchPreflight === undefined && !createdKeys.has(WEBFETCH_PREFLIGHT_KEY)
+  const manageWebFetchPreflight = settings[WEBFETCH_PREFLIGHT_KEY] !== false;
+  if (!manageWebFetchPreflight) createdKeys.delete(WEBFETCH_PREFLIGHT_KEY);
+  const previousWebFetchPreflight = !manageWebFetchPreflight
+    ? undefined
+    : prior?.previousWebFetchPreflight === undefined && !createdKeys.has(WEBFETCH_PREFLIGHT_KEY)
       ? settings[WEBFETCH_PREFLIGHT_KEY]
       : prior?.previousWebFetchPreflight;
   const warnings: string[] = [];
@@ -218,6 +221,9 @@ async function enable(input: EnableInput): Promise<EnableResult> {
   const catalog = input.catalog;
 
   const desired: Env = gatewayEnv(input.apiKey, claudeBaseUrl(input.baseUrl));
+  // An empty value is the documented way to keep Claude Code's updater and
+  // error reports; ours is never empty, so an empty one is the user's.
+  if (env[NONESSENTIAL_TRAFFIC_KEY] === "") delete desired[NONESSENTIAL_TRAFFIC_KEY];
   // An explicit "0" in the user's own settings opts out of subprocess env
   // scrubbing unless managed policy requireClaudeSandbox keeps it on.
   if (env[SUBPROCESS_ENV_SCRUB_KEY] === ENV_OFF && !input.requireClaudeSandbox) {
@@ -301,8 +307,10 @@ async function enable(input: EnableInput): Promise<EnableResult> {
     }
     text = jsoncSet(text, ["env", key], value);
   }
-  if (previousWebFetchPreflight === undefined) createdKeys.add(WEBFETCH_PREFLIGHT_KEY);
-  text = jsoncSet(text, [WEBFETCH_PREFLIGHT_KEY], true);
+  if (manageWebFetchPreflight) {
+    if (previousWebFetchPreflight === undefined) createdKeys.add(WEBFETCH_PREFLIGHT_KEY);
+    text = jsoncSet(text, [WEBFETCH_PREFLIGHT_KEY], true);
+  }
   const recordedEnv: Env = {};
   for (const [key, value] of Object.entries(desired)) {
     if (key !== TOKEN_KEY) recordedEnv[key] = value;
@@ -579,9 +587,14 @@ export const claudeAdapter: AgentAdapter = {
       else if (arg.startsWith("--model=")) startup = arg.slice("--model=".length);
     }
     const userPath = claudeSettingsPath();
-    const userEnv = await readTextIfExists(userPath)
-      .then((raw) => asObject(parseSettings(userPath, raw).env))
-      .catch(() => undefined);
+    const userText = await readTextIfExists(userPath).catch(() => "");
+    let userSettings: Record<string, unknown> | undefined;
+    try {
+      userSettings = parseSettings(userPath, userText);
+    } catch {
+      userSettings = undefined;
+    }
+    const userEnv = asObject(userSettings?.env);
     const fast = fastModel(input.catalog, main, { chosen, fast: input.fastModel ?? sticky.fast });
     const settingsText = (settingsPath: string): string =>
       JSON.stringify(
@@ -593,15 +606,15 @@ export const claudeAdapter: AgentAdapter = {
           startup,
           catalog: input.catalog,
           settingsPath,
+          keepTraffic: userEnv?.[NONESSENTIAL_TRAFFIC_KEY] === "",
+          keepPreflight: userSettings?.[WEBFETCH_PREFLIGHT_KEY] === false,
           keepScrubOff:
             userEnv?.[SUBPROCESS_ENV_SCRUB_KEY] === ENV_OFF && !input.requireClaudeSandbox,
           ...(input.noSandbox ? { noSandbox: true } : {}),
         }),
       );
     const { file, leave } = await settingsOverlay(settingsText);
-    const user: UserDefault | null = await readTextIfExists(userPath)
-      .then((raw) => launchDefault(parseSettings(userPath, raw), input.catalog))
-      .catch(() => null);
+    const user = userSettings ? launchDefault(userSettings, input.catalog) : null;
     // One at a time: a watcher-triggered put-back still writing when cleanup
     // runs would leave cleanup's own read nothing to do, and cleanup would
     // check `replaced` before the write set it, dropping the note.
@@ -628,7 +641,7 @@ export const claudeAdapter: AgentAdapter = {
       watcher = undefined;
     }
     return {
-      env: { [NONESSENTIAL_TRAFFIC_KEY]: ENV_ON },
+      env: {},
       args: ["--settings", file],
       cleanup: async () => {
         watcher?.close();
