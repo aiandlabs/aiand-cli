@@ -36,6 +36,10 @@ const obfuscatedPrefix = (prefix: string): string =>
     .join(PREFIX_SEPARATOR);
 const AGENT_EXECUTABLE =
   /^(?:claude|codex|copilot(?:-app)?|hermes|jouzu|opencode|omp|pi|sakana)(?:\.(?:bat|cmd|com|exe))?$/i;
+// No finite map covers every confusable. Conceal a credential-shaped suffix
+// when an unhandled non-ASCII component precedes it.
+const NON_ASCII_CREDENTIAL =
+  /(^|[/\\])[^/\\]*[^\x00-\x7F][^/\\]*[-_][A-Za-z0-9][A-Za-z0-9._-]{7,}(?=[/\\]|$)/g;
 const DASH_TAIL = "[A-Za-z0-9]+(?:[^A-Za-z0-9]*[A-Za-z0-9]+)*[^A-Za-z0-9]*";
 const SK_DASH_SPLIT = new RegExp(`${obfuscatedPrefix("sk")}-${DASH_TAIL}`, "g");
 const REFRESH_DASH_SPLIT = new RegExp(`${obfuscatedPrefix("refresh-token")}-${DASH_TAIL}`, "g");
@@ -62,7 +66,10 @@ export function displayBinaryPath(path: string): string {
     .replace(/[ЅѕКкΣσςΚκʂЕеОоΟοƧƨ]/gu, (char) => HOMOGLYPHS[char]!);
   const pathSplit = /(?:^|[/\\])(?:sk-|refresh[-_]token[-_])[/\\]/i.test(detection);
   const sanitized = redactSecrets(detection);
-  const folded = redactObfuscated(sanitized, pathSplit);
+  const folded = redactObfuscated(sanitized, pathSplit).replace(
+    NON_ASCII_CREDENTIAL,
+    "$1[redacted]",
+  );
   const safe = terminalSafe(folded);
   if (sanitized === detection && folded === sanitized) return terminalSafe(path);
   const tail = detection.split(/[/\\]/).at(-1);
