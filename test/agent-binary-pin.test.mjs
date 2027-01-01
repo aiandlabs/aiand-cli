@@ -566,6 +566,12 @@ test("pin notices redact credentials split by arbitrary separators", () => {
   const camelCase = displayBinaryPath("/tmp/refreshToken-CamelSecret123/omp");
   assert.match(camelCase, /refresh-token-\[redacted\]/);
   assert.doesNotMatch(camelCase, /CamelSecret123/);
+  const bearer = displayBinaryPath("/tmp/Bearer abc.def/sk-SECRET123/omp");
+  assert.doesNotMatch(bearer, /abc\.def|SECRET123/);
+  assert.match(bearer, /\[redacted\]/);
+  const prefixed = displayBinaryPath("/tmp/xsk-SECRET123/sk-REAL/omp");
+  assert.doesNotMatch(prefixed, /SECRET123/);
+  assert.match(prefixed, /\[redacted\]/);
   for (const path of ["/tmp/資料 folder/omp", "C:\\tools\\Open Code\\omp.exe"]) {
     assert.equal(displayBinaryPath(path), path);
   }
