@@ -9,6 +9,15 @@ export type Verb = "on" | "off" | "status";
 
 export type DetectResult = { installed: boolean; path: string | null };
 
+export type AgentBinaryPinResult = {
+  pinnedVersion: string | null;
+  observedVersion: string | null;
+  versionMatchesPin: boolean | null;
+  pinnedSha256: string | null;
+  observedSha256: string | null;
+  sha256MatchesPin: boolean | null;
+};
+
 export type ProbeResult = {
   active: boolean; // aiand routing live, ground truth from real files
   model: string | null;
@@ -128,6 +137,8 @@ export type AgentAdapter = {
   bin: string; // PATH binary: "opencode"
   install: { command: string; url: string };
   aliases?: string[];
+  pinnedVersion?: string;
+  pinnedSha256?: () => string | undefined;
   detect(): DetectResult; // which/where probe
   managedFiles(): string[]; // absolute paths this adapter touches
   /** Absolute paths additive to managedFiles(), consumed only by logoutAll()'s post-cleanup known-key scan. */

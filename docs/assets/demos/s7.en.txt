@@ -44,3 +44,5 @@ copilot-app  off    —                           —         install: Install t
 hermes       off    —                           —         /home/demo/.local/bin/hermes
 jouzu        off    —                           —         /home/demo/.local/bin/jouzu
 sakana       off    —                           —         install: curl -fsSL https://dl.code.sakana.ai/cli/install.sh | sh
+omp: Version unknown at /home/demo/.local/bin/omp. Pinned version is 18.4.4. Status does not run the executable.
+omp: SHA-256 mismatch. Run `aiand omp status` to compare the two digests.
