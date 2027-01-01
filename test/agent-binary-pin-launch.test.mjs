@@ -32,7 +32,9 @@ import {
 const PINNED_SHA256 = ompPinnedAssetSha256();
 assert.ok(PINNED_SHA256, "the test platform has a pinned Oh My Pi executable digest");
 
-const testEnv = withTestEnv("aiand-agent-binary-pin-", () => {});
+const testEnv = withTestEnv("aiand-agent-binary-pin-", (dir) => {
+  process.env.PATH = dir;
+});
 const adapter = {
   label: "Oh My Pi",
   install: { command: "install-pinned-omp", url: "https://omp.sh" },
