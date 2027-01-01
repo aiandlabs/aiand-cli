@@ -871,7 +871,12 @@ test("pin notices redact credentials split by arbitrary separators", () => {
   const bidiOutput = displayBinaryPath(`/tmp/${bidi}sk-SECRET123/omp`);
   assert.equal(bidiOutput.includes(bidi), false);
   assert.doesNotMatch(bidiOutput, /SECRET123/);
-  for (const path of ["/tmp/資料 folder/omp", "C:\\tools\\Open Code\\omp.exe", "/tmp/sketch/omp"]) {
+  for (const path of [
+    "/tmp/資料 folder/omp",
+    "C:\\tools\\Open Code\\omp.exe",
+    "/tmp/sketch/omp",
+    "/tmp/aiand-oc-surfaces-jtTiJs/desktop-8enk66oufea/home/Applications/OpenCode.app",
+  ]) {
     assert.equal(displayBinaryPath(path), path);
   }
 });
