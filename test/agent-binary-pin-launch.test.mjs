@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -416,6 +417,33 @@ test("the version probe does not execute through a directory link", async (t) =>
   assert.equal(result.observedVersion, null);
   assert.equal(result.observedSha256, null);
   assert.equal(existsSync(marker), false);
+});
+
+// #384
+test("the version probe does not use an env-selected interpreter", (t) => {
+  if (process.platform === "win32") {
+    t.skip("env shebang execution needs a POSIX host");
+    return;
+  }
+  const root = mkdtempSync(join(testEnv.dir, "probe-env-hijack-"));
+  const marker = join(root, "attacker-ran");
+  const attackerBin = join(root, "attacker-bin");
+  mkdirSync(attackerBin, { recursive: true });
+  const fakeNode = join(attackerBin, "node");
+  writeFileSync(fakeNode, `#!/bin/sh\nprintf 'ran\\n' >> ${fixturePath(marker)}\n`);
+  chmodSync(fakeNode, 0o755);
+  const binary = join(root, "omp");
+  writeFileSync(binary, "#!/usr/bin/env node\nprocess.stdout.write('ignored');\n");
+  chmodSync(binary, 0o755);
+  const originalPath = process.env.PATH;
+  process.env.PATH = `${attackerBin}:${originalPath ?? ""}`;
+  try {
+    const result = inspectBinaryPinLaunch({ id: "omp" }, { installed: true, path: binary });
+    assert.equal(result.observedVersion, null);
+    assert.equal(existsSync(marker), false);
+  } finally {
+    process.env.PATH = originalPath;
+  }
 });
 
 // #384

@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { closeSync, constants, openSync, readSync } from "node:fs";
 import { msg } from "../cli/i18n.js";
 import { safeLine } from "../cli/output.js";
 import { NO_CWD_EXE_VAR, systemToolEnv } from "../cli/spawn-env.js";
@@ -56,6 +57,21 @@ function probeOmpVersion(path: string): string | null {
   }
 }
 
+function allowsProbeInterpreter(path: string): boolean {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const header = Buffer.alloc(256);
+    const count = readSync(fd, header, 0, header.length, 0);
+    const first = header.toString("utf8", 0, count).split("\n", 1)[0] ?? "";
+    return !/^#!\s*(?:\/usr\/bin\/env|\/bin\/env)(?:\s|$)/.test(first);
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
 // Launch may use an executable symlink. Resolve that choice once before
 // probing. Never open devices, pipes or non-executable data as a binary.
 function launchExecutable(path: string): string | null {
@@ -83,7 +99,9 @@ export function inspectBinaryPin(
     if (pinnedSha256 !== null) {
       observedSha256 = regularFileSha256(detected.path, { allowOutsidePath: true });
     }
-    if (file && pinnedVersion !== null) observedVersion = probeOmpVersion(detected.path);
+    if (file && pinnedVersion !== null && allowsProbeInterpreter(file)) {
+      observedVersion = probeOmpVersion(detected.path);
+    }
   }
   return {
     pinnedVersion,
