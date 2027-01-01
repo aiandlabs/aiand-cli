@@ -616,10 +616,15 @@ test("pin notices redact credentials split by arbitrary separators", () => {
     assert.doesNotMatch(shown, new RegExp(secret));
     assert.match(shown, /\[redacted\]/);
   }
-  for (const codePoint of [0x200c, 0x200d, 0xfeff, 0x2060, 0x00a0, 0x061c]) {
+  for (const codePoint of [0x200c, 0x200d, 0xfeff, 0x2060, 0x00a0, 0x061c, 0x200e, 0x200f]) {
     const shown = displayBinaryPath(`/tmp/test${String.fromCodePoint(codePoint)}dir/omp`);
     assert.equal(shown, "/tmp/testdir/omp");
   }
+  assert.doesNotMatch(displayBinaryPath("/tmp/skABCDEF/omp"), /ABCDEF/);
+  const bidi = String.fromCodePoint(0x200e);
+  const bidiOutput = displayBinaryPath(`/tmp/${bidi}sk-SECRET123/omp`);
+  assert.equal(bidiOutput.includes(bidi), false);
+  assert.doesNotMatch(bidiOutput, /SECRET123/);
   for (const path of ["/tmp/資料 folder/omp", "C:\\tools\\Open Code\\omp.exe", "/tmp/sketch/omp"]) {
     assert.equal(displayBinaryPath(path), path);
   }
