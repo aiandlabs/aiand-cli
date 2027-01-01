@@ -9,7 +9,8 @@ import {
   readlinkSync,
   readSync,
 } from "node:fs";
-import { dirname, isAbsolute, parse } from "node:path";
+import { delimiter, dirname, isAbsolute, parse, resolve } from "node:path";
+import { pathIsInside } from "../fsutil.js";
 
 function forLstat(path: string): string {
   const root = parse(path).root;
@@ -24,12 +25,23 @@ function directoryLinkOnPath(path: string): boolean {
   }
 }
 
+function selectedPathEntry(path: string): string | null {
+  const entries = (process.env.PATH ?? "")
+    .split(delimiter)
+    .filter((entry) => isAbsolute(entry))
+    .sort((a, b) => b.length - a.length);
+  return entries.find((entry) => pathIsInside(resolve(entry), resolve(path))) ?? null;
+}
+
 // Standalone releases can exceed 256 MiB. Keep memory use independent of
 // file size and stop at a fixed limit even if the file grows during a read.
 const MAX_BYTES = 512 * 1024 * 1024;
 
 /** Resolve final links without hiding directory links in their target paths. */
-export function resolveRegularFile(path: string): { path: string; stats: Stats } | null {
+export function resolveRegularFile(
+  path: string,
+  options: { allowOutsidePath?: boolean } = {},
+): { path: string; stats: Stats } | null {
   try {
     let file = path;
     let selected = lstatSync(file);
@@ -41,16 +53,24 @@ export function resolveRegularFile(path: string): { path: string; stats: Stats }
       if (directoryLinkOnPath(file)) return null;
       selected = lstatSync(file);
     }
-    return selected.isFile() ? { path: file, stats: selected } : null;
+    if (!selected.isFile()) return null;
+    if (file !== path && !options.allowOutsidePath) {
+      const entry = selectedPathEntry(path);
+      if (entry !== null && !pathIsInside(resolve(entry), resolve(file))) return null;
+    }
+    return { path: file, stats: selected };
   } catch {
     return null;
   }
 }
 
-export function regularFileSha256(path: string): string | null {
+export function regularFileSha256(
+  path: string,
+  options: { allowOutsidePath?: boolean } = {},
+): string | null {
   let fd: number | undefined;
   try {
-    const resolved = resolveRegularFile(path);
+    const resolved = resolveRegularFile(path, options);
     if (resolved === null) return null;
     const { path: file, stats: selected } = resolved;
     if (selected.size > MAX_BYTES) return null;

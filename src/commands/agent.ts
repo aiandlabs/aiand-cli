@@ -1,4 +1,4 @@
-import { displayBinaryPath } from "../agents/binary-pin-display.js";
+import { displayBinaryPath, displayStatusPaths } from "../agents/binary-pin-display.js";
 import { formatBinaryPinNotices } from "../agents/binary-pin-ui.js";
 import {
   toolCallingCatalog,
@@ -497,7 +497,7 @@ async function runStatus(adapter: AgentAdapter, parsed: Parsed, jsonOut: boolean
   }
 
   if (jsonOut) {
-    return json(result);
+    return json(displayStatusPaths(result));
   }
 
   const blockedKeys = new Set(result.compliance?.blockedSlots.map((s) => s.slot) ?? []);
