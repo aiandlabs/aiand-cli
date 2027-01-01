@@ -746,6 +746,8 @@ test("pin notices redact credentials split by arbitrary separators", () => {
     ["/tmp/\u0400k-SECRET/omp", "SECRET"],
     ["/tmp/é/sk_SECRET/omp", "SECRET"],
     ["/tmp/érefresh-token.SECRET/omp", "SECRET"],
+    ["/tmp/aé\u2010MYSECRET/omp", "MYSECRET"],
+    ["/tmp/bé\u2013SECONDSECRET/omp", "SECONDSECRET"],
     ["/tmp/s\u2100k-SECRET/omp", "SECRET"],
     ["/tmp/re\u2100fresh-token-REFRESH/omp", "REFRESH"],
     ["/tmp/\u0283k-EshSecret123/omp", "EshSecret123"],

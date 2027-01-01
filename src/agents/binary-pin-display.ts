@@ -42,9 +42,9 @@ const AGENT_EXECUTABLE =
 // No finite map covers every confusable. Conceal a credential-shaped suffix
 // when an unhandled non-ASCII component precedes it.
 const NON_ASCII_CREDENTIAL =
-  /(^|[/\\])[^/\\]*[^\x00-\x7F][^/\\]*[-_][A-Za-z0-9][A-Za-z0-9._-]{7,}(?=[/\\]|$)/g;
+  /(^|[/\\])[^/\\]*[^\x00-\x7F][^/\\]*[-_‐‑‒–—−][A-Za-z0-9][A-Za-z0-9._-]{7,}(?=[/\\]|$)/g;
 const NON_ASCII_RAW_CREDENTIAL =
-  /(^|[/\\])[^/\\]*[^\x00-\x7F][^/\\]*[-_][A-Za-z0-9][A-Za-z0-9._-]{5,}(?=[/\\]|$)/g;
+  /(^|[/\\])[^/\\]*[^\x00-\x7F][^/\\]*[-_‐‑‒–—−][A-Za-z0-9][A-Za-z0-9._-]{5,}(?=[/\\]|$)/g;
 const DASH_TAIL = "[A-Za-z0-9]+(?:[^A-Za-z0-9]*[A-Za-z0-9]+)*[^A-Za-z0-9]*";
 const SK_DASH_SPLIT = new RegExp(`${obfuscatedPrefix("sk")}-${DASH_TAIL}`, "g");
 const REFRESH_DASH_SPLIT = new RegExp(`${obfuscatedPrefix("refresh-token")}-${DASH_TAIL}`, "g");
