@@ -1,7 +1,8 @@
 import { safeLine } from "../cli/output.js";
 import { redactSecrets } from "../cli/redact.js";
 
-const SECRET_TAIL = "[^A-Za-z0-9]+[A-Za-z0-9]+(?:[^A-Za-z0-9]*[A-Za-z0-9]+)*[^A-Za-z0-9]*";
+const SECRET_TAIL =
+  "(?:[^A-Za-z0-9]+[A-Za-z0-9]+|[A-Za-z0-9]{8,})(?:[^A-Za-z0-9]*[A-Za-z0-9]+)*[^A-Za-z0-9]*";
 const terminalSafe = (value: string): string =>
   safeLine(value).replace(/[\u{e0000}-\u{e007f}\u200b]/gu, "");
 const obfuscatedPrefix = (prefix: string): string =>
