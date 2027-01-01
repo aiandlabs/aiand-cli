@@ -6,10 +6,12 @@ import { getAddedState } from "../snapshot.js";
 import {
   type Env,
   inCatalog,
+  ownedValues,
   parseSettings,
   routedByUs,
   type SlotEntry,
   slotReport,
+  WEBFETCH_PREFLIGHT_KEY,
 } from "./settings.js";
 
 /** Where `on` keeps what it wrote, and reads of the wired file through it. */
@@ -39,6 +41,29 @@ export type ClaudeRecord = {
   previousMode?: number;
   created?: boolean;
 };
+
+/** Establish WebFetch ownership without claiming an explicit user false. */
+export function preflightOwnership(
+  settings: Record<string, unknown>,
+  prior: ClaudeRecord | null,
+  marked: boolean,
+  env: Record<string, unknown>,
+) {
+  const priorEnv: Env = prior?.env ?? (marked ? ownedValues(env) : {});
+  const previousEnv: Env = { ...(prior?.previousEnv ?? {}) };
+  const createdKeys = new Set(prior?.createdKeys ?? []);
+  if (marked && !prior && settings[WEBFETCH_PREFLIGHT_KEY] === true) {
+    createdKeys.add(WEBFETCH_PREFLIGHT_KEY);
+  }
+  const managePreflight = settings[WEBFETCH_PREFLIGHT_KEY] !== false;
+  if (!managePreflight) createdKeys.delete(WEBFETCH_PREFLIGHT_KEY);
+  const previousPreflight = !managePreflight
+    ? undefined
+    : prior?.previousWebFetchPreflight === undefined && !createdKeys.has(WEBFETCH_PREFLIGHT_KEY)
+      ? settings[WEBFETCH_PREFLIGHT_KEY]
+      : prior?.previousWebFetchPreflight;
+  return { priorEnv, previousEnv, createdKeys, managePreflight, previousPreflight };
+}
 
 export function claudeSettingsPath(): string {
   const dir = process.env.CLAUDE_CONFIG_DIR || join(agentHome(), ".claude");

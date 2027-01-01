@@ -45,6 +45,7 @@ import {
   type ClaudeRecord,
   claudeSettingsPath,
   modelSlots,
+  preflightOwnership,
   stickyChoice,
   wiredSettingsPath,
 } from "./record.js";
@@ -203,19 +204,8 @@ async function enable(input: EnableInput): Promise<EnableResult> {
   // The prior record applies only while our marker is in this file. Without
   // one, a marked file's owned keys are ours, not values to hand back on off.
   const prior = marked ? await getAddedState<ClaudeRecord>(CLAUDE_ID) : null;
-  const priorEnv: Env = prior?.env ?? (marked ? ownedValues(env) : {});
-  const previousEnv: Env = { ...(prior?.previousEnv ?? {}) };
-  const createdKeys = new Set(prior?.createdKeys ?? []);
-  if (marked && !prior && settings[WEBFETCH_PREFLIGHT_KEY] === true) {
-    createdKeys.add(WEBFETCH_PREFLIGHT_KEY);
-  }
-  const manageWebFetchPreflight = settings[WEBFETCH_PREFLIGHT_KEY] !== false;
-  if (!manageWebFetchPreflight) createdKeys.delete(WEBFETCH_PREFLIGHT_KEY);
-  const previousWebFetchPreflight = !manageWebFetchPreflight
-    ? undefined
-    : prior?.previousWebFetchPreflight === undefined && !createdKeys.has(WEBFETCH_PREFLIGHT_KEY)
-      ? settings[WEBFETCH_PREFLIGHT_KEY]
-      : prior?.previousWebFetchPreflight;
+  const { priorEnv, previousEnv, createdKeys, managePreflight, previousPreflight } =
+    preflightOwnership(settings, prior, marked, env);
   const warnings: string[] = [];
   const isNative = input.model === "native";
   const catalog = input.catalog;
@@ -307,8 +297,8 @@ async function enable(input: EnableInput): Promise<EnableResult> {
     }
     text = jsoncSet(text, ["env", key], value);
   }
-  if (manageWebFetchPreflight) {
-    if (previousWebFetchPreflight === undefined) createdKeys.add(WEBFETCH_PREFLIGHT_KEY);
+  if (managePreflight) {
+    if (previousPreflight === undefined) createdKeys.add(WEBFETCH_PREFLIGHT_KEY);
     text = jsoncSet(text, [WEBFETCH_PREFLIGHT_KEY], true);
   }
   const recordedEnv: Env = {};
@@ -348,7 +338,7 @@ async function enable(input: EnableInput): Promise<EnableResult> {
     path,
     env: recordedEnv,
     previousEnv,
-    previousWebFetchPreflight,
+    previousWebFetchPreflight: previousPreflight,
     ...removed,
     addedDeny,
     createdKeys: [...createdKeys],
@@ -587,13 +577,9 @@ export const claudeAdapter: AgentAdapter = {
       else if (arg.startsWith("--model=")) startup = arg.slice("--model=".length);
     }
     const userPath = claudeSettingsPath();
-    const userText = await readTextIfExists(userPath).catch(() => "");
-    let userSettings: Record<string, unknown> | undefined;
-    try {
-      userSettings = parseSettings(userPath, userText);
-    } catch {
-      userSettings = undefined;
-    }
+    const userSettings = await readTextIfExists(userPath)
+      .then((raw) => parseSettings(userPath, raw))
+      .catch(() => undefined);
     const userEnv = asObject(userSettings?.env);
     const fast = fastModel(input.catalog, main, { chosen, fast: input.fastModel ?? sticky.fast });
     const settingsText = (settingsPath: string): string =>
