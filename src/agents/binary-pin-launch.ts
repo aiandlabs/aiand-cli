@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { closeSync, constants, openSync, readSync } from "node:fs";
+import { delimiter, dirname } from "node:path";
 import { msg } from "../cli/i18n.js";
 import { safeLine } from "../cli/output.js";
 import { NO_CWD_EXE_VAR, systemToolEnv } from "../cli/spawn-env.js";
@@ -31,6 +32,7 @@ function probeOmpVersion(path: string): string | null {
         /^(?:PATH|PATHEXT|SystemRoot|WINDIR|TEMP|TMP|TMPDIR)$/i.test(name),
     ),
   );
+  env.PATH = [dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter);
   const args = ["--version"];
   const options = {
     encoding: "utf8" as const,
@@ -57,6 +59,15 @@ function probeOmpVersion(path: string): string | null {
   }
 }
 
+const DIRECT_PROBE_INTERPRETERS = new Set([
+  "/bin/sh",
+  "/usr/bin/sh",
+  "/bin/bash",
+  "/usr/bin/bash",
+  "/bin/dash",
+  "/usr/bin/dash",
+]);
+
 function allowsProbeInterpreter(path: string): boolean {
   let fd: number | undefined;
   try {
@@ -64,7 +75,8 @@ function allowsProbeInterpreter(path: string): boolean {
     const header = Buffer.alloc(256);
     const count = readSync(fd, header, 0, header.length, 0);
     const first = header.toString("utf8", 0, count).split("\n", 1)[0] ?? "";
-    return !/^#!\s*(?:\/usr\/bin\/env|\/bin\/env)(?:\s|$)/.test(first);
+    const interpreter = /^#!\s*(\S+)/.exec(first)?.[1];
+    return interpreter === undefined || DIRECT_PROBE_INTERPRETERS.has(interpreter);
   } catch {
     return false;
   } finally {

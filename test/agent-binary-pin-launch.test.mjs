@@ -447,6 +447,62 @@ test("the version probe does not use an env-selected interpreter", (t) => {
 });
 
 // #384
+test("the version probe rejects custom env interpreters", (t) => {
+  if (process.platform === "win32") {
+    t.skip("custom shebang interpreters need a POSIX host");
+    return;
+  }
+  const root = mkdtempSync(join(testEnv.dir, "probe-custom-env-"));
+  const marker = join(root, "interpreter-ran");
+  const interpreter = join(root, "custom-env");
+  writeFileSync(interpreter, `#!/bin/sh\nprintf 'ran\\n' >> ${fixturePath(marker)}\n`);
+  chmodSync(interpreter, 0o755);
+  const binary = join(root, "omp");
+  writeFileSync(binary, `#!${interpreter}\nprocess.stdout.write('ignored');\n`);
+  chmodSync(binary, 0o755);
+  const result = inspectBinaryPinLaunch({ id: "omp" }, { installed: true, path: binary });
+  assert.equal(result.observedVersion, null);
+  assert.equal(existsSync(marker), false);
+});
+
+// #384
+test("an unauthenticated launch does not execute pin probes", async () => {
+  const root = mkdtempSync(join(testEnv.dir, "probe-before-key-"));
+  const marker = join(root, "probe-ran");
+  const binDir = join(root, "bin");
+  plantStub(
+    binDir,
+    "omp",
+    `printf 'probe\\n' >> ${fixturePath(marker)}\nprintf '%s\\n' ${JSON.stringify(OMP_VERSION)}`,
+  );
+  const home = join(root, "home");
+  const config = join(root, "config");
+  mkdirSync(home, { recursive: true });
+  mkdirSync(config, { recursive: true });
+  const result = await runCli(["run-agent", "omp", "--", "pin-fixture"], {
+    env: {
+      ...harnessEnv(),
+      HOME: home,
+      USERPROFILE: home,
+      AIAND_HOME: home,
+      AIAND_CONFIG_DIR: config,
+      AIAND_API_KEY: undefined,
+      AIAND_ALLOW_KEY_TO: CLOSED_URL,
+      AIAND_AUTH_URL: CLOSED_URL,
+      AIAND_BASE_URL: CLOSED_URL,
+      AIAND_KEY_STORAGE: "plaintext",
+      NO_COLOR: "1",
+      PATH: hermeticPath(binDir, dirname(process.execPath), "/usr/bin", "/bin"),
+    },
+    cwd: root,
+    timeoutMs: 10_000,
+  });
+  assert.notEqual(result.code, 0);
+  assert.match(result.stderr, /not logged in/i);
+  assert.equal(existsSync(marker), false);
+});
+
+// #384
 test("the version probe preserves no-current-directory executable lookup", () => {
   const root = mkdtempSync(join(testEnv.dir, "probe-env-"));
   const envOut = join(root, "env.json");
