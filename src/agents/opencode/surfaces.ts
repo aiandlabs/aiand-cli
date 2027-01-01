@@ -8,6 +8,7 @@ import { msg } from "../../cli/i18n.js";
 import { agentPathEnv, scrubAgentEnv } from "../../cli/spawn-env.js";
 import { resolveWindowsCommand } from "../../cli/win-spawn.js";
 import { agentHome, configDir, writeFileAtomic } from "../../config.js";
+import { pathIsInside } from "../../fsutil.js";
 import { detectBinary, findOnPath } from "../detect.js";
 import type { AgentAdapter, DetectResult } from "../types.js";
 
@@ -41,6 +42,16 @@ export function opencodeConfigDir(): string {
   return join(xdg && isAbsolute(xdg) ? xdg : join(agentHome(), ".config"), "opencode");
 }
 
+function hasGitAncestor(path: string): boolean {
+  let current = resolve(path);
+  for (;;) {
+    if (existsSync(join(current, ".git"))) return true;
+    const parent = dirname(current);
+    if (parent === current) return false;
+    current = parent;
+  }
+}
+
 /**
  * Refuse a Windows launch that would make OpenCode fetch ripgrep itself. This
  * only reads PATH and the existing cache; in particular, it never runs rg.exe.
@@ -51,17 +62,20 @@ export function assertOpencodeWindowsRipgrep(): void {
   // Match OpenCode's own cache lookup. AIAND_HOME scopes aiand's files
   // but does not redirect the child process's home or XDG cache.
   const xdg = process.env.XDG_CACHE_HOME;
-  const cached = join(
-    xdg && isAbsolute(xdg) ? xdg : join(homedir(), ".cache"),
-    "opencode",
-    "bin",
-    "rg.exe",
-  );
+  const userHome = homedir();
+  const cache = resolve(xdg && isAbsolute(xdg) ? xdg : join(userHome, ".cache"));
+  const cached = join(cache, "opencode", "bin", "rg.exe");
   try {
-    // Only accept an ordinary file under OpenCode's own cache directories.
-    // On Windows, lstat treats junctions as links as well.
+    // Project-controlled caches and links are not provisioning. Check every
+    // level OpenCode will follow, including the cache root itself.
+    const cwd = process.cwd();
     const bin = dirname(cached);
+    const trustedLocation =
+      !hasGitAncestor(cache) &&
+      (cwd === resolve(userHome) || (!pathIsInside(cwd, cache) && !pathIsInside(cache, cwd)));
     if (
+      trustedLocation &&
+      lstatSync(cache).isDirectory() &&
       lstatSync(dirname(bin)).isDirectory() &&
       lstatSync(bin).isDirectory() &&
       lstatSync(cached).isFile()
