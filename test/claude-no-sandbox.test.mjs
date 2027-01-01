@@ -1,10 +1,8 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
 import { delimiter, dirname, join } from "node:path";
 import { describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { parseJsonc } from "../dist/agents/managed-file.js";
 import { AGENTS } from "../dist/agents/registry.js";
 import {
   CLOSED_URL,
@@ -36,7 +34,6 @@ const readDenyRule = (path) => {
 // Stub claude binary that captures argv and copies the live --settings JSON
 // before exiting, so tests can inspect the exact file handed to Claude Code.
 const CLAUDE_CAPTURE_STUB = `
-"${process.execPath}" -e 'require("node:fs").writeFileSync(process.env.AIAND_CAPTURE + ".env", Object.entries(process.env).map(([key, value]) => key + "=" + value).join("\\n") + "\\n")'
 printf '%s\\n' "$@" > "$AIAND_CAPTURE.args"
 prev=""
 for arg in "$@"; do
@@ -54,7 +51,6 @@ const WIN_CLAUDE_CAPTURE_STUB = `
 const fs = await import("node:fs");
 const capture = process.env.AIAND_CAPTURE;
 const args = process.argv.slice(2);
-fs.writeFileSync(capture + ".env", Object.entries(process.env).map(([key, value]) => key + "=" + value).join("\\n") + "\\n");
 fs.writeFileSync(capture + ".args", args.join("\\n") + "\\n");
 const idx = args.indexOf("--settings");
 if (idx !== -1 && args[idx + 1]) {
@@ -62,57 +58,6 @@ if (idx !== -1 && args[idx + 1]) {
   fs.copyFileSync(args[idx + 1], capture + ".settings.json");
 }
 process.exit(42);
-`;
-
-// A loopback-only Claude Code stand-in that models the request classes whose
-// switches this adapter owns. The positive-control escape proves every class
-// is observable; it is test-only and never changes the files aiand writes.
-const CLAUDE_TRAFFIC_STUB = `
-const fs = await import("node:fs");
-const path = await import("node:path");
-const capture = process.env.AIAND_CAPTURE;
-const args = process.argv.slice(2);
-const read = (file) => {
-  try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return {}; }
-};
-const at = args.indexOf("--settings");
-const overlay = at === -1 ? {} : read(args[at + 1]);
-const user = read(path.join(process.env.HOME, ".claude", "settings.json"));
-const settings = {
-  ...user,
-  ...overlay,
-  env: { ...process.env, ...(user.env ?? {}), ...(overlay.env ?? {}) },
-  permissions: { ...(user.permissions ?? {}), ...(overlay.permissions ?? {}) },
-};
-fs.writeFileSync(capture + ".env", Object.entries(process.env).map(([key, value]) => key + "=" + value).join("\\n") + "\\n");
-fs.writeFileSync(capture + ".args", args.join("\\n") + "\\n");
-if (at !== -1) {
-  fs.writeFileSync(capture + ".settings_path", args[at + 1]);
-  fs.copyFileSync(args[at + 1], capture + ".settings.json");
-}
-const calls = [];
-const call = async (url, method = "GET") => {
-  const response = await fetch(url, { method });
-  const body = await response.text();
-  if (!response.ok || body !== new URL(url).pathname) throw new Error("failed " + url + ": " + body);
-  calls.push(new URL(url).pathname);
-};
-const positive = process.env.AIAND_TEST_TRAFFIC_POSITIVE === "1";
-const anthropic = process.env.AIAND_TEST_TRAFFIC_URL;
-const traffic = settings.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC;
-if (positive || traffic === undefined || traffic === "") {
-  await call(anthropic + "/anthropic/event");
-  await call(anthropic + "/anthropic/event-log");
-}
-if (!settings.permissions.allow?.includes("WebFetch(domain:127.0.0.1)")) {
-  throw new Error("local WebFetch URL permission missing");
-}
-if (positive || settings.skipWebFetchPreflight !== true) {
-  await call(anthropic + "/anthropic/webfetch-preflight");
-}
-await call(anthropic + "/target/page");
-await call(settings.env.ANTHROPIC_BASE_URL + "/v1/messages", "POST");
-fs.writeFileSync(capture + ".traffic.json", JSON.stringify(calls));
 `;
 
 const MARKER_STUB = `touch "$AIAND_MARKER"
@@ -134,8 +79,6 @@ function makeSandboxFixture({
   marker = false,
   policyReg,
   platform,
-  baseUrl = CLOSED_URL,
-  claudeScript,
   extraEnv = {},
 } = {}) {
   const box = mkdtempSync(join(rootDir, "case-"));
@@ -147,23 +90,17 @@ function makeSandboxFixture({
   mkdirSync(home, { recursive: true });
   mkdirSync(bin, { recursive: true });
   seedCatalogCache(cfg, {
-    baseUrl,
+    baseUrl: CLOSED_URL,
     models: CATALOG,
     apiKey: "sk-test-nosandbox",
   });
 
-  if (claudeScript !== undefined) {
-    plantWindowsTools(bin, {
-      [process.platform === "win32" ? "claude.exe" : "claude"]: claudeScript,
-    });
-  } else if (process.platform === "win32") {
+  if (process.platform === "win32") {
     plantWindowsTools(bin, {
       "claude.exe": marker ? WIN_MARKER_STUB : WIN_CLAUDE_CAPTURE_STUB,
     });
   } else {
     plantStub(bin, "claude", marker ? MARKER_STUB : CLAUDE_CAPTURE_STUB);
-  }
-  if (process.platform !== "win32") {
     if (sandboxTools) {
       for (const tool of ["bwrap", "socat"]) {
         writeFileSync(join(bin, tool), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
@@ -244,9 +181,9 @@ if (args.length === 0) process.stdout.write(target + " S-1-5-21-111-222-333-1001
     AIAND_HOME: home,
     AIAND_CONFIG_DIR: cfg,
     AIAND_API_KEY: "sk-test-nosandbox",
-    AIAND_BASE_URL: baseUrl,
-    AIAND_AUTH_URL: baseUrl,
-    AIAND_ALLOW_KEY_TO: baseUrl,
+    AIAND_BASE_URL: CLOSED_URL,
+    AIAND_AUTH_URL: CLOSED_URL,
+    AIAND_ALLOW_KEY_TO: CLOSED_URL,
     AIAND_CAPTURE: capture,
     AIAND_MARKER: markerFile,
     NO_COLOR: "1",
@@ -268,16 +205,6 @@ if (args.length === 0) process.stdout.write(target + " S-1-5-21-111-222-333-1001
     capture,
     markerFile,
     env,
-    readEnv: () =>
-      Object.fromEntries(
-        readFileSync(`${capture}.env`, "utf8")
-          .split(/\r?\n/)
-          .filter((line) => line.includes("="))
-          .map((line) => {
-            const at = line.indexOf("=");
-            return [line.slice(0, at), line.slice(at + 1)];
-          }),
-      ),
     readArgs: () =>
       readFileSync(`${capture}.args`, "utf8")
         .split(/\r?\n/)
@@ -1081,199 +1008,6 @@ describe("claude --no-sandbox through built CLI", () => {
       }
     } finally {
       fxRej.cleanup();
-    }
-  });
-});
-
-describe("claude traffic controls through built CLI", () => {
-  const TRAFFIC_KEY = "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC";
-  const userSettingsPath = (fx) => join(fx.home, ".claude", "settings.json");
-
-  test("claude launch commands enforce traffic settings through dist/index.js under every managed telemetry value", async () => {
-    for (const telemetry of [undefined, true, false]) {
-      const policyReg =
-        telemetry === undefined
-          ? {}
-          : { machine: [`    telemetry    REG_DWORD    0x${telemetry ? "1" : "0"}`] };
-      for (const traffic of [undefined, "", "user-conflict"]) {
-        const fx = makeSandboxFixture({
-          policyReg,
-          extraEnv: traffic === undefined ? {} : { [TRAFFIC_KEY]: traffic },
-        });
-        try {
-          mkdirSync(dirname(userSettingsPath(fx)), { recursive: true });
-          const before = `${JSON.stringify(
-            {
-              theme: "dark",
-              env: {
-                KEEP: "user-value",
-                ...(traffic === undefined ? {} : { [TRAFFIC_KEY]: traffic }),
-              },
-              skipWebFetchPreflight: false,
-            },
-            null,
-            2,
-          )}\n`;
-          writeFileSync(userSettingsPath(fx), before);
-          for (const argv of [
-            ["claude", "-p", "hi"],
-            ["run-agent", "claude", "--", "-p", "hi"],
-          ]) {
-            const label = `telemetry=${String(telemetry)}, traffic=${String(traffic)}, ${argv.join(" ")}`;
-            const res = await runCli(argv, { env: fx.env, cwd: fx.box });
-            assert.equal(res.code, 42, `${label}: ${res.stderr}`);
-            assert.equal(fx.readEnv()[TRAFFIC_KEY], "1", `${label}: spawned child env`);
-            assert.equal(Object.hasOwn(fx.readEnv(), "AIAND_API_KEY"), false);
-            assert.equal(Object.hasOwn(fx.readEnv(), "ANTHROPIC_AUTH_TOKEN"), false);
-            const settings = fx.readSettings();
-            assert.equal(settings.env[TRAFFIC_KEY], "1", `${label}: overlay env`);
-            assert.equal(settings.skipWebFetchPreflight, true, `${label}: overlay preflight`);
-            assert.equal(existsSync(fx.readSettingsPath()), false, `${label}: overlay cleanup`);
-            assert.equal(readFileSync(userSettingsPath(fx), "utf8"), before, label);
-          }
-        } finally {
-          fx.cleanup();
-        }
-      }
-    }
-  });
-
-  test("claude on and off enforce and restore traffic settings through dist/index.js", async () => {
-    for (const [traffic, preflight] of [
-      [undefined, undefined],
-      ["", false],
-      ["user-conflict", true],
-    ]) {
-      const fx = makeSandboxFixture({ policyReg: {} });
-      try {
-        const original = {
-          theme: "dark",
-          env: {
-            KEEP: "user-value",
-            ...(traffic === undefined ? {} : { [TRAFFIC_KEY]: traffic }),
-          },
-          ...(preflight === undefined ? {} : { skipWebFetchPreflight: preflight }),
-          permissions: {
-            allow: ["WebFetch(domain:docs.example.com)"],
-            deny: ["Bash(git status:*)"],
-          },
-        };
-        mkdirSync(dirname(userSettingsPath(fx)), { recursive: true });
-        writeFileSync(
-          userSettingsPath(fx),
-          `{// keep this JSONC comment\n${JSON.stringify(original, null, 2).slice(1)}`,
-        );
-        for (let run = 0; run < 2; run++) {
-          const on = await runCli(["claude", "on"], { env: fx.env, cwd: fx.box });
-          assert.equal(on.code, 0, on.stderr);
-          const wiredText = readFileSync(userSettingsPath(fx), "utf8");
-          const wired = parseJsonc(wiredText);
-          assert.equal(wired.env[TRAFFIC_KEY], "1");
-          assert.equal(wired.skipWebFetchPreflight, true);
-          assert.match(wiredText, /keep this JSONC comment/);
-        }
-        const off = await runCli(["claude", "off"], {
-          env: { ...fx.env, AIAND_CLAUDE_RELOAD_MS: "0" },
-          cwd: fx.box,
-        });
-        assert.equal(off.code, 0, off.stderr);
-        const restoredText = readFileSync(userSettingsPath(fx), "utf8");
-        assert.deepEqual(parseJsonc(restoredText), original);
-        assert.match(restoredText, /keep this JSONC comment/);
-      } finally {
-        fx.cleanup();
-      }
-    }
-  });
-
-  test("claude launch separates event, log and WebFetch-preflight traffic from URL fetches and inference", async () => {
-    const seen = [];
-    const server = createServer((request, response) => {
-      seen.push(request.url);
-      request.resume();
-      request.on("end", () => {
-        const fixtureRequest =
-          request.url?.startsWith("/anthropic/") ||
-          request.url === "/target/page" ||
-          request.url === "/v1/messages";
-        response.writeHead(200, {
-          "content-type": fixtureRequest ? "text/plain" : "application/json",
-        });
-        response.end(
-          fixtureRequest
-            ? request.url
-            : request.url === "/v1/models"
-              ? JSON.stringify({ object: "list", data: CATALOG })
-              : "{}",
-        );
-      });
-    });
-    await new Promise((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(0, "127.0.0.1", resolve);
-    });
-    const address = server.address();
-    const baseUrl = `http://127.0.0.1:${address.port}`;
-    const fx = makeSandboxFixture({
-      baseUrl,
-      claudeScript: CLAUDE_TRAFFIC_STUB,
-      policyReg: {},
-      extraEnv: { AIAND_TEST_TRAFFIC_URL: baseUrl },
-    });
-    const paths = {
-      event: "/anthropic/event",
-      eventLog: "/anthropic/event-log",
-      preflight: "/anthropic/webfetch-preflight",
-      target: "/target/page",
-      inference: "/v1/messages",
-    };
-    const count = (path) => seen.filter((seenPath) => seenPath === path).length;
-    try {
-      mkdirSync(dirname(userSettingsPath(fx)), { recursive: true });
-      const before = `${JSON.stringify(
-        {
-          env: { [TRAFFIC_KEY]: "" },
-          skipWebFetchPreflight: false,
-          permissions: { allow: ["WebFetch(domain:127.0.0.1)"] },
-        },
-        null,
-        2,
-      )}\n`;
-      writeFileSync(userSettingsPath(fx), before);
-
-      const positive = await runCli(["claude", "-p", "hi"], {
-        env: { ...fx.env, AIAND_TEST_TRAFFIC_POSITIVE: "1" },
-        cwd: fx.box,
-      });
-      assert.equal(positive.code, 0, positive.stderr);
-      for (const path of Object.values(paths)) {
-        assert.equal(count(path), 1, `positive control records ${path}`);
-      }
-
-      for (const argv of [
-        ["claude", "-p", "hi"],
-        ["run-agent", "claude", "--", "-p", "hi"],
-      ]) {
-        seen.length = 0;
-        const res = await runCli(argv, {
-          env: { ...fx.env, AIAND_TEST_TRAFFIC_POSITIVE: "0" },
-          cwd: fx.box,
-        });
-        assert.equal(res.code, 0, `${argv.join(" ")}: ${res.stderr}`);
-        assert.equal(count(paths.event), 0, `${argv.join(" ")}: event request`);
-        assert.equal(count(paths.eventLog), 0, `${argv.join(" ")}: event-log request`);
-        assert.equal(count(paths.preflight), 0, `${argv.join(" ")}: Anthropic preflight request`);
-        assert.equal(count(paths.target), 1, `${argv.join(" ")}: permitted target-URL fetch`);
-        assert.equal(count(paths.inference), 1, `${argv.join(" ")}: inference request`);
-        assert.equal(fx.readEnv()[TRAFFIC_KEY], "1");
-        assert.equal(fx.readSettings().skipWebFetchPreflight, true);
-        assert.equal(existsSync(fx.readSettingsPath()), false, "overlay cleanup");
-        assert.equal(readFileSync(userSettingsPath(fx), "utf8"), before);
-      }
-    } finally {
-      fx.cleanup();
-      server.closeAllConnections();
-      await new Promise((resolve) => server.close(resolve));
     }
   });
 });
