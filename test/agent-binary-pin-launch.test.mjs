@@ -398,6 +398,27 @@ test("status and launch treat symlinks consistently", async (t) => {
 });
 
 // #384
+test("the version probe does not execute through a directory link", async (t) => {
+  const root = mkdtempSync(join(testEnv.dir, "probe-directory-link-"));
+  const entry = join(root, "entry");
+  const outside = join(root, "outside");
+  const marker = join(root, "probe-ran");
+  mkdirSync(entry, { recursive: true });
+  plantStub(
+    outside,
+    "omp",
+    `printf 'probe\\n' >> ${fixturePath(marker)}\nprintf '%s\\n' ${JSON.stringify(OMP_VERSION)}`,
+  );
+  const linked = join(entry, "linked");
+  if (!symlinkOrSkip(t, outside, linked, "dir")) return;
+  const path = join(linked, process.platform === "win32" ? "omp.cmd" : "omp");
+  const result = inspectBinaryPinLaunch({ id: "omp" }, { installed: true, path });
+  assert.equal(result.observedVersion, null);
+  assert.equal(result.observedSha256, null);
+  assert.equal(existsSync(marker), false);
+});
+
+// #384
 test("the version probe preserves no-current-directory executable lookup", () => {
   const root = mkdtempSync(join(testEnv.dir, "probe-env-"));
   const envOut = join(root, "env.json");

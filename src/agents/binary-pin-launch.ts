@@ -1,11 +1,10 @@
 import { spawnSync } from "node:child_process";
-import { realpathSync, statSync } from "node:fs";
 import { msg } from "../cli/i18n.js";
 import { safeLine } from "../cli/output.js";
 import { NO_CWD_EXE_VAR, systemToolEnv } from "../cli/spawn-env.js";
 import { cmdShimArgv, shimEnv, windowsSystemTool } from "../cli/win-spawn.js";
 import { displayBinaryPath, displayRelease } from "./binary-pin-display.js";
-import { regularFileSha256 } from "./binary-pin-file.js";
+import { regularFileSha256, resolveRegularFile } from "./binary-pin-file.js";
 import { OMP_VERSION, ompPinnedAssetSha256 } from "./omp/install.js";
 import type { AgentAdapter, DetectResult } from "./types.js";
 
@@ -60,18 +59,13 @@ function probeOmpVersion(path: string): string | null {
 // Launch may use an executable symlink. Resolve that choice once before
 // probing. Never open devices, pipes or non-executable data as a binary.
 function launchExecutable(path: string): string | null {
-  try {
-    const resolved = realpathSync(path);
-    const info = statSync(resolved);
-    if (!info.isFile()) return null;
-    const executable =
-      process.platform === "win32"
-        ? /\.(?:exe|cmd|bat|com)$/i.test(resolved)
-        : (info.mode & 0o111) !== 0;
-    return executable ? resolved : null;
-  } catch {
-    return null;
-  }
+  const file = resolveRegularFile(path);
+  if (file === null) return null;
+  const executable =
+    process.platform === "win32"
+      ? /\.(?:exe|cmd|bat|com)$/i.test(file.path)
+      : (file.stats.mode & 0o111) !== 0;
+  return executable ? file.path : null;
 }
 
 /** Inspect only the executable selected by detect(), without changing the launch selection. */
