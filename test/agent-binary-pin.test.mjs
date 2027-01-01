@@ -700,7 +700,9 @@ test("pin notices redact credentials split by arbitrary separators", () => {
   assert.equal(displayBinaryPath("/tmp/disk/omp"), "/tmp/disk/omp");
   for (const [path, secret] of [
     ["/tmp/sak-MYLEAKEDSECRET12345678/omp", "MYLEAKEDSECRET12345678"],
+    ["/tmp/sabk-MultipleLetterSecret123/omp", "MultipleLetterSecret123"],
     ["/tmp/refresha-token-REFRESHLEAK12345678/omp", "REFRESHLEAK12345678"],
+    ["/tmp/reabfresh-token-RefreshMultipleSecret456/omp", "RefreshMultipleSecret456"],
   ]) {
     const shown = displayBinaryPath(path);
     assert.doesNotMatch(shown, new RegExp(secret));
