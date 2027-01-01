@@ -307,6 +307,31 @@ test("inspectBinaryPin checks every parent below the selected PATH entry", (t) =
 });
 
 // #384
+test("inspectBinaryPin rejects a directory link above the selected PATH entry", (t) => {
+  const root = fixtureDir("parent-directory-link");
+  const outside = join(root, "outside");
+  const target = plantExecutable(join(outside, "b"), "omp", {
+    output: `Oh My Pi ${OMP_VERSION}\n`,
+  });
+  const linked = join(root, "a");
+  if (!symlinkOrSkip(t, outside, linked, "dir")) return;
+  const entry = join(linked, "b");
+  const selected = join(entry, WINDOWS ? "omp.cmd" : "omp");
+  const previousPath = process.env.PATH;
+  process.env.PATH = hermeticPath(entry, "/usr/bin", "/bin");
+  try {
+    const observed = inspectBinaryPin(
+      { pinnedVersion: OMP_VERSION, pinnedSha256: () => digest(target) },
+      { installed: true, path: selected },
+    );
+    assert.equal(observed.observedSha256, null);
+    assert.equal(observed.sha256MatchesPin, null);
+  } finally {
+    process.env.PATH = previousPath;
+  }
+});
+
+// #384
 test("inspectBinaryPin distinguishes missing pins and unknown observations without probing", () => {
   const root = fixtureDir("unknown");
   const marker = join(root, "unpinned-was-probed");
@@ -613,6 +638,12 @@ test("pin notices redact credentials split by arbitrary separators", () => {
   assert.match(nested, /\[redacted\]/);
   assert.doesNotMatch(nested, /sk-|nested|secret/);
   assert.ok(nested.endsWith("/omp"));
+  const secretTail = displayBinaryPath("/tmp/sk-/mySecretValue123");
+  assert.doesNotMatch(secretTail, /mySecretValue123/);
+  assert.match(secretTail, /\[redacted\]/);
+  const prefixedTail = displayBinaryPath("/tmp/xsk-SECRET123/mySecretValue123");
+  assert.doesNotMatch(prefixedTail, /mySecretValue123/);
+  assert.match(prefixedTail, /\[redacted\]/);
   const dash = displayBinaryPath("/tmp/s-k-sensitiveTail123/omp");
   assert.match(dash, /sk-\[redacted\]/);
   assert.doesNotMatch(dash, /sensitiveTail123/);

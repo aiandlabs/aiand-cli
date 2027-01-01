@@ -1,22 +1,11 @@
 import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
-import { delimiter, dirname, isAbsolute } from "node:path";
-import { pathIsInside } from "../fsutil.js";
-
-function pathEntry(path: string): string {
-  const entries = (process.env.PATH ?? "")
-    .split(delimiter)
-    .filter((entry) => isAbsolute(entry))
-    .sort((a, b) => b.length - a.length);
-  return entries.find((entry) => pathIsInside(entry, path)) ?? dirname(path);
-}
+import { dirname } from "node:path";
 
 function directoryLinkOnPath(path: string): boolean {
-  const entry = pathEntry(path);
   for (let current = dirname(path); ; current = dirname(current)) {
     if (lstatSync(current).isSymbolicLink()) return true;
-    if (current === entry) return false;
-    if (dirname(current) === current) return true;
+    if (dirname(current) === current) return false;
   }
 }
 
@@ -24,7 +13,7 @@ function directoryLinkOnPath(path: string): boolean {
 // file size and stop at a fixed limit even if the file grows during a read.
 const MAX_BYTES = 512 * 1024 * 1024;
 
-/** Read the selected regular file only. Do not follow a final symbolic link. */
+/** Read the selected regular file only. Do not follow symbolic links on its path. */
 export function regularFileSha256(path: string): string | null {
   let fd: number | undefined;
   try {
