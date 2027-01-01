@@ -10,7 +10,7 @@ const terminalSafe = (value: string): string =>
 const PREFIX_SEPARATOR = String.raw`(?:\d|[^A-Za-z0-9]|\x1b[^\x1b]*)*?[A-Za-z]{0,2}(?:\d|[^A-Za-z0-9]|\x1b[^\x1b]*)*?`;
 // Arbitrary insertions are accepted only at a component start and before an
 // explicit dash. Other forms stay bounded to preserve ordinary paths.
-const DASH_PREFIX_SEPARATOR = String.raw`(?:\d|[^A-Za-z0-9]|\x1b[^\x1b]*)*?[A-Za-z]*(?:\d|[^A-Za-z0-9]|\x1b[^\x1b]*)*?`;
+const DASH_PREFIX_SEPARATOR = String.raw`(?:\d|[^A-Za-z0-9]|\x1b[^\x1b]*)*?[A-Za-z0-9]*(?:\d|[^A-Za-z0-9]|\x1b[^\x1b]*)*?`;
 const HOMOGLYPHS: Record<string, string> = {
   Ѕ: "S",
   ѕ: "s",
