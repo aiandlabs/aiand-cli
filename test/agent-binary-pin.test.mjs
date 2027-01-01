@@ -718,6 +718,7 @@ test("pin notices redact credentials split by arbitrary separators", () => {
     ["σ", "κ"],
     ["ʂ", "k"],
     ["ƨ", "k"],
+    ["s", "ƙ"],
     ["Σ", "Κ"],
     ["Ƨ", "K"],
   ]) {
@@ -730,6 +731,8 @@ test("pin notices redact credentials split by arbitrary separators", () => {
     ["/tmp/s\u0327k-CedillaSecret234/omp", "CedillaSecret234"],
     ["/tmp/r\u0301efresh-token-SECRET456/omp", "SECRET456"],
     ["/tmp/refresh-toκen-KappaSecret567/omp", "KappaSecret567"],
+    ["/tmp/\u0433efresh-token-CyrillicGheSecret234/omp", "CyrillicGheSecret234"],
+    ["/tmp/refres\u04bb-token-UnmappedHSecret345/omp", "UnmappedHSecret345"],
     ["/tmp/r\u0435fresh-token-CyrillicIeSecret890/omp", "CyrillicIeSecret890"],
     ["/tmp/refresh-t\u043eken-CyrillicOSecret123/omp", "CyrillicOSecret123"],
     ["/tmp/refresh-t\u03bfken-GreekOSecret456/omp", "GreekOSecret456"],
@@ -740,6 +743,7 @@ test("pin notices redact credentials split by arbitrary separators", () => {
     assert.match(shown, /\[redacted\]/);
   }
   assert.equal(displayBinaryPath("/tmp/śdir/omp"), "/tmp/śdir/omp");
+  assert.equal(displayBinaryPath("/tmp/café-project/omp"), "/tmp/café-project/omp");
   for (const [path, secret] of [
     [`/tmp/s${esc}[31mk-LeakSecret123/omp`, "LeakSecret123"],
     [`/tmp/s${esc}]8;;http://evil${bell}k-LeakSecret123/omp`, "LeakSecret123"],
