@@ -28,7 +28,7 @@ export function inspectBinaryPin(
   const observedVersion: string | null = null;
   let observedSha256: string | null = null;
   if (adapter.id === "omp" && detected.installed && detected.path && pinnedSha256 !== null) {
-    observedSha256 = regularFileSha256(detected.path, { allowOutsidePath: true });
+    observedSha256 = regularFileSha256(detected.path);
   }
   return {
     pinnedVersion,
