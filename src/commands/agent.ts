@@ -1,3 +1,5 @@
+import { displayBinaryPath } from "../agents/binary-pin-display.js";
+import { formatBinaryPinNotices } from "../agents/binary-pin-ui.js";
 import {
   toolCallingCatalog,
   validateAllowedCatalogModel,
@@ -512,13 +514,17 @@ async function runStatus(adapter: AgentAdapter, parsed: Parsed, jsonOut: boolean
     ...(result.surfaces
       ? result.surfaces.map((surface): [string, CellValue] => [
           surface.name,
-          surface.path ?? styled(style.dim, msg("not installed", "未導入")),
+          surface.path !== null
+            ? displayBinaryPath(surface.path)
+            : styled(style.dim, msg("not installed", "未導入")),
         ])
       : [
           [
             msg("installed", "導入済み"),
             result.installed
-              ? (result.binary ?? styled(style.dim, msg("yes", "はい")))
+              ? result.binary !== null
+                ? displayBinaryPath(result.binary)
+                : styled(style.dim, msg("yes", "はい"))
               : styled(style.dim, msg("no", "いいえ")),
           ] as [string, CellValue],
         ]),
@@ -569,6 +575,7 @@ async function runStatus(adapter: AgentAdapter, parsed: Parsed, jsonOut: boolean
     );
   }
   printNotes([
+    ...(verbosity === "quiet" ? [] : formatBinaryPinNotices(result)),
     ...(result.error ? [result.error] : []),
     ...(result.hint ? [result.hint] : []),
     ...(result.notes ?? []),

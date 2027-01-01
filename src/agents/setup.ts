@@ -17,11 +17,12 @@ import {
   writeScopedCatalogCache,
 } from "./catalog.js";
 import type { AgentCompliance } from "./compliance.js";
+import { inspectBinaryPin } from "./detect.js";
 import { knownKeys } from "./known-keys.js";
 import { notInstalledError } from "./launch.js";
 import { AGENTS } from "./registry.js";
 import { discardSnapshot, extendSnapshot } from "./snapshot.js";
-import type { AgentAdapter, ModelSlots } from "./types.js";
+import type { AgentAdapter, AgentBinaryPinResult, ModelSlots } from "./types.js";
 import { forgetWired, recordWired } from "./wired.js";
 
 /**
@@ -58,7 +59,7 @@ export type AgentOffResult = {
   warnings?: string[];
 };
 
-export type AgentStatusResult = {
+export type AgentStatusResult = AgentBinaryPinResult & {
   version: 1;
   agent: string;
   installed: boolean;
@@ -441,6 +442,7 @@ export async function agentOff(
 export async function agentStatus(adapter: AgentAdapter): Promise<AgentStatusResult> {
   const detected = adapter.detect();
   const probe = await adapter.probe();
+  const binaryPin = inspectBinaryPin(adapter, detected);
   const surfaces = adapter.surfaces?.();
   if (probe.statusError) {
     return {
@@ -450,6 +452,7 @@ export async function agentStatus(adapter: AgentAdapter): Promise<AgentStatusRes
       binary: detected.path,
       state: "unknown",
       model: null,
+      ...binaryPin,
       ...(surfaces ? { surfaces } : {}),
       error: probe.statusError.message,
       hint: probe.statusError.hint,
@@ -463,6 +466,7 @@ export async function agentStatus(adapter: AgentAdapter): Promise<AgentStatusRes
     binary: detected.path,
     state: probe.changedOutsideAiand ? "changed" : probe.active ? "on" : "off",
     model: probe.model,
+    ...binaryPin,
     ...(surfaces ? { surfaces } : {}),
     ...(probe.changedOutsideAiand ? { baseUrl: redactUrl(probe.changedOutsideAiand.baseUrl) } : {}),
     ...(slots ? { slots: slots.slots, warnings: slots.warnings } : {}),

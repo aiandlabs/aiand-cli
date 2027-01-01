@@ -43,6 +43,11 @@ export function ompPinnedAssetSha256(
   return ASSET_SHA256[ompReleaseAsset(platform, arch)];
 }
 
+export const OMP_BINARY_PIN = {
+  pinnedVersion: OMP_VERSION,
+  pinnedSha256: ompPinnedAssetSha256,
+};
+
 /**
  * The install hint downloads the pinned asset to a temp file, verifies it
  * against the digest the release publishes, and only then moves it to omp's

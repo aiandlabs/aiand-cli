@@ -4,7 +4,8 @@ import { posix } from "node:path";
 
 import { systemToolEnv } from "../cli/spawn-env.js";
 import { findWindowsExecutable } from "../cli/win-spawn.js";
-import type { DetectResult } from "./types.js";
+import { regularFileSha256 } from "./binary-pin-file.js";
+import type { AgentAdapter, AgentBinaryPinResult, DetectResult } from "./types.js";
 
 /**
  * Probe whether a coding-agent binary is on PATH. A binary that resolves only
@@ -14,6 +15,34 @@ import type { DetectResult } from "./types.js";
 export function detectBinary(bin: string): DetectResult {
   const path = findOnPath(bin);
   return path === null ? { installed: false, path: null } : { installed: true, path };
+}
+
+/** Compare only the already-selected file with the adapter's local release pins. */
+export function inspectBinaryPin(
+  adapter: Pick<AgentAdapter, "pinnedVersion" | "pinnedSha256">,
+  detected: DetectResult,
+): AgentBinaryPinResult {
+  const pinnedVersion = adapter.pinnedVersion ?? null;
+  let pinnedSha256: string | null = null;
+  try {
+    pinnedSha256 = adapter.pinnedSha256?.() ?? null;
+  } catch {
+    // An unavailable local pin is unknown, just like an unavailable observation.
+  }
+  const path = detected.path;
+  let observedSha256: string | null = null;
+  if (detected.installed && pinnedSha256 !== null && path !== null) {
+    observedSha256 = regularFileSha256(path);
+  }
+  return {
+    pinnedVersion,
+    observedVersion: null,
+    versionMatchesPin: null,
+    pinnedSha256,
+    observedSha256,
+    sha256MatchesPin:
+      pinnedSha256 !== null && observedSha256 !== null ? pinnedSha256 === observedSha256 : null,
+  };
 }
 
 /** The absolute path `bin` resolves to on PATH, never a current-directory hit, or null. */
