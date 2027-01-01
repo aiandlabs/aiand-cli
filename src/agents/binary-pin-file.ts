@@ -53,7 +53,7 @@ function resolveRegularFile(
       if (directoryLinkOnPath(file)) return null;
       selected = lstatSync(file);
     }
-    if (!selected.isFile() || (!options.allowOutsidePath && selected.nlink > 1)) return null;
+    if (!selected.isFile() || selected.nlink > 1) return null;
     if (!options.allowOutsidePath) {
       const entry = selectedPathEntry(path);
       if (entry === null || !pathIsInside(resolve(entry), resolve(file))) return null;

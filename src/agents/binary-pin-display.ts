@@ -31,9 +31,10 @@ const HOMOGLYPHS: Record<string, string> = {
   Ƨ: "S",
   ƨ: "s",
 };
-const BEARER_PATH_SPLIT = /(^|[/\\])(Bearer)([/\\])[^/\\]*/gi;
+const BEARER_PATH_SPLIT = /(^|[/\\])(Bearer)([/\\ :{=]+)[A-Za-z0-9][A-Za-z0-9._-]{7,}(?=[/\\]|$)/gi;
 const NON_ASCII_NEXT_CREDENTIAL =
   /(^|[/\\])[^/\\]*[^\x00-\x7F][^/\\]*[/\\][A-Za-z0-9][A-Za-z0-9._-]{7,}(?=[/\\]|$)/g;
+const ENTROPY_COMPONENT = /(^|[/\\])([A-Za-z0-9]{16,})(?=[/\\]|$)/g;
 const decodeTokenCharacters = (initial: string): string => {
   let value = initial;
   for (let depth = 0; depth < 2; depth += 1) {
@@ -138,7 +139,14 @@ function redactUnredactedPath(path: string): string {
         ? `${separator}[redacted]`
         : match;
     });
-  return separated.replace(NON_ASCII_ALNUM_COMPONENT, (match, separator: string) => {
+  const checked = separated.replace(
+    ENTROPY_COMPONENT,
+    (match, separator: string, secret: string) =>
+      /[a-z]/.test(secret) && /[A-Z]/.test(secret) && /\d/.test(secret)
+        ? `${separator}[redacted]`
+        : match,
+  );
+  return checked.replace(NON_ASCII_ALNUM_COMPONENT, (match, separator: string) => {
     if (hasStandardPrefix(match.slice(separator.length))) return match;
     return /\d/.test(match) || /[A-Z][A-Z0-9._-]{6,}$|[a-z][A-Za-z0-9._-]{7,}$/.test(match)
       ? `${separator}[redacted]`
@@ -184,6 +192,7 @@ export function displayBinaryPath(path: string): string {
   if (!AGENT_EXECUTABLE.test(tail)) {
     if (
       rawTail !== "" &&
+      rawTail !== "[redacted]" &&
       (safe === rawTail || safe.endsWith(`/${rawTail}`) || safe.endsWith(`\\${rawTail}`))
     ) {
       return safe.slice(0, -rawTail.length).replace(/[/\\]$/, "");

@@ -875,8 +875,12 @@ test("pin notices redact credentials split by arbitrary separators", () => {
     ["/tmp/\u0400k-SECRET/omp", "SECRET"],
     ["/tmp/é-ABCDEFG/omp", "ABCDEFG"],
     ["/tmp/é-ABCDEF7/omp", "ABCDEF7"],
+    ["/tmp/ABCDEF1234567890XYZab/omp", "ABCDEF1234567890XYZab"],
     ["/tmp/é/NEXTSECRET1234567890/omp", "NEXTSECRET1234567890"],
     ["/tmp/Bearer/BEARERSECRET1234567890/omp", "BEARERSECRET1234567890"],
+    ["/tmp/Bearer:BEARERCOLON1234567890/omp", "BEARERCOLON1234567890"],
+    ["/tmp/Bearer{BEARERBRACE1234567890/omp", "BEARERBRACE1234567890"],
+    ["/tmp/Bearer=BEAREREQUAL1234567890/omp", "BEAREREQUAL1234567890"],
     ["/tmp/s%256B-DoubleEncodedSecret123/omp", "DoubleEncodedSecret123"],
     ["/tmp/Bearer%20EncodedSpaceSecret123/omp", "EncodedSpaceSecret123"],
     ["/tmp/Bearer%2FEncodedSlashSecret123/omp", "EncodedSlashSecret123"],
@@ -921,6 +925,7 @@ test("pin notices redact credentials split by arbitrary separators", () => {
   }
   assert.equal(displayBinaryPath("/tmp/śdir/omp"), "/tmp/śdir/omp");
   assert.equal(displayBinaryPath("/tmp/café-project/omp"), "/tmp/café-project/omp");
+  assert.equal(displayBinaryPath("/tmp/abcdefghijklmnop/omp"), "/tmp/abcdefghijklmnop/omp");
   for (const [path, secret] of [
     [`/tmp/s${esc}[31mk-LeakSecret123/omp`, "LeakSecret123"],
     [`/tmp/s${esc}]8;;http://evil${bell}k-LeakSecret123/omp`, "LeakSecret123"],
