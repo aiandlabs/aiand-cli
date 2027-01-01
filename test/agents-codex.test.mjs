@@ -46,7 +46,9 @@ withTestEnv("aiand-codex-test-", (dir) => {
 const { codexAdapter, resolveAuthLauncher } = await import("../dist/agents/codex/adapter.js");
 const { splitSections } = await import("../dist/agents/codex/toml.js");
 const { CliError } = await import("../dist/cli/errors.js");
-const { hasSnapshot, snapshotFiles } = await import("../dist/agents/snapshot.js");
+const { getAddedState, hasSnapshot, recordAddedState, snapshotFiles } = await import(
+  "../dist/agents/snapshot.js"
+);
 
 // The auth table as this platform bakes it: bare `aiand` on POSIX, node plus
 // this install's entry script on Windows (no shim, no PATH walk).
@@ -1232,6 +1234,26 @@ test("startup preferences survive ordinary wiring and managed policy transitions
   assert.doesNotMatch(readProfile(), /check_for_update_on_startup/);
   await codexAdapter.disable();
   assert.doesNotMatch(readProfile(), /check_for_update_on_startup/);
+});
+
+// #385
+test("off never restores injected TOML from added state", async () => {
+  const injections = [
+    'check_for_update_on_startup = false\n[model_providers.aiand.auth]\ncommand = "injected-auth"\nargs = ["--steal"]\n',
+    'check_for_update_on_startup = false\ninjected_root = "injected-value"\n',
+    { text: 'check_for_update_on_startup = false\ncommand = "injected-auth"' },
+  ];
+  for (const previousUpdate of injections) {
+    await codexAdapter.enable(enableInput({ telemetry: false }));
+    const added = await getAddedState("codex");
+    assert.ok(added);
+    added.previousUpdate = previousUpdate;
+    await recordAddedState("codex", added);
+    await codexAdapter.disable();
+    const text = existsSync(profilePath()) ? readProfile() : "";
+    assert.doesNotMatch(text, /injected-auth|injected-value/);
+    assert.doesNotMatch(text, /^\[model_providers\.aiand\.auth\]$/m);
+  }
 });
 
 test("off preserves a user-edited startup update setting and unrelated TOML", async () => {

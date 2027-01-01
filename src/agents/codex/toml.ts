@@ -124,6 +124,19 @@ export function simpleKey(line: string): string | undefined {
   return raw === undefined ? undefined : unquoteKey(raw);
 }
 
+const UPDATE_KEY = "check_for_update_on_startup";
+
+/** The added-state file is writable by other local processes. Restore only assignments. */
+function restorableUpdatePreference(value: unknown): value is string {
+  if (typeof value !== "string" || value.length === 0) return false;
+  return logicalLines(value).every((line) => {
+    if (simpleKey(line) !== UPDATE_KEY) return false;
+    const body = line.replace(/\r?\n$/, "");
+    const assignment = body.slice(body.indexOf("=") + 1);
+    return /^\s*(?:true|false)\s*(?:#.*)?$/.test(assignment);
+  });
+}
+
 // Only managed sessions own this root key. Preserve the original assignment
 // (including quoting and comments) across repeated writes. A null record
 // means we added the key, while undefined means we never managed it.
@@ -134,27 +147,31 @@ export function updatePreference(
   edited?: string[],
 ): string | null | undefined {
   if (!manage && previous === undefined) return undefined;
-  const key = "check_for_update_on_startup";
+  const safePrevious =
+    previous === undefined || previous === null || restorableUpdatePreference(previous)
+      ? previous
+      : null;
   const root = sections[0]!;
   const lines = logicalLines(root.text);
-  const matches = lines.flatMap((line, i) => (simpleKey(line) === key ? [i] : []));
+  const matches = lines.flatMap((line, i) => (simpleKey(line) === UPDATE_KEY ? [i] : []));
   const first = matches[0];
   const ours =
-    previous !== undefined &&
+    safePrevious !== undefined &&
     first !== undefined &&
     matches.length === 1 &&
     /^\s*false\s*$/.test(lines[first]!.slice(lines[first]!.indexOf("=") + 1));
   // Keep each original assignment for removal, even in a malformed profile
   // with duplicates. During management there must be just one effective key.
-  const original = ours ? previous : matches.map((i) => lines[i]).join("") || null;
+  const original = ours ? safePrevious : matches.map((i) => lines[i]).join("") || null;
+  const stored = restorableUpdatePreference(original) || original === null ? original : null;
   if (first !== undefined && (manage || ours)) {
     for (const i of matches) lines[i] = "";
-    if (!manage && original != null) lines[first] = original.replace(/\n?$/, "\n");
+    if (!manage && stored != null) lines[first] = stored.replace(/\n?$/, "\n");
     root.text = lines.join("");
-  } else if (first !== undefined && previous !== undefined) {
-    edited?.push(key);
+  } else if (first !== undefined && safePrevious !== undefined) {
+    edited?.push(UPDATE_KEY);
   }
-  return manage ? original : undefined;
+  return manage ? stored : undefined;
 }
 
 export function originalHeader(section: TomlSection): string {
