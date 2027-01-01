@@ -525,6 +525,29 @@ test("pin notices distinguish unknown, missing, matching and different values in
 });
 
 // #384
+test("pin notices redact credentials split by combining and other non-printing characters", () => {
+  const pinned = {
+    ...NULL_PIN,
+    installed: true,
+    pinnedVersion: OMP_VERSION,
+    pinnedSha256: "a".repeat(64),
+    observedSha256: "b".repeat(64),
+    sha256MatchesPin: false,
+  };
+  for (const character of [0x0301, 0xe000, 0x0378, 0x00a0].map((codePoint) =>
+    String.fromCodePoint(codePoint),
+  )) {
+    const notices = formatBinaryPinNotices({
+      ...pinned,
+      binary: `/bin/sk-${character}sensitive-part/omp`,
+    }).join("\n");
+    assert.match(notices, /sk-\[redacted\]/);
+    assert.doesNotMatch(notices, /sensitive-part/);
+    assert.equal(notices.includes(character), false);
+  }
+});
+
+// #384
 test("both status commands show only localized pin notices and honor quiet without probing", async () => {
   const root = fixtureDir("SK-privateMarker");
   const { first, path, marker, laterMarker } = plantFirstAndLater(root, "0.0.1");

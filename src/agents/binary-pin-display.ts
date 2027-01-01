@@ -1,10 +1,10 @@
 import { safeLine } from "../cli/output.js";
 import { redactSecrets } from "../cli/redact.js";
 
-// Strip separators and invisible characters before matching split credentials.
+// Strip separators and non-printing characters before matching split credentials.
 export function displayBinaryPath(path: string): string {
   return redactSecrets(
-    safeLine(path).replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\p{NChar}\p{Zs}]/gu, ""),
+    safeLine(path).replace(/[\p{C}\p{M}\p{Z}\p{NChar}\p{Default_Ignorable_Code_Point}]/gu, ""),
   );
 }
 
