@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { Stats } from "node:fs";
 import {
   closeSync,
   constants,
@@ -28,8 +29,7 @@ function directoryLinkOnPath(path: string): boolean {
 const MAX_BYTES = 512 * 1024 * 1024;
 
 /** Resolve final links without hiding directory links in their target paths. */
-export function regularFileSha256(path: string): string | null {
-  let fd: number | undefined;
+export function resolveRegularFile(path: string): { path: string; stats: Stats } | null {
   try {
     let file = path;
     let selected = lstatSync(file);
@@ -41,7 +41,19 @@ export function regularFileSha256(path: string): string | null {
       if (directoryLinkOnPath(file)) return null;
       selected = lstatSync(file);
     }
-    if (!selected.isFile() || selected.size > MAX_BYTES) return null;
+    return selected.isFile() ? { path: file, stats: selected } : null;
+  } catch {
+    return null;
+  }
+}
+
+export function regularFileSha256(path: string): string | null {
+  let fd: number | undefined;
+  try {
+    const resolved = resolveRegularFile(path);
+    if (resolved === null) return null;
+    const { path: file, stats: selected } = resolved;
+    if (selected.size > MAX_BYTES) return null;
     fd = openSync(
       file,
       constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
