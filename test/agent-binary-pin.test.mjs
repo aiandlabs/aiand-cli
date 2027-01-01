@@ -83,7 +83,23 @@ function plantExecutable(
       `if (${JSON.stringify(errorOutput)}.length > 0) process.stderr.write(${JSON.stringify(errorOutput)});\n` +
       `process.exitCode = ${exitCode};\n`,
   );
-  if (WINDOWS) {
+  if (WINDOWS && delayMs === 0) {
+    // Do not spend the two-second probe budget starting another Node process on
+    // a loaded Windows runner. TYPE keeps even control-containing output local
+    // and byte-for-byte; the delayed cases below still exercise real timeouts.
+    const stdoutPath = join(dir, `${name}.stdout`);
+    const stderrPath = join(dir, `${name}.stderr`);
+    writeFileSync(stdoutPath, output);
+    writeFileSync(stderrPath, errorOutput);
+    const markerLine =
+      marker === undefined || marker === null
+        ? ""
+        : `if "%~1"=="--version" (echo probed) >"${marker}"\r\n`;
+    writeFileSync(
+      executable,
+      `@echo off\r\n${markerLine}type "${stdoutPath}"\r\ntype "${stderrPath}" 1>&2\r\nexit /b ${exitCode}\r\n`,
+    );
+  } else if (WINDOWS) {
     writeFileSync(
       executable,
       `@echo off\r\n"${process.execPath}" "${logic}" %*\r\nexit /b %ERRORLEVEL%\r\n`,
