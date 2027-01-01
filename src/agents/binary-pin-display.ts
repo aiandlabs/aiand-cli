@@ -48,6 +48,7 @@ const NON_ASCII_CREDENTIAL =
   /(^|[/\\])[^/\\]*[^\x00-\x7F][^/\\]*[-_‐‑‒–—−][A-Za-z0-9][A-Za-z0-9._-]{7,}(?=[/\\]|$)/g;
 const NON_ASCII_RAW_CREDENTIAL =
   /(^|[/\\])[^/\\]*[^\x00-\x7F][^/\\]*[-_‐‑‒–—−]([A-Za-z0-9][A-Za-z0-9._-]{5,})(?=[/\\]|$)/g;
+const NON_ASCII_ALNUM_COMPONENT = /(^|[/\\])[^/\\]*[^\x00-\x7F][^/\\]*(?=[/\\]|$)/g;
 const DASH_TAIL = "[A-Za-z0-9]+(?:[^A-Za-z0-9]*[A-Za-z0-9]+)*[^A-Za-z0-9]*";
 const SK_DASH_SPLIT = new RegExp(`${obfuscatedPrefix("sk")}-${DASH_TAIL}`, "g");
 const REFRESH_DASH_SPLIT = new RegExp(`${obfuscatedPrefix("refresh-token")}-${DASH_TAIL}`, "g");
@@ -97,14 +98,20 @@ function redactObfuscated(value: string, pathSplit: boolean): string {
 }
 
 function redactUnredactedPath(path: string): string {
-  return path.replace(NON_ASCII_RAW_CREDENTIAL, (match, separator: string, secret: string) => {
-    const component = match.slice(separator.length);
-    if (/^(?:sk-|refresh[-_]?token[-_])/i.test(component)) return match;
-    const decomposed = match.normalize("NFKD").replace(/\p{M}/gu, "").slice(separator.length);
-    return /[^\x00-\x7F]|[/\\]/.test(decomposed) || /\d/.test(secret)
-      ? `${separator}[redacted]`
-      : match;
-  });
+  const separated = path.replace(
+    NON_ASCII_RAW_CREDENTIAL,
+    (match, separator: string, secret: string) => {
+      const component = match.slice(separator.length);
+      if (/^(?:sk-|refresh[-_]?token[-_])/i.test(component)) return match;
+      const decomposed = match.normalize("NFKD").replace(/\p{M}/gu, "").slice(separator.length);
+      return /[^\x00-\x7F]|[/\\]/.test(decomposed) || /\d/.test(secret)
+        ? `${separator}[redacted]`
+        : match;
+    },
+  );
+  return separated.replace(NON_ASCII_ALNUM_COMPONENT, (match, separator: string) =>
+    /\d/.test(match) ? `${separator}[redacted]` : match,
+  );
 }
 
 // Redact credentials across punctuation and directory boundaries without
@@ -154,6 +161,27 @@ export function displayBinaryPath(path: string): string {
   const safeTail = terminalSafe(redactObfuscated(redactSecrets(tail), pathSplit));
   if (safeTail === "" || safe.endsWith(`/${safeTail}`) || safe === safeTail) return safe;
   return `${safe}/${safeTail}`;
+}
+
+type StatusPaths = {
+  binary: string | null;
+  surfaces?: Array<{ path: string | null }>;
+};
+
+/** Apply terminal and log redaction equally to human-readable and JSON status. */
+export function displayStatusPaths<T extends StatusPaths>(result: T): T {
+  return {
+    ...result,
+    binary: result.binary === null ? null : displayBinaryPath(result.binary),
+    ...(result.surfaces === undefined
+      ? {}
+      : {
+          surfaces: result.surfaces.map((surface) => ({
+            ...surface,
+            path: surface.path === null ? null : displayBinaryPath(surface.path),
+          })),
+        }),
+  };
 }
 
 // A prerelease identifier can be arbitrary text from the chosen program.

@@ -1,4 +1,4 @@
-import { displayBinaryPath } from "../agents/binary-pin-display.js";
+import { displayBinaryPath, displayStatusPaths } from "../agents/binary-pin-display.js";
 import { formatBinaryPinNotices } from "../agents/binary-pin-ui.js";
 import { toolCallingCatalog } from "../agents/catalog.js";
 import {
@@ -133,7 +133,7 @@ export async function run(
   }
 
   if (bool(parsed, "json")) {
-    json({ version: 1, auth, agents, locks: policy.sources });
+    json({ version: 1, auth, agents: agents.map(displayStatusPaths), locks: policy.sources });
     // Set the exit code and return rather than throw, so stdout stays pure
     // JSON. Only a reachable signed-out profile exits 1.
     if (!auth.signed_in && auth.reachable) process.exitCode = EXIT.ERROR;

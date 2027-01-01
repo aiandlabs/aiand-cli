@@ -470,10 +470,33 @@ test("aiand omp status --json reads pin data without running PATH fixtures", asy
   assert.equal(matching.versionMatchesPin, null);
   assert.equal(matching.pinnedVersion, OMP_VERSION);
   assert.equal(matching.pinnedSha256, pinnedSha256);
-  assert.equal(matching.observedSha256, digest(target));
-  assert.equal(matching.sha256MatchesPin, false);
+  assert.equal(matching.observedSha256, null);
+  assert.equal(matching.sha256MatchesPin, null);
   assert.equal(existsSync(targetMarker), false);
   assert.equal(existsSync(marker), false);
+
+  const secretRoot = fixtureDir("omp-status-json-redaction");
+  const secret = "STATUSSECRET1234567890";
+  const binDir = join(secretRoot, `sk-${secret}`);
+  plantExecutable(binDir, "omp", { output: `Oh My Pi ${OMP_VERSION}\n` });
+  const env = isolatedEnv(secretRoot, hermeticPath(binDir, "/usr/bin", "/bin"));
+  const redactedResult = await runCli(["omp", "status", "--json"], {
+    env,
+    cwd: secretRoot,
+  });
+  assert.equal(redactedResult.code, 0, redactedResult.stderr);
+  const redacted = JSON.parse(redactedResult.stdout);
+  assert.doesNotMatch(redacted.binary, new RegExp(secret));
+  assert.match(redacted.binary, /\[redacted\]/);
+  const aggregateResult = await runCli(["status", "--local", "--json"], {
+    env,
+    cwd: secretRoot,
+  });
+  assert.equal(aggregateResult.code, 0, aggregateResult.stderr);
+  const aggregate = JSON.parse(aggregateResult.stdout);
+  const aggregateOmp = aggregate.agents.find((agent) => agent.agent === "omp");
+  assert.doesNotMatch(aggregateOmp.binary, new RegExp(secret));
+  assert.match(aggregateOmp.binary, /\[redacted\]/);
 });
 
 // #384
@@ -767,6 +790,9 @@ test("pin notices redact credentials split by arbitrary separators", () => {
   }
   for (const [path, secret] of [
     ["/tmp/\u0400k-SECRET/omp", "SECRET"],
+    ["/tmp/é-ABCDEF7/omp", "ABCDEF7"],
+    ["/tmp/éABC123456789/omp", "ABC123456789"],
+    ["/tmp/caféXYZ789456123/omp", "XYZ789456123"],
     ["/tmp/é/sk_SECRET/omp", "SECRET"],
     ["/tmp/érefresh-token.SECRET/omp", "SECRET"],
     ["/tmp/aé\u2010MYSECRET/omp", "MYSECRET"],
@@ -855,7 +881,8 @@ test("both status commands show only localized pin notices and honor quiet witho
       assert.equal(json.code, 0, json.stderr);
       const body = JSON.parse(json.stdout);
       const row = args[0] === "omp" ? body : body.agents.find((a) => a.agent === "omp");
-      assert.equal(row.binary, first);
+      assert.equal(row.binary, displayBinaryPath(first));
+      assert.doesNotMatch(json.stdout, /privateMarker/);
       assert.equal(row.sha256MatchesPin, false);
       assert.equal(row.versionMatchesPin, null);
       assert.doesNotMatch(json.stderr, /SHA-256|Version unknown|バージョンは不明|privateMarker/);
