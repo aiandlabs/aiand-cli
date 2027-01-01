@@ -8,6 +8,9 @@ const terminalSafe = (value: string): string =>
     .replace(/\p{Default_Ignorable_Code_Point}/gu, "")
     .replaceAll(String.fromCodePoint(0xa0), "");
 const PREFIX_SEPARATOR = String.raw`(?:\d|[^A-Za-z0-9]|\x1b[^\x1b]*)*?[A-Za-z]{0,2}(?:\d|[^A-Za-z0-9]|\x1b[^\x1b]*)*?`;
+// Arbitrary insertions are accepted only at a component start and before an
+// explicit dash. Other forms stay bounded to preserve ordinary paths.
+const DASH_PREFIX_SEPARATOR = String.raw`(?:\d|[^A-Za-z0-9]|\x1b[^\x1b]*)*?[A-Za-z]*(?:\d|[^A-Za-z0-9]|\x1b[^\x1b]*)*?`;
 const HOMOGLYPHS: Record<string, string> = {
   Ѕ: "S",
   ѕ: "s",
@@ -28,12 +31,12 @@ const HOMOGLYPHS: Record<string, string> = {
   Ƨ: "S",
   ƨ: "s",
 };
-const obfuscatedPrefix = (prefix: string): string =>
+const obfuscatedPrefix = (prefix: string, separator = PREFIX_SEPARATOR): string =>
   [...prefix]
     .map((char) =>
-      /[A-Za-z0-9]/.test(char) ? `[${char.toLowerCase()}${char.toUpperCase()}]` : PREFIX_SEPARATOR,
+      /[A-Za-z0-9]/.test(char) ? `[${char.toLowerCase()}${char.toUpperCase()}]` : separator,
     )
-    .join(PREFIX_SEPARATOR);
+    .join(separator);
 const AGENT_EXECUTABLE =
   /^(?:claude|codex|copilot(?:-app)?|hermes|jouzu|opencode|omp|pi|sakana)(?:\.(?:bat|cmd|com|exe))?$/i;
 // No finite map covers every confusable. Conceal a credential-shaped suffix
@@ -45,6 +48,14 @@ const NON_ASCII_RAW_CREDENTIAL =
 const DASH_TAIL = "[A-Za-z0-9]+(?:[^A-Za-z0-9]*[A-Za-z0-9]+)*[^A-Za-z0-9]*";
 const SK_DASH_SPLIT = new RegExp(`${obfuscatedPrefix("sk")}-${DASH_TAIL}`, "g");
 const REFRESH_DASH_SPLIT = new RegExp(`${obfuscatedPrefix("refresh-token")}-${DASH_TAIL}`, "g");
+const SK_DASH_OBFUSCATED = new RegExp(
+  String.raw`(?<![^/\\])${obfuscatedPrefix("sk", DASH_PREFIX_SEPARATOR)}-${DASH_TAIL}`,
+  "g",
+);
+const REFRESH_DASH_OBFUSCATED = new RegExp(
+  String.raw`(?<![^/\\])${obfuscatedPrefix("refresh-token", DASH_PREFIX_SEPARATOR)}-${DASH_TAIL}`,
+  "g",
+);
 const SK_SPLIT = new RegExp(`(?<![A-Za-z0-9])${obfuscatedPrefix("sk")}${SECRET_TAIL}`, "g");
 const REFRESH_SPLIT = new RegExp(
   `(?<![A-Za-z0-9])${obfuscatedPrefix("refresh-token")}${SECRET_TAIL}`,
@@ -53,6 +64,8 @@ const REFRESH_SPLIT = new RegExp(
 
 function redactObfuscated(value: string, pathSplit: boolean): string {
   return value
+    .replace(REFRESH_DASH_OBFUSCATED, pathSplit ? "[redacted]" : "refresh-token-[redacted]")
+    .replace(SK_DASH_OBFUSCATED, pathSplit ? "[redacted]" : "sk-[redacted]")
     .replace(REFRESH_DASH_SPLIT, pathSplit ? "[redacted]" : "refresh-token-[redacted]")
     .replace(SK_DASH_SPLIT, pathSplit ? "[redacted]" : "sk-[redacted]")
     .replace(REFRESH_SPLIT, pathSplit ? "[redacted]" : "refresh-token-[redacted]")
