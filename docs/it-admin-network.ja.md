@@ -146,7 +146,7 @@ release-assets.githubusercontent.com
 
 確認したバージョン(aiand がインストールするもの): `18.4.4`
 
-ローカルの小型モデルの重み(`huggingface.co`)は、ローカルモデルのロールを選んだ場合だけダウンロードされます。タイトル生成には ai& のモデルが使われます。`aiand omp` と `aiand run-agent omp` のセッションオーバーレイは `startup.checkUpdate` と 6 つの未認証サードパーティ起動時検出プロバイダーも無効化し、起動したセッションが ai& 以外の外部エンドポイントに接続しないようにします。
+ローカルの小型モデルの重み(`huggingface.co`)は、ローカルモデルのロールを選んだ場合だけダウンロードされます。タイトル生成には ai& のモデルが使われます。`aiand run-agent omp` の一時的なランチャーオーバーレイは、サインイン済みでポリシーにより絞り込まれた ai& のモデルカタログを渡し、`startup.checkUpdate: false` を維持し、Oh My Pi の起動前に aiand 以外のすべての組み込みプロバイダーを無効化します。管理ポリシーの `telemetry: false` は、同じオーバーレイに起動前の設定として `telemetry.otlpExportEnabled: false` も書き込みます。未設定または `true` の場合は OTLP 設定を追加しません。これらのランチャー制御は、別途起動した `omp`、永続的な `aiand omp on` の配線、および配線済みの `aiand omp` には適用されません。
 
 | ホスト | 用途 | 要否 | 無効にする方法 |
 | --- | --- | --- | --- |
@@ -154,7 +154,7 @@ release-assets.githubusercontent.com
 | `github.com` | `aiand omp --help` がインストールコマンドを示す、GitHub リリースの Oh My Pi 実行ファイル。 | 任意 | インストール時にだけ必要です。 |
 | `release-assets.githubusercontent.com` | GitHub がそのリリースのダウンロードを配信するホスト。 (`github.com` 経由) | 任意 | インストール時にだけ必要です。 |
 | `registry.npmjs.org` | 起動時の Oh My Pi の更新確認。 ([出典](https://github.com/can1357/oh-my-pi/blob/v18.4.4/packages/coding-agent/src/main.ts)) | 任意 | `~/.omp/agent/config.yml` の `startup.checkUpdate: false`。 |
-| `catalog.stencil.so` | 共有モデルカタログ。バックグラウンドで更新します。取得できない場合はキャッシュまたは同梱のコピーを使います。 ([出典](https://github.com/can1357/oh-my-pi/blob/v18.4.4/packages/catalog/src/provider-models/openai-compat.ts)) | 任意 | 無効にする方法は見つかっていませんが、ブロックしても問題ありません。 |
+| `catalog.stencil.so` | その他の Oh My Pi フローでバックグラウンド更新される共有モデルカタログ。取得できない場合はキャッシュまたは同梱のコピーを使います。`aiand run-agent omp` は代わりに、サインイン済みでポリシーにより絞り込まれたカタログをローカルのランチャーオーバーレイに渡すため、選択したモデルの解決にこのホストを必要としません。 ([出典](https://github.com/can1357/oh-my-pi/blob/v18.4.4/packages/catalog/src/provider-models/openai-compat.ts)) | 任意 | `aiand run-agent omp` はローカルオーバーレイのカタログを渡し、起動前に他の組み込みプロバイダーを無効化します。別途起動した `omp` や永続的に配線した `omp` は変更されません。 |
 | `qa.omp.sh` | ツールの問題の自動レポート。一度だけ表示される同意の確認の後にだけ送信します。 ([出典](https://github.com/can1357/oh-my-pi/blob/v18.4.4/packages/coding-agent/src/tools/report-tool-issue.ts)) | 任意 | `PI_AUTO_QA=0`、または `config.yml` の `dev.autoqa: false`。 |
 | `api.github.com` | `omp update` と、Oh My Pi が必要に応じてダウンロードするツール。 ([出典](https://github.com/can1357/oh-my-pi/blob/v18.4.4/packages/coding-agent/src/cli/update-cli.ts)) | 任意 | `omp update` やダウンロードが必要なツールを実行した場合だけ使われます。 |
 

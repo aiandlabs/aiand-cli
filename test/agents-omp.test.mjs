@@ -48,7 +48,8 @@ withTestEnv("aiand-omp-test-", (dir) => {
 });
 
 const { ompAdapter } = await import("../dist/agents/omp/adapter.js");
-const { buildOmpProviderBlock } = await import("../dist/agents/omp/provider.js");
+const { OMP_MANAGED_STARTUP_DISABLED_PROVIDERS } = await import("../dist/agents/omp/launch.js");
+const { buildOmpProviderBlock, ompModelEntry } = await import("../dist/agents/omp/provider.js");
 const { OMP_KEY_EXPORT_DENY, withOmpKeyExportDeny, withoutOmpKeyExportDeny } = await import(
   "../dist/agents/omp/approvals.js"
 );
@@ -83,6 +84,20 @@ const UNAUTH_DISCOVERY_PROVIDERS = [
   "venice",
   "zenmux",
 ];
+
+const MANAGED_STARTUP_DISABLED_PROVIDERS =
+  `abliteration aimlapi alibaba-coding-plan alibaba-token-plan amazon-bedrock anthropic apple azure
+baseten bedrock-mantle cerebras charm-hyper cline-pass cloudflare-ai-gateway commandcode coreweave
+cursor deepinfra deepseek devin firepass fireworks github-copilot gitlab-duo gitlab-duo-agent
+gmi-cloud google google-antigravity google-gemini-cli google-vertex groq huggingface kilo kimi-code
+litellm llama.cpp lm-studio local meta minimax minimax-code minimax-code-cn mistral moonshot
+muse-code nanogpt novita nvidia ollama ollama-cloud openai openai-codex opencode-go opencode-zen
+openrouter qianfan qwen-portal sakana siliconflow siliconflow-cn singularityapi-dev singularityapi-tech
+stepfun synthetic together typesafe umans venice vercel-ai-gateway vllm wafer-serverless web xai
+xai-oauth xiaomi xiaomi-token-plan-ams xiaomi-token-plan-cn xiaomi-token-plan-sgp yolo-auto zai zenmux
+zhipu-coding-plan`
+    .trim()
+    .split(/\s+/);
 
 const TELEMETRY_CONFIG_SEED = (checkUpdate = true) =>
   [
@@ -394,13 +409,148 @@ describe("omp adapter", () => {
     assert.deepEqual(await ompAdapter.probe(), { active: true, model: "zai-org/glm-5.3" });
   });
 
-  test("buildOmpProviderBlock: override-only block with /v1 and the fallback", () => {
-    assert.deepEqual(buildOmpProviderBlock({ baseUrl: "https://gw.example/", apiKey: "sk-1" }), {
+  test("local model labels fall back to the ID when the label is not literal text", () => {
+    for (const name of [
+      "{env:EXAMPLE}",
+      "{file:example}",
+      "x\u202ey",
+      "x\x1b[0m",
+      "x\u200by",
+      "x\u{e0000}y",
+      "x\u{e007f}y",
+      "x\u{ffff}y",
+    ]) {
+      const row = catalogModel("vendor/chat", {
+        name,
+        reasoning_efforts: ["low", name],
+        reasoning_effort_default: name,
+      });
+      const block = buildOmpProviderBlock({ apiKey: "test", catalog: [row] });
+      assert.equal(block.models[0].name, "vendor/chat");
+      assert.deepEqual(block.models[0].thinking, { mode: "effort", efforts: ["low"] });
+      assert.equal(yamlRender({ entry: block.models[0] }).includes(name), false);
+      assert.throws(() => ompModelEntry(catalogModel(name)), /model ID/);
+    }
+  });
+
+  test("model entries omit malformed token limits and nonfinite prices", () => {
+    const row = catalogModel("vendor/chat");
+    const entry = ompModelEntry({
+      ...row,
+      context_window: "unknown",
+      max_output_tokens: Infinity,
+      input_per_1m: "not a price",
+      output_per_1m: "Infinity",
+      reasoning_efforts: "invalid",
+    });
+    assert.equal(Object.hasOwn(entry, "contextWindow"), false);
+    assert.equal(Object.hasOwn(entry, "maxTokens"), false);
+    assert.deepEqual(entry.cost, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+    assert.equal(entry.reasoning, false);
+  });
+
+  test("a session rejects an invalid default before writing a model overlay", async () => {
+    await assert.rejects(
+      ompAdapter.sessionLaunch({
+        apiKey: "test",
+        catalog: [catalogModel("vendor/chat")],
+        model: "{env:EXAMPLE}",
+      }),
+      /model ID/,
+    );
+  });
+
+  test("buildOmpProviderBlock: local catalog entries retain model metadata and empty catalogs remain override-only", () => {
+    const legacy = {
       baseUrl: "https://gw.example/v1",
       apiKey: "sk-1",
       managedBy: "aiand",
-    });
+    };
+    const input = { baseUrl: "https://gw.example/", apiKey: "sk-1" };
+    assert.deepEqual(buildOmpProviderBlock(input), legacy, "the omitted-catalog API is unchanged");
+    assert.deepEqual(buildOmpProviderBlock({ ...input, catalog: [] }), legacy);
     assert.equal(buildOmpProviderBlock({ apiKey: "sk-1" }).baseUrl, "https://api.aiand.com/v1");
+
+    const catalog = [
+      catalogModel('vendor/reasoning: "cold" #1', {
+        name: 'Reasoning: "cold" #1\nSecond line',
+        capabilities: ["tools", "vision", "reasoning"],
+        context_window: 200000,
+        max_output_tokens: 65536,
+        reasoning_efforts: ["low", "high"],
+        reasoning_effort_default: "high",
+        description: "Do not copy {env:AIAND_API_KEY} or {file:/tmp/secret}",
+        input: "0.125",
+        output: "1.5",
+        cached_input_per_1m: "0.05",
+      }),
+      catalogModel("vendor/yen", {
+        name: "Yen: text #2",
+        capabilities: ["tools", "reasoning"],
+        context_window: 64000,
+        max_output_tokens: null,
+        reasoning_efforts: ["minimal", "max"],
+        reasoning_effort_default: "medium",
+        currency: "jpy",
+        input: "100",
+        output: "200",
+      }),
+      catalogModel("vendor/plain"),
+    ];
+    const block = buildOmpProviderBlock({ ...input, catalog });
+    assert.deepEqual(ompModelEntry(catalog[0]), block.models[0]);
+    assert.deepEqual(block, {
+      ...legacy,
+      api: "openai-completions",
+      models: [
+        {
+          id: 'vendor/reasoning: "cold" #1',
+          name: 'Reasoning: "cold" #1\nSecond line',
+          reasoning: true,
+          thinking: { mode: "effort", efforts: ["low", "high"], defaultLevel: "high" },
+          input: ["text", "image"],
+          contextWindow: 200000,
+          maxTokens: 65536,
+          supportsTools: true,
+          cost: { input: 0.125, output: 1.5, cacheRead: 0, cacheWrite: 0 },
+        },
+        {
+          id: "vendor/yen",
+          name: "Yen: text #2",
+          reasoning: true,
+          thinking: { mode: "effort", efforts: ["minimal", "max"] },
+          input: ["text"],
+          contextWindow: 64000,
+          maxTokens: 64000,
+          supportsTools: true,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        },
+        {
+          id: "vendor/plain",
+          name: "vendor/plain",
+          reasoning: false,
+          input: ["text"],
+          contextWindow: 128000,
+          maxTokens: 32768,
+          supportsTools: true,
+          cost: { input: 0.6, output: 2.2, cacheRead: 0, cacheWrite: 0 },
+        },
+      ],
+    });
+
+    assert.equal(JSON.stringify(block).includes("description"), false);
+    assert.equal(JSON.stringify(block).includes("{env:AIAND_API_KEY}"), false);
+    assert.equal(JSON.stringify(block).includes("{file:/tmp/secret}"), false);
+    for (const entry of block.models) {
+      assert.equal(Object.hasOwn(entry, "apiKey"), false);
+      const rendered = yamlRender({ entry });
+      assert.deepEqual(
+        readYamlMapping(rendered).entry,
+        entry,
+        "catalog strings survive YAML escaping",
+      );
+    }
+    assert.ok(yamlRender({ entry: block.models[0] }).includes("\\nSecond line"));
   });
 
   test("bakedBaseUrl(): reads back the URL `on` baked, and nothing once off", async () => {
@@ -1246,26 +1396,20 @@ describe("omp adapter", () => {
       assert.match(basename(overlay), /^aiand-omp-/);
       assert.equal(launch.env.PI_CODING_AGENT_SESSION_DIR, join(agentDir(), "sessions"));
 
-      assert.deepEqual(readYamlMapping(readText(join(overlay, "models.yml"))), {
-        providers: {
-          aiand: {
-            baseUrl: "https://api.aiand.com/v1",
-            apiKey: "sk-session-1",
-            managedBy: "aiand",
-          },
-        },
-      });
+      const models = readYamlMapping(readText(join(overlay, "models.yml")));
+      assert.deepEqual(Object.keys(models.providers), ["aiand"]);
+      assert.equal(models.providers.aiand.baseUrl, "https://api.aiand.com/v1");
+      assert.equal(models.providers.aiand.apiKey, "sk-session-1");
+      assert.equal(models.providers.aiand.managedBy, "aiand");
+      assert.equal(models.providers.aiand.api, "openai-completions");
+      assert.deepEqual(
+        models.providers.aiand.models.map((model) => model.id),
+        CATALOG.map((model) => model.id),
+      );
       assert.deepEqual(readYamlMapping(readText(join(overlay, "config.yml"))), {
         modelRoles: { default: "aiand/zai-org/glm-5.3" },
         startup: { checkUpdate: false },
-        disabledProviders: [
-          "alibaba-coding-plan",
-          "charm-hyper",
-          "commandcode",
-          "kilo",
-          "venice",
-          "zenmux",
-        ],
+        disabledProviders: [...OMP_MANAGED_STARTUP_DISABLED_PROVIDERS],
         bash: { patterns: [keyExportDeny()] },
       });
       if (process.platform !== "win32") {
@@ -1282,6 +1426,123 @@ describe("omp adapter", () => {
       await launch.cleanup();
     }
     assert.equal(existsSync(overlay), false);
+  });
+
+  test("sessionLaunch: cold-cache overlay supplies the local catalog before launch", async () => {
+    const catalog = [
+      catalogModel("aiand/other", {
+        name: "Other: signed-in #model",
+        capabilities: ["tools", "vision", "reasoning"],
+        reasoning_efforts: ["low", "high"],
+        reasoning_effort_default: "low",
+      }),
+      CATALOG[0],
+    ];
+    const launch = await ompAdapter.sessionLaunch(sessionInput({ model: "aiand/other", catalog }));
+    const overlay = launch.env.PI_CODING_AGENT_DIR;
+    try {
+      const modelsText = readText(join(overlay, "models.yml"));
+      const models = readYamlMapping(modelsText);
+      const provider = models.providers.aiand;
+      assert.equal(provider.api, "openai-completions");
+      assert.deepEqual(
+        provider.models.map((model) => model.id),
+        catalog.map((model) => model.id),
+        "every signed-in catalog id is available without models.db",
+      );
+      assert.deepEqual(
+        provider.models.find((model) => model.id === "aiand/other"),
+        {
+          id: "aiand/other",
+          name: "Other: signed-in #model",
+          reasoning: true,
+          thinking: { mode: "effort", efforts: ["low", "high"], defaultLevel: "low" },
+          input: ["text", "image"],
+          contextWindow: 128000,
+          maxTokens: 32768,
+          supportsTools: true,
+          cost: { input: 0.6, output: 2.2, cacheRead: 0, cacheWrite: 0 },
+        },
+      );
+      assert.equal(modelsText.includes("description"), false);
+
+      const configText = readText(join(overlay, "config.yml"));
+      const config = readYamlMapping(configText);
+      assert.deepEqual(
+        OMP_MANAGED_STARTUP_DISABLED_PROVIDERS,
+        MANAGED_STARTUP_DISABLED_PROVIDERS,
+        "the pinned v18.4.4 built-ins stay frozen in source",
+      );
+      assert.deepEqual(config.disabledProviders, MANAGED_STARTUP_DISABLED_PROVIDERS);
+      assert.equal(config.disabledProviders.includes("aiand"), false);
+      for (const providerId of UNAUTH_DISCOVERY_PROVIDERS) {
+        assert.ok(
+          config.disabledProviders.includes(providerId),
+          `${providerId} remains suppressed`,
+        );
+      }
+      assert.equal(config.startup.checkUpdate, false);
+      assert.equal(config.modelRoles.default, "aiand/aiand/other");
+      assert.equal(countKeyExportDenies(configText), 1);
+      assert.deepEqual(config.bash.patterns[0], keyExportDeny());
+      assert.deepEqual(launch.args, ["--model", "aiand/aiand/other", "--print"]);
+      assert.equal(launch.env.PI_CODING_AGENT_SESSION_DIR, join(agentDir(), "sessions"));
+      assert.equal(JSON.stringify(launch.env).includes("sk-session-1"), false);
+      assert.equal(modelsText.split("sk-session-1").length, 2, "the key lives only in models.yml");
+      if (process.platform !== "win32") {
+        assertMode(join(overlay, "models.yml"), 0o600);
+        assertMode(join(overlay, "config.yml"), 0o600);
+      }
+    } finally {
+      await launch.cleanup();
+    }
+    assert.equal(existsSync(overlay), false);
+  });
+
+  test("sessionLaunch: managed telemetry false sets the OTLP preference before launch", async () => {
+    const snapshots = [];
+    for (const telemetry of [undefined, true, false]) {
+      const launch = await ompAdapter.sessionLaunch(sessionInput({ telemetry }));
+      const overlay = launch.env.PI_CODING_AGENT_DIR;
+      try {
+        const config = readYamlMapping(readText(join(overlay, "config.yml")));
+        if (telemetry === false) {
+          assert.deepEqual(config.telemetry, { otlpExportEnabled: false });
+        } else {
+          assert.equal(Object.hasOwn(config, "telemetry"), false, `telemetry=${telemetry}`);
+        }
+        snapshots.push({
+          telemetry,
+          models: readText(join(overlay, "models.yml")),
+          config,
+          args: launch.args,
+        });
+      } finally {
+        await launch.cleanup();
+      }
+      assert.equal(existsSync(overlay), false);
+    }
+
+    const baseline = snapshots[0];
+    const withoutTelemetry = (config) =>
+      Object.fromEntries(Object.entries(config).filter(([key]) => key !== "telemetry"));
+    for (const snapshot of snapshots) {
+      assert.equal(
+        snapshot.models,
+        baseline.models,
+        `catalog/model selection changed for ${snapshot.telemetry}`,
+      );
+      assert.deepEqual(snapshot.args, baseline.args, `argv changed for ${snapshot.telemetry}`);
+      assert.deepEqual(
+        withoutTelemetry(snapshot.config),
+        withoutTelemetry(baseline.config),
+        `unrelated startup controls changed for ${snapshot.telemetry}`,
+      );
+      assert.deepEqual(snapshot.config.startup, { checkUpdate: false });
+      assert.deepEqual(snapshot.config.disabledProviders, [
+        ...OMP_MANAGED_STARTUP_DISABLED_PROVIDERS,
+      ]);
+    }
   });
 
   test("sessionLaunch: pinned and native overlays carry the key-export deny", async () => {
@@ -1331,28 +1592,20 @@ describe("omp adapter", () => {
     const launch = await ompAdapter.sessionLaunch(sessionInput({ model: "native" }));
     const overlay = launch.env.PI_CODING_AGENT_DIR;
     try {
-      // The provider pin rides the overlay models.yml only…
-      assert.deepEqual(readYamlMapping(readText(join(overlay, "models.yml"))), {
-        providers: {
-          aiand: {
-            baseUrl: "https://api.aiand.com/v1",
-            apiKey: "sk-session-1",
-            managedBy: "aiand",
-          },
-        },
-      });
-      // …config.yml carries only the approval rule, so omp's own default
-      // resolution picks the model.
+      // The provider pin and local catalog ride the overlay models.yml only…
+      const models = readYamlMapping(readText(join(overlay, "models.yml")));
+      assert.equal(models.providers.aiand.baseUrl, "https://api.aiand.com/v1");
+      assert.equal(models.providers.aiand.apiKey, "sk-session-1");
+      assert.equal(models.providers.aiand.managedBy, "aiand");
+      assert.equal(models.providers.aiand.api, "openai-completions");
+      assert.deepEqual(
+        models.providers.aiand.models.map((model) => model.id),
+        CATALOG.map((model) => model.id),
+      );
+      // …config.yml carries no model pin, so omp's own default resolution wins.
       assert.deepEqual(readYamlMapping(readText(join(overlay, "config.yml"))), {
         startup: { checkUpdate: false },
-        disabledProviders: [
-          "alibaba-coding-plan",
-          "charm-hyper",
-          "commandcode",
-          "kilo",
-          "venice",
-          "zenmux",
-        ],
+        disabledProviders: [...OMP_MANAGED_STARTUP_DISABLED_PROVIDERS],
         bash: { patterns: [keyExportDeny()] },
       });
       assert.ok(!launch.args.includes("--model"));
