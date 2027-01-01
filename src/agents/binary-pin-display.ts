@@ -64,7 +64,7 @@ const NON_ASCII_RAW_CREDENTIAL =
   /(^|[/\\])[^/\\]*[^\x00-\x7F][^/\\]*[-_‐‑‒–—−]([A-Za-z0-9][A-Za-z0-9._-]{5,})(?=[/\\]|$)/g;
 const NON_ASCII_ALNUM_COMPONENT = /(^|[/\\])[^/\\]*[^\x00-\x7F][^/\\]*(?=[/\\]|$)/g;
 const DASH_TAIL = "[A-Za-z0-9]+(?:[^A-Za-z0-9]*[A-Za-z0-9]+)*[^A-Za-z0-9]*";
-const DASH_INSERTION = "(?:[A-Za-z0-9]|[A-Z0-9]{1,3})?";
+const DASH_INSERTION = "(?:[A-Za-z0-9]{1,2}|[A-Z0-9]+)?";
 const SK_DASH_SPLIT = new RegExp(`${obfuscatedPrefix("sk")}${DASH_INSERTION}-${DASH_TAIL}`, "g");
 const REFRESH_DASH_SPLIT = new RegExp(
   `${obfuscatedPrefix("refresh-token")}${DASH_INSERTION}-${DASH_TAIL}`,
@@ -140,7 +140,7 @@ function redactUnredactedPath(path: string): string {
     });
   return separated.replace(NON_ASCII_ALNUM_COMPONENT, (match, separator: string) => {
     if (hasStandardPrefix(match.slice(separator.length))) return match;
-    return /\d/.test(match) || /[A-Za-z][A-Za-z0-9._-]{7,}$/.test(match)
+    return /\d/.test(match) || /[A-Z][A-Z0-9._-]{6,}$|[a-z][A-Za-z0-9._-]{7,}$/.test(match)
       ? `${separator}[redacted]`
       : match;
   });
