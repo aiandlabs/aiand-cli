@@ -281,6 +281,7 @@ async function tmpEnv() {
   delete env.AIAND_CAPTURE;
   env.AIAND_HOME = home;
   env.AIAND_CONFIG_DIR = cfg;
+  if (process.platform === "win32") env.XDG_CACHE_HOME = join(home, ".cache");
   env.AIAND_API_KEY = "sk-e2e-test-key-0000000000000000000000";
   env.AIAND_BASE_URL = baseUrl;
   env.AIAND_ALLOW_KEY_TO = baseUrl;
