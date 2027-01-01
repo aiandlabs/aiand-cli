@@ -37,7 +37,10 @@ function redactObfuscated(value: string, pathSplit: boolean): string {
 // Redact credentials across punctuation and directory boundaries without
 // hiding ordinary paths. Keep the executable name for a useful diagnostic.
 export function displayBinaryPath(path: string): string {
-  const detection = path.replace(/[ЅѕКк]/gu, (char) => HOMOGLYPHS[char]!).normalize("NFKC");
+  const detection = path
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "")
+    .replace(/[ЅѕКк]/gu, (char) => HOMOGLYPHS[char]!);
   const pathSplit = /(?:^|[/\\])(?:sk-|refresh[-_]token[-_])[/\\]/i.test(detection);
   const sanitized = redactSecrets(detection);
   const folded = redactObfuscated(sanitized, pathSplit);

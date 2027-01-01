@@ -716,6 +716,16 @@ test("pin notices redact credentials split by arbitrary separators", () => {
     assert.match(shown, /\[redacted\]/);
   }
   for (const [path, secret] of [
+    ["/tmp/s\u0301k-SECRET123/omp", "SECRET123"],
+    ["/tmp/r\u0301efresh-token-SECRET456/omp", "SECRET456"],
+    ["/tmp/śk-PrecomposedSecret789/omp", "PrecomposedSecret789"],
+  ]) {
+    const shown = displayBinaryPath(path);
+    assert.doesNotMatch(shown, new RegExp(secret));
+    assert.match(shown, /\[redacted\]/);
+  }
+  assert.equal(displayBinaryPath("/tmp/śdir/omp"), "/tmp/śdir/omp");
+  for (const [path, secret] of [
     [`/tmp/s${esc}[31mk-LeakSecret123/omp`, "LeakSecret123"],
     [`/tmp/s${esc}]8;;http://evil${bell}k-LeakSecret123/omp`, "LeakSecret123"],
     [`/tmp/refresh${esc}[31mtoken-LeakSecret456/omp`, "LeakSecret456"],
