@@ -23,8 +23,9 @@ function redactObfuscated(value: string, pathSplit: boolean): string {
 export function displayBinaryPath(path: string): string {
   const safe = safeLine(path);
   const pathSplit = /(?:^|[/\\])(?:sk-|refresh[-_]token[-_])[/\\]/i.test(safe);
-  const folded = redactObfuscated(safe, pathSplit);
-  if (folded === safe) return redactSecrets(safe);
+  const sanitized = redactSecrets(safe);
+  const folded = redactObfuscated(sanitized, pathSplit);
+  if (folded === sanitized) return sanitized;
   const tail = safe.split(/[/\\]/).at(-1);
   if (tail === undefined || tail === safe) return folded;
   return `${folded}/${redactObfuscated(redactSecrets(tail), pathSplit)}`;
