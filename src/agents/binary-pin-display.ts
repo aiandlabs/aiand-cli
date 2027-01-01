@@ -110,7 +110,7 @@ function redactUnredactedPath(path: string): string {
     },
   );
   return separated.replace(NON_ASCII_ALNUM_COMPONENT, (match, separator: string) =>
-    /\d/.test(match) ? `${separator}[redacted]` : match,
+    /\d/.test(match) || /[A-Z][A-Z0-9._-]{7,}$/.test(match) ? `${separator}[redacted]` : match,
   );
 }
 
