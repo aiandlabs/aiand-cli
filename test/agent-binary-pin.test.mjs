@@ -787,6 +787,8 @@ test("pin notices redact credentials split by arbitrary separators", () => {
     ["/tmp/sA1Bk-MixedInsertionSecret789/omp", "MixedInsertionSecret789"],
     ["/tmp/skX-SECRET123456/omp", "SECRET123456"],
     ["/tmp/skXYZ-SECRET123456/omp", "SECRET123456"],
+    ["/tmp/skab-SECRET123456/omp", "SECRET123456"],
+    ["/tmp/skABCD-SECRET123456/omp", "SECRET123456"],
     ["/tmp/sk123-SECRET123456/omp", "SECRET123456"],
     ["/tmp/ska-SECRET123456/omp", "SECRET123456"],
     ["/tmp/refresh-tokenX-REFRESHSECRET123456/omp", "REFRESHSECRET123456"],
@@ -823,6 +825,7 @@ test("pin notices redact credentials split by arbitrary separators", () => {
   }
   for (const [path, secret] of [
     ["/tmp/\u0400k-SECRET/omp", "SECRET"],
+    ["/tmp/é-ABCDEFG/omp", "ABCDEFG"],
     ["/tmp/é-ABCDEF7/omp", "ABCDEF7"],
     ["/tmp/é/NEXTSECRET1234567890/omp", "NEXTSECRET1234567890"],
     ["/tmp/Bearer/BEARERSECRET1234567890/omp", "BEARERSECRET1234567890"],
