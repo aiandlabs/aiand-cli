@@ -1,22 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  openSync,
-  readSync,
-  realpathSync,
-} from "node:fs";
+import { realpathSync } from "node:fs";
 import { posix } from "node:path";
 
 import { systemToolEnv } from "../cli/spawn-env.js";
 import { findWindowsExecutable } from "../cli/win-spawn.js";
+import { regularFileSha256 } from "./binary-pin-file.js";
 import type { AgentAdapter, AgentBinaryPinResult, DetectResult } from "./types.js";
-
-const BINARY_HASH_LIMIT = 256 * 1024 * 1024;
-const HASH_CHUNK_SIZE = 64 * 1024;
 
 /**
  * Probe whether a coding-agent binary is on PATH. A binary that resolves only
@@ -26,39 +15,6 @@ const HASH_CHUNK_SIZE = 64 * 1024;
 export function detectBinary(bin: string): DetectResult {
   const path = findOnPath(bin);
   return path === null ? { installed: false, path: null } : { installed: true, path };
-}
-
-/** Hash a bounded regular file without following a final symbolic link. */
-function regularFileSha256(path: string): string | null {
-  let fd: number | undefined;
-  try {
-    const selected = lstatSync(path);
-    if (!selected.isFile() || selected.size > BINARY_HASH_LIMIT) return null;
-    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    const opened = fstatSync(fd);
-    if (!opened.isFile() || opened.size > BINARY_HASH_LIMIT) return null;
-    const hash = createHash("sha256");
-    const chunk = Buffer.allocUnsafe(HASH_CHUNK_SIZE);
-    let bytesRead = 0;
-    while (true) {
-      const count = readSync(fd, chunk, 0, chunk.length, null);
-      if (count === 0) break;
-      bytesRead += count;
-      if (bytesRead > BINARY_HASH_LIMIT) return null;
-      hash.update(chunk.subarray(0, count));
-    }
-    return hash.digest("hex");
-  } catch {
-    return null;
-  } finally {
-    if (fd !== undefined) {
-      try {
-        closeSync(fd);
-      } catch {
-        // The observation is already complete or unavailable.
-      }
-    }
-  }
 }
 
 /** Compare only the already-selected file with the adapter's local release pins. */
@@ -75,7 +31,7 @@ export function inspectBinaryPin(
   }
   const path = detected.path;
   let observedSha256: string | null = null;
-  if (pinnedSha256 !== null && path !== null) {
+  if (detected.installed && pinnedSha256 !== null && path !== null) {
     observedSha256 = regularFileSha256(path);
   }
   return {

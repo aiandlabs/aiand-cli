@@ -6,13 +6,16 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
+import { formatBinaryPinNotices } from "../dist/agents/binary-pin-ui.js";
 import { inspectBinaryPin } from "../dist/agents/detect.js";
 import { ompAdapter } from "../dist/agents/omp/adapter.js";
 import { OMP_VERSION, ompPinnedAssetSha256 } from "../dist/agents/omp/install.js";
+import { getLocale, setLocale } from "../dist/cli/i18n.js";
 import {
   CLOSED_URL,
   cliEnv,
@@ -448,4 +451,122 @@ test("aiand status --json --local carries the Oh My Pi binary-pin result without
     false,
     "quiet status created no agent configuration",
   );
+});
+
+// #384
+test("status streams a release larger than 256 MiB and declines files above 512 MiB", () => {
+  const path = join(fixtureDir("large"), "omp");
+  const megabyte = Buffer.alloc(1024 * 1024);
+  const expected = createHash("sha256");
+  for (let i = 0; i < 257; i++) expected.update(megabyte);
+  writeFileSync(path, "");
+  truncateSync(path, 257 * megabyte.length);
+  const hash = expected.digest("hex");
+  const adapter = { pinnedSha256: () => hash };
+  const file = { installed: true, path };
+  assert.equal(inspectBinaryPin(adapter, file).sha256MatchesPin, true);
+  truncateSync(path, 512 * megabyte.length + 1);
+  const oversized = inspectBinaryPin(adapter, file);
+  assert.equal(oversized.observedSha256, null);
+  assert.equal(oversized.sha256MatchesPin, null);
+});
+
+// #384
+test("pin notices distinguish unknown, missing, matching and different values in both locales", () => {
+  const before = getLocale();
+  const base = {
+    ...NULL_PIN,
+    installed: true,
+    binary: "/bin/SK-fixture\u{E0041}marker/omp",
+  };
+  const pinned = {
+    ...base,
+    pinnedVersion: OMP_VERSION,
+    pinnedSha256: "a".repeat(64),
+  };
+  try {
+    for (const locale of ["en", "ja"]) {
+      setLocale(locale);
+      const en = locale === "en";
+      assert.deepEqual(formatBinaryPinNotices(base), []);
+      assert.deepEqual(formatBinaryPinNotices({ ...pinned, installed: false }), []);
+      assert.deepEqual(
+        formatBinaryPinNotices({
+          ...pinned,
+          observedSha256: pinned.pinnedSha256,
+          sha256MatchesPin: true,
+        }),
+        [],
+      );
+      const missing = formatBinaryPinNotices(pinned).join("\n");
+      assert.match(missing, en ? /Version unknown/ : /バージョンは不明/);
+      assert.match(missing, en ? /SHA-256 unknown/ : /SHA-256 は不明/);
+      assert.doesNotMatch(missing, /mismatch|一致しません/i);
+      const drifted = formatBinaryPinNotices({
+        ...pinned,
+        observedVersion: "0.1.0-privateSuffix",
+        versionMatchesPin: false,
+        observedSha256: "b".repeat(64),
+        sha256MatchesPin: false,
+      }).join("\n");
+      assert.match(drifted, en ? /Version mismatch/ : /バージョンが一致しません/);
+      assert.match(drifted, en ? /SHA-256 mismatch/ : /SHA-256 が一致しません/);
+      assert.ok(drifted.includes("0.1.0"));
+      assert.ok(drifted.includes(OMP_VERSION));
+      for (const text of [missing, drifted]) {
+        assert.match(text, /\[redacted\]/);
+        assert.doesNotMatch(text, /fixture|marker|privateSuffix/);
+        assert.ok(!text.includes("\u{E0041}"));
+      }
+    }
+  } finally {
+    setLocale(before);
+  }
+});
+
+// #384
+test("both status commands show only localized pin notices and honor quiet without probing", async () => {
+  const root = fixtureDir("SK-privateMarker");
+  const { first, path, marker, laterMarker } = plantFirstAndLater(root, "0.0.1");
+  const log = join(root, "blocked-network.log");
+  for (const args of [
+    ["omp", "status"],
+    ["status", "--local"],
+  ]) {
+    for (const locale of ["en", "ja"]) {
+      const env = { ...isolatedEnv(root, path, log), AIAND_LANG: locale, NO_COLOR: "1" };
+      const result = await runCli(args, { env, cwd: root });
+      assert.equal(result.code, 0, result.stderr);
+      assert.match(result.stderr, locale === "en" ? /SHA-256 mismatch/ : /SHA-256 が一致しません/);
+      assert.match(result.stderr, locale === "en" ? /Version unknown/ : /バージョンは不明/);
+      if (args[0] === "omp") {
+        assert.ok(result.stderr.includes(digest(first)));
+        assert.ok(result.stderr.includes(ompPinnedAssetSha256()));
+      } else {
+        assert.match(result.stderr, /aiand omp status/);
+        assert.ok(!result.stderr.includes(digest(first)));
+        const verbose = await runCli([...args, "--verbose"], { env, cwd: root });
+        assert.equal(verbose.code, 0, verbose.stderr);
+        assert.ok(verbose.stderr.includes(digest(first)));
+        assert.ok(verbose.stderr.includes(ompPinnedAssetSha256()));
+      }
+      assert.ok(result.stderr.includes(OMP_VERSION));
+      assert.doesNotMatch(result.stdout + result.stderr, /privateMarker/);
+      const quiet = await runCli([...args, "--quiet"], { env, cwd: root });
+      assert.equal(quiet.code, 0, quiet.stderr);
+      assert.doesNotMatch(
+        quiet.stderr + quiet.stdout,
+        /SHA-256|Version unknown|バージョンは不明|privateMarker/,
+      );
+      const json = await runCli([...args, "--json"], { env, cwd: root });
+      assert.equal(json.code, 0, json.stderr);
+      const body = JSON.parse(json.stdout);
+      const row = args[0] === "omp" ? body : body.agents.find((a) => a.agent === "omp");
+      assert.equal(row.binary, first);
+      assert.equal(row.sha256MatchesPin, false);
+      assert.equal(row.versionMatchesPin, null);
+      assert.doesNotMatch(json.stderr, /SHA-256|Version unknown|バージョンは不明|privateMarker/);
+    }
+  }
+  for (const file of [marker, laterMarker, log]) assert.equal(existsSync(file), false);
 });

@@ -40,6 +40,8 @@ copilot-app  off    —                —           install: Install the GitHub
 hermes       off    —                —           /home/demo/.local/bin/hermes
 jouzu        off    —                —           /home/demo/.local/bin/jouzu
 sakana       off    —                —           install: curl -fsSL https://dl.code.sakana.ai/cli/install.sh | sh
+omp: Version unknown at /home/demo/.local/bin/omp. Pinned version is 18.4.4. Status does not run the executable.
+omp: SHA-256 mismatch. Run `aiand omp status` to compare the two digests.
 Your model policy changed since Claude Code was last configured (blocked by your organization's model policy (Settings → Models)).
   Blocked slots (2): subagent (moonshotai/kimi-k3), fast (haiku) (deepseek-ai/deepseek-v4.1-flash-1017)
   Picker: 3 disallowed models will be removed.

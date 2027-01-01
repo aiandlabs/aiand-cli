@@ -1,2 +1,3 @@
 ### Added
-- Oh My Pi status JSON now reports the pinned release version and compares the selected regular executable's SHA-256 with the pinned release without executing it. Version observations remain `null`. Missing executables, symbolic links, non-regular files, unreadable files, and oversized files produce `null` SHA-256 observations and match results instead of rejecting or changing the selected executable.
+- `aiand status` and `aiand omp status` report Oh My Pi release pin differences and unavailable observations in English and Japanese. Use `--quiet` to suppress these notices. JSON includes the pinned version and SHA-256 comparison fields.
+- Status reads the selected regular file up to 512 MiB without running it. Version observations remain `null`. Missing, unreadable, oversized or non-regular files and symbolic links produce `null` digest observations and match results.
