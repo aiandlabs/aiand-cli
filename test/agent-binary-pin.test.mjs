@@ -606,6 +606,10 @@ test("pin notices redact credentials split by arbitrary separators", () => {
   }
   const esc = String.fromCodePoint(0x1b);
   const bell = String.fromCodePoint(0x07);
+  const leadingEscape = displayBinaryPath(`/tmp/normal/xs${esc}[31mk-sensitive123/omp`);
+  assert.doesNotMatch(leadingEscape, /sensitive123/);
+  assert.match(leadingEscape, /sk-\[redacted\]/);
+  assert.equal(displayBinaryPath("/tmp/disk/omp"), "/tmp/disk/omp");
   for (const [path, secret] of [
     [`/tmp/s${esc}[31mk-LeakSecret123/omp`, "LeakSecret123"],
     [`/tmp/s${esc}]8;;http://evil${bell}k-LeakSecret123/omp`, "LeakSecret123"],
