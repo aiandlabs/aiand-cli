@@ -15,6 +15,8 @@ const obfuscatedPrefix = (prefix: string): string =>
       /[A-Za-z0-9]/.test(char) ? `[${char.toLowerCase()}${char.toUpperCase()}]` : PREFIX_SEPARATOR,
     )
     .join(PREFIX_SEPARATOR);
+const AGENT_EXECUTABLE =
+  /^(?:claude|codex|copilot(?:-app)?|hermes|jouzu|opencode|omp|pi|sakana)(?:\.(?:bat|cmd|com|exe))?$/i;
 const DASH_TAIL = "[A-Za-z0-9]+(?:[^A-Za-z0-9]*[A-Za-z0-9]+)*[^A-Za-z0-9]*";
 const SK_DASH_SPLIT = new RegExp(`${obfuscatedPrefix("sk")}-${DASH_TAIL}`, "g");
 const REFRESH_DASH_SPLIT = new RegExp(`${obfuscatedPrefix("refresh-token")}-${DASH_TAIL}`, "g");
@@ -43,6 +45,18 @@ export function displayBinaryPath(path: string): string {
   if (sanitized === detection && folded === sanitized) return terminalSafe(path);
   const tail = detection.split(/[/\\]/).at(-1);
   if (tail === undefined || tail === detection) return safe;
+  // Whole-path redaction can consume the final component. Restore only a
+  // recognized agent executable, never arbitrary text that may be the secret.
+  const rawTail = terminalSafe(tail);
+  if (!AGENT_EXECUTABLE.test(tail)) {
+    if (
+      rawTail !== "" &&
+      (safe === rawTail || safe.endsWith(`/${rawTail}`) || safe.endsWith(`\\${rawTail}`))
+    ) {
+      return safe.slice(0, -rawTail.length).replace(/[/\\]$/, "");
+    }
+    return safe;
+  }
   const safeTail = terminalSafe(redactObfuscated(redactSecrets(tail), pathSplit));
   if (safeTail === "" || safe.endsWith(`/${safeTail}`) || safe === safeTail) return safe;
   return `${safe}/${safeTail}`;
