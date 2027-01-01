@@ -273,7 +273,7 @@ async function launchPinFixture(
   };
 }
 
-test("aiand run-agent omp warns for SHA-256 drift without probing the final symlink", async (t) => {
+test("aiand run-agent omp withholds an out-of-entry final target hash and launches no later candidate", async (t) => {
   const fixture = await launchPinFixture(t, "drifted-symlink", {
     version: "18.0.0",
     exitStatus: 37,
@@ -288,13 +288,12 @@ test("aiand run-agent omp warns for SHA-256 drift without probing the final syml
       : [fixture.selectedLink];
   for (const link of links) assert.ok(lstatSync(link).isSymbolicLink());
   assert.match(fixture.stderr, /version is unknown/i);
-  assert.match(fixture.stderr, /SHA-256 mismatch/i);
+  assert.doesNotMatch(fixture.stderr, /SHA-256 mismatch/i);
   assert.ok(fixture.stderr.includes(fixture.selectedPath));
-  assert.doesNotMatch(fixture.stderr, /18\.0\.0/);
   assert.ok(fixture.stderr.includes(OMP_VERSION));
-  assert.ok(fixture.stderr.includes(sha256(fixture.selectedPath)));
-  assert.ok(fixture.stderr.includes(PINNED_SHA256));
-  assert.equal(occurrenceCount(fixture.stderr, OMP_INSTALL.command), 1);
+  assert.ok(!fixture.stderr.includes(sha256(fixture.selectedPath)));
+  assert.ok(!fixture.stderr.includes(PINNED_SHA256));
+  assert.equal(occurrenceCount(fixture.stderr, OMP_INSTALL.command), 0);
 
   assert.equal(existsSync(fixture.selectedProbes), false);
   assert.match(readFileSync(fixture.selectedArgs, "utf8"), /pin-fixture/);
