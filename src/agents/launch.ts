@@ -9,6 +9,8 @@ import { withStoreTrust } from "./ca-trust.js";
 import { findOnPath } from "./detect.js";
 import type { AgentAdapter } from "./types.js";
 
+export { binaryPinWarnings, inspectBinaryPin } from "./binary-pin-launch.js";
+
 /**
  * Take the values of `flags` out of an agent's args, in both `--flag value`
  * and `--flag=value` forms, the way run-agent strips owned flags: a value is

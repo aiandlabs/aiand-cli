@@ -145,6 +145,14 @@ describe("redaction", () => {
     assert.equal(redactSecrets("auth Bearer abc.def failed"), "auth Bearer [redacted] failed");
     assert.equal(redactSecrets("key sk-live_AbC-123 bad"), "key sk-[redacted] bad");
     assert.equal(
+      redactSecrets("key refresh_token-live_AbC-123 bad"),
+      "key refresh-token-[redacted] bad",
+    );
+    assert.equal(
+      redactSecrets("key refreshToken-live_AbC-123 bad"),
+      "key refresh-token-[redacted] bad",
+    );
+    assert.equal(
       redactSecrets("https://u:p@example.test/v1"),
       "https://[redacted]@example.test/v1",
     );

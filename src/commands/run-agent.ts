@@ -1,3 +1,4 @@
+import { binaryPinWarnings, inspectBinaryPin } from "../agents/binary-pin-launch.js";
 import {
   servedModelId,
   toolCallingCatalog,
@@ -341,7 +342,8 @@ async function launchSession(
 
   // Detect before resolving a session: a missing binary exits 127 with an
   // Install hint, never a login ceremony for a binary that isn't there.
-  if (!adapter.detect().installed) throw notInstalledError(adapter);
+  const detected = adapter.detect();
+  if (!detected.installed) throw notInstalledError(adapter);
   // Installed as a desktop app only (OpenCode Desktop): there is no
   // terminal program to launch, so no sign-in either.
   if (adapter.appOnlyOpen?.() !== undefined) {
@@ -368,6 +370,11 @@ async function launchSession(
 
   applyManagedEndpoint(policy, split.profile);
   const session = await requireSessionKey(split.profile);
+
+  // Pin checks can execute --version, so they wait for launch authorization.
+  for (const warning of binaryPinWarnings(adapter, detected, inspectBinaryPin(adapter, detected))) {
+    err(style.yellow(warning));
+  }
 
   // Another command can switch the active profile while the key is loading.
   // Keep the catalog and agent on the endpoint that issued this key.

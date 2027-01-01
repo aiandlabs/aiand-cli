@@ -119,6 +119,12 @@ describe("dispatch subprocess", () => {
       binary: null,
       state: "off",
       model: null,
+      pinnedVersion: null,
+      observedVersion: null,
+      versionMatchesPin: null,
+      pinnedSha256: null,
+      observedSha256: null,
+      sha256MatchesPin: null,
       surfaces: expectedSurfaces,
     });
   });
@@ -139,6 +145,12 @@ describe("dispatch subprocess", () => {
       binary: null,
       state: "off",
       model: null,
+      pinnedVersion: null,
+      observedVersion: null,
+      versionMatchesPin: null,
+      pinnedSha256: null,
+      observedSha256: null,
+      sha256MatchesPin: null,
       surfaces: expectedSurfaces,
     });
   });

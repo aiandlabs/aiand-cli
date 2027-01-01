@@ -9,7 +9,8 @@ export function redactSecrets(text: string): string {
     .replace(/\/\/[^/@\s]+@/g, "//[redacted]@")
     .replace(/(["'])Bearer\s[^"']*\1/gi, "$1Bearer [redacted]$1")
     .replace(/Bearer\s+(?!\[redacted\])\S+/gi, "Bearer [redacted]")
-    .replace(/\bsk-[A-Za-z0-9_-]+/g, "sk-[redacted]");
+    .replace(/sk-[A-Za-z0-9_-]+/gi, "sk-[redacted]")
+    .replace(/refresh[-_]?token[-_][A-Za-z0-9_-]+/gi, "refresh-token-[redacted]");
 }
 
 const PRINTABLE_KEY = /^[\x21-\x7e]+$/;
