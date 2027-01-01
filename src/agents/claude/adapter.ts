@@ -39,12 +39,13 @@ import {
   refreshClaudePicker,
   stripModelPicker,
 } from "./picker.js";
-import { launchDefault, putBackUserDefault, type UserDefault } from "./put-back.js";
+import { launchDefault, putBackUserDefault } from "./put-back.js";
 import {
   CLAUDE_ID,
   type ClaudeRecord,
   claudeSettingsPath,
   modelSlots,
+  preflightOwnership,
   stickyChoice,
   wiredSettingsPath,
 } from "./record.js";
@@ -200,13 +201,11 @@ async function enable(input: EnableInput): Promise<EnableResult> {
   const marked = env[MARKER_KEY] === ENV_ON;
   if (!marked) assertNotForeign(path, settings, env);
 
-  // The prior on's record only describes this file while our marker is in it.
-  // A marked file whose record is gone: the owned keys it holds are ours,
-  // never values to hand back on off.
+  // The prior record applies only while our marker is in this file. Without
+  // one, a marked file's owned keys are ours, not values to hand back on off.
   const prior = marked ? await getAddedState<ClaudeRecord>(CLAUDE_ID) : null;
-  const priorEnv: Env = prior?.env ?? (marked ? ownedValues(env) : {});
-  const previousEnv: Env = { ...(prior?.previousEnv ?? {}) };
-  const createdKeys = new Set(prior?.createdKeys ?? []);
+  const { priorEnv, previousEnv, createdKeys, managePreflight, previousPreflight } =
+    preflightOwnership(settings, prior, marked, env);
   const warnings: string[] = [];
   const isNative = input.model === "native";
   const catalog = input.catalog;
@@ -283,9 +282,8 @@ async function enable(input: EnableInput): Promise<EnableResult> {
 
   for (const [key, value] of Object.entries(desired)) {
     const current = env[key];
-    // Keep the user's value to hand back on off. Never the key or the stamp:
-    // a foreign token was refused above, so only an empty one is theirs, and
-    // a marked file's token and stamp are ours.
+    // Preserve the user's value for off. A marked token/stamp is ours; an
+    // unmarked token is recordable only empty (nonempty was refused above).
     const recordable = marked
       ? key !== TOKEN_KEY && key !== MARKER_KEY
       : key !== TOKEN_KEY || current === "";
@@ -299,7 +297,10 @@ async function enable(input: EnableInput): Promise<EnableResult> {
     }
     text = jsoncSet(text, ["env", key], value);
   }
-
+  if (managePreflight) {
+    if (previousPreflight === undefined) createdKeys.add(WEBFETCH_PREFLIGHT_KEY);
+    text = jsoncSet(text, [WEBFETCH_PREFLIGHT_KEY], true);
+  }
   const recordedEnv: Env = {};
   for (const [key, value] of Object.entries(desired)) {
     if (key !== TOKEN_KEY) recordedEnv[key] = value;
@@ -337,6 +338,7 @@ async function enable(input: EnableInput): Promise<EnableResult> {
     path,
     env: recordedEnv,
     previousEnv,
+    previousWebFetchPreflight: previousPreflight,
     ...removed,
     addedDeny,
     createdKeys: [...createdKeys],
@@ -443,11 +445,16 @@ async function disable(): Promise<DisableResult> {
     }
   }
 
-  if (created.has(WEBFETCH_PREFLIGHT_KEY)) {
+  const removePreflight = !added || created.has(WEBFETCH_PREFLIGHT_KEY);
+  if (removePreflight || Object.hasOwn(added, "previousWebFetchPreflight")) {
     const preflight = parseWritten(text)[WEBFETCH_PREFLIGHT_KEY];
-    if (preflight === true) text = jsoncDelete(text, [WEBFETCH_PREFLIGHT_KEY]);
-    else if (preflight !== undefined)
+    if (preflight === true) {
+      text = removePreflight
+        ? jsoncDelete(text, [WEBFETCH_PREFLIGHT_KEY])
+        : jsoncSet(text, [WEBFETCH_PREFLIGHT_KEY], added.previousWebFetchPreflight);
+    } else if (preflight !== undefined) {
       notes.push(`left ${WEBFETCH_PREFLIGHT_KEY} because you edited it`);
+    }
   }
 
   const picker = stripModelPicker(text, parseWritten(text).modelPicker, added?.modelPicker);
@@ -553,14 +560,10 @@ export const claudeAdapter: AgentAdapter = {
       allowHooks: input.allowProjectHooks === true,
       session: true,
     });
-    // Works with no prior `on`: `--settings` layers a throwaway 0600 file over
-    // the user's settings, and Claude Code loads the token from it. Without
-    // subprocess environment scrubbing Claude Code exports that env block, key
-    // included, to its Bash commands and hooks, as it does after `on`; the
-    // launcher's sandbox, where supported, separately confines shell file reads.
-    // Every slot on the chosen model: Claude Code sends titles and other
-    // background calls to the fast slot, and safety checks to the Sonnet slot.
-    // Without --model, a --model given to `on` still holds.
+    // No prior `on`: a throwaway 0600 --settings overlays the user's file.
+    // Its env (key included) reaches Bash/hooks unless scrubbed; the sandbox
+    // separately confines reads. Every slot follows the chosen model, with
+    // titles/background calls on the fast slot; an `on --model` stays sticky.
     const sticky = input.model === undefined ? await stickyChoice(input.catalog) : {};
     const chosen = chosenModel(input.catalog, input.model ?? sticky.model, input.profileModel);
     const main = chosen ?? claudeDefaultModel(input.catalog, input.profileModel);
@@ -574,13 +577,10 @@ export const claudeAdapter: AgentAdapter = {
       else if (arg.startsWith("--model=")) startup = arg.slice("--model=".length);
     }
     const userPath = claudeSettingsPath();
-    const userText = await readTextIfExists(userPath).catch(() => "");
-    let userEnv: Record<string, unknown> | undefined;
-    try {
-      userEnv = asObject(parseSettings(userPath, userText).env);
-    } catch {
-      userEnv = undefined;
-    }
+    const userSettings = await readTextIfExists(userPath)
+      .then((raw) => parseSettings(userPath, raw))
+      .catch(() => undefined);
+    const userEnv = asObject(userSettings?.env);
     const fast = fastModel(input.catalog, main, { chosen, fast: input.fastModel ?? sticky.fast });
     const settingsText = (settingsPath: string): string =>
       JSON.stringify(
@@ -593,15 +593,14 @@ export const claudeAdapter: AgentAdapter = {
           catalog: input.catalog,
           settingsPath,
           keepTraffic: userEnv?.[NONESSENTIAL_TRAFFIC_KEY] === "",
+          keepPreflight: userSettings?.[WEBFETCH_PREFLIGHT_KEY] === false,
           keepScrubOff:
             userEnv?.[SUBPROCESS_ENV_SCRUB_KEY] === ENV_OFF && !input.requireClaudeSandbox,
           ...(input.noSandbox ? { noSandbox: true } : {}),
         }),
       );
     const { file, leave } = await settingsOverlay(settingsText);
-    const user: UserDefault | null = await readTextIfExists(userPath)
-      .then((raw) => launchDefault(parseSettings(userPath, raw), input.catalog))
-      .catch(() => null);
+    const user = userSettings ? launchDefault(userSettings, input.catalog) : null;
     // One at a time: a watcher-triggered put-back still writing when cleanup
     // runs would leave cleanup's own read nothing to do, and cleanup would
     // check `replaced` before the write set it, dropping the note.

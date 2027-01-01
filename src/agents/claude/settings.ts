@@ -44,9 +44,9 @@ export const SUBPROCESS_ENV_SCRUB_KEY = "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB";
  */
 export const NONESSENTIAL_TRAFFIC_KEY = "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC";
 /**
- * Never written: it also turns off WebFetch's check against Anthropic's list
- * of blocked sites. Only `off` reads it, to remove one an unreleased build
- * of `on` wrote.
+ * Written by default to skip WebFetch's Anthropic preflight and blocklist.
+ * An explicit false stays in place, keeping that preflight and blocklist.
+ * `off` removes only a key `on` wrote or restores its recorded prior value.
  */
 export const WEBFETCH_PREFLIGHT_KEY = "skipWebFetchPreflight";
 const OPUS_SLOT = "ANTHROPIC_DEFAULT_OPUS_MODEL";
@@ -318,6 +318,7 @@ export function buildClaudeSettings({
   settingsPath,
   startup,
   keepTraffic = false,
+  keepPreflight = false,
   keepScrubOff = false,
   noSandbox = false,
 }: {
@@ -330,6 +331,8 @@ export function buildClaudeSettings({
   startup?: string;
   /** The user's settings hold an empty nonessential-traffic value: leave theirs to apply. */
   keepTraffic?: boolean;
+  /** The user's settings hold skipWebFetchPreflight=false: leave theirs to apply. */
+  keepPreflight?: boolean;
   /** The user's settings hold CLAUDE_CODE_SUBPROCESS_ENV_SCRUB="0": leave theirs to apply. */
   keepScrubOff?: boolean;
   /** Omit the `sandbox` block and write CLAUDE_CODE_SUBPROCESS_ENV_SCRUB="0" for this session. */
@@ -363,6 +366,7 @@ export function buildClaudeSettings({
         }
       : {}),
     modelPicker: buildModelPicker(catalog),
+    ...(!keepPreflight ? { [WEBFETCH_PREFLIGHT_KEY]: true } : {}),
   };
 }
 

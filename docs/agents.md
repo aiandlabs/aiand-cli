@@ -266,15 +266,19 @@ What else `on` changes:
 - **WebSearch** is denied because it runs on Anthropic's servers. WebFetch
   still works.
 - **Traffic to Anthropic.** Pointing Claude Code at ai& does not stop its
-  telemetry, feature-flag and update checks to Anthropic, so `on` sets
-  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`. That switch also turns off
-  Claude Code's auto-updater, error reporting and `/bug` (`/feedback`); aiand
-  installs a pinned Claude Code release anyway. To keep them, set
-  `"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": ""` in the `env` of
-  `settings.json` (`0` does not work: any non-empty value turns the traffic
-  off). `on` and `aiand claude` leave that empty value in place. WebFetch
-  still checks each domain against Anthropic's list of blocked sites. Every
-  host Claude Code can still contact is in the
+  telemetry, feature-flag and update checks to Anthropic. By default, `on`,
+  `aiand claude`, and `aiand run-agent claude` write
+  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` and
+  `skipWebFetchPreflight: true`. An explicit empty traffic value in your
+  settings is preserved and keeps Claude Code's auto-updater, error reporting
+  and `/bug` (`/feedback`) available. An explicit `skipWebFetchPreflight: false`
+  is also preserved and retains Anthropic's preflight and blocklist. When the
+  traffic control is enabled, update an npm-installed Claude Code explicitly
+  with `npm install -g @anthropic-ai/claude-code@<version>` (aiand's install
+  command pins the version), or run `aiand claude off` before updating. Skipping
+  WebFetch's preflight also skips Anthropic's blocklist; WebFetch's target
+  request and local URL permission checks still run. Every host Claude Code can
+  still contact is in the
   [IT administrator network guide](it-admin-network.md#claude-code).
 - **`/effort`** is sent to ai& as the model's reasoning level, so pick one the
   model publishes: `meta/muse-spark-open` takes `low`, `medium`, `high` and `xhigh`, and any
