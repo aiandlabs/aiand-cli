@@ -34,7 +34,9 @@ const HOMOGLYPHS: Record<string, string> = {
 const obfuscatedPrefix = (prefix: string, separator = PREFIX_SEPARATOR): string =>
   [...prefix]
     .map((char) =>
-      /[A-Za-z0-9]/.test(char) ? `[${char.toLowerCase()}${char.toUpperCase()}]` : separator,
+      /[A-Za-z0-9]/.test(char)
+        ? `${char.toLowerCase() === "s" ? "[sS5]" : `[${char.toLowerCase()}${char.toUpperCase()}]`}`
+        : separator,
     )
     .join(separator);
 const AGENT_EXECUTABLE =
