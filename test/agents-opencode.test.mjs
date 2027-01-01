@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import test, { beforeEach, describe } from "node:test";
 import {
   assertMode,
+  asWin32,
   enableInput as baseEnableInput,
   catalogModel,
   cliEnv,
@@ -13,6 +14,7 @@ import {
   plantStub,
   runCli,
   symlinkOrSkip,
+  withEnv,
   withFetch,
   withMockGateway,
   withTestEnv,
@@ -27,6 +29,7 @@ withTestEnv("aiand-opencode-test-", (dir) => {
 });
 
 const { opencodeAdapter, buildOpencodeConfig } = await import("../dist/agents/opencode/adapter.js");
+const { assertOpencodeWindowsRipgrep } = await import("../dist/agents/opencode/surfaces.js");
 const { CliError } = await import("../dist/cli/errors.js");
 const { snapshotFiles, restoreSnapshot, hasSnapshot } = await import("../dist/agents/snapshot.js");
 const { agentOff, agentOn } = await import("../dist/agents/setup.js");
@@ -117,6 +120,244 @@ describe("opencode adapter", () => {
     assert.equal(typeof opencodeAdapter.install.command, "string");
     assert.ok(opencodeAdapter.install.url.length > 0);
     assert.deepEqual(opencodeAdapter.managedFiles(), [configPath()]);
+  });
+
+  // #375
+  for (const redirected of ["rg.exe", "bin", "opencode"]) {
+    test(`Windows ripgrep preflight rejects a redirected cache ${redirected}`, async (t) => {
+      const root = join(home(), "cache-link-test");
+      const cache = join(root, "cache");
+      const outside = join(root, "other");
+      const suffix = ["opencode", "bin", "rg.exe"];
+      const level = suffix.indexOf(redirected);
+      const link = join(cache, ...suffix.slice(0, level + 1));
+      const target = join(outside, ...suffix.slice(0, level + 1));
+      const file = join(outside, ...suffix);
+      try {
+        mkdirSync(dirname(file), { recursive: true });
+        mkdirSync(dirname(link), { recursive: true });
+        writeFileSync(file, "unrelated file");
+        const type = redirected === "rg.exe" ? "file" : "junction";
+        if (!symlinkOrSkip(t, target, link, type)) return;
+        await asWin32(() =>
+          withEnv({ PATH: "", XDG_CACHE_HOME: cache }, async () => {
+            assert.throws(() => assertOpencodeWindowsRipgrep(), CliError);
+          }),
+        );
+        assert.equal(readFileSync(file, "utf8"), "unrelated file");
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+  }
+
+  // #375
+  test("Windows ripgrep preflight rejects a symlinked cache root", async (t) => {
+    const root = join(home(), "cache-root-link-test");
+    const cache = join(root, "home", ".cache");
+    const outside = join(root, "outside");
+    const file = join(outside, "opencode", "bin", "rg.exe");
+    try {
+      mkdirSync(dirname(file), { recursive: true });
+      mkdirSync(dirname(cache), { recursive: true });
+      writeFileSync(file, "untrusted cache root fixture");
+      if (!symlinkOrSkip(t, outside, cache, "junction")) return;
+      await asWin32(() =>
+        withEnv(
+          {
+            PATH: "",
+            HOME: dirname(cache),
+            USERPROFILE: dirname(cache),
+            XDG_CACHE_HOME: undefined,
+          },
+          async () => {
+            assert.throws(() => assertOpencodeWindowsRipgrep(), CliError);
+          },
+        ),
+      );
+      assert.equal(readFileSync(file, "utf8"), "untrusted cache root fixture");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // #375
+  test("Windows ripgrep preflight rejects a cache inside the working directory", async () => {
+    const root = join(home(), "cache-in-cwd-test");
+    const cache = join(root, "repo-cache");
+    const originalCwd = process.cwd();
+    try {
+      mkdirSync(join(cache, "opencode", "bin"), { recursive: true });
+      writeFileSync(join(cache, "opencode", "bin", "rg.exe"), "project fixture");
+      process.chdir(root);
+      await asWin32(() =>
+        withEnv({ PATH: "", XDG_CACHE_HOME: cache }, async () => {
+          assert.throws(() => assertOpencodeWindowsRipgrep(), CliError);
+        }),
+      );
+    } finally {
+      process.chdir(originalCwd);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // #375
+  test("Windows ripgrep preflight rejects a cache inside a Git work tree", async () => {
+    const root = join(home(), "cache-in-worktree-test");
+    const cache = join(root, "cache");
+    const originalCwd = process.cwd();
+    try {
+      mkdirSync(join(root, ".git"), { recursive: true });
+      mkdirSync(join(root, "src"), { recursive: true });
+      mkdirSync(join(cache, "opencode", "bin"), { recursive: true });
+      writeFileSync(join(cache, "opencode", "bin", "rg.exe"), "worktree fixture");
+      process.chdir(join(root, "src"));
+      await asWin32(() =>
+        withEnv({ PATH: "", XDG_CACHE_HOME: cache }, async () => {
+          assert.throws(() => assertOpencodeWindowsRipgrep(), CliError);
+        }),
+      );
+    } finally {
+      process.chdir(originalCwd);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // #375
+  test("Windows ripgrep preflight rejects an intermediate cache link into Git", async (t) => {
+    const root = join(home(), "cache-intermediate-link-test");
+    const repo = join(root, "repo");
+    const evil = join(repo, "evil");
+    const link = join(root, "outside", "link");
+    const cache = join(link, "cache");
+    try {
+      mkdirSync(join(repo, ".git"), { recursive: true });
+      mkdirSync(evil, { recursive: true });
+      mkdirSync(join(root, "outside"), { recursive: true });
+      if (!symlinkOrSkip(t, evil, link, "dir")) return;
+      mkdirSync(join(cache, "opencode", "bin"), { recursive: true });
+      writeFileSync(join(cache, "opencode", "bin", "rg.exe"), "intermediate link fixture");
+      await asWin32(() =>
+        withEnv({ PATH: "", XDG_CACHE_HOME: cache }, async () => {
+          assert.throws(() => assertOpencodeWindowsRipgrep(), CliError);
+        }),
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // #375
+  test("Windows ripgrep preflight rejects a world-writable cache", {
+    skip: process.platform === "win32",
+  }, async () => {
+    const root = join(home(), "cache-writable-test");
+    const cache = join(root, "cache");
+    try {
+      mkdirSync(join(cache, "opencode", "bin"), { recursive: true });
+      writeFileSync(join(cache, "opencode", "bin", "rg.exe"), "world-writable fixture");
+      chmodSync(cache, 0o777);
+      await asWin32(() =>
+        withEnv({ PATH: "", XDG_CACHE_HOME: cache }, async () => {
+          assert.throws(() => assertOpencodeWindowsRipgrep(), CliError);
+        }),
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // #375
+  test("Windows ripgrep preflight accepts a normal cache when launched from home", async () => {
+    const root = join(home(), "valid-home-cwd-test");
+    const originalCwd = process.cwd();
+    try {
+      mkdirSync(join(root, ".cache", "opencode", "bin"), { recursive: true });
+      writeFileSync(join(root, ".cache", "opencode", "bin", "rg.exe"), "home fixture");
+      process.chdir(root);
+      await asWin32(() =>
+        withEnv(
+          { PATH: "", HOME: root, USERPROFILE: root, XDG_CACHE_HOME: undefined },
+          async () => {
+            assert.doesNotThrow(() => assertOpencodeWindowsRipgrep());
+          },
+        ),
+      );
+    } finally {
+      process.chdir(originalCwd);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // #375
+  test("Windows ripgrep preflight refuses a cold cache and accepts OpenCode's cached rg.exe", async () => {
+    const cached = join(home(), ".cache", "opencode", "bin", "rg.exe");
+    const actionable = (error) => {
+      assert.ok(error instanceof CliError);
+      assert.equal(error.exitCode, 1);
+      const text = `${error.message}\n${error.hint ?? ""}`;
+      assert.match(text, /install ripgrep/i);
+      assert.match(text, /administrator/i);
+      assert.match(text, /rg\.exe/);
+      assert.match(text, /PATH/);
+      assert.match(text, /rerun/i);
+      return true;
+    };
+
+    try {
+      assert.equal(existsSync(cached), false);
+      await asWin32(() =>
+        withEnv(
+          {
+            PATH: "",
+            HOME: home(),
+            USERPROFILE: home(),
+            XDG_CACHE_HOME: undefined,
+            AIAND_LANG: "en",
+          },
+          async () => {
+            assert.throws(() => assertOpencodeWindowsRipgrep(), actionable);
+            await withEnv({ AIAND_LANG: "ja" }, async () => {
+              assert.throws(
+                () => assertOpencodeWindowsRipgrep(),
+                (error) => {
+                  assert.ok(error instanceof CliError);
+                  const text = `${error.message}\n${error.hint ?? ""}`;
+                  assert.match(text, /管理者/);
+                  assert.match(text, /インストール/);
+                  assert.match(text, /rg\.exe/);
+                  assert.match(text, /PATH/);
+                  assert.match(text, /再実行/);
+                  return true;
+                },
+              );
+            });
+            mkdirSync(dirname(cached), { recursive: true });
+            writeFileSync(cached, "OpenCode cache fixture; never executed\n");
+            assert.doesNotThrow(() => assertOpencodeWindowsRipgrep());
+            const childHome = join(home(), "child-home");
+            await withEnv({ HOME: childHome, USERPROFILE: childHome }, async () => {
+              assert.throws(() => assertOpencodeWindowsRipgrep(), actionable);
+              await withEnv({ XDG_CACHE_HOME: join(home(), ".cache") }, async () => {
+                assert.doesNotThrow(() => assertOpencodeWindowsRipgrep());
+              });
+            });
+            await withEnv({ XDG_CACHE_HOME: join(home(), "empty-cache") }, async () => {
+              assert.throws(() => assertOpencodeWindowsRipgrep(), actionable);
+            });
+          },
+        ),
+      );
+
+      rmSync(join(home(), ".cache"), { recursive: true, force: true });
+      if (process.platform !== "win32") {
+        await withEnv({ PATH: "", XDG_CACHE_HOME: undefined }, async () => {
+          assert.doesNotThrow(() => assertOpencodeWindowsRipgrep());
+        });
+      }
+    } finally {
+      rmSync(join(home(), ".cache"), { recursive: true, force: true });
+    }
   });
 
   test("on(): a project baseURL inherited from the repo root refuses before writing or snapshotting", async (t) => {

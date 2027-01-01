@@ -194,6 +194,13 @@ async function tmpEnv() {
   const { child: apiDouble, baseUrl } = await startApiDouble(S);
   const home = join(S, "home");
   mkdirSync(join(home, ".config", "opencode"), { recursive: true });
+  if (process.platform === "win32") {
+    // Existing launch checks model a provisioned machine even when a case
+    // narrows PATH; the preflight accepts this cache without executing it.
+    const cache = join(home, ".cache", "opencode", "bin");
+    mkdirSync(cache, { recursive: true });
+    writeFileSync(join(cache, "rg.exe"), "provisioned e2e fixture; never executed\r\n");
+  }
   const cfg = join(S, "cfg");
   mkdirSync(cfg, { recursive: true });
   const bin = join(S, "bin");
@@ -201,7 +208,8 @@ async function tmpEnv() {
   writeOfflineCatalog(cfg, baseUrl);
   writeOfflineApiMap(cfg, baseUrl);
 
-  // Stub agent binaries: detection + session launch targets.
+  // Detection also runs the stubs without a capture path. Only explicit
+  // launch fixtures may record arguments and environment in the sandbox.
   for (const name of [
     "opencode",
     "claude",
@@ -216,7 +224,7 @@ async function tmpEnv() {
     const stub = join(bin, name);
     writeFileSync(
       stub,
-      '#!/bin/sh\nenv > "$AIAND_CAPTURE.env"\nprintf \'%s\\n\' "$@" > "$AIAND_CAPTURE.args"\nexit 42\n',
+      '#!/bin/sh\n[ -n "$AIAND_CAPTURE" ] || exit 42\numask 077\nenv > "$AIAND_CAPTURE.env"\nprintf \'%s\\n\' "$@" > "$AIAND_CAPTURE.args"\nexit 42\n',
     );
     chmodSync(stub, 0o755);
 
@@ -228,6 +236,7 @@ async function tmpEnv() {
         [
           "const fs = require('fs');",
           "const c = process.env.AIAND_CAPTURE;",
+          "if (!c) process.exit(42);",
           "fs.writeFileSync(c + '.env', Object.entries(process.env).map(([k, v]) => k + '=' + v).join('\\n'));",
           "fs.writeFileSync(c + '.args', process.argv.slice(2).join('\\n') + '\\n');",
           "process.exit(42);",
@@ -269,8 +278,10 @@ async function tmpEnv() {
 
   const env = { ...process.env };
   for (const name of SCRUB) delete env[name];
+  delete env.AIAND_CAPTURE;
   env.AIAND_HOME = home;
   env.AIAND_CONFIG_DIR = cfg;
+  if (process.platform === "win32") env.XDG_CACHE_HOME = join(home, ".cache");
   env.AIAND_API_KEY = "sk-e2e-test-key-0000000000000000000000";
   env.AIAND_BASE_URL = baseUrl;
   env.AIAND_ALLOW_KEY_TO = baseUrl;

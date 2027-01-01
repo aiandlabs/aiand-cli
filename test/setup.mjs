@@ -17,6 +17,8 @@
 //   the real login keychain. Tests that exercise the keychain plant their own
 //   stub ahead of this one; hermetic PATHs are built with hermeticPath() in
 //   test/helpers.mjs, which always includes AIAND_TEST_STUB_BIN.
+// - On Windows that directory also has an inert rg.exe file, representing a
+//   machine where ripgrep is already provisioned; preflight never executes it.
 // - No PowerShell stub: the DPAPI tier spawns powershell.exe by absolute
 //   path under SystemRoot and only on win32. Tests drive it with a fake
 //   SystemRoot (plantWindowsTools in test/helpers.mjs; on Windows its .exe
@@ -84,6 +86,7 @@ if (!process.env.AIAND_TEST_STUB_BIN) {
     // (PATHEXT); mirror them as .cmd so the real tasklist never runs.
     writeFileSync(join(bin, "pgrep.cmd"), "@echo off\r\nexit /b 1\r\n");
     writeFileSync(join(bin, "tasklist.cmd"), "@echo off\r\nexit /b 0\r\n");
+    writeFileSync(join(bin, "rg.exe"), "provisioned test fixture; never executed\r\n");
     // The launcher plantWindowsTools copies in place of a System32 .exe.
     const launcher = buildLauncher(bin);
     if (launcher) process.env.AIAND_TEST_EXE_LAUNCHER = launcher;
