@@ -280,9 +280,12 @@ function parseTarget(
   if (!match) return null;
   const port = Number(match[3]);
   const host = (match[1] ?? match[2])!;
-  // A valid destination with a trailing dot gets a destination 403 when
-  // restricted. Keep the unrestricted parser's existing malformed response.
-  if (!originRestricted && host.endsWith(".")) return null;
+  // A final dot can qualify a DNS name, but is malformed on a numeric
+  // address. URL normalization would silently drop it on IPv4 spellings.
+  if (host.endsWith(".")) {
+    const canonical = originRestricted ? normalizeEndpointHost(host) : null;
+    if (!canonical || isIP(canonical)) return null;
+  }
   if (match[1] !== undefined && isIP(host) !== 6) return null;
   if (isUnspecified(host)) return null;
   return port > 0 && port < 65_536 ? { host, port } : null;

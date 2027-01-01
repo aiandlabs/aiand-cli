@@ -377,6 +377,11 @@ test("the proxy bridge permits only its configured destination for CONNECT and p
         status: 200,
         body: '{"data":[]}',
       });
+      for (const host of ["127.0.0.1.", "127.1.", "0x7f000001.", "2130706433."]) {
+        const denied = await getThrough(numeric.url, 443, host);
+        assert.equal(denied.status, 400, host);
+        assert.equal(denied.headers.connection, "close");
+      }
       assert.deepEqual(numericRoutes, ["https://127.0.0.1/"]);
       assert.equal(corporate.tunnels.at(-1), "127.1:443");
     } finally {
