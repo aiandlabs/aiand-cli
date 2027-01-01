@@ -104,6 +104,11 @@ if (observation.projectText !== ${JSON.stringify(projectText)}) {
 }
 fs.writeFileSync(capture + "." + level + ".json", JSON.stringify(observation));
 if (!grandchild) {
+  // Simulate selecting an ai& model as the default in the private test directory.
+  const settingsFile = ${JSON.stringify(join(dirname(capture), "custom-claude-config", "settings.json"))};
+  if (fs.existsSync(settingsFile)) {
+    fs.writeFileSync(settingsFile, JSON.stringify({ model: ${JSON.stringify(MAIN)}, theme: "dark" }));
+  }
   const result = spawnSync(
     ${JSON.stringify(executable)},
     ["--capture-grandchild", ...args],
@@ -516,7 +521,7 @@ describe("claude --no-sandbox through built CLI", () => {
           mkdirSync(customClaudeDir, { recursive: true });
           writeFileSync(
             join(customClaudeDir, "settings.json"),
-            JSON.stringify({ env: { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "" } }),
+            JSON.stringify({ model: "original-model", theme: "light" }),
           );
           fx.env.CLAUDE_CONFIG_DIR = customClaudeDir;
         }
@@ -562,10 +567,10 @@ describe("claude --no-sandbox through built CLI", () => {
         const settings = fx.readSettings();
         assertSupportedSandbox(settings, fx.readSettingsPath(), fx.cfg);
         if (customClaudeDir !== undefined) {
-          assert.equal(
-            Object.hasOwn(settings.env, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"),
-            false,
-            "custom CLAUDE_CONFIG_DIR settings are resolved before environment filtering",
+          assert.deepEqual(
+            JSON.parse(readFileSync(join(customClaudeDir, "settings.json"), "utf8")),
+            { model: "original-model", theme: "dark" },
+            "restore the custom directory's model without undoing unrelated session edits",
           );
         }
       } finally {
