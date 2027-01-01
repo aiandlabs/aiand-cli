@@ -223,12 +223,13 @@ test("inspectBinaryPin compares a regular file without running it", () => {
 test("inspectBinaryPin hashes a final symbolic link target without probing it", (t) => {
   const root = fixtureDir("symlink");
   const marker = join(root, "target-was-probed");
-  const target = plantExecutable(join(root, "target"), "omp-target", {
+  const selectedDir = join(root, "selected");
+  mkdirSync(selectedDir);
+  const target = plantExecutable(selectedDir, "omp-target", {
     output: `Oh My Pi ${OMP_VERSION}\n`,
     marker,
   });
-  mkdirSync(join(root, "selected"));
-  const link = join(root, "selected", WINDOWS ? "omp.cmd" : "omp");
+  const link = join(selectedDir, WINDOWS ? "omp.cmd" : "omp");
   if (!symlinkOrSkip(t, target, link, "file")) return;
   const targetDigest = digest(target);
 
@@ -248,17 +249,36 @@ test("inspectBinaryPin hashes a final symbolic link target without probing it", 
   );
   assert.equal(existsSync(marker), false);
 
+  const indirectDirectory = join(root, "indirect-target");
+  const indirectFile = plantExecutable(indirectDirectory, "omp-target", {
+    output: `Oh My Pi ${OMP_VERSION}\n`,
+  });
   const linkedDirectory = join(root, "linked-directory");
-  if (!symlinkOrSkip(t, join(root, "target"), linkedDirectory, "dir")) return;
+  if (!symlinkOrSkip(t, indirectDirectory, linkedDirectory, "dir")) return;
   const indirectLink = join(root, "indirect-link");
   const indirectTarget = join(linkedDirectory, WINDOWS ? "omp-target.cmd" : "omp-target");
   if (!symlinkOrSkip(t, indirectTarget, indirectLink, "file")) return;
   const indirect = inspectBinaryPin(
-    { pinnedVersion: OMP_VERSION, pinnedSha256: () => targetDigest },
+    { pinnedVersion: OMP_VERSION, pinnedSha256: () => digest(indirectFile) },
     { installed: true, path: indirectLink },
   );
   assert.equal(indirect.observedSha256, null);
   assert.equal(indirect.sha256MatchesPin, null);
+
+  const externalLink = join(selectedDir, "external-link");
+  if (!symlinkOrSkip(t, indirectFile, externalLink, "file")) return;
+  const originalPath = process.env.PATH;
+  process.env.PATH = "/usr/bin:/bin";
+  try {
+    const external = inspectBinaryPin(
+      { pinnedVersion: OMP_VERSION, pinnedSha256: () => digest(indirectFile) },
+      { installed: true, path: externalLink },
+    );
+    assert.equal(external.observedSha256, null);
+    assert.equal(external.sha256MatchesPin, null);
+  } finally {
+    process.env.PATH = originalPath;
+  }
 });
 
 // #384
@@ -751,6 +771,10 @@ test("pin notices redact credentials split by arbitrary separators", () => {
   assert.doesNotMatch(leadingEscape, /sensitive123/);
   assert.match(leadingEscape, /sk-\[redacted\]/);
   assert.equal(displayBinaryPath("/tmp/disk/omp"), "/tmp/disk/omp");
+  assert.equal(
+    displayBinaryPath("/tmp/aiand-test-tmp-skIXGJ/omp"),
+    "/tmp/aiand-test-tmp-skIXGJ/omp",
+  );
   const symlinkPath = "/tmp/drifted-symlink-abcd/selected-bin/omp";
   assert.equal(displayBinaryPath(symlinkPath), symlinkPath);
   for (const [path, secret] of [

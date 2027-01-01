@@ -2,7 +2,7 @@ import { safeLine } from "../cli/output.js";
 import { redactSecrets } from "../cli/redact.js";
 
 const SECRET_TAIL =
-  "(?:[^A-Za-z0-9]+[A-Za-z0-9]+|(?=[A-Z0-9])[A-Za-z0-9]+|[A-Za-z0-9]{8,})(?:[^A-Za-z0-9]*[A-Za-z0-9]+)*[^A-Za-z0-9]*";
+  "(?:[^A-Za-z0-9]+[A-Za-z0-9]+|(?=[A-Z0-9])[A-Za-z0-9]{5,}|[A-Za-z0-9]{8,})(?:[^A-Za-z0-9]*[A-Za-z0-9]+)*[^A-Za-z0-9]*";
 const terminalSafe = (value: string): string =>
   safeLine(value)
     .replace(/\p{Default_Ignorable_Code_Point}/gu, "")
