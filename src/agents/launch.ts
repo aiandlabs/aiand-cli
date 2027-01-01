@@ -1,12 +1,16 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import { realpath, stat } from "node:fs/promises";
 import { constants } from "node:os";
+import { delimiter, dirname, isAbsolute } from "node:path";
 import { CliError, EXIT } from "../cli/errors.js";
 import { safeLine } from "../cli/output.js";
 import { confirm, isInteractive } from "../cli/prompt.js";
 import { agentPathEnv, childEnv, MASTER_KEY_VAR, scrubAgentEnv } from "../cli/spawn-env.js";
 import { resolveWindowsCommand } from "../cli/win-spawn.js";
+import { pathIsInside } from "../fsutil.js";
 import { withStoreTrust } from "./ca-trust.js";
 import { findOnPath } from "./detect.js";
+import { gitWorkTreeFor } from "./managed-file.js";
 import type { AgentAdapter } from "./types.js";
 
 /**
@@ -182,6 +186,37 @@ const RESTRICTED_AGENT_ENV_WINDOWS = new Set(
   ].map((name) => name.toUpperCase()),
 );
 
+// A shell may interpret an editor or pager. Accept common programs and
+// inert flags only. Never pass a command line supplied by a project verbatim.
+function operationalSetting(key: string, value: string, windows: boolean): boolean {
+  if (/[\r\n\0]/.test(value)) return false;
+  if (key === "EDITOR" || key === "VISUAL" || key === "PAGER") {
+    const [bin, ...args] = value.split(/[ \t]+/);
+    if (!bin) return false;
+    const name = windows ? bin : bin.replace(/^\/(?:usr\/(?:local\/)?)?bin\//, "");
+    if (name === "code" || name === "codium")
+      return args.every((arg) => arg === "--wait" || arg === "-w");
+    if (name === "less") return args.every((arg) => /^-[RFX]+$/.test(arg));
+    return (
+      args.length === 0 &&
+      /^(?:vi|vim|nvim|nano|emacs|emacsclient|more|cat|bat|notepad)$/.test(name)
+    );
+  }
+  if (!key.startsWith("XDG_") && !key.startsWith("SSL_CERT_")) return false;
+  if (value.split(/[\\/]/).includes("..")) return false;
+  if (key === "XDG_CONFIG_HOME" || key === "XDG_DATA_HOME" || key === "XDG_CACHE_HOME") {
+    return windows ? /^[A-Za-z]:[\\/]/.test(value) : value.startsWith("/");
+  }
+  // OpenSSL can replace the whole trust store or read multiple directories.
+  // Pass only individual system locations, never a project CA or search list.
+  if (!windows && (key === "SSL_CERT_FILE" || key === "SSL_CERT_DIR")) {
+    return /^\/(?:etc\/(?:ssl|pki)|usr\/(?:local\/)?share\/ca-certificates)(?:\/[\w.+-]+)*\/?$/.test(
+      value,
+    );
+  }
+  return false;
+}
+
 /** Only the operational environment a policy-restricted agent session inherits. */
 export function restrictedAgentEnv(
   env: NodeJS.ProcessEnv,
@@ -191,7 +226,42 @@ export function restrictedAgentEnv(
   const next: NodeJS.ProcessEnv = {};
   for (const [name, value] of Object.entries(env)) {
     const key = platform === "win32" ? name.toUpperCase() : name;
-    if (typeof value === "string" && allowed.has(key)) next[name] = value;
+    if (typeof value !== "string") continue;
+    if (allowed.has(key) || operationalSetting(key, value, platform === "win32"))
+      next[name] = value;
+  }
+  return next;
+}
+
+// Apply filesystem checks only at launch. A checkout must not be the
+// fallback editor search location or supply a managed XDG directory.
+export async function managedSessionEnv(env: NodeJS.ProcessEnv): Promise<NodeJS.ProcessEnv> {
+  const next = restrictedAgentEnv(env);
+  const cwd = await realpath(process.cwd()).catch(() => process.cwd());
+  const home = env.HOME || env.USERPROFILE;
+  const atHome = home && (await realpath(home).catch(() => undefined)) === cwd;
+  const inProject = (dir: string) => !atHome && cwd !== dirname(cwd) && pathIsInside(cwd, dir);
+  const outsideProject = async (dir: string): Promise<boolean> => {
+    if (!isAbsolute(dir) || inProject(dir)) return false;
+    const real = await realpath(dir).catch(() => undefined);
+    if (real && inProject(real)) return false;
+    return (await gitWorkTreeFor(dir, { directory: true }).catch(() => undefined)) === null;
+  };
+  for (const [name, value] of Object.entries(next)) {
+    if (!value) continue;
+    const key = process.platform === "win32" ? name.toUpperCase() : name;
+    if (key.startsWith("XDG_") && !(await outsideProject(value))) delete next[name];
+    if (key !== "PATH") continue;
+    const dirs = await Promise.all(
+      value.split(delimiter).map(async (dir) => {
+        if (!(await outsideProject(dir))) return undefined;
+        const entry = await stat(dir).catch(() => undefined);
+        if (!entry?.isDirectory() || (process.platform !== "win32" && entry.mode & 0o002))
+          return undefined;
+        return dir;
+      }),
+    );
+    next[name] = dirs.filter(Boolean).join(delimiter);
   }
   return next;
 }

@@ -249,6 +249,12 @@ NO_PROXY no_proxy NODE_USE_ENV_PROXY NODE_USE_SYSTEM_CA NODE_EXTRA_CA_CERTS
 AIAND_SYSTEM_CA
 ```
 
+管理対象のセッションでは、次の条件を満たす設定も引き継ぎます。
+
+- `EDITOR`、`VISUAL`、`PAGER` には `code --wait`、`vim`、`less -R` などの一般的なコマンドを指定できます。シェル式と相対パスは除外します。POSIX では `/bin`、`/usr/bin`、`/usr/local/bin` 内の実行ファイルも指定できます。
+- `XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_CACHE_HOME` には絶対パスを指定します。これらのディレクトリと `PATH` のツールディレクトリは、プロジェクトと Git 作業ツリーの外に置きます。存在しないツールディレクトリと、POSIX で全ユーザーが書き込めるディレクトリは除外します。管理者は信頼できる `HOME` と `PATH` を設定してください。
+- POSIX では `SSL_CERT_FILE` と `SSL_CERT_DIR` に、`/etc/ssl`、`/etc/pki`、`/usr/share/ca-certificates`、`/usr/local/share/ca-certificates` 配下のシステムパスをそれぞれ 1 つ指定できます。
+
 Windows では、さらに次の変数を許可します。
 
 ```text

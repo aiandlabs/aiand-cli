@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -247,6 +255,13 @@ if (args.length === 0) process.stdout.write(target + " S-1-5-21-111-222-333-1001
     ...(needsPreload
       ? { NODE_OPTIONS: [process.env.NODE_OPTIONS, PRELOAD].filter(Boolean).join(" ") }
       : {}),
+    ...(processTree
+      ? {
+          XDG_CONFIG_HOME: join(home, "config"),
+          XDG_DATA_HOME: join(home, "data"),
+          XDG_CACHE_HOME: join(home, "cache"),
+        }
+      : {}),
     ...extraEnv,
   };
   const env = Object.fromEntries(Object.entries(rawEnv).filter(([, v]) => v !== undefined));
@@ -288,6 +303,15 @@ const INHERITED_CANARIES = {
   HOST_CANARY: "synthetic-host-canary-value",
 };
 const OPERATIONAL_ENV = {
+  EDITOR: "code --wait",
+  VISUAL: "code",
+  PAGER: "less",
+  ...(process.platform === "win32"
+    ? {}
+    : {
+        SSL_CERT_FILE: "/etc/ssl/certs/ca-certificates.crt",
+        SSL_CERT_DIR: "/etc/ssl/certs",
+      }),
   USER: "synthetic-claude-user",
   LOGNAME: "synthetic-claude-user",
   LANG: "C",
@@ -308,6 +332,9 @@ function readProcessTree(fx) {
     assert.equal(observation.projectText, fx.projectText);
     assert.deepEqual(observation.settings, settings);
     assert.equal(observation.env.HOME, fx.home);
+    for (const key of ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"]) {
+      assert.equal(observation.env[key], fx.env[key], key);
+    }
     // agentPathEnv normalizes inherited PATH entries before either process starts.
     assert.ok(observation.env.PATH.split(delimiter).includes(join(fx.box, "bin")));
     assert.equal(observation.env.NO_COLOR, "1");
@@ -405,6 +432,74 @@ describe("claude --no-sandbox through built CLI", () => {
       claude_config_dir: "C:\\fixture\\claude",
     });
     assert.deepEqual(windowsInput, windowsSnapshot);
+  });
+
+  test("restricted tools and paths exclude shell expressions, project settings and private trust overrides", async () => {
+    const { restrictedAgentEnv } = await import("../dist/agents/launch.js");
+    assert.deepEqual(
+      restrictedAgentEnv(
+        {
+          EDITOR: "code --wait && printenv",
+          VISUAL: "./tools/vi",
+          PAGER: "less -P$(env)",
+          XDG_CONFIG_HOME: "./settings",
+          XDG_DATA_HOME: "/opt/../checkout",
+          XDG_CACHE_HOME: "cache",
+          SSL_CERT_FILE: "/tmp/roots.pem",
+          SSL_CERT_DIR: "/etc/ssl/certs:/tmp/certs",
+        },
+        "linux",
+      ),
+      {},
+    );
+    assert.deepEqual(
+      restrictedAgentEnv(
+        {
+          EDITOR: "/usr/bin/vim",
+          VISUAL: "code --wait",
+          PAGER: "less -R",
+          SSL_CERT_FILE: "/etc/pki/tls/certs/ca-bundle.crt",
+        },
+        "linux",
+      ),
+      {
+        EDITOR: "/usr/bin/vim",
+        VISUAL: "code --wait",
+        PAGER: "less -R",
+        SSL_CERT_FILE: "/etc/pki/tls/certs/ca-bundle.crt",
+      },
+    );
+    assert.deepEqual(
+      restrictedAgentEnv(
+        {
+          eDItor: "code --wait",
+          Xdg_Config_Home: "C:\\Users\\me\\config",
+          xdg_data_home: "D:cache",
+          pager: "more & set",
+        },
+        "win32",
+      ),
+      { eDItor: "code --wait", Xdg_Config_Home: "C:\\Users\\me\\config" },
+    );
+  });
+
+  test("managed paths skip a checkout and links into it when choosing tools and settings", async () => {
+    const { managedSessionEnv } = await import("../dist/agents/launch.js");
+    const fx = makeSandboxFixture();
+    try {
+      mkdirSync(join(fx.project, ".git"));
+      const bin = join(fx.box, "bin");
+      const alias = join(fx.box, "alias");
+      symlinkSync(fx.project, alias, "junction");
+      const env = {
+        PATH: [fx.project, alias, bin].join(delimiter),
+        XDG_CONFIG_HOME: join(alias, "new"),
+        XDG_DATA_HOME: fx.home,
+      };
+      assert.deepEqual(await managedSessionEnv(env), { PATH: bin, XDG_DATA_HOME: fx.home });
+    } finally {
+      fx.cleanup();
+    }
   });
 
   test("requireClaudeSandbox filters inherited secrets for Claude and grandchildren through dist/index.js", async () => {

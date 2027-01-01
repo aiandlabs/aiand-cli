@@ -5,8 +5,8 @@ import {
 } from "../agents/catalog.js";
 import {
   agentBaseEnv,
+  managedSessionEnv,
   notInstalledError,
-  restrictedAgentEnv,
   runAgentBinary,
   takeFlagValues,
 } from "../agents/launch.js";
@@ -434,7 +434,7 @@ async function launchSession(
   let env = sessionEnv(adapter);
   for (const k of launch.stripEnv ?? []) delete env[k];
   if (adapter.id === "claude" && policy.settings.requireClaudeSandbox === true) {
-    env = restrictedAgentEnv(env);
+    env = await managedSessionEnv(env);
   }
   Object.assign(env, launch.env);
 

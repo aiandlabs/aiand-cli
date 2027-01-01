@@ -246,6 +246,12 @@ NO_PROXY no_proxy NODE_USE_ENV_PROXY NODE_USE_SYSTEM_CA NODE_EXTRA_CA_CERTS
 AIAND_SYSTEM_CA
 ```
 
+Managed sessions also keep these settings when the values meet the following conditions.
+
+- `EDITOR`, `VISUAL` and `PAGER` accept common tool names such as `code --wait`, `vim` and `less -R`. Shell expressions and relative paths are dropped. On POSIX, the executable can also be under `/bin`, `/usr/bin` or `/usr/local/bin`.
+- `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_CACHE_HOME` must be absolute. Keep them and the tool directories on `PATH` outside the project and Git work trees. The filter drops missing tool directories and on POSIX also drops world-writable ones. Administrators should supply a trusted `HOME` and `PATH`.
+- On POSIX, `SSL_CERT_FILE` and `SSL_CERT_DIR` accept one system location under `/etc/ssl`, `/etc/pki`, `/usr/share/ca-certificates` or `/usr/local/share/ca-certificates`.
+
 Windows additionally allows:
 
 ```text
