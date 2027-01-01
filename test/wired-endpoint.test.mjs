@@ -73,10 +73,15 @@ function sandbox(prefix) {
       );
     },
     wireCodex(profile) {
+      // Windows launches the absolute Node executable and CLI entry, never a bare shim.
+      const windows = process.platform === "win32";
+      const command = windows ? process.execPath : "aiand";
+      const lead = windows ? [join(dir, "dist", "index.js")] : [];
+      const args = [...lead, "key", "export", "--profile", profile, "--for", PROD];
       mkdirSync(join(dir, "home", ".codex"), { recursive: true });
       writeFileSync(
         codex,
-        `# Managed by aiand: \`aiand codex off\` removes it. Use with \`codex --profile aiand\`.\nmodel = "aiand/m-default"\nmodel_provider = "aiand"\n\n[model_providers.aiand]\nname = "ai&"\nbase_url = "${PROD}/v1"\nwire_api = "responses"\n\n[model_providers.aiand.auth]\ncommand = "aiand"\nargs = ["key", "export", "--profile", "${profile}", "--for", "${PROD}"]\n`,
+        `# Managed by aiand: \`aiand codex off\` removes it. Use with \`codex --profile aiand\`.\nmodel = "aiand/m-default"\nmodel_provider = "aiand"\n\n[model_providers.aiand]\nname = "ai&"\nbase_url = "${PROD}/v1"\nwire_api = "responses"\n\n[model_providers.aiand.auth]\ncommand = ${JSON.stringify(command)}\nargs = ${JSON.stringify(args)}\n`,
       );
     },
     recordWired: (apiUrl, profile = "default", agent = "opencode") =>

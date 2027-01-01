@@ -768,6 +768,8 @@ function createAppDb(path) {
 
 function isolatedAgentEnv(dir, binDir) {
   const systemRoot = plantWindowsTools(join(dir, "system-root"), {
+    // Simulate an absent managed policy in the isolated Windows system root.
+    "System32/reg.exe": "process.exit(1);",
     "System32/tasklist.exe": 'process.stdout.write("");',
   });
   return {
