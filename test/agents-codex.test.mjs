@@ -1201,6 +1201,39 @@ test("telemetry false controls startup update suppression in profiles, session o
   }
 });
 
+test("startup preferences survive ordinary wiring and managed policy transitions", async () => {
+  for (const original of [
+    "check_for_update_on_startup = false",
+    '"check_for_update_on_startup" = true # mine',
+  ]) {
+    for (const release of [true, false]) {
+      seed(`${original}\napproval_policy = "never"\n`);
+      for (const telemetry of [undefined, true]) {
+        await codexAdapter.enable(enableInput({ telemetry }));
+        assert.ok(readProfile().includes(original));
+      }
+      for (let i = 0; i < 2; i++) {
+        await codexAdapter.enable(enableInput({ telemetry: false }));
+        assert.equal(readProfile().match(/check_for_update_on_startup/g)?.length, 1);
+        assert.match(readProfile(), /^check_for_update_on_startup = false$/m);
+      }
+      if (release) {
+        await codexAdapter.enable(enableInput());
+        assert.ok(readProfile().includes(original));
+      }
+      await codexAdapter.disable();
+      assert.ok(readProfile().includes(original));
+      assert.match(readProfile(), /^approval_policy = "never"$/m);
+    }
+  }
+  seed('approval_policy = "never"\n');
+  await codexAdapter.enable(enableInput({ telemetry: false }));
+  await codexAdapter.enable(enableInput({ telemetry: true }));
+  assert.doesNotMatch(readProfile(), /check_for_update_on_startup/);
+  await codexAdapter.disable();
+  assert.doesNotMatch(readProfile(), /check_for_update_on_startup/);
+});
+
 test("off preserves a user-edited startup update setting and unrelated TOML", async () => {
   await codexAdapter.enable(enableInput({ telemetry: false }));
   const wired = readProfile();

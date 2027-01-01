@@ -46,10 +46,11 @@ import {
   readKeys,
   renderInline,
   renderTable,
+  simpleKey,
   splitSections,
   type TomlSection,
   type TomlTable,
-  unquoteKey,
+  updatePreference,
 } from "./toml.js";
 
 const CODEX_ID = "codex";
@@ -87,6 +88,7 @@ const isProjectTable = (section: TomlSection): boolean => section.name.startsWit
 type CodexRecord = {
   path?: string;
   codexOwned?: string;
+  previousUpdate?: string | null;
   // Codex writes `[projects."…"]` trust tables into the profile; these were there before `on`.
   userProjects?: string[];
 };
@@ -215,7 +217,6 @@ const OWNED_KEYS = new Map<string, Set<string>>([
       "plan_mode_reasoning_effort",
       "model_provider",
       ...Object.keys(HOSTED_OFF),
-      "check_for_update_on_startup",
     ]),
   ],
   [PROVIDER_TABLE, new Set(["name", "base_url", "wire_api"])],
@@ -226,11 +227,8 @@ const OWNED_KEYS = new Map<string, Set<string>>([
   ["analytics", new Set(Object.keys(ANALYTICS))],
 ]);
 
-const KEY_LINE = /^\s*([A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*')\s*=/;
-
 function ownedKey(table: string, line: string): string | null {
-  const raw = KEY_LINE.exec(line)?.[1];
-  const key = raw === undefined ? undefined : unquoteKey(raw);
+  const key = simpleKey(line);
   return key !== undefined && OWNED_KEYS.get(table)?.has(key) ? key : null;
 }
 
@@ -433,6 +431,11 @@ async function enable(input: EnableInput): Promise<EnableResult> {
     },
   });
 
+  const previousUpdate = updatePreference(
+    sections,
+    prior?.previousUpdate,
+    input.telemetry === false,
+  );
   const byName = new Map(sections.map((section) => [section.name, section]));
   const owned = tables.map(([name, table]) => {
     const section = byName.get(name);
@@ -445,11 +448,8 @@ async function enable(input: EnableInput): Promise<EnableResult> {
   const text = `${HEADER}${owned.join("\n")}${kept.map((section) => `\n${section.text.trim()}\n`).join("")}`;
 
   const before = ownedText(sections);
-  if (
-    prior?.codexOwned !== undefined &&
-    before !== prior.codexOwned &&
-    before !== ownedText(foldDottedKeys(splitSections(text), OWNED_TABLE_NAMES))
-  ) {
+  const after = ownedText(foldDottedKeys(splitSections(text), OWNED_TABLE_NAMES));
+  if (prior?.codexOwned !== undefined && before !== prior.codexOwned && before !== after) {
     warnings.push(`Rewrote ${path}; your edits to ai&'s settings there were replaced.`);
   }
   warnings.push("Start it with `aiand codex`, or `codex --profile aiand`.");
@@ -458,11 +458,8 @@ async function enable(input: EnableInput): Promise<EnableResult> {
     // No key lives in the file, so it keeps its mode rather than 0600.
     await writeFileAtomic(path, text, { mode: (await existingFileMode(path)) ?? 0o644 });
   }
-  await recordAddedState(CODEX_ID, {
-    path,
-    codexOwned: ownedText(foldDottedKeys(splitSections(text), OWNED_TABLE_NAMES)),
-    userProjects,
-  } satisfies CodexRecord);
+  const record: CodexRecord = { path, codexOwned: after, userProjects, previousUpdate };
+  await recordAddedState(CODEX_ID, record);
 
   return {
     model,
@@ -526,6 +523,7 @@ async function disable(input: DisableInput = {}): Promise<DisableResult> {
   const notes: string[] = [];
   const recorded = added?.codexOwned === undefined ? null : new Set(added.codexOwned.split("\n"));
   const edited: string[] = [];
+  updatePreference(sections, added?.previousUpdate, false, edited);
   const left = sections
     .filter((section) => !isProjectTable(section) || added?.userProjects?.includes(section.name))
     .map((section) =>

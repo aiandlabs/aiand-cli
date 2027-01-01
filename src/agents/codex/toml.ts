@@ -83,7 +83,7 @@ const BASIC_KEY_ESCAPES: Record<string, string> = {
 };
 
 /** Decode a bare, literal, or basic TOML key. */
-export function unquoteKey(part: string): string {
+function unquoteKey(part: string): string {
   if (part.startsWith("'")) return part.slice(1, -1);
   if (!part.startsWith('"')) return part;
   return part
@@ -116,6 +116,39 @@ const KEY_VALUE = new RegExp(
   String.raw`^\s*(${KEY_TOKEN}(?:\s*\.\s*${KEY_TOKEN})*)\s*=\s*([\s\S]+?)\s*$`,
 );
 const OWN_VALUE = /^("(?:[^"\\]|\\.)*"|\[(?:"(?:[^"\\]|\\.)*"|[^\]"])*\]|true|false)\s*(?:#.*)?$/;
+
+const SIMPLE_KEY = new RegExp(String.raw`^\s*(${KEY_TOKEN})\s*=`);
+
+export function simpleKey(line: string): string | undefined {
+  const raw = SIMPLE_KEY.exec(line)?.[1];
+  return raw === undefined ? undefined : unquoteKey(raw);
+}
+
+// Only managed sessions own this root key. Preserve the original assignment
+// (including quoting and comments) across repeated writes. A null record
+// means we added the key, while undefined means we never managed it.
+export function updatePreference(
+  sections: TomlSection[],
+  previous: string | null | undefined,
+  manage: boolean,
+  edited?: string[],
+): string | null | undefined {
+  if (!manage && previous === undefined) return undefined;
+  const key = "check_for_update_on_startup";
+  const root = sections[0]!;
+  const lines = logicalLines(root.text);
+  const index = lines.findIndex((line) => simpleKey(line) === key);
+  const current = lines[index];
+  const ours = previous !== undefined && current?.trim() === `${key} = false`;
+  const original = ours ? previous : (current ?? null);
+  if (index >= 0 && (manage || ours)) {
+    lines[index] = manage || original === null ? "" : original.replace(/\n?$/, "\n");
+    root.text = lines.join("");
+  } else if (current !== undefined && previous !== undefined) {
+    edited?.push(key);
+  }
+  return manage ? original : undefined;
+}
 
 export function originalHeader(section: TomlSection): string {
   const rawFirst = section.text.split("\n", 1)[0]!;
