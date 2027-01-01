@@ -875,7 +875,7 @@ test("pin notices redact credentials split by arbitrary separators", () => {
     "/tmp/資料 folder/omp",
     "C:\\tools\\Open Code\\omp.exe",
     "/tmp/sketch/omp",
-    "/tmp/aiand-oc-surfaces-jtTiJs/desktop-8enk66oufea/home/Applications/OpenCode.app",
+    "/tmp/aiand-oc-surfaces-jtTiJs/desktop-8enk66oufea/Applications/OpenCode.app",
   ]) {
     assert.equal(displayBinaryPath(path), path);
   }
