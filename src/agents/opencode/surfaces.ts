@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -58,7 +58,15 @@ export function assertOpencodeWindowsRipgrep(): void {
     "rg.exe",
   );
   try {
-    if (statSync(cached).isFile()) return;
+    // Only accept an ordinary file under OpenCode's own cache directories.
+    // On Windows, lstat treats junctions as links as well.
+    const bin = dirname(cached);
+    if (
+      lstatSync(dirname(bin)).isDirectory() &&
+      lstatSync(bin).isDirectory() &&
+      lstatSync(cached).isFile()
+    )
+      return;
   } catch {
     // A missing or unreadable cache entry is handled by the setup error below.
   }

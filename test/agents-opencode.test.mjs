@@ -123,6 +123,35 @@ describe("opencode adapter", () => {
   });
 
   // #375
+  for (const redirected of ["rg.exe", "bin", "opencode"]) {
+    test(`Windows ripgrep preflight rejects a redirected cache ${redirected}`, async (t) => {
+      const root = join(home(), "cache-link-test");
+      const cache = join(root, "cache");
+      const outside = join(root, "other");
+      const suffix = ["opencode", "bin", "rg.exe"];
+      const level = suffix.indexOf(redirected);
+      const link = join(cache, ...suffix.slice(0, level + 1));
+      const target = join(outside, ...suffix.slice(0, level + 1));
+      const file = join(outside, ...suffix);
+      try {
+        mkdirSync(dirname(file), { recursive: true });
+        mkdirSync(dirname(link), { recursive: true });
+        writeFileSync(file, "unrelated file");
+        const type = redirected === "rg.exe" ? "file" : "junction";
+        if (!symlinkOrSkip(t, target, link, type)) return;
+        await asWin32(() =>
+          withEnv({ PATH: "", XDG_CACHE_HOME: cache }, async () => {
+            assert.throws(() => assertOpencodeWindowsRipgrep(), CliError);
+          }),
+        );
+        assert.equal(readFileSync(file, "utf8"), "unrelated file");
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+  }
+
+  // #375
   test("Windows ripgrep preflight refuses a cold cache and accepts OpenCode's cached rg.exe", async () => {
     const cached = join(home(), ".cache", "opencode", "bin", "rg.exe");
     const actionable = (error) => {
