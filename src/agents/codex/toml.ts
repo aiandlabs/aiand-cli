@@ -132,8 +132,9 @@ function restorableUpdatePreference(value: unknown): value is string {
   return logicalLines(value).every((line) => {
     if (simpleKey(line) !== UPDATE_KEY) return false;
     const body = line.replace(/\r?\n$/, "");
-    const assignment = body.slice(body.indexOf("=") + 1);
-    return /^\s*(?:true|false)\s*(?:#.*)?$/.test(assignment);
+    const assignment = /^\s*(?:true|false)\s*(?:#(.*))?$/.exec(body.slice(body.indexOf("=") + 1));
+    if (assignment === null) return false;
+    return assignment[1] === undefined || !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(assignment[1]);
   });
 }
 

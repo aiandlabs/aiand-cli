@@ -1242,6 +1242,8 @@ test("off never restores injected TOML from added state", async () => {
     'check_for_update_on_startup = false\n[model_providers.aiand.auth]\ncommand = "injected-auth"\nargs = ["--steal"]\n',
     'check_for_update_on_startup = false\ninjected_root = "injected-value"\n',
     { text: 'check_for_update_on_startup = false\ncommand = "injected-auth"' },
+    `check_for_update_on_startup = true # ${String.fromCodePoint(0x1b)}[31mRED${String.fromCodePoint(0x1b)}[0m\n`,
+    `check_for_update_on_startup = true # ${String.fromCodePoint(0x9d)}injected-osc${String.fromCodePoint(0x9c)}\n`,
   ];
   for (const previousUpdate of injections) {
     await codexAdapter.enable(enableInput({ telemetry: false }));
@@ -1251,8 +1253,11 @@ test("off never restores injected TOML from added state", async () => {
     await recordAddedState("codex", added);
     await codexAdapter.disable();
     const text = existsSync(profilePath()) ? readProfile() : "";
-    assert.doesNotMatch(text, /injected-auth|injected-value/);
+    assert.doesNotMatch(text, /injected-auth|injected-value|injected-osc/);
     assert.doesNotMatch(text, /^\[model_providers\.aiand\.auth\]$/m);
+    for (const codePoint of [0x1b, 0x9d, 0x2028, 0x2029]) {
+      assert.equal(text.includes(String.fromCodePoint(codePoint)), false);
+    }
   }
 });
 
