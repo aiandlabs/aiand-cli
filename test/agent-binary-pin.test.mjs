@@ -710,6 +710,10 @@ test("pin notices redact credentials split by arbitrary separators", () => {
     [String.fromCodePoint(0xff53), String.fromCodePoint(0xff4b)],
     [String.fromCodePoint(0x0455), String.fromCodePoint(0x043a)],
     [String.fromCodePoint(0x1d4c8), String.fromCodePoint(0x1d4c0)],
+    ["ς", "κ"],
+    ["σ", "κ"],
+    ["ʂ", "k"],
+    ["Σ", "Κ"],
   ]) {
     const shown = displayBinaryPath(`/tmp/${s}${k}-SECRET1234567890/omp`);
     assert.doesNotMatch(shown, /SECRET1234567890/);
@@ -717,7 +721,9 @@ test("pin notices redact credentials split by arbitrary separators", () => {
   }
   for (const [path, secret] of [
     ["/tmp/s\u0301k-SECRET123/omp", "SECRET123"],
+    ["/tmp/s\u0327k-CedillaSecret234/omp", "CedillaSecret234"],
     ["/tmp/r\u0301efresh-token-SECRET456/omp", "SECRET456"],
+    ["/tmp/refresh-toκen-KappaSecret567/omp", "KappaSecret567"],
     ["/tmp/śk-PrecomposedSecret789/omp", "PrecomposedSecret789"],
   ]) {
     const shown = displayBinaryPath(path);
