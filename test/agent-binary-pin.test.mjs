@@ -724,6 +724,7 @@ test("pin notices redact credentials split by arbitrary separators", () => {
     ["/tmp/s\u0327k-CedillaSecret234/omp", "CedillaSecret234"],
     ["/tmp/r\u0301efresh-token-SECRET456/omp", "SECRET456"],
     ["/tmp/refresh-toκen-KappaSecret567/omp", "KappaSecret567"],
+    ["/tmp/r\u0435fresh-token-CyrillicIeSecret890/omp", "CyrillicIeSecret890"],
     ["/tmp/śk-PrecomposedSecret789/omp", "PrecomposedSecret789"],
   ]) {
     const shown = displayBinaryPath(path);
