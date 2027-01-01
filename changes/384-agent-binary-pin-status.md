@@ -1,2 +1,2 @@
 ### Added
-- Oh My Pi status JSON now inspects the selected executable locally and reports version and SHA-256 comparisons with the pinned release. Missing executables, unreadable files, failed or timed-out probes, oversized output, and unrecognized versions produce `null` observations and match results instead of rejecting or changing the selected executable.
+- Oh My Pi status JSON now reports the pinned release version and compares the selected regular executable's SHA-256 with the pinned release without executing it. Version observations remain `null`. Missing executables, symbolic links, non-regular files, unreadable files, and oversized files produce `null` SHA-256 observations and match results instead of rejecting or changing the selected executable.

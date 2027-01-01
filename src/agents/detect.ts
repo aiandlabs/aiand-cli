@@ -1,22 +1,22 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync, realpathSync } from "node:fs";
-import { posix, win32 } from "node:path";
-
-import { safeLine } from "../cli/output.js";
-import { systemToolEnv } from "../cli/spawn-env.js";
 import {
-  cmdShimArgv,
-  findWindowsExecutable,
-  shimEnv,
-  windowsSystemTool,
-} from "../cli/win-spawn.js";
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readSync,
+  realpathSync,
+} from "node:fs";
+import { posix } from "node:path";
+
+import { systemToolEnv } from "../cli/spawn-env.js";
+import { findWindowsExecutable } from "../cli/win-spawn.js";
 import type { AgentAdapter, AgentBinaryPinResult, DetectResult } from "./types.js";
 
-const PROBE_OUTPUT_LIMIT = 64 * 1024;
-const VERSION_TOKEN_LIMIT = 128;
-const VERSION_TOKEN =
-  /(?:^|[^\w.-])v?(\d{1,10}\.\d{1,10}\.\d{1,10}(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)(?![\w.-])/;
+const BINARY_HASH_LIMIT = 256 * 1024 * 1024;
+const HASH_CHUNK_SIZE = 64 * 1024;
 
 /**
  * Probe whether a coding-agent binary is on PATH. A binary that resolves only
@@ -28,46 +28,36 @@ export function detectBinary(bin: string): DetectResult {
   return path === null ? { installed: false, path: null } : { installed: true, path };
 }
 
-/** Ask only the selected executable for one bounded semantic-version token, failing open. */
-export function probeBinaryVersion(
-  resolvedPath: string,
-  options?: { timeoutMs?: number },
-): string | null {
+/** Hash a bounded regular file without following a final symbolic link. */
+function regularFileSha256(path: string): string | null {
+  let fd: number | undefined;
   try {
-    const env = systemToolEnv();
-    let command = resolvedPath;
-    let args = ["--version"];
-    let runEnv = env;
-    let verbatim = false;
-    if (
-      process.platform === "win32" &&
-      [".cmd", ".bat"].includes(win32.extname(resolvedPath).toLowerCase())
-    ) {
-      command = windowsSystemTool("cmd.exe", env);
-      args = cmdShimArgv(resolvedPath, ["--version"]);
-      runEnv = shimEnv(env);
-      verbatim = true;
+    const selected = lstatSync(path);
+    if (!selected.isFile() || selected.size > BINARY_HASH_LIMIT) return null;
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const opened = fstatSync(fd);
+    if (!opened.isFile() || opened.size > BINARY_HASH_LIMIT) return null;
+    const hash = createHash("sha256");
+    const chunk = Buffer.allocUnsafe(HASH_CHUNK_SIZE);
+    let bytesRead = 0;
+    while (true) {
+      const count = readSync(fd, chunk, 0, chunk.length, null);
+      if (count === 0) break;
+      bytesRead += count;
+      if (bytesRead > BINARY_HASH_LIMIT) return null;
+      hash.update(chunk.subarray(0, count));
     }
-    const probe = spawnSync(command, args, {
-      shell: false,
-      env: runEnv,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-      timeout: options?.timeoutMs ?? 2_000,
-      maxBuffer: PROBE_OUTPUT_LIMIT,
-      windowsHide: true,
-      windowsVerbatimArguments: verbatim,
-    });
-    if (probe.error || probe.status !== 0) return null;
-    const stdout = probe.stdout ?? "";
-    const stderr = probe.stderr ?? "";
-    if (stdout.length > PROBE_OUTPUT_LIMIT || stderr.length > PROBE_OUTPUT_LIMIT) return null;
-    const match = VERSION_TOKEN.exec(`${stdout}\n${stderr}`);
-    const token = match?.[1];
-    if (token === undefined || token.length > VERSION_TOKEN_LIMIT) return null;
-    return safeLine(token);
+    return hash.digest("hex");
   } catch {
     return null;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // The observation is already complete or unavailable.
+      }
+    }
   }
 }
 
@@ -84,20 +74,14 @@ export function inspectBinaryPin(
     // An unavailable local pin is unknown, just like an unavailable observation.
   }
   const path = detected.path;
-  const observedVersion = pinnedVersion !== null && path !== null ? probeBinaryVersion(path) : null;
   let observedSha256: string | null = null;
   if (pinnedSha256 !== null && path !== null) {
-    try {
-      observedSha256 = createHash("sha256").update(readFileSync(path)).digest("hex");
-    } catch {
-      // readFileSync follows a selected symlink; every read failure is unknown.
-    }
+    observedSha256 = regularFileSha256(path);
   }
   return {
     pinnedVersion,
-    observedVersion,
-    versionMatchesPin:
-      pinnedVersion !== null && observedVersion !== null ? pinnedVersion === observedVersion : null,
+    observedVersion: null,
+    versionMatchesPin: null,
     pinnedSha256,
     observedSha256,
     sha256MatchesPin:

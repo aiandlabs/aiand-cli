@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { inspectBinaryPin, probeBinaryVersion } from "../dist/agents/detect.js";
+import { inspectBinaryPin } from "../dist/agents/detect.js";
 import { ompAdapter } from "../dist/agents/omp/adapter.js";
 import { OMP_VERSION, ompPinnedAssetSha256 } from "../dist/agents/omp/install.js";
 import {
@@ -145,86 +145,61 @@ function isolatedEnv(root, path, networkLog = join(root, "blocked-network.log"))
 function plantFirstAndLater(root, firstVersion) {
   const firstBin = join(root, "first-bin");
   const laterBin = join(root, "later-bin");
-  const marker = join(root, "later-was-probed");
-  const first = plantExecutable(firstBin, "omp", { output: `Oh My Pi ${firstVersion}\n` });
-  plantExecutable(laterBin, "omp", { output: `Oh My Pi ${OMP_VERSION}\n`, marker });
+  const marker = join(root, "selected-was-probed");
+  const laterMarker = join(root, "later-was-probed");
+  const first = plantExecutable(firstBin, "omp", {
+    output: `Oh My Pi ${firstVersion}\n`,
+    marker,
+  });
+  plantExecutable(laterBin, "omp", {
+    output: `Oh My Pi ${OMP_VERSION}\n`,
+    marker: laterMarker,
+  });
   const path = hermeticPath(firstBin, laterBin, "/usr/bin", "/bin");
-  return { first, laterBin, marker, path };
+  return { first, marker, laterMarker, path };
 }
 
 // #384
-test("probeBinaryVersion parses successful versions and fails open for malformed, failed, and timed-out probes", () => {
+test("the Oh My Pi adapter exposes its release pins", () => {
   assert.equal(ompAdapter.pinnedVersion, OMP_VERSION);
   assert.equal(ompAdapter.pinnedSha256, ompPinnedAssetSha256);
-  const root = fixtureDir("probe");
-  const cases = [
-    ["matching", `Oh My Pi ${OMP_VERSION}\n`, OMP_VERSION],
-    ["newer", "Oh My Pi 99.2.3\n", "99.2.3"],
-    ["older", "Oh My Pi 0.2.3\n", "0.2.3"],
-    ["prerelease", "Oh My Pi 18.4.4-beta.2\n", "18.4.4-beta.2"],
-    ["unrecognized", "Oh My Pi development build\r\n", null],
-    ["control-containing", "\u001b[31mnot-a-version\u0007\r\n", null],
-    ["nonzero exit", "Oh My Pi 18.4.4\n", null, 23],
-  ];
-  for (const [name, output, expected, exitCode = 0] of cases) {
-    const executable = plantExecutable(join(root, name.replaceAll(" ", "-")), "omp", {
-      output,
-      exitCode,
-    });
-    assert.equal(probeBinaryVersion(executable), expected, name);
-  }
-
-  const timedOut = plantExecutable(join(root, "timeout"), "omp", {
-    output: `Oh My Pi ${OMP_VERSION}\n`,
-    delayMs: 1_000,
-  });
-  assert.equal(probeBinaryVersion(timedOut, { timeoutMs: 75 }), null);
-  assert.equal(probeBinaryVersion(join(root, "does-not-exist")), null);
 });
 
 // #384
-test("inspectBinaryPin reports matching and drifted version and SHA-256 fixtures through a symlink", (t) => {
-  const root = fixtureDir("symlink");
+test("inspectBinaryPin compares a regular file without running it", () => {
+  const root = fixtureDir("regular-file");
+  const marker = join(root, "selected-was-probed");
   const target = plantExecutable(join(root, "target"), "omp-target", {
     output: `Oh My Pi ${OMP_VERSION}\n`,
+    marker,
   });
   const other = plantExecutable(join(root, "other"), "omp-other", {
     output: "Oh My Pi 0.0.1\n",
   });
-  mkdirSync(join(root, "selected"));
-  const link = join(root, "selected", WINDOWS ? "omp.cmd" : "omp");
-  if (!symlinkOrSkip(t, target, link, "file")) return;
   const targetDigest = digest(target);
   const otherDigest = digest(other);
   assert.notEqual(targetDigest, otherDigest);
-  const detected = { installed: true, path: link };
+  const detected = { installed: true, path: target };
 
   assert.deepEqual(
     inspectBinaryPin({ pinnedVersion: OMP_VERSION, pinnedSha256: () => targetDigest }, detected),
     {
       pinnedVersion: OMP_VERSION,
-      observedVersion: OMP_VERSION,
-      versionMatchesPin: true,
+      observedVersion: null,
+      versionMatchesPin: null,
       pinnedSha256: targetDigest,
       observedSha256: targetDigest,
       sha256MatchesPin: true,
     },
   );
-  const versionDrift = inspectBinaryPin(
-    { pinnedVersion: "0.0.1", pinnedSha256: () => targetDigest },
-    detected,
-  );
-  assert.equal(versionDrift.observedVersion, OMP_VERSION);
-  assert.equal(versionDrift.versionMatchesPin, false);
-  assert.equal(versionDrift.observedSha256, targetDigest);
-  assert.equal(versionDrift.sha256MatchesPin, true);
+  assert.equal(existsSync(marker), false, "inspection did not invoke the selected file");
 
   const digestDrift = inspectBinaryPin(
     { pinnedVersion: OMP_VERSION, pinnedSha256: () => otherDigest },
     detected,
   );
-  assert.equal(digestDrift.observedVersion, OMP_VERSION);
-  assert.equal(digestDrift.versionMatchesPin, true);
+  assert.equal(digestDrift.observedVersion, null);
+  assert.equal(digestDrift.versionMatchesPin, null);
   assert.equal(digestDrift.observedSha256, targetDigest);
   assert.notEqual(digestDrift.observedSha256, otherDigest);
   assert.equal(digestDrift.sha256MatchesPin, false);
@@ -238,6 +213,36 @@ test("inspectBinaryPin reports matching and drifted version and SHA-256 fixtures
     observedSha256: targetDigest,
     sha256MatchesPin: true,
   });
+});
+
+// #384
+test("inspectBinaryPin leaves observations for a symbolic link unknown", (t) => {
+  const root = fixtureDir("symlink");
+  const marker = join(root, "target-was-probed");
+  const target = plantExecutable(join(root, "target"), "omp-target", {
+    output: `Oh My Pi ${OMP_VERSION}\n`,
+    marker,
+  });
+  mkdirSync(join(root, "selected"));
+  const link = join(root, "selected", WINDOWS ? "omp.cmd" : "omp");
+  if (!symlinkOrSkip(t, target, link, "file")) return;
+  const targetDigest = digest(target);
+
+  assert.deepEqual(
+    inspectBinaryPin(
+      { pinnedVersion: OMP_VERSION, pinnedSha256: () => targetDigest },
+      { installed: true, path: link },
+    ),
+    {
+      pinnedVersion: OMP_VERSION,
+      observedVersion: null,
+      versionMatchesPin: null,
+      pinnedSha256: targetDigest,
+      observedSha256: null,
+      sha256MatchesPin: null,
+    },
+  );
+  assert.equal(existsSync(marker), false);
 });
 
 // #384
@@ -301,7 +306,7 @@ test("inspectBinaryPin distinguishes missing pins and unknown observations witho
 });
 
 // #384
-test("aiand omp status --json inspects only the first PATH executable through dist/index.js", async (t) => {
+test("aiand omp status --json reads pin data without running PATH fixtures", async (t) => {
   const pinnedSha256 = ompPinnedAssetSha256() ?? null;
   assert.equal(typeof pinnedSha256, "string");
   const driftRoot = fixtureDir("omp-status-drift");
@@ -319,17 +324,20 @@ test("aiand omp status --json inspects only the first PATH executable through di
     state: "off",
     model: null,
     pinnedVersion: OMP_VERSION,
-    observedVersion: "0.0.1",
-    versionMatchesPin: false,
+    observedVersion: null,
+    versionMatchesPin: null,
     pinnedSha256,
     observedSha256: digest(drift.first),
     sha256MatchesPin: false,
   });
-  assert.equal(existsSync(drift.marker), false, "the later pinned-output candidate was not probed");
+  assert.equal(existsSync(drift.marker), false, "the selected executable was not invoked");
+  assert.equal(existsSync(drift.laterMarker), false, "the later executable was not invoked");
 
   const matchingRoot = fixtureDir("omp-status-matching");
+  const targetMarker = join(matchingRoot, "target-was-probed");
   const target = plantExecutable(join(matchingRoot, "target"), "omp-target", {
     output: `Oh My Pi ${OMP_VERSION}\n`,
+    marker: targetMarker,
   });
   const firstBin = join(matchingRoot, "first-bin");
   mkdirSync(firstBin);
@@ -339,8 +347,6 @@ test("aiand omp status --json inspects only the first PATH executable through di
   const marker = join(matchingRoot, "later-was-probed");
   plantExecutable(laterBin, "omp", { output: `Oh My Pi ${OMP_VERSION}\n`, marker });
   const path = hermeticPath(firstBin, laterBin, "/usr/bin", "/bin");
-  const targetDigest = digest(target);
-  assert.notEqual(targetDigest, pinnedSha256);
   const matchingResult = await runCli(["omp", "status", "--json"], {
     env: isolatedEnv(matchingRoot, path),
     cwd: matchingRoot,
@@ -348,23 +354,20 @@ test("aiand omp status --json inspects only the first PATH executable through di
   assert.equal(matchingResult.code, 0, matchingResult.stderr);
   const matching = JSON.parse(matchingResult.stdout);
   assert.equal(matching.binary, link);
-  assert.equal(matching.observedVersion, OMP_VERSION);
-  assert.equal(matching.versionMatchesPin, true);
+  assert.equal(matching.observedVersion, null);
+  assert.equal(matching.versionMatchesPin, null);
   assert.equal(matching.pinnedVersion, OMP_VERSION);
   assert.equal(matching.pinnedSha256, pinnedSha256);
-  assert.equal(matching.observedSha256, targetDigest);
-  assert.equal(
-    matching.sha256MatchesPin,
-    false,
-    "the local fixture digest is compared independently",
-  );
-  assert.equal(existsSync(marker), false, "the later candidate was not probed through the symlink");
+  assert.equal(matching.observedSha256, null);
+  assert.equal(matching.sha256MatchesPin, null);
+  assert.equal(existsSync(targetMarker), false);
+  assert.equal(existsSync(marker), false);
 });
 
 // #384
 test("aiand status --json --local carries the Oh My Pi binary-pin result without writes or egress", async () => {
   const root = fixtureDir("all-status");
-  const { first, marker, path } = plantFirstAndLater(root, "0.0.1");
+  const { first, marker, laterMarker, path } = plantFirstAndLater(root, "0.0.1");
   const pinnedSha256 = ompPinnedAssetSha256() ?? null;
   const networkLog = join(root, "blocked-network.log");
   const env = isolatedEnv(root, path, networkLog);
@@ -375,8 +378,8 @@ test("aiand status --json --local carries the Oh My Pi binary-pin result without
   assert.ok(omp);
   assert.deepEqual(selectedPinFields(omp), {
     pinnedVersion: OMP_VERSION,
-    observedVersion: "0.0.1",
-    versionMatchesPin: false,
+    observedVersion: null,
+    versionMatchesPin: null,
     pinnedSha256,
     observedSha256: digest(first),
     sha256MatchesPin: false,
@@ -416,7 +419,8 @@ test("aiand status --json --local carries the Oh My Pi binary-pin result without
       versionMatchesPin: null,
     },
   );
-  assert.equal(existsSync(marker), false, "the second candidate was not probed");
+  assert.equal(existsSync(marker), false, "the selected executable was not invoked");
+  assert.equal(existsSync(laterMarker), false, "the later executable was not invoked");
   assert.equal(existsSync(networkLog), false, "no non-loopback request was attempted");
   assert.equal(
     existsSync(join(root, "omp-agent")),
@@ -437,6 +441,7 @@ test("aiand status --json --local carries the Oh My Pi binary-pin result without
     selectedPinFields(omp),
   );
   assert.equal(existsSync(marker), false);
+  assert.equal(existsSync(laterMarker), false);
   assert.equal(existsSync(networkLog), false, "quiet status attempted no non-loopback request");
   assert.equal(
     existsSync(join(root, "omp-agent")),
