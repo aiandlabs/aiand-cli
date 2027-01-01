@@ -553,9 +553,16 @@ test("pin notices redact credentials split by arbitrary separators", () => {
   assert.doesNotMatch(refresh, /my-secret/);
   assert.ok(refresh.endsWith("/omp"));
   const nested = displayBinaryPath("/tmp/sk-/nested/secret/omp");
-  assert.match(nested, /sk-\[redacted\]/);
-  assert.doesNotMatch(nested, /nested|secret/);
+  assert.match(nested, /\[redacted\]/);
+  assert.doesNotMatch(nested, /sk-|nested|secret/);
   assert.ok(nested.endsWith("/omp"));
+  const dash = displayBinaryPath("/tmp/s-k-sensitiveTail123/omp");
+  assert.match(dash, /sk-\[redacted\]/);
+  assert.doesNotMatch(dash, /sensitiveTail123/);
+  assert.ok(dash.endsWith("/omp"));
+  const underscore = displayBinaryPath("/tmp/refresh_token-UnderscoreSecret789/omp");
+  assert.match(underscore, /refresh-token-\[redacted\]/);
+  assert.doesNotMatch(underscore, /UnderscoreSecret789/);
   for (const path of ["/tmp/資料 folder/omp", "C:\\tools\\Open Code\\omp.exe"]) {
     assert.equal(displayBinaryPath(path), path);
   }

@@ -1,18 +1,33 @@
 import { safeLine } from "../cli/output.js";
 import { redactSecrets } from "../cli/redact.js";
 
-// Fold every separator when redaction is needed so no punctuation, symbol,
-// script, or directory boundary can hide the tail of a credential. An ordinary
-// path keeps its spelling; a path with a credential is diagnostic text only.
+const SECRET_TAIL = "[^A-Za-z0-9]+[A-Za-z0-9]+(?:[^A-Za-z0-9]*[A-Za-z0-9]+)*";
+const obfuscatedPrefix = (prefix: string): string =>
+  [...prefix]
+    .map((char) => (/[A-Za-z0-9]/.test(char) ? char : "[^A-Za-z0-9]+"))
+    .join("[^A-Za-z0-9]*");
+const SK_SPLIT = new RegExp(`(?<![A-Za-z0-9])${obfuscatedPrefix("sk")}${SECRET_TAIL}`, "gi");
+const REFRESH_SPLIT = new RegExp(
+  `(?<![A-Za-z0-9])${obfuscatedPrefix("refresh-token")}${SECRET_TAIL}`,
+  "gi",
+);
+
+function redactObfuscated(value: string, pathSplit: boolean): string {
+  return value
+    .replace(REFRESH_SPLIT, pathSplit ? "[redacted]" : "refresh-token-[redacted]")
+    .replace(SK_SPLIT, pathSplit ? "[redacted]" : "sk-[redacted]");
+}
+
+// Redact credentials across punctuation and directory boundaries without
+// hiding ordinary paths. Keep the executable name for a useful diagnostic.
 export function displayBinaryPath(path: string): string {
   const safe = safeLine(path);
-  const foldedInput = safe.replace(/[^A-Za-z0-9_-]/g, "");
-  const folded = redactSecrets(foldedInput);
-  if (folded === foldedInput) return redactSecrets(safe);
+  const pathSplit = /(?:^|[/\\])(?:sk-|refresh[-_]token[-_])[/\\]/i.test(safe);
+  const folded = redactObfuscated(safe, pathSplit);
+  if (folded === safe) return redactSecrets(safe);
   const tail = safe.split(/[/\\]/).at(-1);
   if (tail === undefined || tail === safe) return folded;
-  const safeTail = redactSecrets(tail.replace(/[^A-Za-z0-9._-]/g, ""));
-  return `${folded}/${safeTail}`;
+  return `${folded}/${redactObfuscated(redactSecrets(tail), pathSplit)}`;
 }
 
 // A prerelease identifier can be arbitrary text from the chosen program.
