@@ -1,11 +1,14 @@
 import { safeLine } from "../cli/output.js";
 import { redactSecrets } from "../cli/redact.js";
 
-// Strip separators and non-printing characters before matching split credentials.
+// Fold every separator when redaction is needed so no punctuation, symbol,
+// script, or directory boundary can hide the tail of a credential. An ordinary
+// path keeps its spelling; a path with a credential is diagnostic text only.
 export function displayBinaryPath(path: string): string {
-  return redactSecrets(
-    safeLine(path).replace(/[\p{C}\p{M}\p{Z}\p{NChar}\p{Default_Ignorable_Code_Point}]/gu, ""),
-  );
+  const safe = safeLine(path);
+  const foldedInput = safe.replace(/[^A-Za-z0-9_-]/g, "");
+  const folded = redactSecrets(foldedInput);
+  return folded === foldedInput ? redactSecrets(safe) : folded;
 }
 
 // A prerelease identifier can be arbitrary text from the chosen program.

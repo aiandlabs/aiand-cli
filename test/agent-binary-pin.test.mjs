@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
+import { displayBinaryPath } from "../dist/agents/binary-pin-display.js";
 import { formatBinaryPinNotices } from "../dist/agents/binary-pin-ui.js";
 import { inspectBinaryPin } from "../dist/agents/detect.js";
 import { ompAdapter } from "../dist/agents/omp/adapter.js";
@@ -525,7 +526,7 @@ test("pin notices distinguish unknown, missing, matching and different values in
 });
 
 // #384
-test("pin notices redact credentials split by combining and other non-printing characters", () => {
+test("pin notices redact credentials split by arbitrary separators", () => {
   const pinned = {
     ...NULL_PIN,
     installed: true,
@@ -534,8 +535,8 @@ test("pin notices redact credentials split by combining and other non-printing c
     observedSha256: "b".repeat(64),
     sha256MatchesPin: false,
   };
-  for (const character of [0x0301, 0xe000, 0x0378, 0x00a0].map((codePoint) =>
-    String.fromCodePoint(codePoint),
+  for (const character of [0x0301, 0xe000, 0x0378, 0x00a0, 0x2800, 0x00b7, 0x03bb].map(
+    (codePoint) => String.fromCodePoint(codePoint),
   )) {
     const notices = formatBinaryPinNotices({
       ...pinned,
@@ -544,6 +545,17 @@ test("pin notices redact credentials split by combining and other non-printing c
     assert.match(notices, /sk-\[redacted\]/);
     assert.doesNotMatch(notices, /sensitive-part/);
     assert.equal(notices.includes(character), false);
+  }
+  const refresh = displayBinaryPath(
+    `/tmp/refresh-token-${String.fromCodePoint(0x2800)}my-secret/omp`,
+  );
+  assert.match(refresh, /refresh-token-\[redacted\]/);
+  assert.doesNotMatch(refresh, /my-secret/);
+  const nested = displayBinaryPath("/tmp/sk-/nested/secret/omp");
+  assert.match(nested, /sk-\[redacted\]/);
+  assert.doesNotMatch(nested, /nested|secret/);
+  for (const path of ["/tmp/資料 folder/omp", "C:\\tools\\Open Code\\omp.exe"]) {
+    assert.equal(displayBinaryPath(path), path);
   }
 });
 
