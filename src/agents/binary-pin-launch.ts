@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { realpathSync, statSync } from "node:fs";
 import { msg } from "../cli/i18n.js";
 import { safeLine } from "../cli/output.js";
-import { systemToolEnv } from "../cli/spawn-env.js";
+import { NO_CWD_EXE_VAR, systemToolEnv } from "../cli/spawn-env.js";
 import { cmdShimArgv, shimEnv, windowsSystemTool } from "../cli/win-spawn.js";
 import { displayBinaryPath, displayRelease } from "./binary-pin-display.js";
 import { regularFileSha256 } from "./binary-pin-file.js";
@@ -25,8 +25,10 @@ function probeOmpVersion(path: string): string | null {
   // The version probe needs to resolve interpreters, but does not need
   // authentication, session settings or runtime preload hooks.
   const env = Object.fromEntries(
-    Object.entries(systemToolEnv()).filter(([name]) =>
-      /^(?:PATH|PATHEXT|SystemRoot|WINDIR|TEMP|TMP|TMPDIR)$/i.test(name),
+    Object.entries(systemToolEnv()).filter(
+      ([name]) =>
+        name.toUpperCase() === NO_CWD_EXE_VAR.toUpperCase() ||
+        /^(?:PATH|PATHEXT|SystemRoot|WINDIR|TEMP|TMP|TMPDIR)$/i.test(name),
     ),
   );
   const args = ["--version"];

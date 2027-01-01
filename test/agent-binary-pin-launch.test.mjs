@@ -15,6 +15,7 @@ import { inspectBinaryPin as inspectBinaryPinStatus } from "../dist/agents/detec
 import { binaryPinWarnings } from "../dist/agents/launch.js";
 import { OMP_INSTALL, OMP_VERSION, ompPinnedAssetSha256 } from "../dist/agents/omp/install.js";
 import { getLocale, setLocale } from "../dist/cli/i18n.js";
+import { NO_CWD_EXE_VAR } from "../dist/cli/spawn-env.js";
 import {
   CLOSED_URL,
   catalogModel,
@@ -390,4 +391,31 @@ test("status and launch treat symlinks consistently", async (t) => {
   const launch = inspectBinaryPinLaunch(adapter, detected);
   assert.equal(status.observedSha256, launch.observedSha256);
   assert.equal(status.observedSha256, null);
+});
+
+// #384
+test("the version probe preserves no-current-directory executable lookup", () => {
+  const root = mkdtempSync(join(testEnv.dir, "probe-env-"));
+  const envOut = join(root, "env.json");
+  const dumper = join(root, "dumper.mjs");
+  writeFileSync(
+    dumper,
+    `import { writeFileSync } from "node:fs";\nwriteFileSync(process.argv[2], JSON.stringify(process.env));\nprocess.stdout.write(${JSON.stringify(`${OMP_VERSION}\n`)});\n`,
+  );
+  const binary = plantStub(
+    join(root, "bin"),
+    "omp",
+    `exec ${JSON.stringify(process.execPath)} ${JSON.stringify(dumper)} ${JSON.stringify(envOut)} "$@"`,
+  );
+  const previous = process.env[NO_CWD_EXE_VAR];
+  process.env[NO_CWD_EXE_VAR] = "1";
+  try {
+    const path = process.platform === "win32" ? `${binary}.cmd` : binary;
+    const result = inspectBinaryPinLaunch({ id: "omp" }, { installed: true, path });
+    assert.equal(result.observedVersion, OMP_VERSION);
+    assert.equal(JSON.parse(readFileSync(envOut, "utf8"))[NO_CWD_EXE_VAR], "1");
+  } finally {
+    if (previous === undefined) delete process.env[NO_CWD_EXE_VAR];
+    else process.env[NO_CWD_EXE_VAR] = previous;
+  }
 });
