@@ -831,6 +831,7 @@ test("pin notices redact credentials split by arbitrary separators", () => {
     ["/tmp/Bearer/BEARERSECRET1234567890/omp", "BEARERSECRET1234567890"],
     ["/tmp/s%256B-DoubleEncodedSecret123/omp", "DoubleEncodedSecret123"],
     ["/tmp/Bearer%20EncodedSpaceSecret123/omp", "EncodedSpaceSecret123"],
+    ["/tmp/Bearer%2FEncodedSlashSecret123/omp", "EncodedSlashSecret123"],
     ["/tmp/émysecretkey/omp", "mysecretkey"],
     ["/tmp/émyrefreshtokenvalue/omp", "myrefreshtokenvalue"],
     ["/tmp/éABC123456789/omp", "ABC123456789"],
