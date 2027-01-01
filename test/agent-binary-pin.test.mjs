@@ -47,6 +47,7 @@ const NULL_PIN = {
 };
 
 const box = withTestEnv("aiand-agent-binary-pin-", (dir) => {
+  process.env.PATH = dir;
   process.env.AIAND_HOME = join(dir, "test-home");
   process.env.AIAND_CONFIG_DIR = join(dir, "test-config");
   process.env.AIAND_API_KEY = FAKE_API_KEY;
@@ -218,6 +219,28 @@ test("inspectBinaryPin compares a regular file without running it", () => {
     observedSha256: targetDigest,
     sha256MatchesPin: true,
   });
+});
+
+// #384
+test("inspectBinaryPin does not hash a file outside the selected PATH entry", () => {
+  const root = fixtureDir("outside-path-entry");
+  const entry = join(root, "entry");
+  mkdirSync(entry, { recursive: true });
+  const outside = plantExecutable(join(root, "outside"), "omp", {
+    output: `Oh My Pi ${OMP_VERSION}\n`,
+  });
+  const originalPath = process.env.PATH;
+  process.env.PATH = entry;
+  try {
+    const result = inspectBinaryPin(
+      { pinnedVersion: OMP_VERSION, pinnedSha256: () => digest(outside) },
+      { installed: true, path: outside },
+    );
+    assert.equal(result.observedSha256, null);
+    assert.equal(result.sha256MatchesPin, null);
+  } finally {
+    process.env.PATH = originalPath;
+  }
 });
 
 // #384

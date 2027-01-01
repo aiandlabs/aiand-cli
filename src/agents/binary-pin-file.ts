@@ -25,12 +25,12 @@ function directoryLinkOnPath(path: string): boolean {
   }
 }
 
-function selectedPathEntry(path: string): string {
+function selectedPathEntry(path: string): string | null {
   const entries = (process.env.PATH ?? "")
     .split(delimiter)
     .filter((entry) => isAbsolute(entry))
     .sort((a, b) => b.length - a.length);
-  return entries.find((entry) => pathIsInside(resolve(entry), resolve(path))) ?? dirname(path);
+  return entries.find((entry) => pathIsInside(resolve(entry), resolve(path))) ?? null;
 }
 
 // Standalone releases can exceed 256 MiB. Keep memory use independent of
@@ -54,9 +54,9 @@ function resolveRegularFile(
       selected = lstatSync(file);
     }
     if (!selected.isFile() || (!options.allowOutsidePath && selected.nlink > 1)) return null;
-    if (file !== path && !options.allowOutsidePath) {
+    if (!options.allowOutsidePath) {
       const entry = selectedPathEntry(path);
-      if (!pathIsInside(resolve(entry), resolve(file))) return null;
+      if (entry === null || !pathIsInside(resolve(entry), resolve(file))) return null;
     }
     return { path: file, stats: selected };
   } catch {
