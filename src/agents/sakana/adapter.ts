@@ -251,7 +251,12 @@ export const sakanaAdapter: AgentAdapter = {
       stripEnv.push(...(await providerKeys(nativeHome)));
     }
     const config = home ? await sessionConfig(home) : "";
-    const server = await startSakanaServer({ catalog, gatewayRequest: input.gatewayRequest });
+    const failure = Promise.withResolvers<CliError>();
+    const server = await startSakanaServer({
+      catalog,
+      gatewayRequest: input.gatewayRequest,
+      onFailure: failure.resolve,
+    });
     let removeOverlay: (() => Promise<void>) | undefined;
     async function closeSession() {
       server.close();
@@ -295,6 +300,7 @@ export const sakanaAdapter: AgentAdapter = {
         ]);
       }
       return {
+        failure: failure.promise,
         stripEnv,
         env: {
           TMPDIR: temp.root,

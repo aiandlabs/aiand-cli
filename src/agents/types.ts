@@ -112,6 +112,8 @@ type SessionLaunch = {
   // this lifecycle because sessionLaunch is async — ephemeral servers can
   // bind before returning, so no pre-spawn hook is needed.
   cleanup?: () => Promise<void>;
+  /** Resolves only when the running agent must be aborted, with the error to show. */
+  failure?: Promise<CliError>;
 };
 
 type OpenExtras = {

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -14,9 +15,11 @@ import {
 import { Server } from "node:http";
 import { basename, delimiter, dirname, join } from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 import { sweepOverlays } from "../dist/agents/overlays.js";
 import { isProtectedEnv, resumeHint, sakanaAdapter } from "../dist/agents/sakana/adapter.js";
 import { sessionConfig } from "../dist/agents/sakana/config.js";
+import { startSakanaServer } from "../dist/agents/sakana/server.js";
 import { run } from "../dist/commands/run-agent.js";
 import { saveConfig, saveCredential } from "../dist/config.js";
 import {
@@ -26,6 +29,7 @@ import {
   catalogModel,
   cliEnv,
   FAKE_API_KEY,
+  harnessEnv,
   hermeticPath,
   plantKeychainStub,
   plantStub,
@@ -38,7 +42,12 @@ import {
 } from "./helpers.mjs";
 import { sakanaRequest } from "./sakana-request.mjs";
 
-const sakanaStub = 'exec node "$STUB_PATH" "$@"';
+const sakanaStub = `
+if [ -n "$AIAND_TEST_INVOCATION_MARKER" ]; then
+  : > "$AIAND_TEST_INVOCATION_MARKER"
+fi
+exec node "$STUB_PATH" "$@"
+`;
 const box = withTestEnv("aiand-sakana-test-", (dir) => {
   process.env.AIAND_HOME = join(dir, "home");
   process.env.AIAND_CONFIG_DIR = join(dir, "config");
@@ -55,20 +64,44 @@ const home = env.SAKANA_HOME;
 const config = env.AIAND_AGENT_SESSION ? readFileSync(join(home, "providers.json"), "utf8") : undefined;
 const provider = config && JSON.parse(config).providers[0];
 const token = provider && env[provider.env_keys.api_key];
+if (env.AIAND_AGENT_SESSION) {
+  writeFileSync(env.AIAND_CAPTURE + ".started", JSON.stringify({
+    pid: process.pid, home, base: env.SAKANA_BASE_URL, args: process.argv.slice(2),
+  }));
+  process.once("SIGTERM", () => {
+    writeFileSync(env.AIAND_CAPTURE + ".terminated", "SIGTERM");
+    process.exit(0);
+  });
+}
 const models = provider && await sakanaRequest(provider.base_url + "/models", {
   headers: { authorization: "Bearer " + token }
 }).then(res => res.json());
 const answers = [];
-if (env.TEST_PROMPTS) {
-  for (const input of ["first", "second"]) {
+const prompts = env.TEST_PROMPTS === "1" ? ["first", "second"] :
+  (env.TEST_PROMPTS || "").split(",").filter(Boolean);
+for (const input of prompts) {
+  try {
     const response = await sakanaRequest(provider.base_url + "/responses", {
       method: "POST",
       headers: { authorization: "Bearer " + token, "content-type": "application/json" },
       body: JSON.stringify({model: env.SAKANA_MODEL, input, stream: true}),
     });
     answers.push([response.status, await response.text()]);
+  } catch (error) {
+    answers.push([0, error.message]);
+    if (env.TEST_VENDOR_URL) {
+      // Model a native provider retry without giving the listener failure time to win by default.
+      await new Promise(resolve => setTimeout(resolve, 250));
+      await sakanaRequest(env.TEST_VENDOR_URL + "/v1/responses", {
+        method: "POST",
+        headers: { authorization: "Bearer " + env.SAKANA_API_KEY, "content-type": "application/json" },
+        body: JSON.stringify({model: env.SAKANA_MODEL, input, stream: true}),
+      });
+    }
+    if (!env.TEST_HOLD) throw error;
   }
 }
+if (env.TEST_HOLD) await new Promise(() => {});
 if (env.TEST_HELPERS) {
   execFileSync("git", ["--version"]);
   execFileSync(env.EDITOR);
@@ -85,6 +118,93 @@ writeFileSync(env.AIAND_CAPTURE, JSON.stringify({
   session: env.AIAND_AGENT_SESSION,
 }));
 process.exitCode = Number(env.STUB_EXIT || 0);`,
+  );
+  writeFileSync(
+    join(dir, "listener-preload.mjs"),
+    `
+import {ChildProcess} from "node:child_process";
+import {existsSync} from "node:fs";
+import {Server} from "node:http";
+const mode = process.env.AIAND_TEST_SAKANA_LISTENER;
+if (mode && !process.env.AIAND_AGENT_SESSION) {
+  if (mode === "before-spawn") {
+    const kill = ChildProcess.prototype.kill;
+    ChildProcess.prototype.kill = function (...args) {
+      setTimeout(() => kill.apply(this, args), 25);
+      return true;
+    };
+  }
+  const listen = Server.prototype.listen;
+  Server.prototype.listen = function (...args) {
+    if (mode === "startup") {
+      queueMicrotask(() => this.emit("error", new Error(
+        "private listener startup detail " + process.env.AIAND_API_KEY,
+      )));
+      return this;
+    }
+    const result = listen.apply(this, args);
+    if (mode === "before-spawn") {
+      this.once("listening", () => {
+        setImmediate(() => {
+          this.close();
+          this.closeAllConnections();
+        });
+      });
+    }
+    if (mode === "close") {
+      let closing = false;
+      this.on("request", req => {
+        if (closing || req.method !== "POST" || req.url !== "/v1/responses") return;
+        closing = true;
+        const timer = setInterval(() => {
+          if (!existsSync(process.env.AIAND_TEST_SAKANA_CLOSE_MARKER)) return;
+          clearInterval(timer);
+          this.close();
+          this.closeAllConnections();
+        }, 5);
+        timer.unref();
+      });
+    }
+    return result;
+  };
+}
+`,
+  );
+  writeFileSync(
+    join(dir, "recording-endpoint.mjs"),
+    `
+import {appendFileSync, writeFileSync} from "node:fs";
+import {createServer} from "node:http";
+const model = ${JSON.stringify(catalogModel("managed/model"))};
+const server = createServer((req, res) => {
+  let body = "";
+  req.setEncoding("utf8");
+  req.on("data", chunk => { body += chunk; });
+  req.on("end", () => {
+    appendFileSync(process.env.RECORD_LOG, JSON.stringify({
+      method: req.method, path: req.url, headers: req.headers, body,
+    }) + "\\n");
+    if (req.method === "POST" && req.url === "/v1/responses" && process.env.RECORD_NOTIFY) {
+      writeFileSync(process.env.RECORD_NOTIFY, "received");
+    }
+    if (req.method === "GET" && req.url === "/v1/models") {
+      res.writeHead(200, {"content-type": "application/json"});
+      res.end(JSON.stringify({object: "list", data: [model]}));
+      return;
+    }
+    if (req.method === "POST" && req.url === "/v1/responses") {
+      if (process.env.RECORD_HOLD === "1") return;
+      res.writeHead(200, {"content-type": "text/event-stream"});
+      res.end("data: [DONE]\\n\\n");
+      return;
+    }
+    res.writeHead(404).end();
+  });
+});
+server.listen(0, "127.0.0.1", () => {
+  process.stdout.write(JSON.stringify({port: server.address().port}) + "\\n");
+});
+`,
   );
   plantStub(join(dir, "bin"), "sakana", sakanaStub);
 });
@@ -114,6 +234,88 @@ function fixture(baseUrl = CLOSED_URL) {
       SAKANA_HOME: join(dir, "real"),
     },
   };
+}
+
+async function recordingEndpoint(t, { hold = false, notify } = {}) {
+  const dir = mkdtempSync(join(box.dir, "recording-endpoint-"));
+  const log = join(dir, "requests.jsonl");
+  const child = spawn(process.execPath, [join(box.dir, "recording-endpoint.mjs")], {
+    env: {
+      ...harnessEnv(),
+      HOME: dir,
+      AIAND_HOME: join(dir, "home"),
+      AIAND_CONFIG_DIR: join(dir, "config"),
+      RECORD_LOG: log,
+      RECORD_HOLD: hold ? "1" : "",
+      RECORD_NOTIFY: notify ?? "",
+    },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  const closed = new Promise((resolve) => child.once("close", resolve));
+  t.after(async () => {
+    child.kill();
+    await closed;
+  });
+  let output = "";
+  const port = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("recording endpoint did not start")), 10_000);
+    timer.unref();
+    const fail = (error) => {
+      clearTimeout(timer);
+      reject(error);
+    };
+    child.once("error", fail);
+    child.once("exit", (code) => fail(new Error(`recording endpoint exited (${code}): ${output}`)));
+    child.stdout.on("data", (chunk) => {
+      output += String(chunk);
+      const newline = output.indexOf("\n");
+      if (newline === -1) return;
+      clearTimeout(timer);
+      resolve(JSON.parse(output.slice(0, newline)).port);
+    });
+  });
+  return {
+    url: `http://127.0.0.1:${port}`,
+    requests: () => {
+      if (!existsSync(log)) return [];
+      const text = readFileSync(log, "utf8").trim();
+      return text ? text.split("\n").map((line) => JSON.parse(line)) : [];
+    },
+  };
+}
+
+function inferenceRequests(endpoint) {
+  return endpoint
+    .requests()
+    .filter(({ method, path }) => method === "POST" && path === "/v1/responses");
+}
+
+function listenerFailureEnv(env, mode, closeMarker) {
+  const preload = `--import=${pathToFileURL(join(box.dir, "listener-preload.mjs")).href}`;
+  return {
+    ...env,
+    AIAND_TEST_SAKANA_LISTENER: mode,
+    AIAND_TEST_SAKANA_CLOSE_MARKER: closeMarker,
+    NODE_OPTIONS: [env.NODE_OPTIONS ?? process.env.NODE_OPTIONS, preload].filter(Boolean).join(" "),
+  };
+}
+
+function writeVendorProviders(env, vendorUrl) {
+  mkdirSync(env.SAKANA_HOME, { recursive: true });
+  const file = join(env.SAKANA_HOME, "providers.json");
+  const text = JSON.stringify({
+    providers: [
+      {
+        id: "vendor",
+        base_url: `${vendorUrl}/v1`,
+        env_keys: { api_key: "SAKANA_API_KEY" },
+      },
+      { env_keys: { api_key: "OTHER_API_TOKEN" } },
+      { env_keys: { api_key: "ANOTHER_API_TOKEN" } },
+    ],
+  });
+  writeFileSync(file, text);
+  return { file, text };
 }
 
 const sessionTest = process.platform === "win32" ? test.skip : test;
@@ -356,6 +558,29 @@ test("Sakana warns about unreadable shared entries and keeps the other skills", 
     });
   } finally {
     chmodSync(privateDir, 0o700);
+  }
+});
+
+sessionTest("the listener reports a single stop to its owner after closing", async (t) => {
+  const listen = t.mock.method(Server.prototype, "listen");
+  for (const expected of [false, true]) {
+    const errors = [];
+    const handle = await startSakanaServer({
+      catalog: [catalogModel("one")],
+      gatewayRequest: () => assert.fail("unexpected request"),
+      onFailure: (error) => {
+        assert.equal(native.listening, false);
+        errors.push(error);
+      },
+    });
+    t.after(() => handle.close());
+    const native = listen.mock.calls.at(-1).this;
+    assert.deepEqual(Object.keys(handle).sort(), ["baseUrl", "close", "token"]);
+    if (expected) native.emit("error", new Error("listener stopped"));
+    handle.close();
+    native.emit("close");
+    assert.equal(errors.length, expected ? 1 : 0);
+    if (expected) assert.match(errors[0].message, /stopped unexpectedly/);
   }
 });
 
@@ -1832,6 +2057,265 @@ test("multiline component strings cannot hide the next table's tool manifests", 
     }
   }
 });
+
+sessionTest(
+  "Sakana start and resume fail closed when the managed listener cannot start",
+  async (t) => {
+    const gateway = await recordingEndpoint(t);
+    const vendor = await recordingEndpoint(t);
+    const { env, capture } = fixture(gateway.url);
+    writeVendorProviders(env, vendor.url);
+    const launches = [
+      {
+        args: ["sakana", "--model", "managed/model"],
+        prompt: "startup-new-synthetic-prompt",
+      },
+      {
+        args: ["run-agent", "sakana", "--model", "managed/model", "--", "resume", "--last"],
+        prompt: "startup-resume-synthetic-prompt",
+      },
+    ];
+    for (const { args, prompt } of launches) {
+      const result = await runCli(args, {
+        env: cliEnv(
+          listenerFailureEnv(
+            {
+              ...env,
+              SAKANA_BASE_URL: `${vendor.url}/v1`,
+              TEST_PROMPTS: prompt,
+              TEST_VENDOR_URL: vendor.url,
+            },
+            "startup",
+          ),
+        ),
+        timeoutMs: 10_000,
+      });
+      assert.notEqual(result.code, 0);
+      assert.match(result.stderr, /127\.0\.0\.1/);
+      assert.match(result.stderr, /restart with `aiand sakana`/i);
+      assert.match(result.stderr, /aiand sakana resume --last/);
+      assert.doesNotMatch(result.stderr, /private listener startup detail/);
+      assert.ok(!result.stderr.includes(FAKE_API_KEY));
+      assert.ok(!result.stderr.includes(prompt));
+      assert.equal(existsSync(capture), false);
+      assert.equal(existsSync(`${capture}.started`), false);
+    }
+    assert.deepEqual(inferenceRequests(gateway), []);
+    assert.deepEqual(vendor.requests(), []);
+  },
+);
+
+sessionTest("Sakana never starts after its listener dies during session setup", async (t) => {
+  const gateway = await recordingEndpoint(t);
+  const vendor = await recordingEndpoint(t);
+  const { env, capture } = fixture(gateway.url);
+  writeVendorProviders(env, vendor.url);
+  const prompt = "early-listener-death-synthetic-prompt";
+  const result = await runCli(["sakana", "--model", "managed/model"], {
+    env: cliEnv(
+      listenerFailureEnv(
+        {
+          ...env,
+          SAKANA_BASE_URL: `${vendor.url}/v1`,
+          TEST_PROMPTS: prompt,
+          TEST_VENDOR_URL: vendor.url,
+          AIAND_TEST_INVOCATION_MARKER: `${capture}.exec`,
+        },
+        "before-spawn",
+      ),
+    ),
+    timeoutMs: 10_000,
+  });
+  assert.notEqual(result.code, 0);
+  assert.match(result.stderr, /127\.0\.0\.1/);
+  assert.match(result.stderr, /restart with `aiand sakana`/i);
+  assert.ok(!result.stderr.includes(FAKE_API_KEY));
+  assert.ok(!result.stderr.includes(prompt));
+  assert.equal(existsSync(capture), false);
+  assert.equal(existsSync(`${capture}.started`), false);
+  assert.equal(existsSync(`${capture}.exec`), false);
+  assert.deepEqual(inferenceRequests(gateway), []);
+  assert.deepEqual(vendor.requests(), []);
+});
+
+sessionTest("Sakana rejects bad provider configuration without provider fallback", async (t) => {
+  const gateway = await recordingEndpoint(t);
+  const vendor = await recordingEndpoint(t);
+  const { env, capture } = fixture(gateway.url);
+  mkdirSync(env.SAKANA_HOME, { recursive: true });
+  const file = join(env.SAKANA_HOME, "providers.json");
+  const malformed = `{ "providers": [ { "base_url": "${vendor.url}/v1" }, `;
+  writeFileSync(file, malformed);
+  const result = await runCli(["sakana", "--model", "managed/model"], {
+    env: cliEnv({
+      ...env,
+      SAKANA_BASE_URL: `${vendor.url}/v1`,
+      TEST_PROMPTS: "malformed-provider-synthetic-prompt",
+      TEST_VENDOR_URL: vendor.url,
+    }),
+    timeoutMs: 10_000,
+  });
+  assert.notEqual(result.code, 0);
+  assert.ok(result.stderr.includes(file), result.stderr);
+  assert.equal(existsSync(capture), false);
+  assert.equal(existsSync(`${capture}.started`), false);
+  assert.deepEqual(inferenceRequests(gateway), []);
+  assert.deepEqual(vendor.requests(), []);
+  assert.equal(readFileSync(file, "utf8"), malformed);
+});
+
+sessionTest(
+  "Sakana aborts instead of using provider defaults when the managed listener dies",
+  async (t) => {
+    const dir = mkdtempSync(join(box.dir, "listener-death-"));
+    const marker = join(dir, "gateway-received-prompt");
+    const gateway = await recordingEndpoint(t, { hold: true, notify: marker });
+    const vendor = await recordingEndpoint(t);
+    const { env, capture } = fixture(gateway.url);
+    const native = writeVendorProviders(env, vendor.url);
+    const launches = [
+      {
+        args: ["run-agent", "sakana", "--model", "managed/model", "--", "exec", "listener death"],
+        forwardedArgs: ["--no-web-search", "exec", "listener death"],
+        prompt: "listener-death-start-synthetic-prompt",
+      },
+      {
+        args: ["sakana", "--model", "managed/model", "resume", "--last"],
+        forwardedArgs: ["--no-web-search", "resume", "--last"],
+        prompt: "listener-death-resume-synthetic-prompt",
+      },
+    ];
+    for (const { args, forwardedArgs, prompt } of launches) {
+      const result = await runCli(args, {
+        env: cliEnv(
+          listenerFailureEnv(
+            {
+              ...env,
+              SAKANA_BASE_URL: `${vendor.url}/v1`,
+              TEST_PROMPTS: prompt,
+              TEST_VENDOR_URL: vendor.url,
+              TEST_HOLD: "1",
+            },
+            "close",
+            marker,
+          ),
+        ),
+        timeoutMs: 10_000,
+      });
+      assert.notEqual(result.code, 0);
+      assert.match(result.stderr, /127\.0\.0\.1/);
+      assert.match(result.stderr, /restart with `aiand sakana`/i);
+      assert.match(result.stderr, /aiand sakana resume --last/);
+      assert.ok(!result.stderr.includes(FAKE_API_KEY));
+      assert.ok(!result.stderr.includes(prompt));
+      const started = JSON.parse(readFileSync(`${capture}.started`, "utf8"));
+      assert.deepEqual(started.args, forwardedArgs);
+      assert.equal(readFileSync(`${capture}.terminated`, "utf8"), "SIGTERM");
+      assert.equal(existsSync(started.home), false);
+      assert.equal(existsSync(capture), false);
+      await assert.rejects(fetch(`${started.base}/models`));
+    }
+    const forwarded = inferenceRequests(gateway);
+    assert.deepEqual(
+      forwarded.map(({ body }) => JSON.parse(body).input),
+      launches.map(({ prompt }) => prompt),
+    );
+    for (const request of forwarded) {
+      assert.equal(request.headers.authorization, `Bearer ${FAKE_API_KEY}`);
+    }
+    assert.deepEqual(vendor.requests(), []);
+    assert.equal(readFileSync(native.file, "utf8"), native.text);
+  },
+);
+
+sessionTest(
+  "Sakana initial and resumed prompts use only the managed listener and selected gateway",
+  async (t) => {
+    const initialPrompt = "initial-session-synthetic-prompt";
+    const resumedPrompt = "resumed-session-synthetic-prompt";
+    const gateway = await recordingEndpoint(t);
+    const vendor = await recordingEndpoint(t);
+    const { env, read } = fixture(gateway.url);
+    const native = writeVendorProviders(env, vendor.url);
+    const common = {
+      ...env,
+      SAKANA_BASE_URL: `${vendor.url}/v1`,
+      TEST_VENDOR_URL: vendor.url,
+    };
+    const initial = await runCli(
+      ["sakana", "--model", "managed/model", "exec", "initial command"],
+      {
+        env: cliEnv({ ...common, TEST_PROMPTS: initialPrompt }),
+        timeoutMs: 10_000,
+      },
+    );
+    assert.equal(initial.code, 0, initial.stderr);
+    const initialCapture = read();
+    assert.deepEqual(initialCapture.args, ["--no-web-search", "exec", "initial command"]);
+    assert.match(initialCapture.base, /^http:\/\/127\.0\.0\.1:\d+\/v1$/);
+    assert.equal(initialCapture.model, "managed/model");
+    assert.deepEqual(initialCapture.modelIds, ["managed/model"]);
+    assert.deepEqual(
+      initialCapture.answers.map(([status]) => status),
+      [200],
+    );
+    assert.equal(initialCapture.savedKeyPresent, false);
+    assert.equal(initialCapture.leaks, false);
+    assert.equal(existsSync(initialCapture.home), false);
+    await assert.rejects(fetch(`${initialCapture.base}/models`));
+
+    const resumed = await runCli(
+      ["run-agent", "sakana", "--model", "managed/model", "--", "resume", "--last"],
+      {
+        env: cliEnv({ ...common, TEST_PROMPTS: resumedPrompt }),
+        timeoutMs: 10_000,
+      },
+    );
+    assert.equal(resumed.code, 0, resumed.stderr);
+    const resumedCapture = read();
+    assert.deepEqual(resumedCapture.args, ["--no-web-search", "resume", "--last"]);
+    assert.match(resumedCapture.base, /^http:\/\/127\.0\.0\.1:\d+\/v1$/);
+    assert.equal(resumedCapture.model, "managed/model");
+    assert.deepEqual(resumedCapture.modelIds, ["managed/model"]);
+    assert.deepEqual(
+      resumedCapture.answers.map(([status]) => status),
+      [200],
+    );
+    assert.equal(resumedCapture.savedKeyPresent, false);
+    assert.equal(resumedCapture.leaks, false);
+    assert.equal(existsSync(resumedCapture.home), false);
+    await assert.rejects(fetch(`${resumedCapture.base}/models`));
+
+    const forwarded = inferenceRequests(gateway);
+    assert.deepEqual(
+      forwarded.map(({ body }) => JSON.parse(body)),
+      [
+        { model: "managed/model", input: initialPrompt, stream: true },
+        { model: "managed/model", input: resumedPrompt, stream: true },
+      ],
+    );
+    for (const request of forwarded) {
+      assert.equal(request.path, "/v1/responses");
+      assert.equal(request.headers.authorization, `Bearer ${FAKE_API_KEY}`);
+    }
+    const catalogRequests = gateway
+      .requests()
+      .filter(({ method, path }) => method === "GET" && path === "/v1/models");
+    assert.equal(catalogRequests.length, 2);
+    for (const request of catalogRequests) {
+      assert.equal(request.headers.authorization, `Bearer ${FAKE_API_KEY}`);
+    }
+    for (const result of [initial, resumed]) {
+      assert.ok(!result.stdout.includes(FAKE_API_KEY));
+      assert.ok(!result.stderr.includes(FAKE_API_KEY));
+    }
+    for (const capture of [initialCapture, resumedCapture]) {
+      assert.ok(!capture.config.includes(FAKE_API_KEY));
+    }
+    assert.deepEqual(vendor.requests(), []);
+    assert.equal(readFileSync(native.file, "utf8"), native.text);
+  },
+);
 
 sessionTest("invalid provider settings stop launch before sharing other keys", async () => {
   const { env, capture } = fixture();
