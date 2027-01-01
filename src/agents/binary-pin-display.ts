@@ -32,15 +32,16 @@ const HOMOGLYPHS: Record<string, string> = {
   ƨ: "s",
 };
 const BEARER_PATH_SPLIT = /(^|[/\\])(Bearer)([/\\ :{=]+)[A-Za-z0-9][A-Za-z0-9._-]{7,}(?=[/\\]|$)/gi;
+const BEARER_JOINED = /(^|[/\\])(Bearer)([a-z][A-Za-z0-9._-]{7,})(?=[/\\]|$)/g;
 const NON_ASCII_NEXT_CREDENTIAL =
   /(^|[/\\])[^/\\]*[^\x00-\x7F][^/\\]*[/\\][A-Za-z0-9][A-Za-z0-9._-]{4,}(?=[/\\]|$)/g;
 const ENTROPY_COMPONENT = /(^|[/\\])([A-Za-z0-9]{16,})(?=[/\\]|$)/g;
 const decodeTokenCharacters = (initial: string): string => {
   let value = initial;
-  for (let depth = 0; depth < 2; depth += 1) {
+  for (let depth = 0; depth < 3; depth += 1) {
     value = value.replace(/%([0-9A-Fa-f]{2})/g, (encoded, hex: string) => {
       const char = String.fromCharCode(Number.parseInt(hex, 16));
-      return char === "/" || char === "\\" || /^[A-Za-z0-9._%\s-]$/.test(char) ? char : encoded;
+      return char === "/" || char === "\\" || /^[A-Za-z0-9._%:={\s-]$/.test(char) ? char : encoded;
     });
   }
   return value;
@@ -107,7 +108,9 @@ const REFRESH_CONCATENATED = new RegExp(
 );
 
 function redactBaseline(value: string): string {
-  return redactSecrets(value).replace(BEARER_PATH_SPLIT, "$1$2$3[redacted]");
+  return redactSecrets(value)
+    .replace(BEARER_PATH_SPLIT, "$1$2$3[redacted]")
+    .replace(BEARER_JOINED, "$1$2[redacted]");
 }
 
 function redactObfuscated(value: string, pathSplit: boolean): string {
