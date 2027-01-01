@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 
 function directoryLinkOnPath(path: string): boolean {
-  for (let current = dirname(path); ; current = dirname(current)) {
+  for (let current = resolve(dirname(path)); ; current = dirname(current)) {
     if (lstatSync(current).isSymbolicLink()) return true;
     if (dirname(current) === current) return false;
   }

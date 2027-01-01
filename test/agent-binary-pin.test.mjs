@@ -272,6 +272,14 @@ test("inspectBinaryPin does not hash a file through a directory link", async (t)
       sha256MatchesPin: null,
     },
   );
+  if (!WINDOWS) {
+    const throughDoubleSlash = inspectBinaryPin(
+      { pinnedVersion: OMP_VERSION, pinnedSha256: () => targetDigest },
+      { installed: true, path: `${linked}//omp` },
+    );
+    assert.equal(throughDoubleSlash.observedSha256, null);
+    assert.equal(throughDoubleSlash.sha256MatchesPin, null);
+  }
   const result = await runCli(["omp", "status", "--json"], {
     env: isolatedEnv(root, hermeticPath(linked, "/usr/bin", "/bin")),
     cwd: root,
@@ -698,11 +706,12 @@ test("pin notices redact credentials split by arbitrary separators", () => {
   assert.doesNotMatch(leadingEscape, /sensitive123/);
   assert.match(leadingEscape, /sk-\[redacted\]/);
   assert.equal(displayBinaryPath("/tmp/disk/omp"), "/tmp/disk/omp");
-  const symlinkPath = "/tmp/drifted-symlink/selected-bin/omp";
+  const symlinkPath = "/tmp/drifted-symlink-abcd/selected-bin/omp";
   assert.equal(displayBinaryPath(symlinkPath), symlinkPath);
   for (const [path, secret] of [
     ["/tmp/sak-MYLEAKEDSECRET12345678/omp", "MYLEAKEDSECRET12345678"],
     ["/tmp/sabk-MultipleLetterSecret123/omp", "MultipleLetterSecret123"],
+    ["/tmp/sXYZk-ThreeLetterSecret456/omp", "ThreeLetterSecret456"],
     ["/tmp/refresha-token-REFRESHLEAK12345678/omp", "REFRESHLEAK12345678"],
     ["/tmp/reabfresh-token-RefreshMultipleSecret456/omp", "RefreshMultipleSecret456"],
   ]) {
@@ -728,6 +737,8 @@ test("pin notices redact credentials split by arbitrary separators", () => {
   }
   for (const [path, secret] of [
     ["/tmp/\u0400k-SECRET/omp", "SECRET"],
+    ["/tmp/\u0283k-EshSecret123/omp", "EshSecret123"],
+    ["/tmp/re\u0444resh-token-CyrillicEfSecret234/omp", "CyrillicEfSecret234"],
     ["/tmp/s\u0301k-SECRET123/omp", "SECRET123"],
     ["/tmp/s\u0327k-CedillaSecret234/omp", "CedillaSecret234"],
     ["/tmp/r\u0301efresh-token-SECRET456/omp", "SECRET456"],
