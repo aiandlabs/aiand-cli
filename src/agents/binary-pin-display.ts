@@ -97,21 +97,27 @@ function redactObfuscated(value: string, pathSplit: boolean): string {
     .replace(SK_SPLIT, pathSplit ? "[redacted]" : "sk-[redacted]");
 }
 
+const hasStandardPrefix = (component: string): boolean =>
+  /^(?:sk-|refresh[-_]?token[-_])/i.test(component);
+
 function redactUnredactedPath(path: string): string {
   const separated = path.replace(
     NON_ASCII_RAW_CREDENTIAL,
     (match, separator: string, secret: string) => {
       const component = match.slice(separator.length);
-      if (/^(?:sk-|refresh[-_]?token[-_])/i.test(component)) return match;
+      if (hasStandardPrefix(component)) return match;
       const decomposed = match.normalize("NFKD").replace(/\p{M}/gu, "").slice(separator.length);
       return /[^\x00-\x7F]|[/\\]/.test(decomposed) || /\d/.test(secret)
         ? `${separator}[redacted]`
         : match;
     },
   );
-  return separated.replace(NON_ASCII_ALNUM_COMPONENT, (match, separator: string) =>
-    /\d/.test(match) || /[A-Z][A-Z0-9._-]{7,}$/.test(match) ? `${separator}[redacted]` : match,
-  );
+  return separated.replace(NON_ASCII_ALNUM_COMPONENT, (match, separator: string) => {
+    if (hasStandardPrefix(match.slice(separator.length))) return match;
+    return /\d/.test(match) || /[A-Za-z][A-Za-z0-9._-]{7,}$/.test(match)
+      ? `${separator}[redacted]`
+      : match;
+  });
 }
 
 // Redact credentials across punctuation and directory boundaries without
