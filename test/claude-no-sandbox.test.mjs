@@ -812,7 +812,10 @@ describe("claude --no-sandbox through built CLI", () => {
     // Without --no-sandbox, requireClaudeSandbox: true does not block launches.
     const allowedFx = makeSandboxFixture({ policyReg });
     try {
-      const res = await runCli(["claude", "-p", "hi"], { env: allowedFx.env, cwd: allowedFx.box });
+      const res = await runCli(["claude", "-p", "hi"], {
+        env: allowedFx.env,
+        cwd: allowedFx.project,
+      });
       assert.equal(res.code, 42, res.stderr);
     } finally {
       allowedFx.cleanup();
@@ -823,7 +826,7 @@ describe("claude --no-sandbox through built CLI", () => {
     try {
       const res = await runCli(["run-agent", "claude", "--", "--no-sandbox"], {
         env: passthroughFx.env,
-        cwd: passthroughFx.box,
+        cwd: passthroughFx.project,
       });
       assert.equal(res.code, 42, res.stderr);
       assert.equal(passthroughFx.readArgs().at(-1), "--no-sandbox");
@@ -1146,7 +1149,7 @@ describe("claude --no-sandbox through built CLI", () => {
         join(userDir, "settings.json"),
         JSON.stringify({ env: { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "0" } }),
       );
-      const res = await runCli(["claude", "-p", "hi"], { env: fxPol.env, cwd: fxPol.box });
+      const res = await runCli(["claude", "-p", "hi"], { env: fxPol.env, cwd: fxPol.project });
       assert.equal(res.code, 42, res.stderr);
       assert.equal(fxPol.readSettings().env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, "1");
 
