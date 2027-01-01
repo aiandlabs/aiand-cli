@@ -38,6 +38,7 @@ import type {
   SessionLaunchInput,
 } from "../types.js";
 import { CODEX_ALL_FEATURE_KEYS, codexFeatures } from "./features.js";
+import { startupArgs } from "./startup.js";
 import {
   foldDottedKeys,
   logicalLines,
@@ -46,10 +47,11 @@ import {
   readKeys,
   renderInline,
   renderTable,
+  simpleKey,
   splitSections,
   type TomlSection,
   type TomlTable,
-  unquoteKey,
+  updatePreference,
 } from "./toml.js";
 
 const CODEX_ID = "codex";
@@ -86,6 +88,7 @@ const isProjectTable = (section: TomlSection): boolean => section.name.startsWit
 type CodexRecord = {
   path?: string;
   codexOwned?: string;
+  previousUpdate?: string | null;
   // Codex writes `[projects."…"]` trust tables into the profile; these were there before `on`.
   userProjects?: string[];
 };
@@ -169,6 +172,7 @@ type Session = {
   // don't publish.
   planEffort?: string;
   baseUrl?: string;
+  telemetry?: boolean;
   auth: { command: string; args: string[] };
 };
 
@@ -192,6 +196,7 @@ function ownedTables(session: Session): [string, TomlTable][] {
         ...(session.planEffort ? { plan_mode_reasoning_effort: session.planEffort } : {}),
         model_provider: PROVIDER_ID,
         ...HOSTED_OFF,
+        ...(session.telemetry === false ? { check_for_update_on_startup: false } : {}),
       },
     ],
     [PROVIDER_TABLE, { name: "ai&", base_url: codexBaseUrl(session.baseUrl), wire_api: WIRE_API }],
@@ -222,11 +227,8 @@ const OWNED_KEYS = new Map<string, Set<string>>([
   ["analytics", new Set(Object.keys(ANALYTICS))],
 ]);
 
-const KEY_LINE = /^\s*([A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*')\s*=/;
-
 function ownedKey(table: string, line: string): string | null {
-  const raw = KEY_LINE.exec(line)?.[1];
-  const key = raw === undefined ? undefined : unquoteKey(raw);
+  const key = simpleKey(line);
   return key !== undefined && OWNED_KEYS.get(table)?.has(key) ? key : null;
 }
 
@@ -415,6 +417,7 @@ async function enable(input: EnableInput): Promise<EnableResult> {
     effort: effortFor(catalogModel, keep ? keys[""]?.model_reasoning_effort : undefined),
     planEffort: effortFor(catalogModel, keep ? keys[""]?.plan_mode_reasoning_effort : undefined),
     baseUrl: input.baseUrl,
+    telemetry: input.telemetry,
     // The active profile is left unpinned, so `aiand config use` and logout carry Codex along.
     auth: {
       command: launcher?.command ?? AUTH_COMMAND,
@@ -428,6 +431,11 @@ async function enable(input: EnableInput): Promise<EnableResult> {
     },
   });
 
+  const previousUpdate = updatePreference(
+    sections,
+    prior?.previousUpdate,
+    input.telemetry === false,
+  );
   const byName = new Map(sections.map((section) => [section.name, section]));
   const owned = tables.map(([name, table]) => {
     const section = byName.get(name);
@@ -440,11 +448,8 @@ async function enable(input: EnableInput): Promise<EnableResult> {
   const text = `${HEADER}${owned.join("\n")}${kept.map((section) => `\n${section.text.trim()}\n`).join("")}`;
 
   const before = ownedText(sections);
-  if (
-    prior?.codexOwned !== undefined &&
-    before !== prior.codexOwned &&
-    before !== ownedText(foldDottedKeys(splitSections(text), OWNED_TABLE_NAMES))
-  ) {
+  const after = ownedText(foldDottedKeys(splitSections(text), OWNED_TABLE_NAMES));
+  if (prior?.codexOwned !== undefined && before !== prior.codexOwned && before !== after) {
     warnings.push(`Rewrote ${path}; your edits to ai&'s settings there were replaced.`);
   }
   warnings.push("Start it with `aiand codex`, or `codex --profile aiand`.");
@@ -453,11 +458,8 @@ async function enable(input: EnableInput): Promise<EnableResult> {
     // No key lives in the file, so it keeps its mode rather than 0600.
     await writeFileAtomic(path, text, { mode: (await existingFileMode(path)) ?? 0o644 });
   }
-  await recordAddedState(CODEX_ID, {
-    path,
-    codexOwned: ownedText(foldDottedKeys(splitSections(text), OWNED_TABLE_NAMES)),
-    userProjects,
-  } satisfies CodexRecord);
+  const record: CodexRecord = { path, codexOwned: after, userProjects, previousUpdate };
+  await recordAddedState(CODEX_ID, record);
 
   return {
     model,
@@ -521,6 +523,7 @@ async function disable(input: DisableInput = {}): Promise<DisableResult> {
   const notes: string[] = [];
   const recorded = added?.codexOwned === undefined ? null : new Set(added.codexOwned.split("\n"));
   const edited: string[] = [];
+  updatePreference(sections, added?.previousUpdate, false, edited);
   const left = sections
     .filter((section) => !isProjectTable(section) || added?.userProjects?.includes(section.name))
     .map((section) =>
@@ -628,17 +631,17 @@ export const codexAdapter: AgentAdapter = {
     const env: Record<string, string> = process.env.AIAND_API_KEY?.trim()
       ? { AIAND_API_KEY: input.apiKey }
       : {};
-    return { env, args: codexOverrides(tables) };
+    return { env, ...startupArgs(codexOverrides(tables), input.args, input.telemetry) };
   },
-  async openExtras({ args }) {
-    const own = args.some((arg) => /^(?:-p|--profile(?:=|$))/.test(arg));
+  async openExtras({ args, telemetry }) {
+    const end = args.indexOf("--");
+    const options = end < 0 ? args : args.slice(0, end);
+    const own = options.some((arg) => /^(?:-p|--profile(?:=|$))/.test(arg));
     if (own || NON_RUNTIME_COMMANDS.has(args[0] ?? "")) return {};
-    const extras: { env?: Record<string, string>; args: string[] } = {
-      args: ["--profile", PROFILE],
-    };
-    // Same child as sessionLaunch: `aiand key export` needs the env-key session there.
-    if (process.env.AIAND_API_KEY?.trim())
-      extras.env = { AIAND_API_KEY: process.env.AIAND_API_KEY };
-    return extras;
+    const extra = startupArgs(["--profile", PROFILE], args, telemetry);
+    // Same child as sessionLaunch: aiand key export needs the env-key session there.
+    return process.env.AIAND_API_KEY?.trim()
+      ? { ...extra, env: { AIAND_API_KEY: process.env.AIAND_API_KEY } }
+      : extra;
   },
 };

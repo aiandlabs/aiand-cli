@@ -412,7 +412,11 @@ async function runOpen(
   // config `on` just wrote (Hermes reads ANTHROPIC_* / OPENAI_* over its files).
   for (const key of adapter.shadowEnv ?? []) delete env[key];
   Object.assign(env, extras.env);
-  await runAgentBinary(adapter, [...(extras.args ?? []), ...passthrough], env);
+  await runAgentBinary(
+    adapter,
+    [...(extras.args ?? []), ...(extras.passthrough ?? passthrough)],
+    env,
+  );
 }
 
 async function runOn(adapter: AgentAdapter, parsed: Parsed, jsonOut: boolean): Promise<void> {

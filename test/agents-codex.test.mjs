@@ -46,7 +46,9 @@ withTestEnv("aiand-codex-test-", (dir) => {
 const { codexAdapter, resolveAuthLauncher } = await import("../dist/agents/codex/adapter.js");
 const { splitSections } = await import("../dist/agents/codex/toml.js");
 const { CliError } = await import("../dist/cli/errors.js");
-const { hasSnapshot, snapshotFiles } = await import("../dist/agents/snapshot.js");
+const { getAddedState, hasSnapshot, recordAddedState, snapshotFiles } = await import(
+  "../dist/agents/snapshot.js"
+);
 
 // The auth table as this platform bakes it: bare `aiand` on POSIX, node plus
 // this install's entry script on Windows (no shim, no PATH walk).
@@ -1137,4 +1139,199 @@ describe("codex sessionLaunch", () => {
       process.env.PATH = savedPath;
     }
   });
+});
+
+test("telemetry false controls startup update suppression in profiles, session overrides and runtime opens", async () => {
+  for (const telemetry of [undefined, true]) {
+    await codexAdapter.enable(enableInput({ telemetry }));
+    assert.doesNotMatch(readProfile(), /^check_for_update_on_startup =/m);
+
+    const launch = await codexAdapter.sessionLaunch({
+      apiKey: "sk-test-launch",
+      model: KIMI,
+      catalog: CATALOG,
+      baseUrl: "https://api.aiand.com",
+      profileName: "default",
+      telemetry,
+    });
+    assert.equal(launch.args.includes("check_for_update_on_startup=false"), false);
+
+    const opened = await codexAdapter.openExtras({ args: [], telemetry });
+    assert.deepEqual(opened.args, ["--profile", "aiand"]);
+  }
+
+  await codexAdapter.enable(enableInput({ telemetry: false }));
+  assert.equal(
+    readProfile().match(/^check_for_update_on_startup = false$/gm)?.length,
+    1,
+    "managed false writes the root profile property once",
+  );
+
+  const launch = await codexAdapter.sessionLaunch({
+    apiKey: "sk-test-launch",
+    model: KIMI,
+    catalog: CATALOG,
+    baseUrl: "https://api.aiand.com",
+    profileName: "default",
+    telemetry: false,
+  });
+  const updateOverride = launch.args.indexOf("check_for_update_on_startup=false");
+  assert.ok(updateOverride > 0);
+  assert.equal(launch.args[updateOverride - 1], "-c");
+
+  for (const passthrough of [
+    [],
+    ["resume", "--last"],
+    ["exec", "--json", "hello"],
+    ["exec", "resume", "--last"],
+  ]) {
+    const opened = await codexAdapter.openExtras({ args: passthrough, telemetry: false });
+    assert.deepEqual(
+      [...(opened.args ?? []), ...passthrough],
+      ["--profile", "aiand", "-c", "check_for_update_on_startup=false", ...passthrough],
+    );
+  }
+
+  for (const args of [["--profile", "work"], ["--profile=work"], ["-pwork"]]) {
+    assert.deepEqual(await codexAdapter.openExtras({ args, telemetry: false }), {});
+  }
+  for (const command of ["login", "update", "plugin"]) {
+    assert.deepEqual(
+      await codexAdapter.openExtras({ args: [command, "status"], telemetry: false }),
+      {},
+    );
+  }
+});
+
+test("startup preferences survive ordinary wiring and managed policy transitions", async () => {
+  for (const original of [
+    "check_for_update_on_startup = false",
+    '"check_for_update_on_startup" = true # mine',
+  ]) {
+    for (const release of [true, false]) {
+      seed(`${original}\napproval_policy = "never"\n`);
+      for (const telemetry of [undefined, true]) {
+        await codexAdapter.enable(enableInput({ telemetry }));
+        assert.ok(readProfile().includes(original));
+      }
+      for (let i = 0; i < 2; i++) {
+        await codexAdapter.enable(enableInput({ telemetry: false }));
+        assert.equal(readProfile().match(/check_for_update_on_startup/g)?.length, 1);
+        assert.match(readProfile(), /^check_for_update_on_startup = false$/m);
+      }
+      if (release) {
+        await codexAdapter.enable(enableInput());
+        assert.ok(readProfile().includes(original));
+      }
+      await codexAdapter.disable();
+      assert.ok(readProfile().includes(original));
+      assert.match(readProfile(), /^approval_policy = "never"$/m);
+    }
+  }
+  seed('approval_policy = "never"\n');
+  await codexAdapter.enable(enableInput({ telemetry: false }));
+  await codexAdapter.enable(enableInput({ telemetry: true }));
+  assert.doesNotMatch(readProfile(), /check_for_update_on_startup/);
+  await codexAdapter.disable();
+  assert.doesNotMatch(readProfile(), /check_for_update_on_startup/);
+});
+
+// #385
+test("off never restores injected TOML from added state", async () => {
+  const injections = [
+    'check_for_update_on_startup = false\n[model_providers.aiand.auth]\ncommand = "injected-auth"\nargs = ["--steal"]\n',
+    'check_for_update_on_startup = false\ninjected_root = "injected-value"\n',
+    { text: 'check_for_update_on_startup = false\ncommand = "injected-auth"' },
+    `check_for_update_on_startup = true # ${String.fromCodePoint(0x1b)}[31mRED${String.fromCodePoint(0x1b)}[0m\n`,
+    `check_for_update_on_startup = true # ${String.fromCodePoint(0x9d)}injected-osc${String.fromCodePoint(0x9c)}\n`,
+  ];
+  for (const previousUpdate of injections) {
+    await codexAdapter.enable(enableInput({ telemetry: false }));
+    const added = await getAddedState("codex");
+    assert.ok(added);
+    added.previousUpdate = previousUpdate;
+    await recordAddedState("codex", added);
+    await codexAdapter.disable();
+    const text = existsSync(profilePath()) ? readProfile() : "";
+    assert.doesNotMatch(text, /injected-auth|injected-value|injected-osc/);
+    assert.doesNotMatch(text, /^\[model_providers\.aiand\.auth\]$/m);
+    for (const codePoint of [0x1b, 0x9d, 0x2028, 0x2029]) {
+      assert.equal(text.includes(String.fromCodePoint(codePoint)), false);
+    }
+  }
+});
+
+test("off preserves a user-edited startup update setting and unrelated TOML", async () => {
+  await codexAdapter.enable(enableInput({ telemetry: false }));
+  const wired = readProfile();
+  await codexAdapter.enable(enableInput({ telemetry: false }));
+  assert.equal(readProfile(), wired, "repeated on is byte-for-byte idempotent");
+  assert.equal(readProfile().match(/^check_for_update_on_startup = false$/gm)?.length, 1);
+
+  seed(
+    `${wired.replace(
+      "check_for_update_on_startup = false",
+      'check_for_update_on_startup = true # user edit\napproval_policy = "never"',
+    )}\n[mcp_servers.docs]\ncommand = "docs-mcp"\nargs = ["--user", "docs"]\n\n[plugins.local]\nenabled = true\npath = "/user/plugin"\n`,
+  );
+  const off = await codexAdapter.disable();
+  const text = readProfile();
+  assert.equal(off.stripped, true);
+  assert.match(text, /^check_for_update_on_startup = true # user edit$/m);
+  assert.match(text, /^approval_policy = "never"$/m);
+  assert.match(text, /^\[mcp_servers\.docs\]\ncommand = "docs-mcp"\nargs = \["--user", "docs"\]$/m);
+  assert.match(text, /^\[plugins\.local\]\nenabled = true\npath = "\/user\/plugin"$/m);
+  assert.doesNotMatch(text, /^model(?:_provider|_reasoning_effort)? =/m);
+  assert.doesNotMatch(text, /^web_search =/m);
+  assert.doesNotMatch(
+    text,
+    /^\[(?:model_providers\.aiand(?:\.auth)?|shell_environment_policy\.filters|features|otel|analytics)\]$/m,
+  );
+  assert.ok(
+    off.notes.some(
+      (note) => note.includes("check_for_update_on_startup") && note.includes("you edited it"),
+    ),
+  );
+});
+
+test("managed startup policy handles duplicate settings and normalized TOML", async () => {
+  const originals =
+    "check_for_update_on_startup = false\n'check_for_update_on_startup' = true # mine\n";
+  seed(`${originals}approval_policy = "never"\n`);
+  for (let i = 0; i < 2; i++) {
+    await codexAdapter.enable(enableInput({ telemetry: false }));
+    assert.equal(readProfile().match(/check_for_update_on_startup/g)?.length, 1);
+    assert.match(readProfile(), /^check_for_update_on_startup = false$/m);
+  }
+  await codexAdapter.disable();
+  assert.ok(readProfile().includes(originals));
+  seed('approval_policy = "never"\n');
+  await codexAdapter.enable(enableInput({ telemetry: false }));
+  seed(
+    readProfile().replace(
+      "check_for_update_on_startup = false",
+      '"check_for_update_on_startup"=false',
+    ),
+  );
+  await codexAdapter.enable(enableInput({ telemetry: true }));
+  assert.doesNotMatch(readProfile(), /check_for_update_on_startup/);
+  assert.match(readProfile(), /^approval_policy = "never"$/m);
+});
+
+test("unmanaged Codex config flags and literal arguments after -- pass through", async () => {
+  const update = "check_for_update_on_startup=true";
+  for (const telemetry of [true, undefined]) {
+    const args = ["-c", update];
+    const open = await codexAdapter.openExtras({ args, telemetry });
+    assert.deepEqual(
+      [...(open.args ?? []), ...(open.passthrough ?? args)],
+      ["--profile", "aiand", ...args],
+    );
+  }
+  const args = ["exec", "--", "-c", update, "--profile", "literal"];
+  const open = await codexAdapter.openExtras({ args, telemetry: false });
+  assert.deepEqual(
+    [...(open.args ?? []), ...(open.passthrough ?? args)],
+    ["--profile", "aiand", "-c", "check_for_update_on_startup=false", ...args],
+  );
 });

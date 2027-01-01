@@ -80,8 +80,8 @@
       "agent": true,
       "version": "0.165.0",
       "note": {
-        "en": "The `aiand` profile sets `[otel] metrics_exporter = \"none\"` and `[analytics] enabled = false`, so Codex sends no metrics or analytics to OpenAI. On Codex `>= 0.174` (including `0.177+`), aiand also sets `[features] statsig_gates = false` to suppress Statsig feature-flag checks; on older releases (`< 0.174`) that reject the key, aiand omits it automatically. It uses ai& with no OpenAI sign-in.",
-        "ja": "`aiand` プロファイルは `[otel] metrics_exporter = \"none\"` と `[analytics] enabled = false` を設定するため、Codex はメトリクスや分析データを OpenAI に送信しません。Codex `0.174` 以降（`0.177+` を含む）では Statsig の機能フラグ確認を抑止するため `[features] statsig_gates = false` も設定し、このキーを拒否する `0.174` 未満では自動的に省略します。ai& の利用に OpenAI へのサインインは不要です。"
+        "en": "The `aiand` profile sets `[otel] metrics_exporter = \"none\"` and `[analytics] enabled = false`, so Codex sends no metrics or analytics to OpenAI. On Codex `>= 0.174` (including `0.177+`), aiand also sets `[features] statsig_gates = false` to suppress Statsig feature-flag checks; on older releases (`< 0.174`) that reject the key, aiand omits it automatically. For startup update checks only, explicit managed `telemetry: false` supplies `check_for_update_on_startup = false` for `aiand codex on`, runtime `aiand codex` opens, and `aiand run-agent codex`; absent or `true` adds no such setting. Account, plugin, or other independent traffic is not suppressed. It uses ai& with no OpenAI sign-in.",
+        "ja": "`aiand` プロファイルは `[otel] metrics_exporter = \"none\"` と `[analytics] enabled = false` を設定するため、Codex はメトリクスや分析データを OpenAI に送信しません。Codex `0.174` 以降（`0.177+` を含む）では Statsig の機能フラグ確認を抑止するため `[features] statsig_gates = false` も設定し、このキーを拒否する `0.174` 未満では自動的に省略します。起動時の更新確認に限り、明示的な管理ポリシーの `telemetry: false` により `check_for_update_on_startup = false` を設定します。対象は `aiand codex on`、実行時の `aiand codex` による起動、`aiand run-agent codex` です。未設定または `true` の場合はこの設定を追加しません。アカウント、プラグイン、その他の独立した通信は抑止しません。ai& の利用に OpenAI へのサインインは不要です。"
       }
     },
     {
@@ -774,8 +774,8 @@
       },
       "source": "https://github.com/openai/codex/blob/rust-v0.165.0/codex-rs/tui/src/updates.rs",
       "disable": {
-        "en": "`check_for_update_on_startup = false` in `config.toml`; plugins as above.",
-        "ja": "`config.toml` の `check_for_update_on_startup = false`。プラグインは上記のとおりです。"
+        "en": "Update checks only: explicit managed `telemetry: false` supplies `check_for_update_on_startup = false` for `aiand codex on`, runtime `aiand codex` opens, and `aiand run-agent codex`; absent or `true` adds no such setting. Curated plugin instructions are unchanged: `[features] plugins = false` in `config.toml` also turns off your plugins.",
+        "ja": "更新確認に限り、明示的な管理ポリシーの `telemetry: false` により `check_for_update_on_startup = false` を設定します。対象は `aiand codex on`、実行時の `aiand codex` による起動、`aiand run-agent codex` です。未設定または `true` の場合はこの設定を追加しません。厳選プラグインの手順は変更されません。`config.toml` の `[features] plugins = false` はプラグイン自体も無効にします。"
       }
     },
     {
@@ -789,8 +789,8 @@
       },
       "source": "https://github.com/openai/codex/blob/rust-v0.165.0/codex-rs/tui/src/updates.rs",
       "disable": {
-        "en": "`check_for_update_on_startup = false` in `config.toml`.",
-        "ja": "`config.toml` の `check_for_update_on_startup = false`。"
+        "en": "Update checks only: explicit managed `telemetry: false` supplies `check_for_update_on_startup = false` for `aiand codex on`, runtime `aiand codex` opens, and `aiand run-agent codex`; absent or `true` adds no such setting. Other independent traffic is unchanged.",
+        "ja": "更新確認に限り、明示的な管理ポリシーの `telemetry: false` により `check_for_update_on_startup = false` を設定します。対象は `aiand codex on`、実行時の `aiand codex` による起動、`aiand run-agent codex` です。未設定または `true` の場合はこの設定を追加しません。その他の独立した通信は変更されません。"
       }
     },
     {

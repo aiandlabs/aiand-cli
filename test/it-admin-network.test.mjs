@@ -51,6 +51,13 @@ const guides = [
       "Copilot launcher's `COPILOT_OFFLINE=true` safeguard remain in force",
       "when managed `telemetry` is absent, `true`, or `false`",
     ],
+    codexStartupUpdateContract: [
+      "explicit managed `telemetry: false` supplies `check_for_update_on_startup = false`",
+      "`aiand codex on`, runtime `aiand codex` opens, and `aiand run-agent codex`",
+      "absent or `true` adds no such setting",
+      "Account, plugin, or other independent traffic is not suppressed",
+      "Curated plugin instructions are unchanged",
+    ],
     obsoleteTelemetryClaims: [
       "omits only that header",
       "does not govern coding agents' independent traffic",
@@ -80,6 +87,13 @@ const guides = [
       "Codex アダプターによる無条件の Statsig/OTEL シャットダウン",
       "Copilot ランチャーの `COPILOT_OFFLINE=true` による保護",
       "管理ポリシーの `telemetry` が未設定、`true`、`false` のいずれの場合も",
+    ],
+    codexStartupUpdateContract: [
+      "明示的な管理ポリシーの `telemetry: false` により `check_for_update_on_startup = false` を設定します",
+      "`aiand codex on`、実行時の `aiand codex` による起動、`aiand run-agent codex`",
+      "未設定または `true` の場合はこの設定を追加しません",
+      "アカウント、プラグイン、その他の独立した通信は抑止しません",
+      "厳選プラグインの手順は変更されません",
     ],
     obsoleteTelemetryClaims: [
       "このヘッダーだけを省略し",
@@ -121,9 +135,18 @@ test("both system-proxy guides name macOS user and device managed-policy paths",
 });
 
 test("both IT administrator guides document the CLI telemetry contract and managed lock", () => {
-  for (const { locale, file, telemetryContract, obsoleteTelemetryClaims } of guides) {
+  for (const {
+    locale,
+    file,
+    telemetryContract,
+    codexStartupUpdateContract,
+    obsoleteTelemetryClaims,
+  } of guides) {
     const guide = readFileSync(file, "utf8");
     for (const text of telemetryContract) {
+      assert.ok(guide.includes(text), `${locale} guide must document: ${text}`);
+    }
+    for (const text of codexStartupUpdateContract) {
       assert.ok(guide.includes(text), `${locale} guide must document: ${text}`);
     }
     for (const text of obsoleteTelemetryClaims) {
@@ -137,6 +160,21 @@ test("both IT administrator guides document the CLI telemetry contract and manag
     ]) {
       assert.ok(guide.includes(name), `${locale} guide must preserve the Codex safeguard ${name}`);
     }
+
+    const updateRows = LIST.hosts.filter(
+      (entry) => entry.component === "codex" && entry.purpose.en.startsWith("Codex's update check"),
+    );
+    assert.equal(updateRows.length, 2);
+    for (const entry of updateRows) {
+      for (const text of codexStartupUpdateContract.slice(0, 3)) {
+        assert.ok(
+          entry.disable[locale].includes(text),
+          `${locale}: ${entry.host} must keep the conditional startup-update safeguard: ${text}`,
+        );
+      }
+    }
+    const sharedRow = updateRows.find((entry) => entry.host === "api.github.com");
+    assert.ok(sharedRow.disable[locale].includes(codexStartupUpdateContract.at(-1)));
   }
 });
 
