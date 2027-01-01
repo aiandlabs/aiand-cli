@@ -21,6 +21,10 @@ const HOMOGLYPHS: Record<string, string> = {
   ʂ: "s",
   Е: "E",
   е: "e",
+  О: "O",
+  о: "o",
+  Ο: "O",
+  ο: "o",
 };
 const obfuscatedPrefix = (prefix: string): string =>
   [...prefix]
@@ -53,7 +57,7 @@ export function displayBinaryPath(path: string): string {
   const detection = path
     .normalize("NFKD")
     .replace(/\p{M}/gu, "")
-    .replace(/[ЅѕКкΣσςΚκʂЕе]/gu, (char) => HOMOGLYPHS[char]!);
+    .replace(/[ЅѕКкΣσςΚκʂЕеОоΟο]/gu, (char) => HOMOGLYPHS[char]!);
   const pathSplit = /(?:^|[/\\])(?:sk-|refresh[-_]token[-_])[/\\]/i.test(detection);
   const sanitized = redactSecrets(detection);
   const folded = redactObfuscated(sanitized, pathSplit);
