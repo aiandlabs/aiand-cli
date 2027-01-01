@@ -206,6 +206,9 @@ async function enable(input: EnableInput): Promise<EnableResult> {
   const priorEnv: Env = prior?.env ?? (marked ? ownedValues(env) : {});
   const previousEnv: Env = { ...(prior?.previousEnv ?? {}) };
   const createdKeys = new Set(prior?.createdKeys ?? []);
+  if (marked && !prior && settings[WEBFETCH_PREFLIGHT_KEY] === true) {
+    createdKeys.add(WEBFETCH_PREFLIGHT_KEY);
+  }
   const previousWebFetchPreflight =
     prior?.previousWebFetchPreflight === undefined && !createdKeys.has(WEBFETCH_PREFLIGHT_KEY)
       ? settings[WEBFETCH_PREFLIGHT_KEY]
@@ -298,9 +301,7 @@ async function enable(input: EnableInput): Promise<EnableResult> {
     }
     text = jsoncSet(text, ["env", key], value);
   }
-  if (previousWebFetchPreflight === undefined && !Object.hasOwn(settings, WEBFETCH_PREFLIGHT_KEY)) {
-    createdKeys.add(WEBFETCH_PREFLIGHT_KEY);
-  }
+  if (previousWebFetchPreflight === undefined) createdKeys.add(WEBFETCH_PREFLIGHT_KEY);
   text = jsoncSet(text, [WEBFETCH_PREFLIGHT_KEY], true);
   const recordedEnv: Env = {};
   for (const [key, value] of Object.entries(desired)) {
@@ -446,14 +447,13 @@ async function disable(): Promise<DisableResult> {
     }
   }
 
-  const restorePreflight =
-    created.has(WEBFETCH_PREFLIGHT_KEY) || Object.hasOwn(added ?? {}, "previousWebFetchPreflight");
-  if (restorePreflight) {
+  const removePreflight = !added || created.has(WEBFETCH_PREFLIGHT_KEY);
+  if (removePreflight || Object.hasOwn(added, "previousWebFetchPreflight")) {
     const preflight = parseWritten(text)[WEBFETCH_PREFLIGHT_KEY];
     if (preflight === true) {
-      text = created.has(WEBFETCH_PREFLIGHT_KEY)
+      text = removePreflight
         ? jsoncDelete(text, [WEBFETCH_PREFLIGHT_KEY])
-        : jsoncSet(text, [WEBFETCH_PREFLIGHT_KEY], added?.previousWebFetchPreflight);
+        : jsoncSet(text, [WEBFETCH_PREFLIGHT_KEY], added.previousWebFetchPreflight);
     } else if (preflight !== undefined) {
       notes.push(`left ${WEBFETCH_PREFLIGHT_KEY} because you edited it`);
     }

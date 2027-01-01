@@ -1392,6 +1392,23 @@ describe("claude re-on bookkeeping", () => {
     assert.equal(readFileSync(settingsPath(), "utf8"), SEED);
   });
 
+  // #383
+  test("off recovers preflight ownership after losing a record and preserves later edits", async () => {
+    for (const edited of [false, true]) {
+      for (const repeat of [false, true]) {
+        seed({ theme: "dark" });
+        await claudeAdapter.enable(enableInput());
+        rmSync(addedJsonPath());
+        if (edited) seed({ ...readSettings(), skipWebFetchPreflight: false });
+        if (repeat) await claudeAdapter.enable(enableInput());
+        await claudeAdapter.disable();
+        const settings = readSettings();
+        assert.equal(settings.skipWebFetchPreflight, edited ? false : undefined);
+        assert.equal(settings.theme, "dark");
+      }
+    }
+  });
+
   test("a marked file whose record is gone: re-on then off unwires it", async () => {
     seed(SEED);
     await claudeAdapter.enable(enableInput());
@@ -1401,6 +1418,7 @@ describe("claude re-on bookkeeping", () => {
     });
     await claudeAdapter.enable(enableInput());
     await claudeAdapter.disable();
+    assert.equal(readSettings().skipWebFetchPreflight, undefined);
     // Without the record, off cannot know it created env/permissions or
     // added the WebSearch deny, so those stay; every routing key goes.
     const { env, theme } = readSettings();
