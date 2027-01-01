@@ -250,6 +250,37 @@ test("inspectBinaryPin leaves observations for a symbolic link unknown", (t) => 
 });
 
 // #384
+test("inspectBinaryPin does not hash a file through a directory link", async (t) => {
+  const root = fixtureDir("directory-link");
+  const outside = join(root, "outside");
+  const target = plantExecutable(outside, "omp", { output: `Oh My Pi ${OMP_VERSION}\n` });
+  const linked = join(root, "selected");
+  if (!symlinkOrSkip(t, outside, linked, "dir")) return;
+  const targetDigest = digest(target);
+  const selected = join(linked, WINDOWS ? "omp.cmd" : "omp");
+  assert.deepEqual(
+    inspectBinaryPin(
+      { pinnedVersion: OMP_VERSION, pinnedSha256: () => targetDigest },
+      { installed: true, path: selected },
+    ),
+    {
+      pinnedVersion: OMP_VERSION,
+      observedVersion: null,
+      versionMatchesPin: null,
+      pinnedSha256: targetDigest,
+      observedSha256: null,
+      sha256MatchesPin: null,
+    },
+  );
+  const result = await runCli(["omp", "status", "--json"], {
+    env: isolatedEnv(root, hermeticPath(linked, "/usr/bin", "/bin")),
+    cwd: root,
+  });
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).observedSha256, null);
+});
+
+// #384
 test("inspectBinaryPin distinguishes missing pins and unknown observations without probing", () => {
   const root = fixtureDir("unknown");
   const marker = join(root, "unpinned-was-probed");
