@@ -719,6 +719,9 @@ test("pin notices redact credentials split by arbitrary separators", () => {
     ["/tmp/sabk-MultipleLetterSecret123/omp", "MultipleLetterSecret123"],
     ["/tmp/sXYZk-ThreeLetterSecret456/omp", "ThreeLetterSecret456"],
     ["/tmp/sA1Bk-MixedInsertionSecret789/omp", "MixedInsertionSecret789"],
+    ["/tmp/prefix_sXYZk-EmbeddedSecret123/omp", "EmbeddedSecret123"],
+    ["/tmp/foo-sXYZk-EmbeddedSecret456/omp", "EmbeddedSecret456"],
+    ["/tmp/prefix_reabfresh-token-EmbeddedRefresh789/omp", "EmbeddedRefresh789"],
     ["/tmp/refresha-token-REFRESHLEAK12345678/omp", "REFRESHLEAK12345678"],
     ["/tmp/reabfresh-token-RefreshMultipleSecret456/omp", "RefreshMultipleSecret456"],
   ]) {
