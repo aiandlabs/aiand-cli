@@ -1,7 +1,9 @@
 import { safeLine } from "../cli/output.js";
 import { redactSecrets } from "../cli/redact.js";
 
-const SECRET_TAIL = "[^A-Za-z0-9]+[A-Za-z0-9]+(?:[^A-Za-z0-9]*[A-Za-z0-9]+)*";
+const SECRET_TAIL = "[^A-Za-z0-9]+[A-Za-z0-9]+(?:[^A-Za-z0-9]*[A-Za-z0-9]+)*[^A-Za-z0-9]*";
+const terminalSafe = (value: string): string =>
+  safeLine(value).replace(/[\u{e0000}-\u{e007f}\u200b]/gu, "");
 const obfuscatedPrefix = (prefix: string): string =>
   [...prefix]
     .map((char) => (/[A-Za-z0-9]/.test(char) ? char : "[^A-Za-z0-9]*"))
@@ -24,11 +26,13 @@ export function displayBinaryPath(path: string): string {
   const pathSplit = /(?:^|[/\\])(?:sk-|refresh[-_]token[-_])[/\\]/i.test(path);
   const sanitized = redactSecrets(path);
   const folded = redactObfuscated(sanitized, pathSplit);
-  const safe = safeLine(folded);
+  const safe = terminalSafe(folded);
   if (folded === sanitized) return safe;
   const tail = path.split(/[/\\]/).at(-1);
   if (tail === undefined || tail === path) return safe;
-  return `${safe}/${safeLine(redactObfuscated(redactSecrets(tail), pathSplit))}`;
+  const safeTail = terminalSafe(redactObfuscated(redactSecrets(tail), pathSplit));
+  if (safeTail === "" || safe.endsWith(`/${safeTail}`) || safe === safeTail) return safe;
+  return `${safe}/${safeTail}`;
 }
 
 // A prerelease identifier can be arbitrary text from the chosen program.

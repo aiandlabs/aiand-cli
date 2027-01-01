@@ -580,6 +580,13 @@ test("pin notices redact credentials split by arbitrary separators", () => {
   );
   assert.doesNotMatch(escapedRefresh, /RefreshLeak987/);
   assert.match(escapedRefresh, /refresh-token-\[redacted\]/);
+  const tag = String.fromCodePoint(0xe0041);
+  const zeroWidth = String.fromCodePoint(0x200b);
+  const tagged = displayBinaryPath(`/selected/bin/omp-sk-localSample${tag}${zeroWidth}`);
+  assert.match(tagged, /^\/selected\/bin\/omp-sk-\[redacted\]$/);
+  assert.equal(tagged.includes(tag), false);
+  assert.equal(tagged.includes(zeroWidth), false);
+  assert.equal(tagged.split("omp-sk-").length - 1, 1);
   for (const path of ["/tmp/資料 folder/omp", "C:\\tools\\Open Code\\omp.exe"]) {
     assert.equal(displayBinaryPath(path), path);
   }
