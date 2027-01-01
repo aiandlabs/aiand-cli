@@ -8,8 +8,8 @@ const terminalSafe = (value: string): string =>
     .replace(/\p{Default_Ignorable_Code_Point}/gu, "")
     .replaceAll(String.fromCodePoint(0xa0), "");
 const PREFIX_SEPARATOR = String.raw`(?:\d|[^A-Za-z0-9]|\x1b[^\x1b]*)*?[A-Za-z]{0,2}(?:\d|[^A-Za-z0-9]|\x1b[^\x1b]*)*?`;
-// Arbitrary insertions are accepted only at a component start and before an
-// explicit dash. Other forms stay bounded to preserve ordinary paths.
+// Component-start forms accept arbitrary insertions. Embedded forms also
+// require a credential-sized tail; other forms stay bounded.
 const DASH_PREFIX_SEPARATOR = String.raw`(?:\d|[^A-Za-z0-9]|\x1b[^\x1b]*)*?[A-Za-z0-9]*(?:\d|[^A-Za-z0-9]|\x1b[^\x1b]*)*?`;
 const HOMOGLYPHS: Record<string, string> = {
   Ѕ: "S",
@@ -62,11 +62,11 @@ const REFRESH_DASH_OBFUSCATED = new RegExp(
 );
 const EMBEDDED_CREDENTIAL_TAIL = String.raw`(?=[A-Za-z0-9][A-Za-z0-9._-]{7,}(?=[/\\]|$))`;
 const SK_DASH_EMBEDDED = new RegExp(
-  `(?<=[_-])${obfuscatedPrefix("sk", DASH_PREFIX_SEPARATOR)}-${EMBEDDED_CREDENTIAL_TAIL}${DASH_TAIL}`,
+  `${obfuscatedPrefix("sk", DASH_PREFIX_SEPARATOR)}-${EMBEDDED_CREDENTIAL_TAIL}${DASH_TAIL}`,
   "g",
 );
 const REFRESH_DASH_EMBEDDED = new RegExp(
-  `(?<=[_-])${obfuscatedPrefix("refresh-token", DASH_PREFIX_SEPARATOR)}-${EMBEDDED_CREDENTIAL_TAIL}${DASH_TAIL}`,
+  `${obfuscatedPrefix("refresh-token", DASH_PREFIX_SEPARATOR)}-${EMBEDDED_CREDENTIAL_TAIL}${DASH_TAIL}`,
   "g",
 );
 const SK_SPLIT = new RegExp(`(?<![A-Za-z0-9])${obfuscatedPrefix("sk")}${SECRET_TAIL}`, "g");
