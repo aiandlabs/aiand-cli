@@ -1266,3 +1266,45 @@ test("off preserves a user-edited startup update setting and unrelated TOML", as
     ),
   );
 });
+
+test("managed startup policy handles duplicate settings and normalized TOML", async () => {
+  const originals =
+    "check_for_update_on_startup = false\n'check_for_update_on_startup' = true # mine\n";
+  seed(`${originals}approval_policy = "never"\n`);
+  for (let i = 0; i < 2; i++) {
+    await codexAdapter.enable(enableInput({ telemetry: false }));
+    assert.equal(readProfile().match(/check_for_update_on_startup/g)?.length, 1);
+    assert.match(readProfile(), /^check_for_update_on_startup = false$/m);
+  }
+  await codexAdapter.disable();
+  assert.ok(readProfile().includes(originals));
+  seed('approval_policy = "never"\n');
+  await codexAdapter.enable(enableInput({ telemetry: false }));
+  seed(
+    readProfile().replace(
+      "check_for_update_on_startup = false",
+      '"check_for_update_on_startup"=false',
+    ),
+  );
+  await codexAdapter.enable(enableInput({ telemetry: true }));
+  assert.doesNotMatch(readProfile(), /check_for_update_on_startup/);
+  assert.match(readProfile(), /^approval_policy = "never"$/m);
+});
+
+test("unmanaged Codex config flags and literal arguments after -- pass through", async () => {
+  const update = "check_for_update_on_startup=true";
+  for (const telemetry of [true, undefined]) {
+    const args = ["-c", update];
+    const open = await codexAdapter.openExtras({ args, telemetry });
+    assert.deepEqual(
+      [...(open.args ?? []), ...(open.passthrough ?? args)],
+      ["--profile", "aiand", ...args],
+    );
+  }
+  const args = ["exec", "--", "-c", update, "--profile", "literal"];
+  const open = await codexAdapter.openExtras({ args, telemetry: false });
+  assert.deepEqual(
+    [...(open.args ?? []), ...(open.passthrough ?? args)],
+    ["--profile", "aiand", "-c", "check_for_update_on_startup=false", ...args],
+  );
+});

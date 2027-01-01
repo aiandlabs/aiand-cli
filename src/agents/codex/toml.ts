@@ -137,14 +137,21 @@ export function updatePreference(
   const key = "check_for_update_on_startup";
   const root = sections[0]!;
   const lines = logicalLines(root.text);
-  const index = lines.findIndex((line) => simpleKey(line) === key);
-  const current = lines[index];
-  const ours = previous !== undefined && current?.trim() === `${key} = false`;
-  const original = ours ? previous : (current ?? null);
-  if (index >= 0 && (manage || ours)) {
-    lines[index] = manage || original === null ? "" : original.replace(/\n?$/, "\n");
+  const matches = lines.flatMap((line, i) => (simpleKey(line) === key ? [i] : []));
+  const first = matches[0];
+  const ours =
+    previous !== undefined &&
+    first !== undefined &&
+    matches.length === 1 &&
+    /^\s*false\s*$/.test(lines[first]!.slice(lines[first]!.indexOf("=") + 1));
+  // Keep each original assignment for removal, even in a malformed profile
+  // with duplicates. During management there must be just one effective key.
+  const original = ours ? previous : matches.map((i) => lines[i]).join("") || null;
+  if (first !== undefined && (manage || ours)) {
+    for (const i of matches) lines[i] = "";
+    if (!manage && original != null) lines[first] = original.replace(/\n?$/, "\n");
     root.text = lines.join("");
-  } else if (current !== undefined && previous !== undefined) {
+  } else if (first !== undefined && previous !== undefined) {
     edited?.push(key);
   }
   return manage ? original : undefined;

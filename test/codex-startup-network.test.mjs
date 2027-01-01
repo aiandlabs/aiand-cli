@@ -358,3 +358,45 @@ test("managed telemetry false suppresses Codex Launcher startup and resume updat
     { method: "POST", path: "/v1/responses", model: MODEL },
   ]);
 });
+
+test("managed Codex launches keep one update policy and preserve unrelated options", async (t) => {
+  const root = makeFixture(t, "config-args");
+  const baseUrl = await startDouble(root);
+  const env = fixtureEnv(root, baseUrl, false);
+  await cli(root, env, ["codex", "on", "--model", MODEL]);
+  const other = 'approval_policy="never"';
+  const update = "check_for_update_on_startup=true";
+  for (const start of [
+    ["codex", "--"],
+    ["run-agent", "codex", "--"],
+  ]) {
+    for (const attempt of [
+      ["-c", update],
+      ["--config", update],
+      [`--config=${update}`],
+      [`-c=${update}`],
+      [`-c${update}`],
+      ["-c", '"check_for_update_on_startup" = true'],
+    ]) {
+      await cli(root, env, [
+        ...start,
+        ...attempt,
+        "-c",
+        other,
+        "--config",
+        update,
+        "resume",
+        "--last",
+      ]);
+      const args = readJsonLines(root.argvLog).at(-1);
+      assert.equal(args.filter((a) => a === UPDATE_OVERRIDE).length, 1);
+      assert.deepEqual(
+        args.filter((a) => a.includes("check_for_update_on_startup")),
+        [UPDATE_OVERRIDE],
+      );
+      assert.deepEqual(args.slice(-4), ["-c", other, "resume", "--last"]);
+    }
+  }
+  assert.deepEqual(readLines(root.blockedLog), []);
+  assert.deepEqual(readLines(root.caughtLog), []);
+});

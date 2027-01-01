@@ -38,6 +38,7 @@ import type {
   SessionLaunchInput,
 } from "../types.js";
 import { CODEX_ALL_FEATURE_KEYS, codexFeatures } from "./features.js";
+import { startupArgs } from "./startup.js";
 import {
   foldDottedKeys,
   logicalLines,
@@ -71,7 +72,6 @@ const OTEL: TomlTable = { metrics_exporter: "none" };
 // Codex's product analytics go to chatgpt.com whenever Codex also holds an
 // OpenAI sign-in, as a user's plain `codex` setup often does.
 const ANALYTICS: TomlTable = { enabled: false };
-const STARTUP_UPDATE_OVERRIDE = ["-c", "check_for_update_on_startup=false"];
 const SHELL_ENV_FILTERS_TABLE = "shell_environment_policy.filters";
 // Keep aiand's credentials in Codex's own environment, but not in the shell/tool
 // subprocesses the model can reach. Do not widen this to Codex's pattern filters.
@@ -620,7 +620,6 @@ export const codexAdapter: AgentAdapter = {
       effort,
       planEffort: effort,
       baseUrl: input.baseUrl,
-      telemetry: input.telemetry,
       // This very aiand, so the session works from npx or a checkout with no aiand on PATH.
       auth: {
         command: process.execPath,
@@ -632,17 +631,17 @@ export const codexAdapter: AgentAdapter = {
     const env: Record<string, string> = process.env.AIAND_API_KEY?.trim()
       ? { AIAND_API_KEY: input.apiKey }
       : {};
-    return { env, args: codexOverrides(tables) };
+    return { env, ...startupArgs(codexOverrides(tables), input.args, input.telemetry) };
   },
   async openExtras({ args, telemetry }) {
-    const own = args.some((arg) => /^(?:-p|--profile(?:=|$))/.test(arg));
+    const end = args.indexOf("--");
+    const options = end < 0 ? args : args.slice(0, end);
+    const own = options.some((arg) => /^(?:-p|--profile(?:=|$))/.test(arg));
     if (own || NON_RUNTIME_COMMANDS.has(args[0] ?? "")) return {};
-    const extras: { env?: Record<string, string>; args: string[] } = {
-      args: ["--profile", PROFILE, ...(telemetry === false ? STARTUP_UPDATE_OVERRIDE : [])],
-    };
-    // Same child as sessionLaunch: `aiand key export` needs the env-key session there.
-    if (process.env.AIAND_API_KEY?.trim())
-      extras.env = { AIAND_API_KEY: process.env.AIAND_API_KEY };
-    return extras;
+    const extra = startupArgs(["--profile", PROFILE], args, telemetry);
+    // Same child as sessionLaunch: aiand key export needs the env-key session there.
+    return process.env.AIAND_API_KEY?.trim()
+      ? { ...extra, env: { AIAND_API_KEY: process.env.AIAND_API_KEY } }
+      : extra;
   },
 };

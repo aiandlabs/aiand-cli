@@ -441,13 +441,14 @@ async function launchSession(
   // not itself a flag, so `--model --print` keeps --print and a trailing
   // `--model` eats nothing.
   const ownedFlags = launch.stripPassthroughFlags ?? [];
+  const args = launch.passthrough ?? models.passthrough;
   const passthrough: string[] = [];
-  for (let i = 0; i < models.passthrough.length; i += 1) {
-    const token = models.passthrough[i]!;
+  for (let i = 0; i < args.length; i += 1) {
+    const token = args[i]!;
     if (ownedFlags.includes(token)) {
       // `--flag value`: the value is the next token, when present and not
       // itself a flag.
-      const next = models.passthrough[i + 1];
+      const next = args[i + 1];
       if (next !== undefined && !next.startsWith("-")) i += 1;
       continue;
     }

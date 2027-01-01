@@ -98,9 +98,14 @@ export type SessionLaunchInput = {
   args?: string[]; // agent passthrough after launchModelFlags are lifted (an alias --model stays)
 };
 
-type SessionLaunch = {
-  env: Record<string, string>; // added to child env
+type LaunchArgs = {
   args?: string[]; // extra CLI args before passthrough
+  /** Replacement arguments when the adapter owns a specific config setting. */
+  passthrough?: string[];
+};
+
+type SessionLaunch = LaunchArgs & {
+  env: Record<string, string>; // added to child env
   // Passthrough flags the adapter must own: user-supplied `--flag value`
   // and `--flag=value` forms of these are dropped so the launcher's
   // routing cannot be overridden. Everything else passes verbatim.
@@ -114,9 +119,8 @@ type SessionLaunch = {
   cleanup?: () => Promise<void>;
 };
 
-type OpenExtras = {
+type OpenExtras = LaunchArgs & {
   env?: Record<string, string>;
-  args?: string[];
 };
 
 /** Options for the pre-write guards. */
