@@ -1,5 +1,26 @@
 import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
+import { delimiter, dirname, isAbsolute } from "node:path";
+import { pathIsInside } from "../fsutil.js";
+
+function pathEntry(path: string): string {
+  const entries = (process.env.PATH ?? "")
+    .split(delimiter)
+    .filter((entry) => isAbsolute(entry))
+    .sort((a, b) => b.length - a.length);
+  return entries.find((entry) => pathIsInside(entry, path)) ?? dirname(path);
+}
+
+function directoryLinkOnPath(path: string): boolean {
+  const entry = pathEntry(path);
+  for (let current = dirname(path); ; current = dirname(current)) {
+    if (lstatSync(current).isSymbolicLink()) return true;
+    if (current === entry) return false;
+    const parent = dirname(current);
+    if (parent === current) return true;
+    current = parent;
+  }
+}
 
 // Standalone releases can exceed 256 MiB. Keep memory use independent of
 // file size and stop at a fixed limit even if the file grows during a read.
@@ -10,7 +31,7 @@ export function regularFileSha256(path: string): string | null {
   let fd: number | undefined;
   try {
     const selected = lstatSync(path);
-    if (!selected.isFile() || selected.size > MAX_BYTES) return null;
+    if (!selected.isFile() || selected.size > MAX_BYTES || directoryLinkOnPath(path)) return null;
     fd = openSync(
       path,
       constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
