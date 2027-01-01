@@ -717,7 +717,9 @@ test("pin notices redact credentials split by arbitrary separators", () => {
     ["ς", "κ"],
     ["σ", "κ"],
     ["ʂ", "k"],
+    ["ƨ", "k"],
     ["Σ", "Κ"],
+    ["Ƨ", "K"],
   ]) {
     const shown = displayBinaryPath(`/tmp/${s}${k}-SECRET1234567890/omp`);
     assert.doesNotMatch(shown, /SECRET1234567890/);
