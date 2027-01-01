@@ -13,7 +13,12 @@ import {
   scrubAgentEnv,
   systemToolEnv,
 } from "../cli/spawn-env.js";
-import { resolveWindowsCommand } from "../cli/win-spawn.js";
+import {
+  cmdShimArgv,
+  resolveWindowsCommand,
+  shimEnv,
+  windowsSystemTool,
+} from "../cli/win-spawn.js";
 import { withStoreTrust } from "./ca-trust.js";
 import { findOnPath } from "./detect.js";
 import { OMP_VERSION, ompPinnedAssetSha256 } from "./omp/install.js";
@@ -46,20 +51,17 @@ function probeOmpVersion(path: string): string | null {
     stdio: ["ignore", "pipe", "pipe"] as ["ignore", "pipe", "pipe"],
   };
   try {
-    const probe =
-      process.platform === "win32"
-        ? (() => {
-            const resolved = resolveWindowsCommand(path, args, env);
-            return resolved
-              ? spawnSync(resolved.command, resolved.args, {
-                  ...options,
-                  env: resolved.env ?? env,
-                  windowsVerbatimArguments: resolved.verbatim,
-                })
-              : null;
-          })()
-        : spawnSync(path, args, { ...options, env });
-    if (!probe || probe.error || probe.status !== 0) return null;
+    const shim = process.platform === "win32" && /\.(?:cmd|bat)$/i.test(path);
+    const probe = spawnSync(
+      shim ? windowsSystemTool("cmd.exe", env) : path,
+      shim ? cmdShimArgv(path, args) : args,
+      {
+        ...options,
+        env: shim ? shimEnv(env) : env,
+        windowsVerbatimArguments: shim,
+      },
+    );
+    if (probe.error || probe.status !== 0) return null;
     return /\bv?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b/.exec(probe.stdout ?? "")?.[1] ?? null;
   } catch {
     return null;
