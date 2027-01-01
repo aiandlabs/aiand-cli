@@ -14,6 +14,9 @@ const obfuscatedPrefix = (prefix: string): string =>
       /[A-Za-z0-9]/.test(char) ? `[${char.toLowerCase()}${char.toUpperCase()}]` : PREFIX_SEPARATOR,
     )
     .join(PREFIX_SEPARATOR);
+const DASH_TAIL = "[A-Za-z0-9]+(?:[^A-Za-z0-9]*[A-Za-z0-9]+)*[^A-Za-z0-9]*";
+const SK_DASH_SPLIT = new RegExp(`${obfuscatedPrefix("sk")}-${DASH_TAIL}`, "g");
+const REFRESH_DASH_SPLIT = new RegExp(`${obfuscatedPrefix("refresh-token")}-${DASH_TAIL}`, "g");
 const SK_SPLIT = new RegExp(`(?<![A-Za-z0-9])${obfuscatedPrefix("sk")}${SECRET_TAIL}`, "g");
 const REFRESH_SPLIT = new RegExp(
   `(?<![A-Za-z0-9])${obfuscatedPrefix("refresh-token")}${SECRET_TAIL}`,
@@ -22,6 +25,8 @@ const REFRESH_SPLIT = new RegExp(
 
 function redactObfuscated(value: string, pathSplit: boolean): string {
   return value
+    .replace(REFRESH_DASH_SPLIT, pathSplit ? "[redacted]" : "refresh-token-[redacted]")
+    .replace(SK_DASH_SPLIT, pathSplit ? "[redacted]" : "sk-[redacted]")
     .replace(REFRESH_SPLIT, pathSplit ? "[redacted]" : "refresh-token-[redacted]")
     .replace(SK_SPLIT, pathSplit ? "[redacted]" : "sk-[redacted]");
 }
