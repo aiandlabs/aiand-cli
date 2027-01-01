@@ -596,6 +596,30 @@ test("pin notices redact credentials split by arbitrary separators", () => {
     assert.doesNotMatch(shown, new RegExp(secret, "i"));
     assert.match(shown, /\[redacted\]/);
   }
+  for (const [path, secret] of [
+    ["/tmp/s1k-SECRET123", "SECRET123"],
+    ["/tmp/refresh1token-REFRESHSECRET123", "REFRESHSECRET123"],
+  ]) {
+    const shown = displayBinaryPath(path);
+    assert.doesNotMatch(shown, new RegExp(secret));
+    assert.match(shown, /\[redacted\]/);
+  }
+  const esc = String.fromCodePoint(0x1b);
+  const bell = String.fromCodePoint(0x07);
+  for (const [path, secret] of [
+    [`/tmp/s${esc}[31mk-LeakSecret123/omp`, "LeakSecret123"],
+    [`/tmp/s${esc}]8;;http://evil${bell}k-LeakSecret123/omp`, "LeakSecret123"],
+    [`/tmp/refresh${esc}[31mtoken-LeakSecret456/omp`, "LeakSecret456"],
+    [`/tmp/refresh${esc}[31m-token-LeakSecret789/omp`, "LeakSecret789"],
+  ]) {
+    const shown = displayBinaryPath(path);
+    assert.doesNotMatch(shown, new RegExp(secret));
+    assert.match(shown, /\[redacted\]/);
+  }
+  for (const codePoint of [0x200c, 0x200d, 0xfeff, 0x2060, 0x00a0, 0x061c]) {
+    const shown = displayBinaryPath(`/tmp/test${String.fromCodePoint(codePoint)}dir/omp`);
+    assert.equal(shown, "/tmp/testdir/omp");
+  }
   for (const path of ["/tmp/資料 folder/omp", "C:\\tools\\Open Code\\omp.exe", "/tmp/sketch/omp"]) {
     assert.equal(displayBinaryPath(path), path);
   }
