@@ -74,8 +74,8 @@ function redactObfuscated(value: string, pathSplit: boolean): string {
 
 function redactUnredactedPath(path: string): string {
   return path.replace(NON_ASCII_RAW_CREDENTIAL, (match, separator: string) => {
-    const decomposed = match.normalize("NFKD").replace(/\p{M}/gu, "");
-    return /[^\x00-\x7F]/.test(decomposed) ? `${separator}[redacted]` : match;
+    const decomposed = match.normalize("NFKD").replace(/\p{M}/gu, "").slice(separator.length);
+    return /[^\x00-\x7F]|[/\\]/.test(decomposed) ? `${separator}[redacted]` : match;
   });
 }
 
