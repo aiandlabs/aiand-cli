@@ -86,18 +86,30 @@ export function displayBinaryPath(path: string): string {
     .normalize("NFKD")
     .replace(/\p{M}/gu, "")
     .replace(/[ЅѕКкΣσςΚκʂЕеОоΟοƧƨ]/gu, (char) => HOMOGLYPHS[char]!);
-  const pathSplit = /(?:^|[/\\])(?:sk-|refresh[-_]token[-_])[/\\]/i.test(detection);
-  const sanitized = redactSecrets(detection);
-  const folded = redactObfuscated(sanitized, pathSplit).replace(
-    NON_ASCII_CREDENTIAL,
-    "$1[redacted]",
-  );
+  let candidate = detection;
+  let pathSplit = /(?:^|[/\\])(?:sk-|refresh[-_]token[-_])[/\\]/i.test(candidate);
+  let sanitized = redactSecrets(candidate);
+  let folded = redactObfuscated(sanitized, pathSplit).replace(NON_ASCII_CREDENTIAL, "$1[redacted]");
+  if (sanitized === candidate && folded === candidate) {
+    const originalSplit = /(?:^|[/\\])(?:sk-|refresh[-_]token[-_])[/\\]/i.test(path);
+    const originalSanitized = redactSecrets(path);
+    const originalFolded = redactObfuscated(originalSanitized, originalSplit).replace(
+      NON_ASCII_CREDENTIAL,
+      "$1[redacted]",
+    );
+    if (originalFolded !== path) {
+      candidate = path;
+      pathSplit = originalSplit;
+      sanitized = originalSanitized;
+      folded = originalFolded;
+    }
+  }
   const safe = terminalSafe(folded);
-  if (sanitized === detection && folded === sanitized) {
+  if (sanitized === candidate && folded === candidate) {
     return terminalSafe(redactUnredactedPath(path));
   }
-  const tail = detection.split(/[/\\]/).at(-1);
-  if (tail === undefined || tail === detection) return safe;
+  const tail = candidate.split(/[/\\]/).at(-1);
+  if (tail === undefined || tail === candidate) return safe;
   // Whole-path redaction can consume the final component. Restore only a
   // recognized agent executable, never arbitrary text that may be the secret.
   const rawTail = terminalSafe(tail);
