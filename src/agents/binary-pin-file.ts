@@ -38,7 +38,7 @@ function selectedPathEntry(path: string): string {
 const MAX_BYTES = 512 * 1024 * 1024;
 
 /** Resolve final links without hiding directory links in their target paths. */
-export function resolveRegularFile(
+function resolveRegularFile(
   path: string,
   options: { allowOutsidePath?: boolean } = {},
 ): { path: string; stats: Stats } | null {
