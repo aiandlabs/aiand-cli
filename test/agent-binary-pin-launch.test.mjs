@@ -1,8 +1,17 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { inspectBinaryPin as inspectBinaryPinLaunch } from "../dist/agents/binary-pin-launch.js";
+import { inspectBinaryPin as inspectBinaryPinStatus } from "../dist/agents/detect.js";
 import { binaryPinWarnings } from "../dist/agents/launch.js";
 import { OMP_INSTALL, OMP_VERSION, ompPinnedAssetSha256 } from "../dist/agents/omp/install.js";
 import { getLocale, setLocale } from "../dist/cli/i18n.js";
@@ -260,7 +269,7 @@ async function launchPinFixture(
   };
 }
 
-test("aiand run-agent omp warns for selected version and SHA-256 drift through a symlink and launches no later PATH candidate", async (t) => {
+test("aiand run-agent omp warns for version drift through a symlink but does not hash its target", async (t) => {
   const fixture = await launchPinFixture(t, "drifted-symlink", {
     version: "18.0.0",
     exitStatus: 37,
@@ -275,12 +284,11 @@ test("aiand run-agent omp warns for selected version and SHA-256 drift through a
       : [fixture.selectedLink];
   for (const link of links) assert.ok(lstatSync(link).isSymbolicLink());
   assert.match(fixture.stderr, /version mismatch/i);
-  assert.match(fixture.stderr, /SHA-256 mismatch/i);
+  assert.doesNotMatch(fixture.stderr, /SHA-256 mismatch/i);
   assert.ok(fixture.stderr.includes(fixture.selectedPath));
   assert.ok(fixture.stderr.includes("18.0.0"));
   assert.ok(fixture.stderr.includes(OMP_VERSION));
-  assert.ok(fixture.stderr.includes(sha256(fixture.selectedPath)));
-  assert.ok(fixture.stderr.includes(PINNED_SHA256));
+  assert.ok(!fixture.stderr.includes(sha256(fixture.selectedPath)));
   assert.equal(occurrenceCount(fixture.stderr, OMP_INSTALL.command), 1);
 
   assert.equal(readFileSync(fixture.selectedProbes, "utf8"), "probe\n");
@@ -367,4 +375,19 @@ test("all pin warning variants clean selected paths and private version suffixes
   } finally {
     setLocale(originalLocale);
   }
+});
+
+// #384
+test("status and launch treat symlinks consistently", async (t) => {
+  const root = mkdtempSync(join(testEnv.dir, "consistency-"));
+  const target = join(root, "real-omp");
+  writeFileSync(target, "fake binary content for hashing");
+  const linked = join(root, "omp-link");
+  if (!symlinkOrSkip(t, target, linked, "file")) return;
+  const detected = { installed: true, path: linked };
+  const adapter = { id: "omp" };
+  const status = inspectBinaryPinStatus(adapter, detected);
+  const launch = inspectBinaryPinLaunch(adapter, detected);
+  assert.equal(status.observedSha256, launch.observedSha256);
+  assert.equal(status.observedSha256, null);
 });
