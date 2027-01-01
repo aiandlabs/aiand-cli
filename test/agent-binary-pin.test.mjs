@@ -170,11 +170,15 @@ if [ "$1" = "--version" ]; then
 fi
 exit 99`;
 
-async function launchPinFixture(t, name, { version, exitStatus, symlink = false }) {
+async function launchPinFixture(
+  t,
+  name,
+  { version, exitStatus, symlink = false, pathSuffix = "" },
+) {
   const root = mkdtempSync(join(testEnv.dir, `${name}-`));
   const home = join(root, "home");
   const config = join(root, "config");
-  const selectedDir = join(root, "selected-bin");
+  const selectedDir = join(root, `selected-bin${pathSuffix}`);
   const laterDir = join(root, "later-bin");
   const fixtureDir = join(root, "fixtures");
   const selectedProbes = join(root, "selected-probes");
@@ -299,4 +303,25 @@ test("aiand run-agent omp preserves matching-version and unknown-version overrid
       assert.doesNotMatch(fixture.stderr, /version mismatch/i);
     }
   }
+});
+
+test("aiand run-agent omp sanitizes warning fields without blocking the selected fixture", async (t) => {
+  const fixture = await launchPinFixture(t, "sanitized-fields", {
+    version: "18.0.0-refresh-token-fixture724",
+    exitStatus: 47,
+    pathSuffix: "\u{E0041}\u200B",
+  });
+  assert.ok(fixture);
+
+  assert.equal(fixture.code, 47, fixture.stderr);
+  assert.match(fixture.stderr, /version mismatch/i);
+  assert.match(fixture.stderr, /SHA-256 mismatch/i);
+  assert.match(fixture.stderr, /\[redacted\]/);
+  assert.doesNotMatch(fixture.stderr, /fixture724/);
+  assert.ok(!fixture.stderr.includes("\u{E0041}"));
+  assert.ok(!fixture.stderr.includes("\u200B"));
+  assert.equal(readFileSync(fixture.selectedProbes, "utf8"), "probe\n");
+  assert.match(readFileSync(fixture.selectedArgs, "utf8"), /pin-fixture/);
+  assert.equal(existsSync(fixture.laterCalls), false);
+  assert.equal(existsSync(fixture.networkLog), false);
 });

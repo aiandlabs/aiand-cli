@@ -125,6 +125,8 @@ export function inspectBinaryPin(
   };
 }
 
+const FORMAT_CHARACTERS = /[\p{Cf}\u{E0000}-\u{E007F}]/gu;
+
 /** Human-readable, non-blocking drift warnings for the already-selected executable. */
 export function binaryPinWarnings(
   adapter: Pick<AgentAdapter, "label" | "install">,
@@ -132,7 +134,7 @@ export function binaryPinWarnings(
   result: AgentBinaryPinResult,
 ): string[] {
   if (!detected.installed || !detected.path) return [];
-  const path = safeLine(detected.path);
+  const path = safeLine(detected.path).replace(FORMAT_CHARACTERS, "");
   const label = safeLine(adapter.label);
   const warnings: string[] = [];
   const pinnedVersion = result.pinnedVersion;
