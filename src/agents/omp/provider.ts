@@ -36,6 +36,10 @@ export function assertOmpModelId(id: string): void {
   if (!literal(id)) throw new CliError("Oh My Pi requires a literal, printable model ID.");
 }
 
+function finiteNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
 /** One local model definition for Oh My Pi's aiand provider. */
 export function ompModelEntry(model: Model): Record<string, YamlValue> {
   assertOmpModelId(model.id);
@@ -48,6 +52,8 @@ export function ompModelEntry(model: Model): Record<string, YamlValue> {
   const defaultLevel = model.reasoning_effort_default;
   const usd = model.currency === "usd";
   const price = (value: string | null): number => (usd ? Number.parseFloat(value ?? "0") : 0);
+  const contextWindow = finiteNumber(model.context_window);
+  const maxTokens = finiteNumber(model.max_output_tokens) ?? contextWindow;
   return {
     id: model.id,
     name,
@@ -62,8 +68,8 @@ export function ompModelEntry(model: Model): Record<string, YamlValue> {
         }
       : {}),
     input,
-    contextWindow: model.context_window,
-    maxTokens: model.max_output_tokens ?? model.context_window,
+    ...(contextWindow === undefined ? {} : { contextWindow }),
+    ...(maxTokens === undefined ? {} : { maxTokens }),
     supportsTools: true,
     cost: {
       input: price(model.input_per_1m),
