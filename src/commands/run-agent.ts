@@ -5,6 +5,8 @@ import {
 } from "../agents/catalog.js";
 import {
   agentBaseEnv,
+  binaryPinWarnings,
+  inspectBinaryPin,
   notInstalledError,
   runAgentBinary,
   takeFlagValues,
@@ -341,7 +343,11 @@ async function launchSession(
 
   // Detect before resolving a session: a missing binary exits 127 with an
   // Install hint, never a login ceremony for a binary that isn't there.
-  if (!adapter.detect().installed) throw notInstalledError(adapter);
+  const detected = adapter.detect();
+  if (!detected.installed) throw notInstalledError(adapter);
+  for (const warning of binaryPinWarnings(adapter, detected, inspectBinaryPin(adapter, detected))) {
+    err(style.yellow(warning));
+  }
   // Installed as a desktop app only (OpenCode Desktop): there is no
   // terminal program to launch, so no sign-in either.
   if (adapter.appOnlyOpen?.() !== undefined) {

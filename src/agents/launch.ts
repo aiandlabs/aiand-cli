@@ -1,13 +1,153 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { constants } from "node:os";
 import { CliError, EXIT } from "../cli/errors.js";
+import { msg } from "../cli/i18n.js";
 import { safeLine } from "../cli/output.js";
 import { confirm, isInteractive } from "../cli/prompt.js";
-import { agentPathEnv, childEnv, MASTER_KEY_VAR, scrubAgentEnv } from "../cli/spawn-env.js";
+import {
+  agentPathEnv,
+  childEnv,
+  MASTER_KEY_VAR,
+  scrubAgentEnv,
+  systemToolEnv,
+} from "../cli/spawn-env.js";
 import { resolveWindowsCommand } from "../cli/win-spawn.js";
 import { withStoreTrust } from "./ca-trust.js";
 import { findOnPath } from "./detect.js";
-import type { AgentAdapter } from "./types.js";
+import { OMP_VERSION, ompPinnedAssetSha256 } from "./omp/install.js";
+import type { AgentAdapter, DetectResult } from "./types.js";
+
+export type AgentBinaryPinResult = {
+  pinnedVersion: string | null;
+  observedVersion: string | null;
+  versionMatchesPin: boolean | null;
+  pinnedSha256: string | null;
+  observedSha256: string | null;
+  sha256MatchesPin: boolean | null;
+};
+
+const matchesPin = (pinned: string | null, observed: string | null): boolean | null =>
+  pinned !== null && observed !== null ? pinned === observed : null;
+
+function probeOmpVersion(path: string): string | null {
+  const env = systemToolEnv();
+  // The policy metaharness captures route-labelled process calls. This probe
+  // is not the subsequent session launch and must not count as one.
+  if (env.AIAND_TEST_METAHARNESS_ROUTE === "launcher") {
+    env.AIAND_TEST_METAHARNESS_ROUTE = "version-probe";
+  }
+  const args = ["--version"];
+  const options = {
+    encoding: "utf8" as const,
+    timeout: 2_000,
+    maxBuffer: 64 * 1024,
+    stdio: ["ignore", "pipe", "pipe"] as ["ignore", "pipe", "pipe"],
+  };
+  try {
+    const probe =
+      process.platform === "win32"
+        ? (() => {
+            const resolved = resolveWindowsCommand(path, args, env);
+            return resolved
+              ? spawnSync(resolved.command, resolved.args, {
+                  ...options,
+                  env: resolved.env ?? env,
+                  windowsVerbatimArguments: resolved.verbatim,
+                })
+              : null;
+          })()
+        : spawnSync(path, args, { ...options, env });
+    if (!probe || probe.error || probe.status !== 0) return null;
+    return /\bv?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b/.exec(probe.stdout ?? "")?.[1] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Inspect only the executable selected by detect(), without changing the launch selection. */
+export function inspectBinaryPin(
+  adapter: AgentAdapter,
+  detected: DetectResult,
+): AgentBinaryPinResult {
+  const pinnedVersion = adapter.id === "omp" ? OMP_VERSION : null;
+  const pinnedAssetSha256 = adapter.id === "omp" ? ompPinnedAssetSha256() : undefined;
+  const pinnedSha256 = pinnedAssetSha256 ?? null;
+  let observedVersion: string | null = null;
+  let observedSha256: string | null = null;
+  if (detected.installed && detected.path) {
+    if (pinnedVersion !== null) observedVersion = probeOmpVersion(detected.path);
+    if (pinnedSha256 !== null) {
+      try {
+        observedSha256 = createHash("sha256").update(readFileSync(detected.path)).digest("hex");
+      } catch {
+        observedSha256 = null;
+      }
+    }
+  }
+  return {
+    pinnedVersion,
+    observedVersion,
+    versionMatchesPin: matchesPin(pinnedVersion, observedVersion),
+    pinnedSha256,
+    observedSha256,
+    sha256MatchesPin: matchesPin(pinnedSha256, observedSha256),
+  };
+}
+
+/** Human-readable, non-blocking drift warnings for the already-selected executable. */
+export function binaryPinWarnings(
+  adapter: Pick<AgentAdapter, "label" | "install">,
+  detected: DetectResult,
+  result: AgentBinaryPinResult,
+): string[] {
+  if (!detected.installed || !detected.path) return [];
+  const path = safeLine(detected.path);
+  const label = safeLine(adapter.label);
+  const warnings: string[] = [];
+  const pinnedVersion = result.pinnedVersion;
+  const observedVersion = result.observedVersion;
+  const versionMismatch =
+    result.versionMatchesPin === false && pinnedVersion !== null && observedVersion !== null;
+  if (versionMismatch) {
+    warnings.push(
+      msg(
+        `Warning: ${label} version mismatch at ${path}: observed ${safeLine(observedVersion)}, pinned ${safeLine(pinnedVersion)}.`,
+        `警告: ${path} の ${label} バージョンが一致しません: 検出 ${safeLine(observedVersion)}、固定 ${safeLine(pinnedVersion)}。`,
+      ),
+    );
+  } else if (pinnedVersion !== null && observedVersion === null) {
+    warnings.push(
+      msg(
+        `Warning: ${label} version is unknown at ${path}; pinned version is ${safeLine(pinnedVersion)}.`,
+        `警告: ${path} の ${label} バージョンは不明です。固定バージョンは ${safeLine(pinnedVersion)} です。`,
+      ),
+    );
+  }
+
+  const pinnedSha256 = result.pinnedSha256;
+  const observedSha256 = result.observedSha256;
+  const sha256Mismatch =
+    result.sha256MatchesPin === false && pinnedSha256 !== null && observedSha256 !== null;
+  if (sha256Mismatch) {
+    warnings.push(
+      msg(
+        `Warning: ${label} SHA-256 mismatch at ${path}: observed ${safeLine(observedSha256)}, pinned ${safeLine(pinnedSha256)}.`,
+        `警告: ${path} の ${label} SHA-256 が一致しません: 検出 ${safeLine(observedSha256)}、固定 ${safeLine(pinnedSha256)}。`,
+      ),
+    );
+  }
+  if (versionMismatch || sha256Mismatch) {
+    warnings.push(
+      msg(
+        `Install the pinned ${label} executable with: ${safeLine(adapter.install.command)}`,
+        `固定された ${label} 実行ファイルをインストールするには: ${safeLine(adapter.install.command)}`,
+      ),
+    );
+  }
+  return warnings;
+}
 
 /**
  * Take the values of `flags` out of an agent's args, in both `--flag value`
