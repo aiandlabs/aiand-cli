@@ -2,7 +2,7 @@ import { safeLine } from "../cli/output.js";
 import { redactSecrets } from "../cli/redact.js";
 
 const SECRET_TAIL =
-  "(?:[^A-Za-z0-9]+[A-Za-z0-9]+|(?=(?-i:[A-Z0-9]))[A-Za-z0-9]+|[A-Za-z0-9]{8,})(?:[^A-Za-z0-9]*[A-Za-z0-9]+)*[^A-Za-z0-9]*";
+  "(?:[^A-Za-z0-9]+[A-Za-z0-9]+|(?=[A-Z0-9])[A-Za-z0-9]+|[A-Za-z0-9]{8,})(?:[^A-Za-z0-9]*[A-Za-z0-9]+)*[^A-Za-z0-9]*";
 const terminalSafe = (value: string): string =>
   safeLine(value)
     .replace(/\p{Default_Ignorable_Code_Point}/gu, "")
@@ -10,12 +10,14 @@ const terminalSafe = (value: string): string =>
 const PREFIX_SEPARATOR = String.raw`(?:\d|[^A-Za-z0-9]|\x1b[^\x1b]*)*?`;
 const obfuscatedPrefix = (prefix: string): string =>
   [...prefix]
-    .map((char) => (/[A-Za-z0-9]/.test(char) ? char : PREFIX_SEPARATOR))
+    .map((char) =>
+      /[A-Za-z0-9]/.test(char) ? `[${char.toLowerCase()}${char.toUpperCase()}]` : PREFIX_SEPARATOR,
+    )
     .join(PREFIX_SEPARATOR);
-const SK_SPLIT = new RegExp(`(?<![A-Za-z0-9])${obfuscatedPrefix("sk")}${SECRET_TAIL}`, "gi");
+const SK_SPLIT = new RegExp(`(?<![A-Za-z0-9])${obfuscatedPrefix("sk")}${SECRET_TAIL}`, "g");
 const REFRESH_SPLIT = new RegExp(
   `(?<![A-Za-z0-9])${obfuscatedPrefix("refresh-token")}${SECRET_TAIL}`,
-  "gi",
+  "g",
 );
 
 function redactObfuscated(value: string, pathSplit: boolean): string {
