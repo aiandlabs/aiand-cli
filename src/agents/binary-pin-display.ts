@@ -4,11 +4,14 @@ import { redactSecrets } from "../cli/redact.js";
 const SECRET_TAIL =
   "(?:[^A-Za-z0-9]+[A-Za-z0-9]+|[A-Za-z0-9]{8,})(?:[^A-Za-z0-9]*[A-Za-z0-9]+)*[^A-Za-z0-9]*";
 const terminalSafe = (value: string): string =>
-  safeLine(value).replace(/[\u{e0000}-\u{e007f}\u200b]/gu, "");
+  safeLine(value)
+    .replace(/\p{Default_Ignorable_Code_Point}/gu, "")
+    .replaceAll(String.fromCodePoint(0xa0), "");
+const PREFIX_SEPARATOR = String.raw`(?:\d|[^A-Za-z0-9]|\x1b[^\x1b]*)*?`;
 const obfuscatedPrefix = (prefix: string): string =>
   [...prefix]
-    .map((char) => (/[A-Za-z0-9]/.test(char) ? char : "[^A-Za-z0-9]*"))
-    .join("[^A-Za-z0-9]*");
+    .map((char) => (/[A-Za-z0-9]/.test(char) ? char : PREFIX_SEPARATOR))
+    .join(PREFIX_SEPARATOR);
 const SK_SPLIT = new RegExp(`(?<![A-Za-z0-9])${obfuscatedPrefix("sk")}${SECRET_TAIL}`, "gi");
 const REFRESH_SPLIT = new RegExp(
   `(?<![A-Za-z0-9])${obfuscatedPrefix("refresh-token")}${SECRET_TAIL}`,
