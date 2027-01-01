@@ -68,9 +68,11 @@ async function readPrompt(req: IncomingMessage): Promise<Buffer | null> {
 export async function startSakanaServer({
   gatewayRequest,
   catalog,
-}: Pick<SessionLaunchInput, "gatewayRequest" | "catalog">) {
+  onFailure,
+}: Pick<SessionLaunchInput, "gatewayRequest" | "catalog"> & {
+  onFailure?: (error: CliError) => void;
+}) {
   const session = new AbortController();
-  const failure = Promise.withResolvers<CliError>();
   const token = randomBytes(32).toString("hex");
   const expected = Buffer.from(`Bearer ${token}`);
   const allowed = new Set(catalog.map(({ id }) => id));
@@ -205,8 +207,8 @@ export async function startSakanaServer({
   function unexpectedStop(): void {
     if (!active || cleanedUp || failed) return;
     failed = true;
-    failure.resolve(listenerStoppedError());
     shutdown();
+    onFailure?.(listenerStoppedError());
   }
   server.on("error", unexpectedStop);
   server.on("close", unexpectedStop);
@@ -224,7 +226,6 @@ export async function startSakanaServer({
   return {
     baseUrl: `http://${HOST}:${port}/v1`,
     token,
-    failure: failure.promise,
     close() {
       cleanedUp = true;
       shutdown();

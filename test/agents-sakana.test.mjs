@@ -19,6 +19,7 @@ import { pathToFileURL } from "node:url";
 import { sweepOverlays } from "../dist/agents/overlays.js";
 import { isProtectedEnv, resumeHint, sakanaAdapter } from "../dist/agents/sakana/adapter.js";
 import { sessionConfig } from "../dist/agents/sakana/config.js";
+import { startSakanaServer } from "../dist/agents/sakana/server.js";
 import { run } from "../dist/commands/run-agent.js";
 import { saveConfig, saveCredential } from "../dist/config.js";
 import {
@@ -557,6 +558,29 @@ test("Sakana warns about unreadable shared entries and keeps the other skills", 
     });
   } finally {
     chmodSync(privateDir, 0o700);
+  }
+});
+
+sessionTest("the listener reports a single stop to its owner after closing", async (t) => {
+  const listen = t.mock.method(Server.prototype, "listen");
+  for (const expected of [false, true]) {
+    const errors = [];
+    const handle = await startSakanaServer({
+      catalog: [catalogModel("one")],
+      gatewayRequest: () => assert.fail("unexpected request"),
+      onFailure: (error) => {
+        assert.equal(native.listening, false);
+        errors.push(error);
+      },
+    });
+    t.after(() => handle.close());
+    const native = listen.mock.calls.at(-1).this;
+    assert.deepEqual(Object.keys(handle).sort(), ["baseUrl", "close", "token"]);
+    if (expected) native.emit("error", new Error("listener stopped"));
+    handle.close();
+    native.emit("close");
+    assert.equal(errors.length, expected ? 1 : 0);
+    if (expected) assert.match(errors[0].message, /stopped unexpectedly/);
   }
 });
 
