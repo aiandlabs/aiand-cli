@@ -2,7 +2,7 @@ import { safeLine } from "../cli/output.js";
 import { redactSecrets } from "../cli/redact.js";
 
 const SECRET_TAIL =
-  "(?:[^A-Za-z0-9]+[A-Za-z0-9]+|(?=[A-Z0-9])[A-Za-z0-9]{5,}|[A-Za-z0-9]{8,})(?:[^A-Za-z0-9]*[A-Za-z0-9]+)*[^A-Za-z0-9]*";
+  "(?:[^A-Za-z0-9]+[A-Za-z0-9]+|(?=[A-Z0-9])[A-Za-z0-9]{5,}|[A-Za-z0-9]{6,})(?:[^A-Za-z0-9]*[A-Za-z0-9]+)*[^A-Za-z0-9]*";
 const terminalSafe = (value: string): string =>
   safeLine(value)
     .replace(/\p{Default_Ignorable_Code_Point}/gu, "")
@@ -33,7 +33,7 @@ const HOMOGLYPHS: Record<string, string> = {
 };
 const BEARER_PATH_SPLIT = /(^|[/\\])(Bearer)([/\\ :{=]+)[A-Za-z0-9][A-Za-z0-9._-]{7,}(?=[/\\]|$)/gi;
 const NON_ASCII_NEXT_CREDENTIAL =
-  /(^|[/\\])[^/\\]*[^\x00-\x7F][^/\\]*[/\\][A-Za-z0-9][A-Za-z0-9._-]{7,}(?=[/\\]|$)/g;
+  /(^|[/\\])[^/\\]*[^\x00-\x7F][^/\\]*[/\\][A-Za-z0-9][A-Za-z0-9._-]{4,}(?=[/\\]|$)/g;
 const ENTROPY_COMPONENT = /(^|[/\\])([A-Za-z0-9]{16,})(?=[/\\]|$)/g;
 const decodeTokenCharacters = (initial: string): string => {
   let value = initial;
@@ -89,7 +89,7 @@ const REFRESH_DASH_EMBEDDED = new RegExp(
   "g",
 );
 const TOKEN_DASH_FRAGMENT = new RegExp(
-  String.raw`(?<![^/\\])${obfuscatedPrefix("token", DASH_PREFIX_SEPARATOR)}${DASH_INSERTION}-${EMBEDDED_CREDENTIAL_TAIL}${DASH_TAIL}`,
+  `${obfuscatedPrefix("token", DASH_PREFIX_SEPARATOR)}${DASH_INSERTION}-${EMBEDDED_CREDENTIAL_TAIL}${DASH_TAIL}`,
   "g",
 );
 const SK_SPLIT = new RegExp(`(?<![A-Za-z0-9])${obfuscatedPrefix("sk")}${SECRET_TAIL}`, "g");
@@ -148,7 +148,10 @@ function redactUnredactedPath(path: string): string {
   );
   return checked.replace(NON_ASCII_ALNUM_COMPONENT, (match, separator: string) => {
     if (hasStandardPrefix(match.slice(separator.length))) return match;
-    return /\d/.test(match) || /[A-Z][A-Z0-9._-]{6,}$|[a-z][A-Za-z0-9._-]{7,}$/.test(match)
+    return /\d/.test(match) ||
+      /(?<![A-Za-z0-9])[A-Z][A-Za-z0-9._-]{5}$|(?<=-)[a-z][A-Za-z0-9._-]{5}$|[A-Z][A-Za-z0-9._-]{6,}$|[a-z][A-Za-z0-9._-]{7,}$/.test(
+        match,
+      )
       ? `${separator}[redacted]`
       : match;
   });
