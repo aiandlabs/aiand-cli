@@ -223,11 +223,53 @@ allowedAgents  HKLM\Software\Policies\aiand\cli
 | `allowedAgents` | `REG_MULTI_SZ` | 文字列の配列 | 設定できるコーディングエージェント（`aiand <agent> on`、`aiand init`、エージェントを開く操作）: `opencode`、`claude`、`codex`、`pi`、`omp`、`copilot`、`copilot-app`、`hermes`、`jouzu`、`sakana`（セッション単位）。空のリストではどのエージェントも設定できず、同期時に残っている設定済み配線をすべてオフにします。ID を削除した場合も、次の `aiand sync` でそのエージェントの配線をオフにします。明示的なオフ操作と `aiand status` は引き続き使えます。 |
 | `telemetry` | `REG_DWORD` の `0` または `1` | 真偽値 | 直接実行する CLI には、独立した自動テレメトリレポーターやテレメトリ送信先はありません。管理ポリシーの `telemetry` が未設定または `true` の場合、`aiand run` と `aiand chat` はオプションの `X-Aiand-Metrics: true` 推論リクエストメタデータを送信します。管理ポリシーの `telemetry: false` はそのヘッダーを省略しますが、`aiand run` と `aiand chat` の推論、および明示的な `aiand usage` の読み取りはブロックしません。管理ポリシーの `telemetry: false` はまた、OpenCode のランチャーセッション(`aiand run-agent opencode`)と、配線済みのエージェントをそのまま開く操作(`aiand opencode`)では、検出を有効にする設定を継承している場合でも `OPENCODE_DISABLE_MODELS_FETCH=1` を設定します。Oh My Pi では、管理ポリシーの `telemetry: false` により、`aiand omp on` と、配線済みのエージェントをそのまま開く操作(`aiand omp`)が `startup.checkUpdate: false` と、次のちょうど 6 つの aiand 管理の追加項目を含む `disabledProviders` リストを永続化します: `alibaba-coding-plan`, `charm-hyper`, `commandcode`, `kilo`, `venice`, `zenmux`。Oh My Pi のランチャーオーバーレイでは、ポリシーの値にかかわらず、これらの制御が維持されます。`aiand omp off` は aiand 所有の追加だけを削除します。これらは対象を限定した抑制であり、エージェント自身のすべての接続を一律にブロックするものではありません。Codex アダプターによる無条件の Statsig/OTEL シャットダウン(`statsig_gates = false` と `metrics_exporter = "none"`)と、Copilot ランチャーの `COPILOT_OFFLINE=true` による保護は、管理ポリシーの `telemetry` が未設定、`true`、`false` のいずれの場合も引き続き有効です。 |
 | `selfUpdate` | `REG_DWORD` の `0` または `1` | 真偽値 | `0`／`false` で更新の通知をオフにします。新しいバージョンは IT が配布します。 |
-| `requireClaudeSandbox` | `REG_DWORD` の `0` または `1` | 真偽値 | `1`／`true` の場合、Claude Code のセッション起動（`aiand claude` および `aiand run-agent claude`）で `--no-sandbox` と `--allow-project-hooks`（プロジェクトフックは Bash サンドボックス外で実行されます）を起動前に拒否してポリシーの出所を表示し、ユーザーの Claude Code 設定で `"0"` が指定されていても `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` を有効のままにします。`0`／`false` または未設定では両フラグおよびユーザー設定の `"0"` を許可します。これらのフラグを使わない起動はブロックしません（サンドボックス非対応のホストを含む）。ほかのエージェントには適用されず、`aiand claude on` 後の通常の `claude` 起動に aiand のサンドボックスを追加するものでもありません。 |
+| `requireClaudeSandbox` | `REG_DWORD` の `0` または `1` | 真偽値 | `1`／`true` の場合、Claude Code のセッション起動（`aiand claude` および `aiand run-agent claude`）で `--no-sandbox` と `--allow-project-hooks`（プロジェクトフックは Bash サンドボックス外で実行されます）を起動前に拒否してポリシーの出所を表示し、ユーザーの Claude Code 設定で `"0"` が指定されていても `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` を有効のままにします。さらに、後述のとおり継承環境変数をフィルタリングします。`0`／`false` または未設定では両フラグおよびユーザー設定の `"0"` を許可し、継承環境変数はフィルタリングしません。これらのフラグを使わない起動はブロックしません（サンドボックス非対応のホストを含む）。ほかのエージェントには適用されず、`aiand claude on` 後の通常の `claude` 起動に aiand のサンドボックスを追加するものでもありません。 |
 | `downloadMirror` | `REG_SZ` | 文字列 | `install.sh` と `install.ps1` がリリースファイルをダウンロードする `https://` のベース URL（例: `https://artifactory.example.com/artifactory/github-aiand-cli/releases`）。認証情報・クエリ・フラグメントは使えません。 |
 | `proxyPac` | `REG_SZ` | 文字列 | すべてのリクエストの経路を決める PAC ファイルの URL（例: https://proxy.example.com/proxy.pac）、または WPAD を使う `auto`。`HTTPS_PROXY` または `HTTP_PROXY` が設定されている間は無視されます。 |
 | `verbosity` | `REG_SZ` | 文字列 | モデルポリシー通知、`aiand status`、`aiand sync` の既定の詳細度（`quiet`、`normal`、`verbose`）。`--verbose`／`--quiet` フラグと `AIAND_VERBOSITY` で上書きできます。 |
 | `language` | `REG_SZ` | 文字列 | CLI の既定の表示言語（`en` または `ja`）。コマンド名、フラグ、終了コード、`--json` キーは英語のまま固定されます。`--lang` フラグと `AIAND_LANG` で上書きできます。 |
+
+#### Claude Code が継承する環境変数のフィルタリング
+
+`requireClaudeSandbox: true` の場合、`aiand claude` と
+`aiand run-agent claude`（`claude-code` エイリアスを含む）による 1 セッションの
+Claude Code 起動では、運用上必要な許可リストの環境変数だけを継承します。aiand が
+アダプターのセッション起動値を適用する前にフィルタリングするため、一時的な
+Claude Code 設定による所定のルーティングと認証は維持され、`CLAUDE_CONFIG_DIR`
+によってランチャーと子プロセスが同じ設定を参照します。POSIX では名前を完全一致で
+照合し、Windows では大文字小文字を区別しません。文字列値を持つ項目だけをコピーします。
+
+共通の許可リストは次のとおりです。
+
+```text
+PATH HOME USER LOGNAME SHELL LANG LC_ALL LC_MESSAGES TERM COLORTERM NO_COLOR
+TMPDIR TEMP TMP TZ CLAUDE_CONFIG_DIR
+HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy
+NO_PROXY no_proxy NODE_USE_ENV_PROXY NODE_USE_SYSTEM_CA NODE_EXTRA_CA_CERTS
+AIAND_SYSTEM_CA
+```
+
+管理対象のセッションでは、次の条件を満たす設定も引き継ぎます。
+
+- `EDITOR`、`VISUAL`、`PAGER` には `code --wait`、`vim`、`less -R` などの一般的なコマンドを指定できます。シェル式と相対パスは除外します。POSIX では `/bin`、`/usr/bin`、`/usr/local/bin` 内の実行ファイルも指定できます。
+- `XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_CACHE_HOME` には絶対パスを指定します。これらのディレクトリと `PATH` のツールディレクトリは、プロジェクトと Git 作業ツリーの外に置きます。存在しないツールディレクトリと、POSIX で全ユーザーが書き込めるディレクトリは除外します。管理者は信頼できる `HOME` と `PATH` を設定してください。
+- POSIX では `SSL_CERT_FILE` と `SSL_CERT_DIR` に、`/etc/ssl`、`/etc/pki`、`/usr/share/ca-certificates`、`/usr/local/share/ca-certificates` 配下のシステムパスをそれぞれ 1 つ指定できます。
+
+Windows では、さらに次の変数を許可します。
+
+```text
+USERPROFILE HOMEDRIVE HOMEPATH COMSPEC PATHEXT APPDATA LOCALAPPDATA PROGRAMDATA
+SystemRoot SystemDrive WINDIR OS PROCESSOR_ARCHITECTURE
+NoDefaultCurrentDirectoryInExePath
+```
+
+これは、対象となる 1 セッションの起動における継承環境変数のフィルタリングであり、
+隔離されたホームを提供するものでも、ホスト全体のファイルシステムまたは
+ネットワークの境界を設けるものでもありません。子孫プロセスは新しい環境変数を作成でき、
+既存のサンドボックスで許可されている範囲では、絶対パスを指定してデータを読み取ることも
+できます。ほかのエージェント、配線済みのエージェントをそのまま開く操作、
+`aiand claude on` による永続的な配線、およびこの設定が未設定または false の起動は
+変更されません。
 
 値がない設定は管理されません。文字列は空にできず、前後に空白を入れることもできません。
 

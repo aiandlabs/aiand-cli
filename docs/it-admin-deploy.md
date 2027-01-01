@@ -220,11 +220,52 @@ allowedAgents  HKLM\Software\Policies\aiand\cli
 | `allowedAgents` | `REG_MULTI_SZ` | array of strings | The coding agents that may be set up (`aiand <agent> on`, `aiand init`, opening an agent): `opencode`, `claude`, `codex`, `pi`, `omp`, `copilot`, `copilot-app`, `hermes`, `jouzu`, `sakana` (sessions only). An empty list blocks all setup and turns off every remaining wired agent during sync. Removing an id also makes the next `aiand sync` turn off that wired agent; explicit off and `aiand status` stay available. |
 | `telemetry` | `REG_DWORD` `0` or `1` | boolean | The direct CLI has no separate automatic telemetry reporter or telemetry destination. When managed telemetry is absent or `true`, `aiand run` and `aiand chat` send optional `X-Aiand-Metrics: true` inference request metadata. A managed `telemetry: false` omits that header, without blocking inference in `aiand run` or `aiand chat`, or explicit `aiand usage` reads. A managed `telemetry: false` also sets `OPENCODE_DISABLE_MODELS_FETCH=1` for OpenCode Launcher sessions (`aiand run-agent opencode`) and already-wired bare opens (`aiand opencode`), even when discovery opt-ins are inherited. For Oh My Pi, managed `telemetry: false` makes `aiand omp on` and already-wired bare opens persist `startup.checkUpdate: false` and a `disabledProviders` list containing exactly these six managed additions: `alibaba-coding-plan`, `charm-hyper`, `commandcode`, `kilo`, `venice`, `zenmux`. Oh My Pi Launcher overlays retain those controls for every policy value, and `aiand omp off` removes only aiand-owned additions. These targeted suppressions are not a blanket block on every agent-owned connection. The unconditional Codex Statsig/OTEL shutdown (`statsig_gates = false` and `metrics_exporter = "none"`) and the Copilot launcher's `COPILOT_OFFLINE=true` safeguard remain in force when managed `telemetry` is absent, `true`, or `false`. |
 | `selfUpdate` | `REG_DWORD` `0` or `1` | boolean | `0`/`false` turns update notices off; IT deploys new versions. |
-| `requireClaudeSandbox` | `REG_DWORD` `0` or `1` | boolean | `1`/`true` refuses `--no-sandbox` and `--allow-project-hooks` on Claude Code session launches (`aiand claude` and `aiand run-agent claude`) before launch, naming the policy source (project hooks run outside the Bash sandbox), and keeps `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` on even if the user's Claude Code settings set `"0"`. `0`/`false` or absent allows both flags and user-level `"0"`. Launches without those flags are not blocked, including on hosts without sandbox support. Does not cover other agents, and does not add an aiand sandbox to plain `claude` after `aiand claude on`. |
+| `requireClaudeSandbox` | `REG_DWORD` `0` or `1` | boolean | `1`/`true` refuses `--no-sandbox` and `--allow-project-hooks` on Claude Code session launches (`aiand claude` and `aiand run-agent claude`) before launch, naming the policy source (project hooks run outside the Bash sandbox), keeps `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` on even if the user's Claude Code settings set `"0"`, and filters the inherited environment as described below. `0`/`false` or absent allows both flags and user-level `"0"`, and does not filter the inherited environment. Launches without those flags are not blocked, including on hosts without sandbox support. Does not cover other agents, and does not add an aiand sandbox to plain `claude` after `aiand claude on`. |
 | `downloadMirror` | `REG_SZ` | string | The `https://` base URL that `install.sh` and `install.ps1` download release files from (for example `https://artifactory.example.com/artifactory/github-aiand-cli/releases`), with no credentials, query or fragment. |
 | `proxyPac` | `REG_SZ` | string | The PAC file URL every request is routed by (for example `https://proxy.example.com/proxy.pac`), or `auto` for WPAD. Ignored while `HTTPS_PROXY` or `HTTP_PROXY` is set. |
 | `verbosity` | `REG_SZ` | string | Default detail level for model-policy notices, `aiand status`, and `aiand sync`: `quiet`, `normal`, or `verbose`. Overridden by `--verbose`/`--quiet` flags and `AIAND_VERBOSITY`. |
 | `language` | `REG_SZ` | string | Default CLI display language (`en` or `ja`). Commands, flags, exit codes, and `--json` keys stay English. Overridden by `--lang` and `AIAND_LANG`. |
+
+#### Claude Code inherited-environment filtering
+
+With `requireClaudeSandbox: true`, one-session Claude Code launches through
+`aiand claude` and `aiand run-agent claude` (including the `claude-code` alias)
+inherit only an operational allowlist. The filter runs before aiand applies the
+adapter's session launch values, so the temporary Claude Code settings still
+supply the intended routing and authentication and `CLAUDE_CONFIG_DIR` keeps the
+launcher and child on the same settings. Names match exactly on POSIX and
+case-insensitively on Windows; only string-valued entries are copied.
+
+The common allowlist is:
+
+```text
+PATH HOME USER LOGNAME SHELL LANG LC_ALL LC_MESSAGES TERM COLORTERM NO_COLOR
+TMPDIR TEMP TMP TZ CLAUDE_CONFIG_DIR
+HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy
+NO_PROXY no_proxy NODE_USE_ENV_PROXY NODE_USE_SYSTEM_CA NODE_EXTRA_CA_CERTS
+AIAND_SYSTEM_CA
+```
+
+Managed sessions also keep these settings when the values meet the following conditions.
+
+- `EDITOR`, `VISUAL` and `PAGER` accept common tool names such as `code --wait`, `vim` and `less -R`. Shell expressions and relative paths are dropped. On POSIX, the executable can also be under `/bin`, `/usr/bin` or `/usr/local/bin`.
+- `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_CACHE_HOME` must be absolute. Keep them and the tool directories on `PATH` outside the project and Git work trees. The filter drops missing tool directories and on POSIX also drops world-writable ones. Administrators should supply a trusted `HOME` and `PATH`.
+- On POSIX, `SSL_CERT_FILE` and `SSL_CERT_DIR` accept one system location under `/etc/ssl`, `/etc/pki`, `/usr/share/ca-certificates` or `/usr/local/share/ca-certificates`.
+
+Windows additionally allows:
+
+```text
+USERPROFILE HOMEDRIVE HOMEPATH COMSPEC PATHEXT APPDATA LOCALAPPDATA PROGRAMDATA
+SystemRoot SystemDrive WINDIR OS PROCESSOR_ARCHITECTURE
+NoDefaultCurrentDirectoryInExePath
+```
+
+This is inherited-environment filtering for those one-session launches, not an
+isolated home and not a host-wide filesystem or network boundary. Descendants
+can create new variables and can read data by absolute path where the existing
+sandbox permits it. Other agents, already-wired opens, and permanent wiring
+through `aiand claude on` are unchanged, as are launches when the setting is
+absent or false.
 
 A setting that is absent is not managed. Every string must be non-empty, with
 no spaces around it.

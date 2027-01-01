@@ -5,6 +5,7 @@ import {
 } from "../agents/catalog.js";
 import {
   agentBaseEnv,
+  managedSessionEnv,
   notInstalledError,
   runAgentBinary,
   takeFlagValues,
@@ -430,8 +431,11 @@ async function launchSession(
 
   // Child env = inherited, plus the adapter's own injection.
   // An inherited AIAND_API_KEY would reach every process the agent spawns.
-  const env = sessionEnv(adapter);
+  let env = sessionEnv(adapter);
   for (const k of launch.stripEnv ?? []) delete env[k];
+  if (adapter.id === "claude" && policy.settings.requireClaudeSandbox === true) {
+    env = await managedSessionEnv(env);
+  }
   Object.assign(env, launch.env);
 
   // The adapter may own routing flags in the passthrough (e.g. Pi's
