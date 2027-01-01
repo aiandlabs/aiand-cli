@@ -48,7 +48,8 @@ process.exit(42);
       // setup.mjs stub directory (and its provisioned rg.exe) is absent.
       const env = {
         ...harnessEnv(),
-        AIAND_HOME: home,
+        AIAND_HOME: join(root, "cli-home"),
+        XDG_CACHE_HOME: join(home, ".cache"),
         AIAND_CONFIG_DIR: cfg,
         AIAND_API_KEY: FAKE_API_KEY,
         AIAND_KEY_STORAGE: "plaintext",
@@ -66,6 +67,9 @@ process.exit(42);
       assert.ok(!env.PATH.split(delimiter).includes(process.env.AIAND_TEST_STUB_BIN));
       assert.equal(existsSync(cachedRipgrep), false);
 
+      const unrelatedBin = join(env.AIAND_HOME, ".cache", "opencode", "bin");
+      mkdirSync(unrelatedBin, { recursive: true });
+      writeFileSync(join(unrelatedBin, "rg.exe"), "unrelated cache fixture");
       const cold = await runCli(args, { env, cwd: root, timeoutMs: 30_000 });
       assert.equal(cold.code, 1, cold.stderr);
       assert.match(`${cold.stdout}\n${cold.stderr}`, /rg\.exe/);

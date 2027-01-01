@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { CliError } from "../../cli/errors.js";
 import { msg } from "../../cli/i18n.js";
@@ -47,9 +48,11 @@ export function opencodeConfigDir(): string {
 export function assertOpencodeWindowsRipgrep(): void {
   if (process.platform !== "win32") return;
   if (findOnPath("rg.exe") !== null) return;
-  const xdg = !scoped() && process.env.XDG_CACHE_HOME?.trim();
+  // Match OpenCode's own cache lookup. AIAND_HOME scopes aiand's files
+  // but does not redirect the child process's home or XDG cache.
+  const xdg = process.env.XDG_CACHE_HOME;
   const cached = join(
-    xdg && isAbsolute(xdg) ? xdg : join(agentHome(), ".cache"),
+    xdg && isAbsolute(xdg) ? xdg : join(homedir(), ".cache"),
     "opencode",
     "bin",
     "rg.exe",

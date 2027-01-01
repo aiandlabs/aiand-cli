@@ -208,7 +208,8 @@ async function tmpEnv() {
   writeOfflineCatalog(cfg, baseUrl);
   writeOfflineApiMap(cfg, baseUrl);
 
-  // Stub agent binaries: detection + session launch targets.
+  // Detection also runs the stubs without a capture path. Only explicit
+  // launch fixtures may record arguments and environment in the sandbox.
   for (const name of [
     "opencode",
     "claude",
@@ -223,7 +224,7 @@ async function tmpEnv() {
     const stub = join(bin, name);
     writeFileSync(
       stub,
-      '#!/bin/sh\nenv > "$AIAND_CAPTURE.env"\nprintf \'%s\\n\' "$@" > "$AIAND_CAPTURE.args"\nexit 42\n',
+      '#!/bin/sh\n[ -n "$AIAND_CAPTURE" ] || exit 42\numask 077\nenv > "$AIAND_CAPTURE.env"\nprintf \'%s\\n\' "$@" > "$AIAND_CAPTURE.args"\nexit 42\n',
     );
     chmodSync(stub, 0o755);
 
@@ -235,6 +236,7 @@ async function tmpEnv() {
         [
           "const fs = require('fs');",
           "const c = process.env.AIAND_CAPTURE;",
+          "if (!c) process.exit(42);",
           "fs.writeFileSync(c + '.env', Object.entries(process.env).map(([k, v]) => k + '=' + v).join('\\n'));",
           "fs.writeFileSync(c + '.args', process.argv.slice(2).join('\\n') + '\\n');",
           "process.exit(42);",
@@ -276,6 +278,7 @@ async function tmpEnv() {
 
   const env = { ...process.env };
   for (const name of SCRUB) delete env[name];
+  delete env.AIAND_CAPTURE;
   env.AIAND_HOME = home;
   env.AIAND_CONFIG_DIR = cfg;
   env.AIAND_API_KEY = "sk-e2e-test-key-0000000000000000000000";

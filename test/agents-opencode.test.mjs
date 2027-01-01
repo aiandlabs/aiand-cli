@@ -140,27 +140,46 @@ describe("opencode adapter", () => {
     try {
       assert.equal(existsSync(cached), false);
       await asWin32(() =>
-        withEnv({ PATH: "", XDG_CACHE_HOME: undefined, AIAND_LANG: "en" }, async () => {
-          assert.throws(() => assertOpencodeWindowsRipgrep(), actionable);
-          await withEnv({ AIAND_LANG: "ja" }, async () => {
-            assert.throws(
-              () => assertOpencodeWindowsRipgrep(),
-              (error) => {
-                assert.ok(error instanceof CliError);
-                const text = `${error.message}\n${error.hint ?? ""}`;
-                assert.match(text, /管理者/);
-                assert.match(text, /インストール/);
-                assert.match(text, /rg\.exe/);
-                assert.match(text, /PATH/);
-                assert.match(text, /再実行/);
-                return true;
-              },
-            );
-          });
-          mkdirSync(dirname(cached), { recursive: true });
-          writeFileSync(cached, "OpenCode cache fixture; never executed\n");
-          assert.doesNotThrow(() => assertOpencodeWindowsRipgrep());
-        }),
+        withEnv(
+          {
+            PATH: "",
+            HOME: home(),
+            USERPROFILE: home(),
+            XDG_CACHE_HOME: undefined,
+            AIAND_LANG: "en",
+          },
+          async () => {
+            assert.throws(() => assertOpencodeWindowsRipgrep(), actionable);
+            await withEnv({ AIAND_LANG: "ja" }, async () => {
+              assert.throws(
+                () => assertOpencodeWindowsRipgrep(),
+                (error) => {
+                  assert.ok(error instanceof CliError);
+                  const text = `${error.message}\n${error.hint ?? ""}`;
+                  assert.match(text, /管理者/);
+                  assert.match(text, /インストール/);
+                  assert.match(text, /rg\.exe/);
+                  assert.match(text, /PATH/);
+                  assert.match(text, /再実行/);
+                  return true;
+                },
+              );
+            });
+            mkdirSync(dirname(cached), { recursive: true });
+            writeFileSync(cached, "OpenCode cache fixture; never executed\n");
+            assert.doesNotThrow(() => assertOpencodeWindowsRipgrep());
+            const childHome = join(home(), "child-home");
+            await withEnv({ HOME: childHome, USERPROFILE: childHome }, async () => {
+              assert.throws(() => assertOpencodeWindowsRipgrep(), actionable);
+              await withEnv({ XDG_CACHE_HOME: join(home(), ".cache") }, async () => {
+                assert.doesNotThrow(() => assertOpencodeWindowsRipgrep());
+              });
+            });
+            await withEnv({ XDG_CACHE_HOME: join(home(), "empty-cache") }, async () => {
+              assert.throws(() => assertOpencodeWindowsRipgrep(), actionable);
+            });
+          },
+        ),
       );
 
       rmSync(join(home(), ".cache"), { recursive: true, force: true });
