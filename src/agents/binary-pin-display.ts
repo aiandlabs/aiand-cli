@@ -4,7 +4,7 @@ import { redactSecrets } from "../cli/redact.js";
 const SECRET_TAIL = "[^A-Za-z0-9]+[A-Za-z0-9]+(?:[^A-Za-z0-9]*[A-Za-z0-9]+)*";
 const obfuscatedPrefix = (prefix: string): string =>
   [...prefix]
-    .map((char) => (/[A-Za-z0-9]/.test(char) ? char : "[^A-Za-z0-9]+"))
+    .map((char) => (/[A-Za-z0-9]/.test(char) ? char : "[^A-Za-z0-9]*"))
     .join("[^A-Za-z0-9]*");
 const SK_SPLIT = new RegExp(`(?<![A-Za-z0-9])${obfuscatedPrefix("sk")}${SECRET_TAIL}`, "gi");
 const REFRESH_SPLIT = new RegExp(

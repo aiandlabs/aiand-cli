@@ -149,6 +149,10 @@ describe("redaction", () => {
       "key refresh-token-[redacted] bad",
     );
     assert.equal(
+      redactSecrets("key refreshToken-live_AbC-123 bad"),
+      "key refresh-token-[redacted] bad",
+    );
+    assert.equal(
       redactSecrets("https://u:p@example.test/v1"),
       "https://[redacted]@example.test/v1",
     );
