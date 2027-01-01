@@ -220,7 +220,7 @@ test("inspectBinaryPin compares a regular file without running it", () => {
 });
 
 // #384
-test("inspectBinaryPin leaves observations for a symbolic link unknown", (t) => {
+test("inspectBinaryPin hashes a final symbolic link target without probing it", (t) => {
   const root = fixtureDir("symlink");
   const marker = join(root, "target-was-probed");
   const target = plantExecutable(join(root, "target"), "omp-target", {
@@ -242,8 +242,8 @@ test("inspectBinaryPin leaves observations for a symbolic link unknown", (t) => 
       observedVersion: null,
       versionMatchesPin: null,
       pinnedSha256: targetDigest,
-      observedSha256: null,
-      sha256MatchesPin: null,
+      observedSha256: targetDigest,
+      sha256MatchesPin: true,
     },
   );
   assert.equal(existsSync(marker), false);
@@ -279,6 +279,12 @@ test("inspectBinaryPin does not hash a file through a directory link", async (t)
     );
     assert.equal(throughDoubleSlash.observedSha256, null);
     assert.equal(throughDoubleSlash.sha256MatchesPin, null);
+    const throughParent = inspectBinaryPin(
+      { pinnedVersion: OMP_VERSION, pinnedSha256: () => targetDigest },
+      { installed: true, path: `${linked}/../outside/omp` },
+    );
+    assert.equal(throughParent.observedSha256, null);
+    assert.equal(throughParent.sha256MatchesPin, null);
   }
   const result = await runCli(["omp", "status", "--json"], {
     env: isolatedEnv(root, hermeticPath(linked, "/usr/bin", "/bin")),
@@ -452,8 +458,8 @@ test("aiand omp status --json reads pin data without running PATH fixtures", asy
   assert.equal(matching.versionMatchesPin, null);
   assert.equal(matching.pinnedVersion, OMP_VERSION);
   assert.equal(matching.pinnedSha256, pinnedSha256);
-  assert.equal(matching.observedSha256, null);
-  assert.equal(matching.sha256MatchesPin, null);
+  assert.equal(matching.observedSha256, digest(target));
+  assert.equal(matching.sha256MatchesPin, false);
   assert.equal(existsSync(targetMarker), false);
   assert.equal(existsSync(marker), false);
 });
