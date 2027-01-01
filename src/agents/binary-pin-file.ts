@@ -38,10 +38,7 @@ function selectedPathEntry(path: string): string | null {
 const MAX_BYTES = 512 * 1024 * 1024;
 
 /** Resolve final links without hiding directory links in their target paths. */
-function resolveRegularFile(
-  path: string,
-  options: { allowOutsidePath?: boolean } = {},
-): { path: string; stats: Stats } | null {
+function resolveRegularFile(path: string): { path: string; stats: Stats } | null {
   try {
     let file = path;
     let selected = lstatSync(file);
@@ -54,23 +51,18 @@ function resolveRegularFile(
       selected = lstatSync(file);
     }
     if (!selected.isFile() || selected.nlink > 1) return null;
-    if (!options.allowOutsidePath) {
-      const entry = selectedPathEntry(path);
-      if (entry === null || !pathIsInside(resolve(entry), resolve(file))) return null;
-    }
+    const entry = selectedPathEntry(path);
+    if (entry === null || !pathIsInside(resolve(entry), resolve(file))) return null;
     return { path: file, stats: selected };
   } catch {
     return null;
   }
 }
 
-export function regularFileSha256(
-  path: string,
-  options: { allowOutsidePath?: boolean } = {},
-): string | null {
+export function regularFileSha256(path: string): string | null {
   let fd: number | undefined;
   try {
-    const resolved = resolveRegularFile(path, options);
+    const resolved = resolveRegularFile(path);
     if (resolved === null) return null;
     const { path: file, stats: selected } = resolved;
     if (selected.size > MAX_BYTES) return null;

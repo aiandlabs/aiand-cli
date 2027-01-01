@@ -881,6 +881,7 @@ test("pin notices redact credentials split by arbitrary separators", () => {
     ["/tmp/é-ABCDEFG/omp", "ABCDEFG"],
     ["/tmp/é-ABCDEF7/omp", "ABCDEF7"],
     ["/tmp/ABCDEF1234567890XYZab/omp", "ABCDEF1234567890XYZab"],
+    [`/tmp/AbcDef123${String.fromCodePoint(0x1b)}4567890XyZ/omp`, "AbcDef1234567890XyZ"],
     ["/tmp/é/NEXTSECRET1234567890/omp", "NEXTSECRET1234567890"],
     ["/tmp/Bearer/BEARERSECRET1234567890/omp", "BEARERSECRET1234567890"],
     ["/tmp/Bearer:BEARERCOLON1234567890/omp", "BEARERCOLON1234567890"],
