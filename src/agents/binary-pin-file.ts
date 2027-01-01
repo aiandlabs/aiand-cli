@@ -16,9 +16,7 @@ function directoryLinkOnPath(path: string): boolean {
   for (let current = dirname(path); ; current = dirname(current)) {
     if (lstatSync(current).isSymbolicLink()) return true;
     if (current === entry) return false;
-    const parent = dirname(current);
-    if (parent === current) return true;
-    current = parent;
+    if (dirname(current) === current) return true;
   }
 }
 
