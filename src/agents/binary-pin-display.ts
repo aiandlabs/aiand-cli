@@ -21,14 +21,14 @@ function redactObfuscated(value: string, pathSplit: boolean): string {
 // Redact credentials across punctuation and directory boundaries without
 // hiding ordinary paths. Keep the executable name for a useful diagnostic.
 export function displayBinaryPath(path: string): string {
-  const safe = safeLine(path);
-  const pathSplit = /(?:^|[/\\])(?:sk-|refresh[-_]token[-_])[/\\]/i.test(safe);
-  const sanitized = redactSecrets(safe);
+  const pathSplit = /(?:^|[/\\])(?:sk-|refresh[-_]token[-_])[/\\]/i.test(path);
+  const sanitized = redactSecrets(path);
   const folded = redactObfuscated(sanitized, pathSplit);
-  if (folded === sanitized) return sanitized;
-  const tail = safe.split(/[/\\]/).at(-1);
-  if (tail === undefined || tail === safe) return folded;
-  return `${folded}/${redactObfuscated(redactSecrets(tail), pathSplit)}`;
+  const safe = safeLine(folded);
+  if (folded === sanitized) return safe;
+  const tail = path.split(/[/\\]/).at(-1);
+  if (tail === undefined || tail === path) return safe;
+  return `${safe}/${safeLine(redactObfuscated(redactSecrets(tail), pathSplit))}`;
 }
 
 // A prerelease identifier can be arbitrary text from the chosen program.
