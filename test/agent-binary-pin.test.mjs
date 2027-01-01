@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -217,6 +218,30 @@ test("inspectBinaryPin compares a regular file without running it", () => {
     observedSha256: targetDigest,
     sha256MatchesPin: true,
   });
+});
+
+// #384
+test("inspectBinaryPin does not hash a hard link outside the selected directory", () => {
+  const root = fixtureDir("hard-link");
+  const outside = plantExecutable(join(root, "outside"), "outside-target", {
+    output: `Oh My Pi ${OMP_VERSION}\n`,
+  });
+  const entry = join(root, "entry");
+  mkdirSync(entry, { recursive: true });
+  const selected = join(entry, WINDOWS ? "omp.cmd" : "omp");
+  linkSync(outside, selected);
+  const originalPath = process.env.PATH;
+  process.env.PATH = hermeticPath(entry, "/usr/bin", "/bin");
+  try {
+    const result = inspectBinaryPin(
+      { pinnedVersion: OMP_VERSION, pinnedSha256: () => digest(outside) },
+      { installed: true, path: selected },
+    );
+    assert.equal(result.observedSha256, null);
+    assert.equal(result.sha256MatchesPin, null);
+  } finally {
+    process.env.PATH = originalPath;
+  }
 });
 
 // #384
