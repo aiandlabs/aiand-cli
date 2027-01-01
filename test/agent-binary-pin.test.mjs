@@ -715,6 +715,8 @@ test("pin notices redact credentials split by arbitrary separators", () => {
   const symlinkPath = "/tmp/drifted-symlink-abcd/selected-bin/omp";
   assert.equal(displayBinaryPath(symlinkPath), symlinkPath);
   for (const [path, secret] of [
+    ["/tmp/ompskLEAKEDSECRET123456/omp", "LEAKEDSECRET123456"],
+    ["/tmp/xrefreshTokenLEAKEDSECRET123456/omp", "LEAKEDSECRET123456"],
     ["/tmp/sak-MYLEAKEDSECRET12345678/omp", "MYLEAKEDSECRET12345678"],
     ["/tmp/sabk-MultipleLetterSecret123/omp", "MultipleLetterSecret123"],
     ["/tmp/sXYZk-ThreeLetterSecret456/omp", "ThreeLetterSecret456"],
