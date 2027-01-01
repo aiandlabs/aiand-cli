@@ -39,7 +39,7 @@ const decodeTokenCharacters = (initial: string): string => {
   for (let depth = 0; depth < 2; depth += 1) {
     value = value.replace(/%([0-9A-Fa-f]{2})/g, (encoded, hex: string) => {
       const char = String.fromCharCode(Number.parseInt(hex, 16));
-      return /^[A-Za-z0-9._%\s-]$/.test(char) ? char : encoded;
+      return char === "/" || char === "\\" || /^[A-Za-z0-9._%\s-]$/.test(char) ? char : encoded;
     });
   }
   return value;
