@@ -1,5 +1,6 @@
 import type { Model } from "../../api/models.js";
 import { CliError } from "../../cli/errors.js";
+import { safeLine } from "../../cli/output.js";
 import { DEFAULT_BASE_URL, trimSlash } from "../../config.js";
 import { printableModelId } from "../catalog.js";
 import { asObject } from "../managed-file.js";
@@ -28,6 +29,8 @@ function literal(value: unknown): value is string {
     typeof value === "string" &&
     value.length > 0 &&
     printableModelId(value) &&
+    !/[\p{Default_Ignorable_Code_Point}\p{NChar}]/u.test(value) &&
+    safeLine(value) === value &&
     !/\{(?:env|file):/i.test(value)
   );
 }
@@ -47,11 +50,15 @@ export function ompModelEntry(model: Model): Record<string, YamlValue> {
   const name =
     typeof model.name === "string" && model.name.split("\n").every(literal) ? model.name : model.id;
   const input: string[] = ["text"];
-  if (model.capabilities.includes("vision")) input.push("image");
-  const efforts = (model.reasoning_efforts ?? []).filter(literal);
+  if (Array.isArray(model.capabilities) && model.capabilities.includes("vision"))
+    input.push("image");
+  const efforts = Array.isArray(model.reasoning_efforts)
+    ? model.reasoning_efforts.filter(literal)
+    : [];
   const defaultLevel = model.reasoning_effort_default;
   const usd = model.currency === "usd";
-  const price = (value: string | null): number => (usd ? Number.parseFloat(value ?? "0") : 0);
+  const price = (value: string | null): number =>
+    usd && typeof value === "string" ? (finiteNumber(Number(value)) ?? 0) : 0;
   const contextWindow = finiteNumber(model.context_window);
   const maxTokens = finiteNumber(model.max_output_tokens) ?? contextWindow;
   return {

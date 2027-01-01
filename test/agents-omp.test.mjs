@@ -410,7 +410,16 @@ describe("omp adapter", () => {
   });
 
   test("local model labels fall back to the ID when the label is not literal text", () => {
-    for (const name of ["{env:EXAMPLE}", "{file:example}", "x\u202ey", "x\x1b[0m", "x\u200by"]) {
+    for (const name of [
+      "{env:EXAMPLE}",
+      "{file:example}",
+      "x\u202ey",
+      "x\x1b[0m",
+      "x\u200by",
+      "x\u{e0000}y",
+      "x\u{e007f}y",
+      "x\u{ffff}y",
+    ]) {
       const row = catalogModel("vendor/chat", {
         name,
         reasoning_efforts: ["low", name],
@@ -422,6 +431,22 @@ describe("omp adapter", () => {
       assert.equal(yamlRender({ entry: block.models[0] }).includes(name), false);
       assert.throws(() => ompModelEntry(catalogModel(name)), /model ID/);
     }
+  });
+
+  test("model entries omit malformed token limits and nonfinite prices", () => {
+    const row = catalogModel("vendor/chat");
+    const entry = ompModelEntry({
+      ...row,
+      context_window: "unknown",
+      max_output_tokens: Infinity,
+      input_per_1m: "not a price",
+      output_per_1m: "Infinity",
+      reasoning_efforts: "invalid",
+    });
+    assert.equal(Object.hasOwn(entry, "contextWindow"), false);
+    assert.equal(Object.hasOwn(entry, "maxTokens"), false);
+    assert.deepEqual(entry.cost, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+    assert.equal(entry.reasoning, false);
   });
 
   test("a session rejects an invalid default before writing a model overlay", async () => {
