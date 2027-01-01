@@ -587,7 +587,16 @@ test("pin notices redact credentials split by arbitrary separators", () => {
   assert.equal(tagged.includes(tag), false);
   assert.equal(tagged.includes(zeroWidth), false);
   assert.equal(tagged.split("omp-sk-").length - 1, 1);
-  for (const path of ["/tmp/資料 folder/omp", "C:\\tools\\Open Code\\omp.exe"]) {
+  for (const [path, secret] of [
+    ["/tmp/sk1secret123/omp", "secret123"],
+    ["/tmp/skSecret123/omp", "Secret123"],
+    ["/tmp/refreshTokenAsecret123/omp", "secret123"],
+  ]) {
+    const shown = displayBinaryPath(path);
+    assert.doesNotMatch(shown, new RegExp(secret, "i"));
+    assert.match(shown, /\[redacted\]/);
+  }
+  for (const path of ["/tmp/資料 folder/omp", "C:\\tools\\Open Code\\omp.exe", "/tmp/sketch/omp"]) {
     assert.equal(displayBinaryPath(path), path);
   }
 });
