@@ -59,7 +59,7 @@ function probeOmpVersion(path: string): string | null {
 // Launch may use an executable symlink. Resolve that choice once before
 // probing. Never open devices, pipes or non-executable data as a binary.
 function launchExecutable(path: string): string | null {
-  const file = resolveRegularFile(path);
+  const file = resolveRegularFile(path, { allowOutsidePath: true });
   if (file === null) return null;
   const executable =
     process.platform === "win32"
@@ -80,7 +80,9 @@ export function inspectBinaryPin(
   let observedSha256: string | null = null;
   if (adapter.id === "omp" && detected.installed && detected.path) {
     const file = launchExecutable(detected.path);
-    if (pinnedSha256 !== null) observedSha256 = regularFileSha256(detected.path);
+    if (pinnedSha256 !== null) {
+      observedSha256 = regularFileSha256(detected.path, { allowOutsidePath: true });
+    }
     if (file && pinnedVersion !== null) observedVersion = probeOmpVersion(detected.path);
   }
   return {
