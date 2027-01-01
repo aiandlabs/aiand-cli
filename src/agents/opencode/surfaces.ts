@@ -5,10 +5,10 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { CliError } from "../../cli/errors.js";
 import { msg } from "../../cli/i18n.js";
-import { agentPathEnv, scrubAgentEnv } from "../../cli/spawn-env.js";
-import { resolveWindowsCommand } from "../../cli/win-spawn.js";
+import { agentPathEnv, scrubAgentEnv, systemToolEnv } from "../../cli/spawn-env.js";
+import { resolveWindowsCommand, windowsSystemTool } from "../../cli/win-spawn.js";
 import { agentHome, configDir, writeFileAtomic } from "../../config.js";
-import { pathIsInside } from "../../fsutil.js";
+import { decodeWindowsToolOutput, pathIsInside } from "../../fsutil.js";
 import { detectBinary, findOnPath } from "../detect.js";
 import type { AgentAdapter, DetectResult } from "../types.js";
 
@@ -52,6 +52,63 @@ function hasGitAncestor(path: string): boolean {
   }
 }
 
+function windowsCurrentPrincipals(): Set<string> | null {
+  const result = spawnSync(
+    windowsSystemTool("whoami.exe", process.env),
+    ["/user", "/fo", "csv", "/nh"],
+    {
+      env: systemToolEnv(),
+      timeout: 10_000,
+      windowsHide: true,
+    },
+  );
+  if (result.status !== 0) return null;
+  const output = decodeWindowsToolOutput([result.stdout]);
+  const sid = output.match(/S-1-\d+(?:-\d+)+/)?.[0]?.toLowerCase();
+  if (!sid) return null;
+  const name = output.match(/^\s*"([^"]+)"/)?.[1]?.toLowerCase();
+  return new Set([
+    sid,
+    ...(name ? [name] : []),
+    "nt authority\\system",
+    "builtin\\administrators",
+    "s-1-5-18",
+    "s-1-5-32-544",
+  ]);
+}
+
+function windowsPrincipals(output: string, path: string): string[] {
+  const found: string[] = [];
+  for (const line of output.split(/\r?\n/)) {
+    if (line.trim() === "") break;
+    const entry = (line.startsWith(path) ? line.slice(path.length) : line).trim();
+    const at = entry.indexOf(":(");
+    if (at > 0) found.push(entry.slice(0, at).replace(/^\*/, "").toLowerCase());
+  }
+  return found;
+}
+
+function cachePermissions(paths: string[]): boolean {
+  const uid = process.getuid?.();
+  const allowed = uid === undefined ? windowsCurrentPrincipals() : null;
+  if (uid === undefined && allowed === null) return false;
+  for (const path of paths) {
+    const info = lstatSync(path);
+    if (uid !== undefined && (info.uid !== uid || (info.mode & 0o022) !== 0)) return false;
+    if (allowed !== null) {
+      const result = spawnSync(windowsSystemTool("icacls.exe", process.env), [path], {
+        env: systemToolEnv(),
+        timeout: 10_000,
+        windowsHide: true,
+      });
+      if (result.status !== 0) return false;
+      const principals = windowsPrincipals(decodeWindowsToolOutput([result.stdout]), path);
+      if (principals.length === 0 || principals.some((name) => !allowed.has(name))) return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Refuse a Windows launch that would make OpenCode fetch ripgrep itself. This
  * only reads PATH and the existing cache; in particular, it never runs rg.exe.
@@ -70,15 +127,18 @@ export function assertOpencodeWindowsRipgrep(): void {
     // level OpenCode will follow, including the cache root itself.
     const cwd = process.cwd();
     const bin = dirname(cached);
+    const realCache = realpathSync(cache);
     const trustedLocation =
-      !hasGitAncestor(cache) &&
-      (cwd === resolve(userHome) || (!pathIsInside(cwd, cache) && !pathIsInside(cache, cwd)));
+      !hasGitAncestor(realCache) &&
+      (cwd === resolve(userHome) ||
+        (!pathIsInside(cwd, realCache) && !pathIsInside(realCache, cwd)));
     if (
       trustedLocation &&
       lstatSync(cache).isDirectory() &&
       lstatSync(dirname(bin)).isDirectory() &&
       lstatSync(bin).isDirectory() &&
-      lstatSync(cached).isFile()
+      lstatSync(cached).isFile() &&
+      cachePermissions([cache, dirname(bin), bin, cached])
     )
       return;
   } catch {

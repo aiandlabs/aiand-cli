@@ -224,6 +224,50 @@ describe("opencode adapter", () => {
   });
 
   // #375
+  test("Windows ripgrep preflight rejects an intermediate cache link into Git", async (t) => {
+    const root = join(home(), "cache-intermediate-link-test");
+    const repo = join(root, "repo");
+    const evil = join(repo, "evil");
+    const link = join(root, "outside", "link");
+    const cache = join(link, "cache");
+    try {
+      mkdirSync(join(repo, ".git"), { recursive: true });
+      mkdirSync(evil, { recursive: true });
+      mkdirSync(join(root, "outside"), { recursive: true });
+      if (!symlinkOrSkip(t, evil, link, "dir")) return;
+      mkdirSync(join(cache, "opencode", "bin"), { recursive: true });
+      writeFileSync(join(cache, "opencode", "bin", "rg.exe"), "intermediate link fixture");
+      await asWin32(() =>
+        withEnv({ PATH: "", XDG_CACHE_HOME: cache }, async () => {
+          assert.throws(() => assertOpencodeWindowsRipgrep(), CliError);
+        }),
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // #375
+  test("Windows ripgrep preflight rejects a world-writable cache", {
+    skip: process.platform === "win32",
+  }, async () => {
+    const root = join(home(), "cache-writable-test");
+    const cache = join(root, "cache");
+    try {
+      mkdirSync(join(cache, "opencode", "bin"), { recursive: true });
+      writeFileSync(join(cache, "opencode", "bin", "rg.exe"), "world-writable fixture");
+      chmodSync(cache, 0o777);
+      await asWin32(() =>
+        withEnv({ PATH: "", XDG_CACHE_HOME: cache }, async () => {
+          assert.throws(() => assertOpencodeWindowsRipgrep(), CliError);
+        }),
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // #375
   test("Windows ripgrep preflight accepts a normal cache when launched from home", async () => {
     const root = join(home(), "valid-home-cwd-test");
     const originalCwd = process.cwd();
