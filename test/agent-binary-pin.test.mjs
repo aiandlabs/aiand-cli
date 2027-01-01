@@ -824,6 +824,10 @@ test("pin notices redact credentials split by arbitrary separators", () => {
   for (const [path, secret] of [
     ["/tmp/\u0400k-SECRET/omp", "SECRET"],
     ["/tmp/é-ABCDEF7/omp", "ABCDEF7"],
+    ["/tmp/é/NEXTSECRET1234567890/omp", "NEXTSECRET1234567890"],
+    ["/tmp/Bearer/BEARERSECRET1234567890/omp", "BEARERSECRET1234567890"],
+    ["/tmp/s%256B-DoubleEncodedSecret123/omp", "DoubleEncodedSecret123"],
+    ["/tmp/Bearer%20EncodedSpaceSecret123/omp", "EncodedSpaceSecret123"],
     ["/tmp/émysecretkey/omp", "mysecretkey"],
     ["/tmp/émyrefreshtokenvalue/omp", "myrefreshtokenvalue"],
     ["/tmp/éABC123456789/omp", "ABC123456789"],

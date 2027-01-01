@@ -31,11 +31,19 @@ const HOMOGLYPHS: Record<string, string> = {
   Ƨ: "S",
   ƨ: "s",
 };
-const decodeTokenCharacters = (value: string): string =>
-  value.replace(/%([0-9A-Fa-f]{2})/g, (encoded, hex: string) => {
-    const char = String.fromCharCode(Number.parseInt(hex, 16));
-    return /^[A-Za-z0-9._-]$/.test(char) ? char : encoded;
-  });
+const BEARER_PATH_SPLIT = /(^|[/\\])(Bearer)([/\\])[^/\\]*/gi;
+const NON_ASCII_NEXT_CREDENTIAL =
+  /(^|[/\\])[^/\\]*[^\x00-\x7F][^/\\]*[/\\][A-Za-z0-9][A-Za-z0-9._-]{7,}(?=[/\\]|$)/g;
+const decodeTokenCharacters = (initial: string): string => {
+  let value = initial;
+  for (let depth = 0; depth < 2; depth += 1) {
+    value = value.replace(/%([0-9A-Fa-f]{2})/g, (encoded, hex: string) => {
+      const char = String.fromCharCode(Number.parseInt(hex, 16));
+      return /^[A-Za-z0-9._%\s-]$/.test(char) ? char : encoded;
+    });
+  }
+  return value;
+};
 const prefixCharacter = (char: string): string => {
   if (char === "e") return "[eE3]";
   if (char === "s") return "[sS5]";
@@ -97,6 +105,10 @@ const REFRESH_CONCATENATED = new RegExp(
   "g",
 );
 
+function redactBaseline(value: string): string {
+  return redactSecrets(value).replace(BEARER_PATH_SPLIT, "$1$2$3[redacted]");
+}
+
 function redactObfuscated(value: string, pathSplit: boolean): string {
   return value
     .replace(REFRESH_CONCATENATED, pathSplit ? "[redacted]" : "refresh-token-[redacted]")
@@ -116,17 +128,16 @@ const hasStandardPrefix = (component: string): boolean =>
   /^(?:sk-|refresh[-_]?token[-_])/i.test(component);
 
 function redactUnredactedPath(path: string): string {
-  const separated = path.replace(
-    NON_ASCII_RAW_CREDENTIAL,
-    (match, separator: string, secret: string) => {
+  const separated = path
+    .replace(NON_ASCII_NEXT_CREDENTIAL, "$1[redacted]")
+    .replace(NON_ASCII_RAW_CREDENTIAL, (match, separator: string, secret: string) => {
       const component = match.slice(separator.length);
       if (hasStandardPrefix(component)) return match;
       const decomposed = match.normalize("NFKD").replace(/\p{M}/gu, "").slice(separator.length);
       return /[^\x00-\x7F]|[/\\]/.test(decomposed) || /\d/.test(secret)
         ? `${separator}[redacted]`
         : match;
-    },
-  );
+    });
   return separated.replace(NON_ASCII_ALNUM_COMPONENT, (match, separator: string) => {
     if (hasStandardPrefix(match.slice(separator.length))) return match;
     return /\d/.test(match) || /[A-Za-z][A-Za-z0-9._-]{7,}$/.test(match)
@@ -145,11 +156,11 @@ export function displayBinaryPath(path: string): string {
     .replace(/[ЅѕКкΣσςΚκʂЕеОоΟοƧƨ]/gu, (char) => HOMOGLYPHS[char]!);
   let candidate = detection;
   let pathSplit = /(?:^|[/\\])(?:sk-|refresh[-_]token[-_])[/\\]/i.test(candidate);
-  let sanitized = redactSecrets(candidate);
+  let sanitized = redactBaseline(candidate);
   let folded = redactObfuscated(sanitized, pathSplit).replace(NON_ASCII_CREDENTIAL, "$1[redacted]");
   if (sanitized === candidate && folded === candidate) {
     const originalSplit = /(?:^|[/\\])(?:sk-|refresh[-_]token[-_])[/\\]/i.test(original);
-    const originalSanitized = redactSecrets(original);
+    const originalSanitized = redactBaseline(original);
     const originalFolded = redactObfuscated(originalSanitized, originalSplit).replace(
       NON_ASCII_CREDENTIAL,
       "$1[redacted]",
@@ -179,7 +190,7 @@ export function displayBinaryPath(path: string): string {
     }
     return safe;
   }
-  const safeTail = terminalSafe(redactObfuscated(redactSecrets(tail), pathSplit));
+  const safeTail = terminalSafe(redactObfuscated(redactBaseline(tail), pathSplit));
   if (safeTail === "" || safe.endsWith(`/${safeTail}`) || safe === safeTail) return safe;
   return `${safe}/${safeTail}`;
 }
