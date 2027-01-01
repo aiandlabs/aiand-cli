@@ -152,9 +152,7 @@ function redactUnredactedPath(path: string): string {
   const checked = stripEscapeSequences(separated).replace(
     ENTROPY_COMPONENT,
     (match, separator: string, secret: string) =>
-      /[a-z]/.test(secret) && /[A-Z]/.test(secret) && /\d/.test(secret)
-        ? `${separator}[redacted]`
-        : match,
+      /[A-Z]/.test(secret) && /\d/.test(secret) ? `${separator}[redacted]` : match,
   );
   return checked.replace(NON_ASCII_ALNUM_COMPONENT, (match, separator: string) => {
     if (hasStandardPrefix(match.slice(separator.length))) return match;
