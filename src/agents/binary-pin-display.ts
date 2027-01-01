@@ -70,9 +70,16 @@ const REFRESH_SPLIT = new RegExp(
   `(?<![A-Za-z0-9])${obfuscatedPrefix("refresh-token")}${SECRET_TAIL}`,
   "g",
 );
+const SK_CONCATENATED = new RegExp(`${obfuscatedPrefix("sk")}(?=[A-Z0-9])[A-Za-z0-9]{8,}`, "g");
+const REFRESH_CONCATENATED = new RegExp(
+  `${obfuscatedPrefix("refresh-token")}(?=[A-Z0-9])[A-Za-z0-9]{8,}`,
+  "g",
+);
 
 function redactObfuscated(value: string, pathSplit: boolean): string {
   return value
+    .replace(REFRESH_CONCATENATED, pathSplit ? "[redacted]" : "refresh-token-[redacted]")
+    .replace(SK_CONCATENATED, pathSplit ? "[redacted]" : "sk-[redacted]")
     .replace(REFRESH_DASH_EMBEDDED, pathSplit ? "[redacted]" : "refresh-token-[redacted]")
     .replace(SK_DASH_EMBEDDED, pathSplit ? "[redacted]" : "sk-[redacted]")
     .replace(REFRESH_DASH_OBFUSCATED, pathSplit ? "[redacted]" : "refresh-token-[redacted]")
