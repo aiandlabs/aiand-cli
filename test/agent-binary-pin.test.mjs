@@ -247,6 +247,18 @@ test("inspectBinaryPin hashes a final symbolic link target without probing it", 
     },
   );
   assert.equal(existsSync(marker), false);
+
+  const linkedDirectory = join(root, "linked-directory");
+  if (!symlinkOrSkip(t, join(root, "target"), linkedDirectory, "dir")) return;
+  const indirectLink = join(root, "indirect-link");
+  const indirectTarget = join(linkedDirectory, WINDOWS ? "omp-target.cmd" : "omp-target");
+  if (!symlinkOrSkip(t, indirectTarget, indirectLink, "file")) return;
+  const indirect = inspectBinaryPin(
+    { pinnedVersion: OMP_VERSION, pinnedSha256: () => targetDigest },
+    { installed: true, path: indirectLink },
+  );
+  assert.equal(indirect.observedSha256, null);
+  assert.equal(indirect.sha256MatchesPin, null);
 });
 
 // #384
@@ -740,6 +752,7 @@ test("pin notices redact credentials split by arbitrary separators", () => {
     ["ʂ", "k"],
     ["ƨ", "k"],
     ["s", "ƙ"],
+    ["5", "k"],
     ["Σ", "Κ"],
     ["Ƨ", "K"],
   ]) {
