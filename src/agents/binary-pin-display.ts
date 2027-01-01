@@ -31,13 +31,14 @@ const HOMOGLYPHS: Record<string, string> = {
   Ƨ: "S",
   ƨ: "s",
 };
+const prefixCharacter = (char: string): string => {
+  if (char === "s") return "[sS5]";
+  if (char === "o") return "[oO0]";
+  return `[${char}${char.toUpperCase()}]`;
+};
 const obfuscatedPrefix = (prefix: string, separator = PREFIX_SEPARATOR): string =>
   [...prefix]
-    .map((char) =>
-      /[A-Za-z0-9]/.test(char)
-        ? `${char.toLowerCase() === "s" ? "[sS5]" : `[${char.toLowerCase()}${char.toUpperCase()}]`}`
-        : separator,
-    )
+    .map((char) => (/[A-Za-z0-9]/.test(char) ? prefixCharacter(char.toLowerCase()) : separator))
     .join(separator);
 const AGENT_EXECUTABLE =
   /^(?:claude|codex|copilot(?:-app)?|hermes|jouzu|opencode|omp|pi|sakana)(?:\.(?:bat|cmd|com|exe))?$/i;
