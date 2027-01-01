@@ -31,7 +31,13 @@ const HOMOGLYPHS: Record<string, string> = {
   Ƨ: "S",
   ƨ: "s",
 };
+const decodeTokenCharacters = (value: string): string =>
+  value.replace(/%([0-9A-Fa-f]{2})/g, (encoded, hex: string) => {
+    const char = String.fromCharCode(Number.parseInt(hex, 16));
+    return /^[A-Za-z0-9._-]$/.test(char) ? char : encoded;
+  });
 const prefixCharacter = (char: string): string => {
+  if (char === "e") return "[eE3]";
   if (char === "s") return "[sS5]";
   if (char === "o") return "[oO0]";
   return `[${char}${char.toUpperCase()}]`;
@@ -73,6 +79,10 @@ const REFRESH_DASH_EMBEDDED = new RegExp(
   `${obfuscatedPrefix("refresh-token", DASH_PREFIX_SEPARATOR)}${DASH_INSERTION}-${EMBEDDED_CREDENTIAL_TAIL}${DASH_TAIL}`,
   "g",
 );
+const TOKEN_DASH_FRAGMENT = new RegExp(
+  String.raw`(?<![^/\\])${obfuscatedPrefix("token", DASH_PREFIX_SEPARATOR)}${DASH_INSERTION}-${EMBEDDED_CREDENTIAL_TAIL}${DASH_TAIL}`,
+  "g",
+);
 const SK_SPLIT = new RegExp(`(?<![A-Za-z0-9])${obfuscatedPrefix("sk")}${SECRET_TAIL}`, "g");
 const REFRESH_SPLIT = new RegExp(
   `(?<![A-Za-z0-9])${obfuscatedPrefix("refresh-token")}${SECRET_TAIL}`,
@@ -98,7 +108,8 @@ function redactObfuscated(value: string, pathSplit: boolean): string {
     .replace(REFRESH_DASH_SPLIT, pathSplit ? "[redacted]" : "refresh-token-[redacted]")
     .replace(SK_DASH_SPLIT, pathSplit ? "[redacted]" : "sk-[redacted]")
     .replace(REFRESH_SPLIT, pathSplit ? "[redacted]" : "refresh-token-[redacted]")
-    .replace(SK_SPLIT, pathSplit ? "[redacted]" : "sk-[redacted]");
+    .replace(SK_SPLIT, pathSplit ? "[redacted]" : "sk-[redacted]")
+    .replace(TOKEN_DASH_FRAGMENT, pathSplit ? "[redacted]" : "token-[redacted]");
 }
 
 const hasStandardPrefix = (component: string): boolean =>
@@ -128,7 +139,7 @@ function redactUnredactedPath(path: string): string {
 // hiding ordinary paths. Keep the executable name for a useful diagnostic.
 export function displayBinaryPath(path: string): string {
   const original = redactUnredactedPath(path);
-  const detection = original
+  const detection = decodeTokenCharacters(original)
     .normalize("NFKD")
     .replace(/\p{M}/gu, "")
     .replace(/[ЅѕКкΣσςΚκʂЕеОоΟοƧƨ]/gu, (char) => HOMOGLYPHS[char]!);
