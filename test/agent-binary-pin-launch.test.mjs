@@ -152,9 +152,14 @@ test("binaryPinWarnings distinguishes matching, drifted, unknown, and missing pi
   }
 });
 
-function selectedFixture(version, exitStatus) {
+function fixturePath(path) {
+  return `'${path.replaceAll("\\", "/").replaceAll("'", "'\\''")}'`;
+}
+
+function selectedFixture(version, exitStatus, selectedProbes) {
   return `if [ "$1" = "--version" ]; then
-  printf 'probe\\n' >> "$AIAND_PIN_SELECTED_PROBES"
+  if [ -n "$AIAND_PIN_PRIVATE" ] || [ -n "$AIAND_API_KEY" ]; then exit 98; fi
+  printf 'probe\\n' >> ${fixturePath(selectedProbes)}
   printf '%s\\n' ${JSON.stringify(version)}
   exit 0
 fi
@@ -163,7 +168,7 @@ printf '%s\\n' "$@" > "$AIAND_PIN_SELECTED_ARGS"
 exit ${exitStatus}`;
 }
 
-const laterFixture = `printf '%s\\n' "$@" >> "$AIAND_PIN_LATER_CALLS"
+const laterFixture = (laterCalls) => `printf '%s\\n' "$@" >> ${fixturePath(laterCalls)}
 if [ "$1" = "--version" ]; then
   printf '%s\\n' ${JSON.stringify(OMP_VERSION)}
   exit 0
@@ -192,7 +197,11 @@ async function launchPinFixture(
   let selectedPath;
   let selectedLink;
   if (symlink) {
-    const fixture = plantStub(fixtureDir, "omp", selectedFixture(version, exitStatus));
+    const fixture = plantStub(
+      fixtureDir,
+      "omp",
+      selectedFixture(version, exitStatus, selectedProbes),
+    );
     selectedLink = join(selectedDir, process.platform === "win32" ? "omp.cmd" : "omp");
     if (!symlinkOrSkip(t, fixture, join(selectedDir, "omp"), "file")) return null;
     if (process.platform === "win32") {
@@ -200,10 +209,14 @@ async function launchPinFixture(
     }
     selectedPath = selectedLink;
   } else {
-    selectedPath = plantStub(selectedDir, "omp", selectedFixture(version, exitStatus));
+    selectedPath = plantStub(
+      selectedDir,
+      "omp",
+      selectedFixture(version, exitStatus, selectedProbes),
+    );
     if (process.platform === "win32") selectedPath = `${selectedPath}.cmd`;
   }
-  plantStub(laterDir, "omp", laterFixture);
+  plantStub(laterDir, "omp", laterFixture(laterCalls));
   seedCatalogCache(config, {
     baseUrl: CLOSED_URL,
     models: [catalogModel("aiand/glm-5.3")],
@@ -220,10 +233,9 @@ async function launchPinFixture(
     AIAND_BASE_URL: CLOSED_URL,
     AIAND_KEY_STORAGE: "plaintext",
     AIAND_LANG: "en",
-    AIAND_PIN_SELECTED_PROBES: selectedProbes,
+    AIAND_PIN_PRIVATE: "fixture-only",
     AIAND_PIN_SELECTED_OVERLAY: selectedOverlay,
     AIAND_PIN_SELECTED_ARGS: selectedArgs,
-    AIAND_PIN_LATER_CALLS: laterCalls,
     AIAND_TEST_ALLOW_NETWORK: undefined,
     AIAND_TEST_NET_LOG: networkLog,
     HOME: home,
@@ -307,9 +319,9 @@ test("aiand run-agent omp preserves matching-version and unknown-version overrid
 
 test("aiand run-agent omp sanitizes warning fields without blocking the selected fixture", async (t) => {
   const fixture = await launchPinFixture(t, "sanitized-fields", {
-    version: "18.0.0-refresh-token-fixture724",
+    version: "18.0.0-REFRESH-TOKEN-fixture724",
     exitStatus: 47,
-    pathSuffix: "\u{E0041}\u200B",
+    pathSuffix: "-sk-localSample\u{E0041}\u200B",
   });
   assert.ok(fixture);
 
@@ -317,11 +329,42 @@ test("aiand run-agent omp sanitizes warning fields without blocking the selected
   assert.match(fixture.stderr, /version mismatch/i);
   assert.match(fixture.stderr, /SHA-256 mismatch/i);
   assert.match(fixture.stderr, /\[redacted\]/);
-  assert.doesNotMatch(fixture.stderr, /fixture724/);
+  assert.doesNotMatch(fixture.stderr, /fixture724|localSample/);
   assert.ok(!fixture.stderr.includes("\u{E0041}"));
   assert.ok(!fixture.stderr.includes("\u200B"));
   assert.equal(readFileSync(fixture.selectedProbes, "utf8"), "probe\n");
   assert.match(readFileSync(fixture.selectedArgs, "utf8"), /pin-fixture/);
   assert.equal(existsSync(fixture.laterCalls), false);
   assert.equal(existsSync(fixture.networkLog), false);
+});
+
+// #384
+test("all pin warning variants clean selected paths and private version suffixes", () => {
+  const originalLocale = getLocale();
+  try {
+    for (const locale of ["en", "ja"]) {
+      setLocale(locale);
+      const location = { ...selected, path: "/selected/SK-pa\u200bthMarker/omp" };
+      for (const version of [null, "18.0.0-refresh-token-variant", "18.0.0-privateSuffix"]) {
+        const lines = binaryPinWarnings(
+          adapter,
+          location,
+          pinResult({
+            pinnedVersion: versionPin,
+            observedVersion: version,
+            versionMatchesPin: version && false,
+            pinnedSha256: digestPin,
+            observedSha256: "c".repeat(64),
+            sha256MatchesPin: false,
+          }),
+        );
+        const text = lines.join("\n");
+        assert.match(text, /\[redacted\]/);
+        assert.doesNotMatch(text, /pathMarker|privateSuffix|variant|\u200b/i);
+        assert.match(text, /\/omp/);
+      }
+    }
+  } finally {
+    setLocale(originalLocale);
+  }
 });

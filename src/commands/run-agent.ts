@@ -1,3 +1,4 @@
+import { binaryPinWarnings, inspectBinaryPin } from "../agents/binary-pin-launch.js";
 import {
   servedModelId,
   toolCallingCatalog,
@@ -5,8 +6,6 @@ import {
 } from "../agents/catalog.js";
 import {
   agentBaseEnv,
-  binaryPinWarnings,
-  inspectBinaryPin,
   notInstalledError,
   runAgentBinary,
   takeFlagValues,
