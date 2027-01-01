@@ -270,7 +270,7 @@ async function launchPinFixture(
   };
 }
 
-test("aiand run-agent omp warns for version drift through a symlink but does not hash its target", async (t) => {
+test("aiand run-agent omp warns for version and SHA-256 drift through a final symlink", async (t) => {
   const fixture = await launchPinFixture(t, "drifted-symlink", {
     version: "18.0.0",
     exitStatus: 37,
@@ -285,11 +285,12 @@ test("aiand run-agent omp warns for version drift through a symlink but does not
       : [fixture.selectedLink];
   for (const link of links) assert.ok(lstatSync(link).isSymbolicLink());
   assert.match(fixture.stderr, /version mismatch/i);
-  assert.doesNotMatch(fixture.stderr, /SHA-256 mismatch/i);
+  assert.match(fixture.stderr, /SHA-256 mismatch/i);
   assert.ok(fixture.stderr.includes(fixture.selectedPath));
   assert.ok(fixture.stderr.includes("18.0.0"));
   assert.ok(fixture.stderr.includes(OMP_VERSION));
-  assert.ok(!fixture.stderr.includes(sha256(fixture.selectedPath)));
+  assert.ok(fixture.stderr.includes(sha256(fixture.selectedPath)));
+  assert.ok(fixture.stderr.includes(PINNED_SHA256));
   assert.equal(occurrenceCount(fixture.stderr, OMP_INSTALL.command), 1);
 
   assert.equal(readFileSync(fixture.selectedProbes, "utf8"), "probe\n");
@@ -386,11 +387,14 @@ test("status and launch treat symlinks consistently", async (t) => {
   const linked = join(root, "omp-link");
   if (!symlinkOrSkip(t, target, linked, "file")) return;
   const detected = { installed: true, path: linked };
-  const adapter = { id: "omp" };
-  const status = inspectBinaryPinStatus(adapter, detected);
-  const launch = inspectBinaryPinLaunch(adapter, detected);
+  const status = inspectBinaryPinStatus(
+    { pinnedVersion: OMP_VERSION, pinnedSha256: () => PINNED_SHA256 },
+    detected,
+  );
+  const launch = inspectBinaryPinLaunch({ id: "omp" }, detected);
   assert.equal(status.observedSha256, launch.observedSha256);
-  assert.equal(status.observedSha256, null);
+  assert.equal(status.observedSha256, sha256(target));
+  assert.equal(status.sha256MatchesPin, launch.sha256MatchesPin);
 });
 
 // #384
