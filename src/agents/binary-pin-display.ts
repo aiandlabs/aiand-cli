@@ -47,7 +47,7 @@ const AGENT_EXECUTABLE =
 const NON_ASCII_CREDENTIAL =
   /(^|[/\\])[^/\\]*[^\x00-\x7F][^/\\]*[-_‐‑‒–—−][A-Za-z0-9][A-Za-z0-9._-]{7,}(?=[/\\]|$)/g;
 const NON_ASCII_RAW_CREDENTIAL =
-  /(^|[/\\])[^/\\]*[^\x00-\x7F][^/\\]*[-_‐‑‒–—−][A-Za-z0-9][A-Za-z0-9._-]{5,}(?=[/\\]|$)/g;
+  /(^|[/\\])[^/\\]*[^\x00-\x7F][^/\\]*[-_‐‑‒–—−]([A-Za-z0-9][A-Za-z0-9._-]{5,})(?=[/\\]|$)/g;
 const DASH_TAIL = "[A-Za-z0-9]+(?:[^A-Za-z0-9]*[A-Za-z0-9]+)*[^A-Za-z0-9]*";
 const SK_DASH_SPLIT = new RegExp(`${obfuscatedPrefix("sk")}-${DASH_TAIL}`, "g");
 const REFRESH_DASH_SPLIT = new RegExp(`${obfuscatedPrefix("refresh-token")}-${DASH_TAIL}`, "g");
@@ -73,9 +73,12 @@ const REFRESH_SPLIT = new RegExp(
   `(?<![A-Za-z0-9])${obfuscatedPrefix("refresh-token")}${SECRET_TAIL}`,
   "g",
 );
-const SK_CONCATENATED = new RegExp(`${obfuscatedPrefix("sk")}(?=[A-Z0-9])[A-Za-z0-9]{8,}`, "g");
+const SK_CONCATENATED = new RegExp(
+  `${obfuscatedPrefix("sk", DASH_PREFIX_SEPARATOR)}(?=[A-Z0-9])[A-Za-z0-9]{8,}`,
+  "g",
+);
 const REFRESH_CONCATENATED = new RegExp(
-  `${obfuscatedPrefix("refresh-token")}(?=[A-Z0-9])[A-Za-z0-9]{8,}`,
+  `${obfuscatedPrefix("refresh-token", DASH_PREFIX_SEPARATOR)}(?=[A-Z0-9])[A-Za-z0-9]{8,}`,
   "g",
 );
 
@@ -94,16 +97,21 @@ function redactObfuscated(value: string, pathSplit: boolean): string {
 }
 
 function redactUnredactedPath(path: string): string {
-  return path.replace(NON_ASCII_RAW_CREDENTIAL, (match, separator: string) => {
+  return path.replace(NON_ASCII_RAW_CREDENTIAL, (match, separator: string, secret: string) => {
+    const component = match.slice(separator.length);
+    if (/^(?:sk-|refresh[-_]?token[-_])/i.test(component)) return match;
     const decomposed = match.normalize("NFKD").replace(/\p{M}/gu, "").slice(separator.length);
-    return /[^\x00-\x7F]|[/\\]/.test(decomposed) ? `${separator}[redacted]` : match;
+    return /[^\x00-\x7F]|[/\\]/.test(decomposed) || /\d/.test(secret)
+      ? `${separator}[redacted]`
+      : match;
   });
 }
 
 // Redact credentials across punctuation and directory boundaries without
 // hiding ordinary paths. Keep the executable name for a useful diagnostic.
 export function displayBinaryPath(path: string): string {
-  const detection = path
+  const original = redactUnredactedPath(path);
+  const detection = original
     .normalize("NFKD")
     .replace(/\p{M}/gu, "")
     .replace(/[ЅѕКкΣσςΚκʂЕеОоΟοƧƨ]/gu, (char) => HOMOGLYPHS[char]!);
@@ -112,14 +120,14 @@ export function displayBinaryPath(path: string): string {
   let sanitized = redactSecrets(candidate);
   let folded = redactObfuscated(sanitized, pathSplit).replace(NON_ASCII_CREDENTIAL, "$1[redacted]");
   if (sanitized === candidate && folded === candidate) {
-    const originalSplit = /(?:^|[/\\])(?:sk-|refresh[-_]token[-_])[/\\]/i.test(path);
-    const originalSanitized = redactSecrets(path);
+    const originalSplit = /(?:^|[/\\])(?:sk-|refresh[-_]token[-_])[/\\]/i.test(original);
+    const originalSanitized = redactSecrets(original);
     const originalFolded = redactObfuscated(originalSanitized, originalSplit).replace(
       NON_ASCII_CREDENTIAL,
       "$1[redacted]",
     );
-    if (originalFolded !== path) {
-      candidate = path;
+    if (originalFolded !== original) {
+      candidate = original;
       pathSplit = originalSplit;
       sanitized = originalSanitized;
       folded = originalFolded;
@@ -127,7 +135,7 @@ export function displayBinaryPath(path: string): string {
   }
   const safe = terminalSafe(folded);
   if (sanitized === candidate && folded === candidate) {
-    return terminalSafe(redactUnredactedPath(path));
+    return terminalSafe(original);
   }
   const tail = candidate.split(/[/\\]/).at(-1);
   if (tail === undefined || tail === candidate) return safe;
