@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -393,6 +394,23 @@ test("status and launch treat symlinks consistently", async (t) => {
   assert.equal(status.observedSha256, launch.observedSha256);
   assert.equal(status.observedSha256, sha256(target));
   assert.equal(status.sha256MatchesPin, launch.sha256MatchesPin);
+});
+
+// #384
+test("status and launch reject hard-linked files consistently", () => {
+  const root = mkdtempSync(join(testEnv.dir, "hard-link-consistency-"));
+  const target = join(root, "real-omp");
+  writeFileSync(target, "hard-linked content");
+  const linked = join(root, "omp-link");
+  linkSync(target, linked);
+  const detected = { installed: true, path: linked };
+  const status = inspectBinaryPinStatus(
+    { pinnedVersion: OMP_VERSION, pinnedSha256: () => PINNED_SHA256 },
+    detected,
+  );
+  const launch = inspectBinaryPinLaunch({ id: "omp" }, detected);
+  assert.equal(status.observedSha256, null);
+  assert.equal(launch.observedSha256, null);
 });
 
 // #384
