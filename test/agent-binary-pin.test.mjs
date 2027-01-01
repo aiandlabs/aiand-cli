@@ -281,6 +281,32 @@ test("inspectBinaryPin does not hash a file through a directory link", async (t)
 });
 
 // #384
+test("inspectBinaryPin checks every parent below the selected PATH entry", (t) => {
+  const root = fixtureDir("nested-directory-link");
+  const entry = join(root, "entry");
+  const outside = join(root, "outside");
+  mkdirSync(entry, { recursive: true });
+  const target = plantExecutable(join(outside, "b"), "omp", {
+    output: `Oh My Pi ${OMP_VERSION}\n`,
+  });
+  const linked = join(entry, "a");
+  if (!symlinkOrSkip(t, outside, linked, "dir")) return;
+  const selected = join(linked, "b", WINDOWS ? "omp.cmd" : "omp");
+  const previousPath = process.env.PATH;
+  process.env.PATH = hermeticPath(entry, "/usr/bin", "/bin");
+  try {
+    const observed = inspectBinaryPin(
+      { pinnedVersion: OMP_VERSION, pinnedSha256: () => digest(target) },
+      { installed: true, path: selected },
+    );
+    assert.equal(observed.observedSha256, null);
+    assert.equal(observed.sha256MatchesPin, null);
+  } finally {
+    process.env.PATH = previousPath;
+  }
+});
+
+// #384
 test("inspectBinaryPin distinguishes missing pins and unknown observations without probing", () => {
   const root = fixtureDir("unknown");
   const marker = join(root, "unpinned-was-probed");
@@ -641,6 +667,23 @@ test("pin notices redact credentials split by arbitrary separators", () => {
   assert.doesNotMatch(leadingEscape, /sensitive123/);
   assert.match(leadingEscape, /sk-\[redacted\]/);
   assert.equal(displayBinaryPath("/tmp/disk/omp"), "/tmp/disk/omp");
+  for (const [path, secret] of [
+    ["/tmp/sak-MYLEAKEDSECRET12345678/omp", "MYLEAKEDSECRET12345678"],
+    ["/tmp/refresha-token-REFRESHLEAK12345678/omp", "REFRESHLEAK12345678"],
+  ]) {
+    const shown = displayBinaryPath(path);
+    assert.doesNotMatch(shown, new RegExp(secret));
+    assert.match(shown, /\[redacted\]/);
+  }
+  for (const [s, k] of [
+    [String.fromCodePoint(0xff53), String.fromCodePoint(0xff4b)],
+    [String.fromCodePoint(0x0455), String.fromCodePoint(0x043a)],
+    [String.fromCodePoint(0x1d4c8), String.fromCodePoint(0x1d4c0)],
+  ]) {
+    const shown = displayBinaryPath(`/tmp/${s}${k}-SECRET1234567890/omp`);
+    assert.doesNotMatch(shown, /SECRET1234567890/);
+    assert.match(shown, /\[redacted\]/);
+  }
   for (const [path, secret] of [
     [`/tmp/s${esc}[31mk-LeakSecret123/omp`, "LeakSecret123"],
     [`/tmp/s${esc}]8;;http://evil${bell}k-LeakSecret123/omp`, "LeakSecret123"],

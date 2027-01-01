@@ -7,7 +7,8 @@ const terminalSafe = (value: string): string =>
   safeLine(value)
     .replace(/\p{Default_Ignorable_Code_Point}/gu, "")
     .replaceAll(String.fromCodePoint(0xa0), "");
-const PREFIX_SEPARATOR = String.raw`(?:\d|[^A-Za-z0-9]|\x1b[^\x1b]*)*?`;
+const PREFIX_SEPARATOR = String.raw`(?:\d|[^A-Za-z0-9]|\x1b[^\x1b]*)*?[A-Za-z]?(?:\d|[^A-Za-z0-9]|\x1b[^\x1b]*)*?`;
+const HOMOGLYPHS: Record<string, string> = { Ѕ: "S", ѕ: "s", К: "K", к: "k" };
 const obfuscatedPrefix = (prefix: string): string =>
   [...prefix]
     .map((char) =>
@@ -34,13 +35,14 @@ function redactObfuscated(value: string, pathSplit: boolean): string {
 // Redact credentials across punctuation and directory boundaries without
 // hiding ordinary paths. Keep the executable name for a useful diagnostic.
 export function displayBinaryPath(path: string): string {
-  const pathSplit = /(?:^|[/\\])(?:sk-|refresh[-_]token[-_])[/\\]/i.test(path);
-  const sanitized = redactSecrets(path);
+  const detection = path.replace(/[ЅѕКк]/gu, (char) => HOMOGLYPHS[char]!).normalize("NFKC");
+  const pathSplit = /(?:^|[/\\])(?:sk-|refresh[-_]token[-_])[/\\]/i.test(detection);
+  const sanitized = redactSecrets(detection);
   const folded = redactObfuscated(sanitized, pathSplit);
   const safe = terminalSafe(folded);
-  if (folded === sanitized) return safe;
-  const tail = path.split(/[/\\]/).at(-1);
-  if (tail === undefined || tail === path) return safe;
+  if (sanitized === detection && folded === sanitized) return terminalSafe(path);
+  const tail = detection.split(/[/\\]/).at(-1);
+  if (tail === undefined || tail === detection) return safe;
   const safeTail = terminalSafe(redactObfuscated(redactSecrets(tail), pathSplit));
   if (safeTail === "" || safe.endsWith(`/${safeTail}`) || safe === safeTail) return safe;
   return `${safe}/${safeTail}`;
