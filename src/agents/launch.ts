@@ -1,11 +1,19 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import {
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+} from "node:fs";
 import { constants } from "node:os";
 import { CliError, EXIT } from "../cli/errors.js";
 import { msg } from "../cli/i18n.js";
 import { safeLine } from "../cli/output.js";
 import { confirm, isInteractive } from "../cli/prompt.js";
+import { redactSecrets } from "../cli/redact.js";
 import {
   agentPathEnv,
   childEnv,
@@ -68,6 +76,31 @@ function probeOmpVersion(path: string): string | null {
   }
 }
 
+const MAX_EXECUTABLE_BYTES = 512 * 1024 * 1024;
+
+function selectedExecutableSha256(path: string): string | null {
+  try {
+    const resolved = realpathSync(path);
+    const fd = openSync(
+      resolved,
+      fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0),
+    );
+    try {
+      const info = fstatSync(fd);
+      const executable =
+        process.platform === "win32"
+          ? /\.(?:exe|cmd|bat|com)$/i.test(resolved)
+          : (info.mode & 0o111) !== 0;
+      if (!info.isFile() || info.size > MAX_EXECUTABLE_BYTES || !executable) return null;
+      return createHash("sha256").update(readFileSync(fd)).digest("hex");
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+}
+
 /** Inspect only the executable selected by detect(), without changing the launch selection. */
 export function inspectBinaryPin(
   adapter: AgentAdapter,
@@ -80,13 +113,7 @@ export function inspectBinaryPin(
   let observedSha256: string | null = null;
   if (detected.installed && detected.path) {
     if (pinnedVersion !== null) observedVersion = probeOmpVersion(detected.path);
-    if (pinnedSha256 !== null) {
-      try {
-        observedSha256 = createHash("sha256").update(readFileSync(detected.path)).digest("hex");
-      } catch {
-        observedSha256 = null;
-      }
-    }
+    if (pinnedSha256 !== null) observedSha256 = selectedExecutableSha256(detected.path);
   }
   return {
     pinnedVersion,
@@ -115,8 +142,8 @@ export function binaryPinWarnings(
   if (versionMismatch) {
     warnings.push(
       msg(
-        `Warning: ${label} version mismatch at ${path}: observed ${safeLine(observedVersion)}, pinned ${safeLine(pinnedVersion)}.`,
-        `警告: ${path} の ${label} バージョンが一致しません: 検出 ${safeLine(observedVersion)}、固定 ${safeLine(pinnedVersion)}。`,
+        `Warning: ${label} version mismatch at ${path}: observed ${redactSecrets(safeLine(observedVersion))}, pinned ${safeLine(pinnedVersion)}.`,
+        `警告: ${path} の ${label} バージョンが一致しません: 検出 ${redactSecrets(safeLine(observedVersion))}、固定 ${safeLine(pinnedVersion)}。`,
       ),
     );
   } else if (pinnedVersion !== null && observedVersion === null) {
