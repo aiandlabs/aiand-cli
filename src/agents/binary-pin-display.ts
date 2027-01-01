@@ -40,6 +40,8 @@ const AGENT_EXECUTABLE =
 // when an unhandled non-ASCII component precedes it.
 const NON_ASCII_CREDENTIAL =
   /(^|[/\\])[^/\\]*[^\x00-\x7F][^/\\]*[-_][A-Za-z0-9][A-Za-z0-9._-]{7,}(?=[/\\]|$)/g;
+const NON_ASCII_RAW_CREDENTIAL =
+  /(^|[/\\])[^/\\]*[^\x00-\x7F][^/\\]*[-_][A-Za-z0-9][A-Za-z0-9._-]{5,}(?=[/\\]|$)/g;
 const DASH_TAIL = "[A-Za-z0-9]+(?:[^A-Za-z0-9]*[A-Za-z0-9]+)*[^A-Za-z0-9]*";
 const SK_DASH_SPLIT = new RegExp(`${obfuscatedPrefix("sk")}-${DASH_TAIL}`, "g");
 const REFRESH_DASH_SPLIT = new RegExp(`${obfuscatedPrefix("refresh-token")}-${DASH_TAIL}`, "g");
@@ -57,6 +59,13 @@ function redactObfuscated(value: string, pathSplit: boolean): string {
     .replace(SK_SPLIT, pathSplit ? "[redacted]" : "sk-[redacted]");
 }
 
+function redactUnredactedPath(path: string): string {
+  return path.replace(NON_ASCII_RAW_CREDENTIAL, (match, separator: string) => {
+    const decomposed = match.normalize("NFKD").replace(/\p{M}/gu, "");
+    return /[^\x00-\x7F]/.test(decomposed) ? `${separator}[redacted]` : match;
+  });
+}
+
 // Redact credentials across punctuation and directory boundaries without
 // hiding ordinary paths. Keep the executable name for a useful diagnostic.
 export function displayBinaryPath(path: string): string {
@@ -71,7 +80,9 @@ export function displayBinaryPath(path: string): string {
     "$1[redacted]",
   );
   const safe = terminalSafe(folded);
-  if (sanitized === detection && folded === sanitized) return terminalSafe(path);
+  if (sanitized === detection && folded === sanitized) {
+    return terminalSafe(redactUnredactedPath(path));
+  }
   const tail = detection.split(/[/\\]/).at(-1);
   if (tail === undefined || tail === detection) return safe;
   // Whole-path redaction can consume the final component. Restore only a

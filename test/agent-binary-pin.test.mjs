@@ -727,6 +727,7 @@ test("pin notices redact credentials split by arbitrary separators", () => {
     assert.match(shown, /\[redacted\]/);
   }
   for (const [path, secret] of [
+    ["/tmp/\u0400k-SECRET/omp", "SECRET"],
     ["/tmp/s\u0301k-SECRET123/omp", "SECRET123"],
     ["/tmp/s\u0327k-CedillaSecret234/omp", "CedillaSecret234"],
     ["/tmp/r\u0301efresh-token-SECRET456/omp", "SECRET456"],
