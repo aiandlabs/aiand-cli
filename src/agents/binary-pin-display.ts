@@ -128,6 +128,13 @@ function redactObfuscated(value: string, pathSplit: boolean): string {
 const hasStandardPrefix = (component: string): boolean =>
   /^(?:sk-|refresh[-_]?token[-_])/i.test(component);
 
+function stripEscapeSequences(value: string): string {
+  return value
+    .replace(/\x1b\][^\u0007]*(?:\u0007|\x1b\\)?/gu, "")
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/gu, "")
+    .replace(/[\u0000-\u001F\u007F-\u009F]/gu, "");
+}
+
 function redactUnredactedPath(path: string): string {
   const separated = path
     .replace(NON_ASCII_NEXT_CREDENTIAL, "$1[redacted]")
@@ -139,7 +146,7 @@ function redactUnredactedPath(path: string): string {
         ? `${separator}[redacted]`
         : match;
     });
-  const checked = separated.replace(
+  const checked = stripEscapeSequences(separated).replace(
     ENTROPY_COMPONENT,
     (match, separator: string, secret: string) =>
       /[a-z]/.test(secret) && /[A-Z]/.test(secret) && /\d/.test(secret)
