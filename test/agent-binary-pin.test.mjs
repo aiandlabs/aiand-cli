@@ -776,6 +776,7 @@ test("pin notices redact credentials split by arbitrary separators", () => {
     ["/tmp/refresh-toκen-KappaSecret567/omp", "KappaSecret567"],
     ["/tmp/\u0433efresh-token-CyrillicGheSecret234/omp", "CyrillicGheSecret234"],
     ["/tmp/refres\u04bb-token-UnmappedHSecret345/omp", "UnmappedHSecret345"],
+    ["/tmp/refre5h-t0ken-DigitHomoglyphSecret345/omp", "DigitHomoglyphSecret345"],
     ["/tmp/r\u0435fresh-token-CyrillicIeSecret890/omp", "CyrillicIeSecret890"],
     ["/tmp/refresh-t\u043eken-CyrillicOSecret123/omp", "CyrillicOSecret123"],
     ["/tmp/refresh-t\u03bfken-GreekOSecret456/omp", "GreekOSecret456"],
