@@ -7,7 +7,7 @@ const terminalSafe = (value: string): string =>
   safeLine(value)
     .replace(/\p{Default_Ignorable_Code_Point}/gu, "")
     .replaceAll(String.fromCodePoint(0xa0), "");
-const PREFIX_SEPARATOR = String.raw`(?:\d|[^A-Za-z0-9]|\x1b[^\x1b]*)*?[A-Za-z]?(?:\d|[^A-Za-z0-9]|\x1b[^\x1b]*)*?`;
+const PREFIX_SEPARATOR = String.raw`(?:\d|[^A-Za-z0-9]|\x1b[^\x1b]*)*?[A-Za-z]*(?:\d|[^A-Za-z0-9]|\x1b[^\x1b]*)*?`;
 const HOMOGLYPHS: Record<string, string> = {
   Ѕ: "S",
   ѕ: "s",
