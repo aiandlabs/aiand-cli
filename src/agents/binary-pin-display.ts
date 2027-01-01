@@ -8,7 +8,11 @@ export function displayBinaryPath(path: string): string {
   const safe = safeLine(path);
   const foldedInput = safe.replace(/[^A-Za-z0-9_-]/g, "");
   const folded = redactSecrets(foldedInput);
-  return folded === foldedInput ? redactSecrets(safe) : folded;
+  if (folded === foldedInput) return redactSecrets(safe);
+  const tail = safe.split(/[/\\]/).at(-1);
+  if (tail === undefined || tail === safe) return folded;
+  const safeTail = redactSecrets(tail.replace(/[^A-Za-z0-9._-]/g, ""));
+  return `${folded}/${safeTail}`;
 }
 
 // A prerelease identifier can be arbitrary text from the chosen program.
