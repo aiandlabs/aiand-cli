@@ -670,6 +670,10 @@ test("pin notices redact credentials split by arbitrary separators", () => {
   const prefixedTail = displayBinaryPath("/tmp/xsk-SECRET123/mySecretValue123");
   assert.doesNotMatch(prefixedTail, /mySecretValue123/);
   assert.match(prefixedTail, /\[redacted\]/);
+  const multipleSecrets = displayBinaryPath("/tmp/sk-FIRSTSECRET/éABC-1234567/omp");
+  assert.doesNotMatch(multipleSecrets, /FIRSTSECRET|1234567/);
+  assert.match(multipleSecrets, /\[redacted\]/);
+  assert.ok(multipleSecrets.endsWith("/omp"));
   const dash = displayBinaryPath("/tmp/s-k-sensitiveTail123/omp");
   assert.match(dash, /sk-\[redacted\]/);
   assert.doesNotMatch(dash, /sensitiveTail123/);
@@ -732,6 +736,7 @@ test("pin notices redact credentials split by arbitrary separators", () => {
     ["/tmp/sak-MYLEAKEDSECRET12345678/omp", "MYLEAKEDSECRET12345678"],
     ["/tmp/sabk-MultipleLetterSecret123/omp", "MultipleLetterSecret123"],
     ["/tmp/sXYZk-ThreeLetterSecret456/omp", "ThreeLetterSecret456"],
+    ["/tmp/sXYZkConcatenatedSecret456/omp", "ConcatenatedSecret456"],
     ["/tmp/sA1Bk-MixedInsertionSecret789/omp", "MixedInsertionSecret789"],
     ["/tmp/prefix_sXYZk-EmbeddedSecret123/omp", "EmbeddedSecret123"],
     ["/tmp/foo-sXYZk-EmbeddedSecret456/omp", "EmbeddedSecret456"],
