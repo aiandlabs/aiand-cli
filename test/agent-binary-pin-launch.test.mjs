@@ -16,7 +16,6 @@ import { inspectBinaryPin as inspectBinaryPinStatus } from "../dist/agents/detec
 import { binaryPinWarnings } from "../dist/agents/launch.js";
 import { OMP_INSTALL, OMP_VERSION, ompPinnedAssetSha256 } from "../dist/agents/omp/install.js";
 import { getLocale, setLocale } from "../dist/cli/i18n.js";
-import { NO_CWD_EXE_VAR } from "../dist/cli/spawn-env.js";
 import {
   CLOSED_URL,
   catalogModel,
@@ -271,7 +270,7 @@ async function launchPinFixture(
   };
 }
 
-test("aiand run-agent omp warns for version and SHA-256 drift through a final symlink", async (t) => {
+test("aiand run-agent omp warns for SHA-256 drift without probing the final symlink", async (t) => {
   const fixture = await launchPinFixture(t, "drifted-symlink", {
     version: "18.0.0",
     exitStatus: 37,
@@ -285,16 +284,16 @@ test("aiand run-agent omp warns for version and SHA-256 drift through a final sy
       ? [join(dirname(fixture.selectedPath), "omp"), fixture.selectedLink]
       : [fixture.selectedLink];
   for (const link of links) assert.ok(lstatSync(link).isSymbolicLink());
-  assert.match(fixture.stderr, /version mismatch/i);
+  assert.match(fixture.stderr, /version is unknown/i);
   assert.match(fixture.stderr, /SHA-256 mismatch/i);
   assert.ok(fixture.stderr.includes(fixture.selectedPath));
-  assert.ok(fixture.stderr.includes("18.0.0"));
+  assert.doesNotMatch(fixture.stderr, /18\.0\.0/);
   assert.ok(fixture.stderr.includes(OMP_VERSION));
   assert.ok(fixture.stderr.includes(sha256(fixture.selectedPath)));
   assert.ok(fixture.stderr.includes(PINNED_SHA256));
   assert.equal(occurrenceCount(fixture.stderr, OMP_INSTALL.command), 1);
 
-  assert.equal(readFileSync(fixture.selectedProbes, "utf8"), "probe\n");
+  assert.equal(existsSync(fixture.selectedProbes), false);
   assert.match(readFileSync(fixture.selectedArgs, "utf8"), /pin-fixture/);
   const overlay = readFileSync(fixture.selectedOverlay, "utf8").trim();
   assert.ok(overlay.includes("aiand-omp-"));
@@ -303,7 +302,7 @@ test("aiand run-agent omp warns for version and SHA-256 drift through a final sy
   assert.equal(existsSync(fixture.networkLog), false, "no non-loopback connection was attempted");
 });
 
-test("aiand run-agent omp preserves matching-version and unknown-version overrides", async (t) => {
+test("aiand run-agent omp leaves versions unknown without executing probes", async (t) => {
   for (const fixtureCase of [
     { name: "matching-version", version: OMP_VERSION, exitStatus: 41 },
     { name: "unknown-version", version: "unrecognized version output", exitStatus: 43 },
@@ -314,17 +313,13 @@ test("aiand run-agent omp preserves matching-version and unknown-version overrid
     assert.ok(fixture.stderr.includes(sha256(fixture.selectedPath)), fixtureCase.name);
     assert.ok(fixture.stderr.includes(PINNED_SHA256), fixtureCase.name);
     assert.match(fixture.stderr, /SHA-256 mismatch/i);
-    assert.equal(readFileSync(fixture.selectedProbes, "utf8"), "probe\n");
+    assert.equal(existsSync(fixture.selectedProbes), false);
     assert.match(readFileSync(fixture.selectedArgs, "utf8"), /pin-fixture/);
     assert.equal(existsSync(fixture.laterCalls), false, `${fixtureCase.name}: later candidate ran`);
     assert.equal(existsSync(fixture.networkLog), false, `${fixtureCase.name}: network attempted`);
 
-    if (fixtureCase.name === "matching-version") {
-      assert.doesNotMatch(fixture.stderr, /version mismatch/i);
-    } else {
-      assert.match(fixture.stderr, /version is unknown/i);
-      assert.doesNotMatch(fixture.stderr, /version mismatch/i);
-    }
+    assert.match(fixture.stderr, /version is unknown/i);
+    assert.doesNotMatch(fixture.stderr, /version mismatch/i);
   }
 });
 
@@ -337,13 +332,13 @@ test("aiand run-agent omp sanitizes warning fields without blocking the selected
   assert.ok(fixture);
 
   assert.equal(fixture.code, 47, fixture.stderr);
-  assert.match(fixture.stderr, /version mismatch/i);
+  assert.match(fixture.stderr, /version is unknown/i);
   assert.match(fixture.stderr, /SHA-256 mismatch/i);
   assert.match(fixture.stderr, /\[redacted\]/);
   assert.doesNotMatch(fixture.stderr, /fixture724|localSample/);
   assert.ok(!fixture.stderr.includes("\u{E0041}"));
   assert.ok(!fixture.stderr.includes("\u200B"));
-  assert.equal(readFileSync(fixture.selectedProbes, "utf8"), "probe\n");
+  assert.equal(existsSync(fixture.selectedProbes), false);
   assert.match(readFileSync(fixture.selectedArgs, "utf8"), /pin-fixture/);
   assert.equal(existsSync(fixture.laterCalls), false);
   assert.equal(existsSync(fixture.networkLog), false);
@@ -503,7 +498,7 @@ test("an unauthenticated launch does not execute pin probes", async () => {
 });
 
 // #384
-test("the version probe preserves no-current-directory executable lookup", () => {
+test("pin inspection does not spawn a version probe", () => {
   const root = mkdtempSync(join(testEnv.dir, "probe-env-"));
   const envOut = join(root, "env.json");
   const dumper = join(root, "dumper.mjs");
@@ -516,15 +511,8 @@ test("the version probe preserves no-current-directory executable lookup", () =>
     "omp",
     `exec ${JSON.stringify(process.execPath)} ${JSON.stringify(dumper)} ${JSON.stringify(envOut)} "$@"`,
   );
-  const previous = process.env[NO_CWD_EXE_VAR];
-  process.env[NO_CWD_EXE_VAR] = "1";
-  try {
-    const path = process.platform === "win32" ? `${binary}.cmd` : binary;
-    const result = inspectBinaryPinLaunch({ id: "omp" }, { installed: true, path });
-    assert.equal(result.observedVersion, OMP_VERSION);
-    assert.equal(JSON.parse(readFileSync(envOut, "utf8"))[NO_CWD_EXE_VAR], "1");
-  } finally {
-    if (previous === undefined) delete process.env[NO_CWD_EXE_VAR];
-    else process.env[NO_CWD_EXE_VAR] = previous;
-  }
+  const path = process.platform === "win32" ? `${binary}.cmd` : binary;
+  const result = inspectBinaryPinLaunch({ id: "omp" }, { installed: true, path });
+  assert.equal(result.observedVersion, null);
+  assert.equal(existsSync(envOut), false);
 });
