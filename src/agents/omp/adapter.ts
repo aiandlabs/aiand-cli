@@ -23,7 +23,7 @@ import type {
   ProbeResult,
 } from "../types.js";
 import { withOmpKeyExportDeny, withoutOmpKeyExportDeny } from "./approvals.js";
-import { OMP_INSTALL } from "./install.js";
+import { OMP_BINARY_PIN, OMP_INSTALL } from "./install.js";
 import {
   applyOmpTelemetry,
   OMP_UNAUTH_DISCOVERY_PROVIDERS as DISCOVERY_PROVIDERS,
@@ -589,6 +589,7 @@ export const ompAdapter: AgentAdapter = {
   bin: OMP_BIN,
   aliases: ["oh-my-pi"],
   install: OMP_INSTALL,
+  ...OMP_BINARY_PIN,
   launchModelFlags: ["--model"],
   // Proven against omp v18.4.4 (--help and embedded source): inherited
   // profile, base-url, and role-model overrides can bypass the throwaway
