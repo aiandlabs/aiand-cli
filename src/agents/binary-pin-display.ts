@@ -50,23 +50,27 @@ const NON_ASCII_RAW_CREDENTIAL =
   /(^|[/\\])[^/\\]*[^\x00-\x7F][^/\\]*[-_‐‑‒–—−]([A-Za-z0-9][A-Za-z0-9._-]{5,})(?=[/\\]|$)/g;
 const NON_ASCII_ALNUM_COMPONENT = /(^|[/\\])[^/\\]*[^\x00-\x7F][^/\\]*(?=[/\\]|$)/g;
 const DASH_TAIL = "[A-Za-z0-9]+(?:[^A-Za-z0-9]*[A-Za-z0-9]+)*[^A-Za-z0-9]*";
-const SK_DASH_SPLIT = new RegExp(`${obfuscatedPrefix("sk")}-${DASH_TAIL}`, "g");
-const REFRESH_DASH_SPLIT = new RegExp(`${obfuscatedPrefix("refresh-token")}-${DASH_TAIL}`, "g");
+const DASH_INSERTION = "[A-Za-z0-9]*";
+const SK_DASH_SPLIT = new RegExp(`${obfuscatedPrefix("sk")}${DASH_INSERTION}-${DASH_TAIL}`, "g");
+const REFRESH_DASH_SPLIT = new RegExp(
+  `${obfuscatedPrefix("refresh-token")}${DASH_INSERTION}-${DASH_TAIL}`,
+  "g",
+);
 const SK_DASH_OBFUSCATED = new RegExp(
-  String.raw`(?<![^/\\])${obfuscatedPrefix("sk", DASH_PREFIX_SEPARATOR)}-${DASH_TAIL}`,
+  String.raw`(?<![^/\\])${obfuscatedPrefix("sk", DASH_PREFIX_SEPARATOR)}${DASH_INSERTION}-${DASH_TAIL}`,
   "g",
 );
 const REFRESH_DASH_OBFUSCATED = new RegExp(
-  String.raw`(?<![^/\\])${obfuscatedPrefix("refresh-token", DASH_PREFIX_SEPARATOR)}-${DASH_TAIL}`,
+  String.raw`(?<![^/\\])${obfuscatedPrefix("refresh-token", DASH_PREFIX_SEPARATOR)}${DASH_INSERTION}-${DASH_TAIL}`,
   "g",
 );
 const EMBEDDED_CREDENTIAL_TAIL = String.raw`(?=[A-Za-z0-9][A-Za-z0-9._-]{7,}(?=[/\\]|$))`;
 const SK_DASH_EMBEDDED = new RegExp(
-  `${obfuscatedPrefix("sk", DASH_PREFIX_SEPARATOR)}-${EMBEDDED_CREDENTIAL_TAIL}${DASH_TAIL}`,
+  `${obfuscatedPrefix("sk", DASH_PREFIX_SEPARATOR)}${DASH_INSERTION}-${EMBEDDED_CREDENTIAL_TAIL}${DASH_TAIL}`,
   "g",
 );
 const REFRESH_DASH_EMBEDDED = new RegExp(
-  `${obfuscatedPrefix("refresh-token", DASH_PREFIX_SEPARATOR)}-${EMBEDDED_CREDENTIAL_TAIL}${DASH_TAIL}`,
+  `${obfuscatedPrefix("refresh-token", DASH_PREFIX_SEPARATOR)}${DASH_INSERTION}-${EMBEDDED_CREDENTIAL_TAIL}${DASH_TAIL}`,
   "g",
 );
 const SK_SPLIT = new RegExp(`(?<![A-Za-z0-9])${obfuscatedPrefix("sk")}${SECRET_TAIL}`, "g");
