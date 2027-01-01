@@ -698,6 +698,8 @@ test("pin notices redact credentials split by arbitrary separators", () => {
   assert.doesNotMatch(leadingEscape, /sensitive123/);
   assert.match(leadingEscape, /sk-\[redacted\]/);
   assert.equal(displayBinaryPath("/tmp/disk/omp"), "/tmp/disk/omp");
+  const symlinkPath = "/tmp/drifted-symlink/selected-bin/omp";
+  assert.equal(displayBinaryPath(symlinkPath), symlinkPath);
   for (const [path, secret] of [
     ["/tmp/sak-MYLEAKEDSECRET12345678/omp", "MYLEAKEDSECRET12345678"],
     ["/tmp/sabk-MultipleLetterSecret123/omp", "MultipleLetterSecret123"],
