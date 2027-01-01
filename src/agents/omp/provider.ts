@@ -1,5 +1,7 @@
 import type { Model } from "../../api/models.js";
+import { CliError } from "../../cli/errors.js";
 import { DEFAULT_BASE_URL, trimSlash } from "../../config.js";
+import { printableModelId } from "../catalog.js";
 import { asObject } from "../managed-file.js";
 import type { YamlValue } from "./yaml.js";
 import { readYamlMapping, yamlSet } from "./yaml.js";
@@ -19,17 +21,36 @@ export const OMP_MARKER = "aiand";
 export const ompBaseUrl = (baseUrl?: string): string =>
   `${trimSlash(baseUrl ?? "") || DEFAULT_BASE_URL}/v1`;
 
+// Model IDs are routing keys. Reject a nonliteral key instead of silently
+// sending another ID. A display label can always fall back to that exact ID.
+function literal(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    printableModelId(value) &&
+    !/\{(?:env|file):/i.test(value)
+  );
+}
+
+export function assertOmpModelId(id: string): void {
+  if (!literal(id)) throw new CliError("Oh My Pi requires a literal, printable model ID.");
+}
+
 /** One local model definition for Oh My Pi's aiand provider. */
 export function ompModelEntry(model: Model): Record<string, YamlValue> {
+  assertOmpModelId(model.id);
+  // Line breaks in display labels are quoted by the YAML writer.
+  const name =
+    typeof model.name === "string" && model.name.split("\n").every(literal) ? model.name : model.id;
   const input: string[] = ["text"];
   if (model.capabilities.includes("vision")) input.push("image");
-  const efforts = model.reasoning_efforts ?? [];
+  const efforts = (model.reasoning_efforts ?? []).filter(literal);
   const defaultLevel = model.reasoning_effort_default;
   const usd = model.currency === "usd";
   const price = (value: string | null): number => (usd ? Number.parseFloat(value ?? "0") : 0);
   return {
     id: model.id,
-    name: model.name,
+    name,
     reasoning: efforts.length > 0,
     ...(efforts.length > 0
       ? {

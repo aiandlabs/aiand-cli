@@ -409,6 +409,32 @@ describe("omp adapter", () => {
     assert.deepEqual(await ompAdapter.probe(), { active: true, model: "zai-org/glm-5.3" });
   });
 
+  test("local model labels fall back to the ID when the label is not literal text", () => {
+    for (const name of ["{env:EXAMPLE}", "{file:example}", "x\u202ey", "x\x1b[0m", "x\u200by"]) {
+      const row = catalogModel("vendor/chat", {
+        name,
+        reasoning_efforts: ["low", name],
+        reasoning_effort_default: name,
+      });
+      const block = buildOmpProviderBlock({ apiKey: "test", catalog: [row] });
+      assert.equal(block.models[0].name, "vendor/chat");
+      assert.deepEqual(block.models[0].thinking, { mode: "effort", efforts: ["low"] });
+      assert.equal(yamlRender({ entry: block.models[0] }).includes(name), false);
+      assert.throws(() => ompModelEntry(catalogModel(name)), /model ID/);
+    }
+  });
+
+  test("a session rejects an invalid default before writing a model overlay", async () => {
+    await assert.rejects(
+      ompAdapter.sessionLaunch({
+        apiKey: "test",
+        catalog: [catalogModel("vendor/chat")],
+        model: "{env:EXAMPLE}",
+      }),
+      /model ID/,
+    );
+  });
+
   test("buildOmpProviderBlock: local catalog entries retain model metadata and empty catalogs remain override-only", () => {
     const legacy = {
       baseUrl: "https://gw.example/v1",

@@ -9,6 +9,7 @@ import { getAddedState } from "../snapshot.js";
 import type { SessionLaunchInput } from "../types.js";
 import { withOmpKeyExportDeny } from "./approvals.js";
 import {
+  assertOmpModelId,
   buildOmpProviderBlock,
   editOmpProviderBlock,
   OMP_MARKER,
@@ -307,6 +308,7 @@ export async function ompSessionLaunch(input: SessionLaunchInput) {
   let model = input.model;
   if (model === "native") model = undefined;
   else if (model === undefined) model = resolveDefault(input.catalog, input.profileModel);
+  if (model !== undefined) assertOmpModelId(model);
   const provider = buildOmpProviderBlock({
     baseUrl: input.baseUrl,
     apiKey: input.apiKey,
